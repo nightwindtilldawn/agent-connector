@@ -18,6 +18,13 @@
 // files   The same, for a change of more files than a sentence names: their number, and the list that shows each.
 // sample  team-<state>-<theme>-<width>.png: the page's made-up data (`?team-sample=<state>`), many states at once.
 // keys    The keyboard, on the engine's own data.
+// The modes above drive the page as it was before the Team room (window.cjs: the project page's "Project view" control
+// and the sections' old places). They have not been moved over to the room, and stop where they open the Team view.
+//
+// room    The Team room as the app's own destination (room.cjs, in a window of its own, so it is asked for by itself):
+//         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
+//         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
+//         the made-up data out.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -33,6 +40,7 @@ const { values: args } = parseArgs({
     electron: { type: "string" },
     only: { type: "string", default: "off,real,work,moves,files,sample,keys" },
     states: { type: "string" },
+    room: { type: "string", default: "" },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
@@ -57,11 +65,11 @@ const worlds = [];
 let world;
 
 /** A new private engine in a folder of the same name as every other's, with Team off and agents on, and the one task that puts its project on the board. */
-async function openWorld({ web = "this", team = true } = {}) {
+async function openWorld({ web = "this", team = true, replies = false } = {}) {
   const instance = randomBytes(16).toString("hex");
   const workbenchKey = randomBytes(32).toString("hex");
   const port = await freePort();
-  world = teamWorld(join(dir, String(worlds.length + 1), "Example"), { port, webDir: resolve(web === "this" ? args.web : args.against), workbenchKey, instance, team });
+  world = teamWorld(join(dir, String(worlds.length + 1), "Example"), { port, webDir: resolve(web === "this" ? args.web : args.against), workbenchKey, instance, team, replies });
   worlds.push(world);
   await world.ready();
   // Its sessions do in seconds what takes agents hours. At the usual 10 task writes a minute, a fast walk would see
@@ -106,6 +114,7 @@ const proposeDone = (player, key, claim, summary) =>
     proposal: { revision: revision(key), evidence: [{ label: "Tests", ref: `${key}.test.ts` }], report: report(key, summary) },
   });
 
+let more = 0;
 const steps = {
   "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
   /** The leader's own conversation since the run began. */
@@ -394,6 +403,93 @@ const steps = {
     await world.wake();
   },
   "leader-gone": () => world.claims.removeDesignation(world.runs.list(world.project)[0].leader),
+  // ---- the Team room (room.cjs) ----
+  /** With no run open, the leader answers what the owner wrote to it. */
+  "leader-answers": () => {
+    world.say("lead", "agent", "The reset link, because people write to us about it. I would start there.");
+    world.changed();
+  },
+  /** A long conversation: what a leader and the owner say over a morning. */
+  "long-talk": () => {
+    for (let i = 1; i <= 24; i++) {
+      world.say("lead", "owner", `Question ${i}: how far is the reset work, and is anything waiting for me?`);
+      world.say("lead", "agent", `Answer ${i}: the reset fix is in review, and the sign-in task waits for it. Nothing is waiting for you.`);
+    }
+    world.changed();
+  },
+  "more-talk": () => {
+    world.say("lead", "agent", `Line ${++more} since then: still nothing waits for you.`);
+    world.changed();
+  },
+  /** Two reports in a row from one session about one task: the feed folds the first under the second. */
+  "progress-twice": async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("reset")).claim.id;
+    await world.call("auth", "report_progress", {
+      claim,
+      note: "The reviewer is right: nothing tests an expired link.\nI wrote that test, and it passes.\nThe third thing: nothing tests a link that is used twice.",
+      report: {
+        revision: revision("reset"),
+        summary: "Added the test for an expired link.",
+        criteria: [{ index: 1, status: "in-progress" }],
+        next: "Add the test for a link used twice.",
+      },
+    });
+    await world.call("auth", "report_progress", {
+      claim,
+      note: "Both tests are in. I am running the whole suite once more.",
+      report: { revision: revision("reset"), summary: "Both tests are in.", criteria: [{ index: 1, status: "in-progress" }] },
+    });
+    world.changed();
+  },
+  /** Somebody else writes into the leader's conversation the words the owner is about to write from the room. */
+  "said-before": () => {
+    world.say("docs", "owner", "Please go ahead");
+    world.changed();
+  },
+  /** The leader's client refuses what the owner writes to it from the app, and takes it again. */
+  "refuse-replies": () => world.refusesReplies("docs", true),
+  "take-replies": () => world.refusesReplies("docs", false),
+  /** The owner appoints the first leader again, from another window. */
+  "lead-again": async () => {
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    world.changed();
+  },
+  /** Another run becomes the project's run, under the session that leads now, while the owner holds a key down in the room. */
+  "run-under-press": async () => {
+    const { designations } = await world.call("lead", "list_tasks");
+    for (const { id } of designations) {
+      try {
+        world.runs.start(world.project, { goal: "Make signing up simpler as well.", leader: id });
+        world.changed();
+        return;
+      } catch {}
+    }
+    throw Error("No designation of the leading session can lead a run.");
+  },
+  /** A run begins in another window, under the session that leads the project now, while the owner holds a key down in the room. */
+  "run-begins": async () => {
+    const { designations } = await world.call("docs", "list_tasks");
+    for (const { id } of designations) {
+      try {
+        world.runs.start(world.project, { goal: "Tidy the help pages.", leader: id });
+        world.changed();
+        return;
+      } catch {}
+    }
+    throw Error("No designation of the leading session can lead a run.");
+  },
+  /** The open run ends in another window. Its leader goes on leading the project. */
+  "run-ends": () => {
+    world.runs.stop(world.runs.list(world.project).find((r) => r.state !== "ended").id);
+    world.changed();
+  },
+  "messaging-on": () => world.messaging(true),
+  "close-leader": () => world.close("docs"),
+  "open-leader": () => world.open("docs"),
+  "after-run": () => {
+    world.say("docs", "agent", "Nothing more is running. Tell me when you want the next run.");
+    world.changed();
+  },
   /** A run that was open when its ledger was upgraded: its leader has the role from before Team. */
   "earlier-run": async () => {
     const { designation } = await world.claims.designate(world.project, world.keyOf("auth"), ROLE.earlierLead);
@@ -403,7 +499,7 @@ const steps = {
 
 let code = 0;
 try {
-  const child = spawn(electron, [resolve(import.meta.dirname, "window.cjs")], {
+  const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     windowsHide: true,
     env: {
@@ -415,6 +511,7 @@ try {
       TEAM_PREVIEW_ONLY: args.only,
       TEAM_PREVIEW_AGAINST: args.against ? "1" : "",
       TEAM_PREVIEW_STATES: args.states ?? "",
+      TEAM_PREVIEW_ROOM: args.room,
     },
   });
   child.on("message", async ({ id, world: open, step }) => {

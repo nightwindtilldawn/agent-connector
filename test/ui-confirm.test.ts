@@ -39,6 +39,12 @@ test("without a subject a question behaves as it always did, and Cancel leaves n
 test("every confirmation on the Team page names what it is about", () => {
   for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamSetting.tsx"]) {
     const page = readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
-    for (const [use] of page.matchAll(/<Confirm\b[\s\S]*?\/>/g)) assert.match(use, /\bsubject=\{/, `${file}: ${use.slice(0, 80)}`);
+    // Either written out, or made with what confirming sends from the one request (`confirmSends`), so the two can't come apart.
+    for (const [use] of page.matchAll(/<Confirm\b[\s\S]*?\/>/g)) assert.match(use, /\bsubject=\{|\{\.\.\.confirmSends\(/, `${file}: ${use.slice(0, 80)}`);
   }
+  const parts = readFileSync(new URL("../web/src/TeamParts.tsx", import.meta.url), "utf8");
+  assert.match(
+    parts,
+    /export const confirmSends = [^\n]+ => \(\{\n\s+subject: pressOn\(data, action, shown\),\n\s+onConfirm: \(\) => send\(id, action\),\n\}\);/,
+  );
 });

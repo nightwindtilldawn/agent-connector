@@ -18,8 +18,8 @@ import {
   type TaskDraft,
   withoutGone,
 } from "./team-plan-edit.ts";
-import { PickSelect, PressButton, quoted, Said, type Shared, Who } from "./TeamParts.tsx";
-import { approvalText, clock, PLAN_STATE, planBy, planOffers, planTarget, runOpen, sessionFacts, sessionName, streamName } from "./team-view.ts";
+import { confirmSends, PickSelect, PressButton, pressSends, quoted, Said, type Shared, Who } from "./TeamParts.tsx";
+import { approvalText, clock, PLAN_STATE, planBy, planOffers, planTarget, pressOn, runOpen, sessionFacts, sessionName, streamName } from "./team-view.ts";
 import {
   Actions,
   Badge,
@@ -191,8 +191,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
             variant="primary"
             {...control("plan:approve")}
             disabled={control("plan:approve").disabled || !card.approvable || !open}
-            subject={revision}
-            onPress={() => send("plan:approve", decide("approve"))}
+            {...pressSends({ data, send }, "plan:approve", decide("approve"))}
           >
             Approve
           </PressButton>
@@ -201,11 +200,10 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
           </PressButton>
           <Confirm
             label="Decline"
-            subject={revision}
             danger
             question="Decline this plan? Nothing is created, and the run needs another plan."
             disabled={control("plan:decline").disabled || !open}
-            onConfirm={() => send("plan:decline", decide("decline"))}
+            {...confirmSends({ data, send }, "plan:decline", decide("decline"))}
           />
         </Actions>
         {outcome("plan:approve")}
@@ -282,7 +280,8 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: 
             variant="primary"
             {...control("plan:save")}
             disabled={control("plan:save").disabled || gone || gaps.length > 0 || !changed}
-            subject={JSON.stringify([edit.plan, edit.revision, draft])}
+            // The request is made of exactly these: the plan, the revision it is saved over, and what is written.
+            subject={pressOn(data, ["edit", edit.plan, edit.revision, draft])}
             onPress={async () => {
               const change = { action: "edit" as const, plan: edit.plan, revision: edit.revision, proposal: proposalOf(draft) };
               if (await send("plan:save", { to: "plans", change })) savedEdit(edit);
@@ -293,7 +292,8 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: 
           {changed ? (
             <Confirm
               label="Discard the edit"
-              subject={saving ? "being saved" : edit.plan}
+              // It writes nothing to the engine, and takes away what the owner wrote: for this revision of this plan.
+              subject={pressOn(data, ["discard", edit.run, edit.plan, edit.revision], saving)}
               disabled={saving}
               question="Discard what you wrote? The plan stays as it was."
               onConfirm={() => setEdit(null)}

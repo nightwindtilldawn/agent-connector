@@ -17,6 +17,7 @@ import type {
   WakeReason,
 } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
+import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
 import { counted } from "./taskForms.ts";
 import type { Offered } from "./team-plan-edit.ts";
@@ -102,10 +103,20 @@ const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.
  * as in the project's designations. An unknown one shows its key.
  */
 export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | null): string {
+  const { label, mark } = sessionParts(data, key);
+  return mark === null ? label : `${label} · ${mark}`;
+}
+
+/**
+ * The same name in its two parts: what the session is called, and what tells it from another that is called the same
+ * (`mark`: the start of its id), or null. Where a name is drawn on one line that may be too short for it, the label is
+ * what gets cut and the mark stays in view: cut at its end, two such names would read the same.
+ */
+export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): { label: string; mark: string | null } {
   const s = sessionOf(data, key);
-  if (!s) return key ?? "Nobody";
+  if (!s) return { label: key ?? "Nobody", mark: null };
   const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
-  return alike.length < 2 ? label(s) : `${label(s)} · ${shortIds(alike)(s.session)}`;
+  return { label: label(s), mark: alike.length < 2 ? null : shortIds(alike)(s.session) };
 }
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
@@ -114,6 +125,16 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 
 /** Whether the shown run is one that hasn't ended. */
 export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !== null && data.run.state !== "ended";
+
+/**
+ * What a control that writes is a press on (`subject`, web/src/ui/press-state.ts): the project, the run that is open
+ * or none, and the request itself, whole, as it would be sent now. A press, a question that is open and a menu's row
+ * act only while this is what it was when they began, so what is sent is what the owner pressed for, in the project
+ * and the run they pressed it in: a run that ended, began or was replaced meanwhile sends nothing. `shown`: what else
+ * they were shown with it and answer for (the work a confirmation is about, the leader that stood).
+ */
+export const pressOn = (data: Pick<TeamPageData, "project" | "run">, request: unknown, shown: unknown = null): string =>
+  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown]);
 
 // ---- the leader ----
 
@@ -327,14 +348,18 @@ export function overwrites(stream: TeamWorkstream, draft: StreamDraft): string |
 // ---- the page's parts ----
 
 export type PagePart = "streams" | "main" | "side";
-/** From this width of the page its parts stand side by side (the same width in team.css). */
-const WIDE = 720;
-const SIDE_BY_SIDE: readonly PagePart[] = ["streams", "main", "side"];
-/** One under another: what waits for the owner first, then the conversation, then the filter and the leader. */
-const STACKED: readonly PagePart[] = ["side", "main", "streams"];
+/**
+ * From these widths of the room a column stands beside the conversation (the same widths in team.css): first the
+ * workstreams and agents, then the overview as well. Under them a column opens over the conversation instead.
+ */
+export const ROOM_WIDTHS = { rail: 760, side: 1100 } as const;
 
-/** The page's parts in the order they are shown at a width: the page writes them in it, so the keyboard goes the way the eye does. */
-export const pageParts = (width: number): readonly PagePart[] => (width < WIDE ? STACKED : SIDE_BY_SIDE);
+/**
+ * The room's columns that stand side by side at a width, in the order they are written and shown: the keyboard goes
+ * the way the eye does at every width, and the conversation is never taken away.
+ */
+export const pageParts = (width: number): readonly PagePart[] =>
+  width >= ROOM_WIDTHS.side ? ["streams", "main", "side"] : width >= ROOM_WIDTHS.rail ? ["streams", "main"] : ["main"];
 
 // ---- the run ----
 
@@ -1552,7 +1577,7 @@ export function advised(data: TeamPageData, task: TeamTask): string[] {
       // One given before the owner let such reviews count is never raised afterwards: only a later one counts.
       const advice = r.beforeSetting ? "That was advice when it was given, and it stays advice" : "That is advice only here";
       if (r.verdict === "approved") return `${who} approved it. ${advice}.`;
-      return `${who} asked for changes. ${advice}${runOpen(data) ? ", and what it found is under “Updates from agents”" : ""}.`;
+      return `${who} asked for changes. ${advice}${runOpen(data) ? ", and what it found is in the conversation" : ""}.`;
     });
   return [...new Set(said)];
 }
@@ -1672,6 +1697,25 @@ const MORE: Record<UpdateKind, string> = {
 
 /** Whether a report says more than its summary, which the update shows already. */
 const saysMore = (r: UpdateReport): boolean => "completion" in r || !!r.progress.criteria?.length || !!r.progress.next;
+
+/**
+ * Everything an update's report says, as the words a search looks through: its summary, each criterion with what the
+ * agent says of it, what comes next, what it says it ran, and the limitations it reports. The same that ReportView.tsx
+ * draws when the update is opened, so what can be opened can be found.
+ */
+export function reportWords(report: UpdateReport): string {
+  const view = "progress" in report ? progressReportView(report.progress, report.task) : completionReportView(report.completion, report.task, report.evidence);
+  if (!view) return "";
+  return [
+    view.summary,
+    ...view.criteria.flatMap((c) => [c.criterion, c.status, c.reason, c.note, ...c.evidence.flatMap((e) => [e.label, e.ref])]),
+    view.next,
+    ...view.verification.flatMap((v) => [v.what, v.result]),
+    view.limitations,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** What an update shows closed, and what opening it adds: the text and the report it came with, each null when it says nothing more. */
 export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): {

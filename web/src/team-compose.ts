@@ -1,9 +1,11 @@
-// The Team page's data, put together from what the engine answered (web/src/team-source.ts) and what the workbench
-// already holds: the board, the sessions, the owner's placements and the permission requests. One pure function, so
-// every join is tested without a window (test/team-requests.test.ts, test/team-page-work.test.ts). It only joins by
-// ids the engine gave. It makes nothing up: what this engine doesn't answer is null, and the page says so.
+// The Team page's data, put together from what the engine answered (web/src/team-source.ts), the board among it, and
+// what the workbench already holds: the sessions, the owner's placements and the permission requests. One pure
+// function, so every join is tested without a window (test/team-requests.test.ts, test/team-page-work.test.ts). It
+// only joins by ids the engine gave. It makes nothing up: what this engine doesn't answer is null, and the page says so.
 //
-// The board and the run's answer are read at different moments. What a task's buttons act on (its proposal and
+// The board is the read's own (`answers.board`), asked for with the runs, and never the copy the workbench holds: who
+// leads outside a run and every role is on it, and the page sends to that leader (Currency in team-room.ts). The
+// board and the run's answer are still two answers of one read. What a task's buttons act on (its proposal and
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
@@ -27,10 +29,13 @@ import type {
 } from "./team-contract.ts";
 import { unanswered } from "./waiting.ts";
 
-/** What the workbench gives the page beside the page's own reads. */
+/**
+ * What the workbench gives the page beside the page's own reads. None of it says who leads or who holds a role: that
+ * is the board's, and the board is the read's own (`TeamAnswers.board`), never the copy the workbench holds, which is
+ * read at another moment.
+ */
 export interface TeamContext {
   project: string;
-  board: Board;
   /** The workbench's session list: the newest sessions, and no others. */
   sessions: readonly ListedSession[];
   /** The workstream each task is placed in by the owner, by task id. A task without a placement isn't in it. */
@@ -138,7 +143,7 @@ export function leaderTalk(items: readonly ConversationItem[], session: string, 
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
     if (item.role === "user") {
       close();
-      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text });
+      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text, session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
       last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text };
   }
@@ -185,11 +190,35 @@ const liveRoles = (board: Board, project: string) =>
     ...(board.roleScopes?.grants ?? []).map((d) => ({ d: d as DesignationView, scope: d.scope as string | null })),
   ].filter(({ d }) => d.project === project && d.state === "live");
 
+/** One time a session led the whole project, by the engine's record of the designation it led by. */
+export interface ProjectLeader {
+  designation: string;
+  session: string;
+  from: number;
+  /** When the designation ended, or null while it is live. */
+  until: number | null;
+}
+
+/**
+ * Who led the whole project and when, oldest first, by the engine's own record and nothing else: each of the project's
+ * designations that may lead, from when it was made until it ended. The board lists the live ones and the newest that
+ * ended. One it no longer lists is not here, and nothing is shown for its time: no browser's memory stands in for it.
+ * A designation for one workstream is none of these. It leads only the runs started for that workstream, and each
+ * run's own record says when.
+ */
+export function projectLeaders(board: Pick<Board, "designations">, project: string): ProjectLeader[] {
+  return board.designations
+    .filter((d) => d.project === project && (grants(d, OFFER) || grants(d, LEAD)))
+    .map((d) => ({ designation: d.id, session: d.session, from: d.createdAt, until: d.state === "live" ? null : (d.endedAt ?? d.createdAt) }))
+    .sort((a, b) => a.from - b.from);
+}
+
 /** Every session that holds a role in a project now. */
 export const rolesHeld = (board: Board, project: string): string[] => [...new Set(liveRoles(board, project).map(({ d }) => d.session))].sort();
 
 export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Date.now()): TeamPageData {
-  const { project, board } = context;
+  const { project } = context;
+  const { board } = answers;
   const settings = board.projects.find((p) => p.project === project);
   const run = answers.runs.runs.find((r) => r.state !== "ended") ?? answers.runs.runs[0] ?? null;
   const open = run !== null && run.state !== "ended";
@@ -343,7 +372,43 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
   }
-  const conversation = oneConversation(work, state, leads);
+  // The conversation goes on between runs. Who led then, and when, is the engine's record and nothing else. Outside
+  // every run it is whoever led the whole project by a designation the board lists, for that designation's own time
+  // (`projectLeaders`). During a run it is whoever that run's own record names, so what a project's leader said while
+  // another session led a run, or what a workstream's leader said before its run began, is nobody's here. Runs before
+  // the one shown keep their goal, their start and end, and what their leaders were told and said while they led:
+  // what their sessions sent is in each session's own conversation.
+  const before: TeamEntry[] = [];
+  const after: TeamEntry[] = [];
+  const have = new Set(leads.map((e) => e.id));
+  const between = (entries: TeamEntry[]) => {
+    for (const e of entries) {
+      if (have.has(e.id)) continue;
+      have.add(e.id);
+      (run && e.at >= run.startedAt ? after : before).push(e);
+    }
+  };
+  const duringRun = (at: number) => answers.runs.runs.some((r) => at >= r.startedAt && (r.endedAt === null || at < r.endedAt));
+  const ledProject = projectLeaders(board, project);
+  for (const [i, l] of ledProject.entries()) {
+    const talk = answers.talks[l.session];
+    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at)));
+    // The same session appointed again is no change of leader, and a change during a run is in that run's record.
+    const last = ledProject[i - 1];
+    if (last && last.session !== l.session && !duringRun(l.from)) between([{ kind: "leader-changed", id: `led:${l.designation}`, at: l.from, to: l.session }]);
+  }
+  const past: TeamEntry[] = [];
+  for (const r of answers.runs.runs.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
+    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
+    if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
+    for (const l of r.leaders ?? []) {
+      const talk = l.session === null ? null : answers.talks[l.session];
+      if (talk && l.session !== null) between(leaderTalk(talk.items, l.session, l.from, l.until ?? r.endedAt));
+    }
+  }
+  before.sort((a, b) => a.at - b.at);
+  after.sort((a, b) => a.at - b.at);
+  const conversation = oneConversation(oneConversation(past, before), work, state, leads, after);
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
@@ -421,6 +486,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       open: s ? s.state !== "closed" : c ? true : null,
       working: s?.working ?? false,
       trust: trustOf(key),
+      replies: s?.replies ?? null,
     };
   };
   const permissions = unanswered(context.requests)
@@ -450,6 +516,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     roles: { lead: role(LEAD), review: role(REVIEW) },
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     holders: rolesHeld(board, project),
+    held: live.map(({ d, scope }) => ({ session: d.session, label: d.label, workstream: scope })),
     others: otherSessions(context.sessions, new Set(placed.keys())).map((s) => sessionAs(s.key)),
     sessions,
     workstreams: answers.workstreams.map((w) => ({

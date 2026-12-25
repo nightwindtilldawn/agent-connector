@@ -50,7 +50,7 @@ import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
-import type { TeamRuns } from "./team-runs.ts";
+import { leadingRefusal, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import type { Organizer } from "./organize.ts";
@@ -1221,6 +1221,11 @@ export function startServer({
         if (reply) {
           const key = decodeURIComponent(reply[1]);
           const body = await readBody(req);
+          // The Team room's condition on a message (leadingRefusal in src/team-runs.ts). It is read and taken out of
+          // the body here, so every check below sees the body it always saw; it is asked last, just before the send.
+          const conditional = Object.hasOwn(body, "leading");
+          const { leading } = body;
+          delete body.leading;
           const { text } = body;
           if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to reply in this session." });
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
@@ -1250,6 +1255,11 @@ export function startServer({
                 }
               : undefined;
           if (ownerCurrent && statement) Object.assign(ownerCurrent, { attestation: statement });
+          // Only a request that every check above let through is asked whether its session still leads: the condition
+          // narrows what is sent and opens nothing. Who leads can change between this look and the send, and then the
+          // message went to the session that led when the engine looked.
+          const notLeader = conditional ? leadingRefusal(teamRuns, leading, key) : null;
+          if (notLeader) return json(res, notLeader.status, { error: notLeader.error, code: notLeader.code });
           const left = await to.replies.send(to.id, text, undefined, ownerCurrent);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);

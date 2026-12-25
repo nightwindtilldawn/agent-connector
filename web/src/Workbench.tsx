@@ -27,10 +27,10 @@ import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import type { AutomaticPlaces } from "../../src/api-types.ts";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import { SessionOrganization } from "./SessionOrganization.tsx";
-import { TeamPage } from "./TeamPage.tsx";
 import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
-import { Segmented } from "./ui/index.ts";
+import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
+import { Actions, Button, TeamIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -83,6 +83,14 @@ type Props = {
   onSessions: () => void;
   onSettings: (section?: "messaging") => void;
   disconnected: boolean;
+  /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
+  team?: boolean;
+  /** Opens the Team room. The project it opens on is remembered first. */
+  onTeam?: () => void;
+  /** Leaves the Team room for the task workspace, where a task opens. */
+  onWorkspace?: () => void;
+  /** Told whether any project has Team on: the app's navigation offers Team only then. */
+  onTeamProjects?: (any: boolean) => void;
 };
 const IMPORT = "Import this browser's grouping";
 const CREATE = "New workstream";
@@ -100,6 +108,8 @@ interface SessionDrag {
   revision: number;
   placement: string;
 }
+/** Whether the workbench can write into a session's conversation: the rule its own composer is shown by (ReplyBox.tsx). */
+const canReply = (s: Session | undefined): boolean | undefined => (s ? s.reply?.kind === "composer" || (!s.reply && !!s.reachable) : undefined);
 const streamType = "application/x-agent-connector-stream";
 const dragType = "application/x-agent-connector-session";
 interface Subject {
@@ -190,6 +200,11 @@ export function Workbench(props: Props) {
   const held = useSyncExternalStore(guidelineDrafts.subscribe, guidelineDrafts.held);
   const guided = useMemo(() => guidelineProjects([], guidelines.list?.projects ?? [], held), [guidelines.list, held]);
   const landing = props.onLanding;
+  const teamAnywhere = board ? board.projects.some(teamShown) : undefined;
+  const tellTeam = props.onTeamProjects;
+  useEffect(() => {
+    if (teamAnywhere !== undefined) tellTeam?.(teamAnywhere);
+  }, [teamAnywhere, tellTeam]);
   const asked = operations.view?.open.length ?? (operations.problem ? 0 : null);
   const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited, asked) : null;
   useEffect(() => {
@@ -329,8 +344,6 @@ type Place = {
   review?: Review;
   recorded?: WorkstreamActivityRow;
   event?: string;
-  /** On a project's page: its Team view, where the owner turned Team on (docs/team.md). Never where a visit starts. */
-  team?: boolean;
 };
 export function Workspace({
   board,
@@ -350,6 +363,9 @@ export function Workspace({
   inbox,
   onSessions,
   onSettings,
+  team: teamView,
+  onTeam,
+  onWorkspace,
   org,
   state,
   arranged,
@@ -1929,76 +1945,42 @@ export function Workspace({
         </>
       );
     if (loc.project !== undefined) {
-      // Team is a view of the project's page, and exists only where the owner turned it on for that project.
+      // Team has its own destination. Where the owner turned it on for this project, its page says so and leads there.
       const teamOn = teamShown(board.projects.find((p) => p.project === project.id));
-      const pageViews = teamOn && (
-        <Segmented
-          label="Project view"
-          size="sm"
-          value={loc.team ? "team" : "workstreams"}
-          onChange={(v) => go({ ...loc, team: v === "team" })}
-          options={[
-            ["workstreams", "Workstreams"],
-            ["team", "Team"],
-          ]}
-        />
-      );
-      const team = teamOn && loc.team;
-      // One element for both views, with the selector in one place in it: switching keeps it, and the focus in it.
       return (
         <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
-          {!team && <h1>{project.name}</h1>}
-          {pageViews}
-          {team ? (
-            <TeamPage
-              key={project.id}
-              project={project}
-              context={{
-                board,
-                sessions: sessions.map((x) => ({
-                  key: x.key,
-                  agent: x.agent,
-                  title: x.title,
-                  state: x.state,
-                  working: running(x.key),
-                  parentKey: x.parentKey,
-                })),
-                placed: new Map(tasks.map((t) => [t.id, t.stream])),
-                requests,
-                agentName: (id) => AGENTS[id]?.name ?? id,
-              }}
-              changes={changes}
-              openMessaging={() => onSettings("messaging")}
-              hasTask={(id) => tasks.some((q) => q.id === id)}
-              openTask={(id) => {
-                const q = tasks.find((x) => x.id === id);
-                if (!q) return;
-                pick(q, undefined, "Plan");
-                revealFocused.current = true;
-              }}
-              openSession={(key) => openSession(key)}
-            />
-          ) : (
-            <>
-              <p>Workstreams</p>
-              {streams
-                .filter((x) => x.project === project.id)
-                .map((x) => (
-                  <button type="button" key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
-                    <I name="layers" />
-                    <span>
-                      <b>{x.name}</b>
-                      <small>
-                        {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
-                      </small>
-                      <Meter list={scope(x.id)} />
-                    </span>
-                    <I name="next" />
-                  </button>
-                ))}
-              {shared && newWorkstream("outline")}
-            </>
+          <h1>{project.name}</h1>
+          {teamOn && onTeam && (
+            <Actions>
+              <Button
+                size="sm"
+                icon={<TeamIcon />}
+                onClick={() => {
+                  rememberTeamProject(project.id);
+                  onTeam();
+                }}
+              >
+                Open Team
+              </Button>
+            </Actions>
           )}
+          <p>Workstreams</p>
+          {streams
+            .filter((x) => x.project === project.id)
+            .map((x) => (
+              <button type="button" key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
+                <I name="layers" />
+                <span>
+                  <b>{x.name}</b>
+                  <small>
+                    {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
+                  </small>
+                  <Meter list={scope(x.id)} />
+                </span>
+                <I name="next" />
+              </button>
+            ))}
+          {shared && newWorkstream("outline")}
         </div>
       );
     }
@@ -2806,6 +2788,46 @@ export function Workspace({
       </>
     );
   }
+  // The Team room takes the whole view: it is its own destination, with everything this view derived as its context.
+  if (teamView)
+    return (
+      <TeamRoom
+        projects={projects.filter((p) => teamShown(board.projects.find((b) => b.project === p.id))).map((p) => ({ id: p.id, name: p.name }))}
+        context={{
+          sessions: sessions.map((x) => ({
+            key: x.key,
+            agent: x.agent,
+            title: x.title,
+            state: x.state,
+            working: running(x.key),
+            parentKey: x.parentKey,
+            replies: canReply(input.find((s) => s.key === x.key)),
+          })),
+          placed: new Map(tasks.map((t) => [t.id, t.stream])),
+          requests,
+          agentName: (id) => AGENTS[id]?.name ?? id,
+        }}
+        changes={changes}
+        openMessaging={() => onSettings("messaging")}
+        hasTask={(id) => tasks.some((q) => q.id === id)}
+        openTask={(id) => {
+          const q = tasks.find((x) => x.id === id);
+          if (!q) return;
+          onWorkspace?.();
+          pick(q, undefined, "Plan");
+          revealFocused.current = true;
+        }}
+        openSession={(key) => openSession(key)}
+        createWorkstream={
+          shared && !locked
+            ? async (project, name) => {
+                await org.change({ action: "create", project, name });
+                changes.dispatchEvent(new Event("change"));
+              }
+            : undefined
+        }
+      />
+    );
   const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
   return (
     <div className="workspaceRoot">

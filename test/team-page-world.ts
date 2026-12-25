@@ -56,7 +56,11 @@ export const planTask = (key: string, title: string, more: Partial<PlanTask> = {
 
 export type Player = "lead" | "auth" | "mobile" | "docs";
 
-export function teamWorld(dir: string, server: { port: number; webDir: string; workbenchKey: string; instance: string; team?: boolean }) {
+export function teamWorld(
+  dir: string,
+  /** `replies`: its sessions take what the owner writes to them from the app. Without it none can be written to, as before the Team room. */
+  server: { port: number; webDir: string; workbenchKey: string; instance: string; team?: boolean; replies?: boolean },
+) {
   const folder = join(dir, "my-app");
   const dataDir = join(dir, "engine-data");
   const logs = join(dir, "logs");
@@ -105,6 +109,17 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
   const stopped: Player[] = [];
   /** An agent whose deliveries billing would refuse now, with why. */
   const refused = new Map<string, string>();
+  /** What the owner wrote to a session from the app, where the world takes replies (`server.replies`). */
+  const written = new Map<string, Player>();
+  /** The sessions whose client refuses what the owner writes to them from the app, and each reply it refused. */
+  const noReplies = new Set<Player>();
+  const repliesRefused = new Map<string, Player>();
+  let said = 0;
+  const say = (p: Player, by: "owner" | "agent", text: string, at = Date.now()) => {
+    const message = by === "owner" ? { role: "user", content: text } : { role: "assistant", content: [{ type: "text", text }] };
+    const line = { type: by === "owner" ? "user" : "assistant", uuid: `said-${++said}`, timestamp: new Date(at).toISOString(), message };
+    appendFileSync(log(p), `${JSON.stringify(line)}\n`);
+  };
   const integration = (id: string, name: string): AgentIntegration => {
     const mine = (sessionId: string) => players.find((p) => p === sessionId && titles[p][0] === id);
     const info = (p: Player) => ({ agent: id, sessionId: p, title: titles[p][1], workspace: folder });
@@ -141,6 +156,33 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
         list: () => players.filter((p) => titles[p][0] === id && !closed.has(p)).map(info),
       },
       delivery,
+      // The owner's reply box: what is written reaches the session's own conversation at once, as its client would
+      // write it there. Nothing answers it.
+      ...(server.replies && {
+        replies: {
+          send: (session: string, text: string) => {
+            const p = mine(session);
+            if (!p || closed.has(p)) return { error: `That ${name} session isn't open.` };
+            const reply = `reply-${written.size + repliesRefused.size + 1}`;
+            // The engine took it, and the session's client didn't: nothing reaches the conversation.
+            if (noReplies.has(p)) {
+              repliesRefused.set(reply, p);
+              return { id: reply };
+            }
+            written.set(reply, p);
+            say(p, "owner", text);
+            changed();
+            return { id: reply };
+          },
+          status: (session: string, reply: string) =>
+            repliesRefused.get(reply) === mine(session)
+              ? { id: reply, state: "refused" as const, reason: "The client refused it." }
+              : written.get(reply) === mine(session)
+                ? { id: reply, state: "started" as const }
+                : undefined,
+          checkedIn: () => new Set<string>(players.filter((p) => titles[p][0] === id && !closed.has(p))),
+        },
+      }),
       // Codex's turns can be stopped from Agent Connector here, and Claude's can't.
       ...(id === "codex" && {
         interrupt: {
@@ -332,7 +374,6 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     instance: server.instance,
   });
 
-  let words = 0;
   return {
     db,
     engine,
@@ -363,6 +404,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     },
     /** What the session's client does with the next wake-ups it is given. */
     takes: (p: Player, answer: "queued" | "refused" | "uncertain") => void takes.set(p, answer),
+    /** The session's client refuses what the owner writes to it from the app, or takes it again (`server.replies`). */
+    refusesReplies: (p: Player, on: boolean) => void (on ? noReplies.add(p) : noReplies.delete(p)),
     /** The session's client says it is in a turn, or no longer. */
     /** How well a session's calls are identified from now on. */
     trust(p: Player, trust: TrustLevel) {
@@ -387,11 +430,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     },
     ready: () => (http.listening ? Promise.resolve() : new Promise<void>((done) => http.once("listening", () => done()))),
     /** Adds one message to a session's own conversation, as its agent's log would hold it. */
-    say(p: Player, by: "owner" | "agent", text: string, at = Date.now()) {
-      const message = by === "owner" ? { role: "user", content: text } : { role: "assistant", content: [{ type: "text", text }] };
-      const line = { type: by === "owner" ? "user" : "assistant", uuid: `said-${++words}`, timestamp: new Date(at).toISOString(), message };
-      appendFileSync(log(p), `${JSON.stringify(line)}\n`);
-    },
+    say,
     /** The session closes: its agent no longer lists it. */
     close(p: Player) {
       closed.add(p);

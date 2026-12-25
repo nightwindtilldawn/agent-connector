@@ -28,6 +28,7 @@ import {
   needsOwner,
   notices,
   pageParts,
+  ROOM_WIDTHS,
   pageState,
   planBy,
   planTarget,
@@ -69,18 +70,40 @@ test("the Team view exists only where the owner turned Team on", () => {
   assert.equal(teamShown({} as ProjectWorkSettings), false);
 });
 
-test("the workbench draws the Team view, and the control that opens it, only under that check", () => {
+test("the Team room, and each control that opens it, is drawn only under that check", () => {
   const workbench = read("web/src/Workbench.tsx");
-  assert.equal(workbench.match(/<TeamPage\b/g)?.length, 1);
+  // The workbench hosts the room once, as the app's Team view, and gives it only the projects that have Team on.
+  assert.equal(workbench.match(/<TeamRoom\b/g)?.length, 1);
+  assert.doesNotMatch(workbench, /<TeamPage\b/);
+  assert.match(
+    workbench,
+    /if \(teamView\)\s+return \(\s*<TeamRoom\s+projects=\{projects\.filter\(\(p\) => teamShown\(board\.projects\.find\(\(b\) => b\.project === p\.id\)\)\)/,
+  );
+  // The room draws a page for one of those projects, and says so where there is none.
+  const room = read("web/src/TeamRoom.tsx");
+  assert.equal(room.match(/<TeamPage\b/g)?.length, 1);
+  assert.ok(room.indexOf("if (!project)") > 0 && room.indexOf("if (!project)") < room.indexOf("<TeamPage"), "no project with Team on, no page");
+  assert.match(room, /No project has Team turned on\./);
+  // The project's page leads there only where that project's own setting is on.
   const check = workbench.indexOf("const teamOn = teamShown(board.projects.find((p) => p.project === project.id));");
   assert.ok(check > 0, "the project page reads the project's own setting");
-  // Everything Team adds to the workbench is inside the project page's branch, behind `teamOn`.
-  assert.ok(workbench.indexOf("const pageViews = teamOn && (") > check);
-  const team = workbench.indexOf("const team = teamOn && loc.team;");
-  assert.ok(team > check);
-  assert.ok(workbench.search(/\{team \? \(\s*<TeamPage\b/) > team, "the page is drawn only where the owner opened a Team view that is on");
-  // A visit never starts on it: no place the workbench makes by itself sets `team`.
-  assert.deepEqual(workbench.match(/team: (?!v === "team")[^,}]*/g) ?? [], [], "only the owner's choice opens the Team view");
+  assert.ok(workbench.indexOf("{teamOn && onTeam && (") > check);
+  assert.equal(workbench.match(/Open Team/g)?.length, 1);
+  // The app's navigation offers Team only while some project has it on, and the top bar draws nothing without that.
+  const app = read("web/src/App.tsx");
+  assert.match(app, /onOpenTeam=\{teamAnywhere \|\| view === "team" \? \(\) => openView\("team"\) : undefined\}/);
+  // Whether some project has it on is the workbench's to say, from the board it reads anyway. The app reads nothing
+  // for it: with Team off everywhere it asks the engine what it asked before Team, and nothing more.
+  assert.doesNotMatch(app, /api\s*\.\s*workspace\(/);
+  assert.match(app, /onTeamProjects=\{setTeamAnywhere\}/);
+  assert.match(workbench, /const teamAnywhere = board \? board\.projects\.some\(teamShown\) : undefined;/);
+  assert.match(
+    read("web/src/TopBar.tsx"),
+    /\{onOpenTeam && \(\s*<button type="button" className=\{`icon-button\$\{teamOpen \? " on" : ""\}`\} aria-label="Team"/,
+  );
+  // A visit never starts on it: only an address that names the Team view opens it, and the workbench's own addresses never do.
+  assert.match(app, /url\.searchParams\.get\("view"\) === "team" && !url\.searchParams\.get\("session"\) \? "team" : viewAt\(url\)/);
+  assert.doesNotMatch(read("web/src/workspace.ts"), /"team"/);
 });
 
 test("sample data shows only behind the switch, and is loaded only then", async () => {
@@ -123,7 +146,8 @@ test("every sample is a whole page of data in the contract's shape", () => {
       assert.ok(sessions.has(w.recipient), `${state}: wake ${w.id}'s recipient`);
       for (const c of w.causes) assert.ok(c.task === null || tasks.has(c.task), `${state}: wake ${w.id}'s task`);
     }
-    for (const e of data.conversation) if ("session" in e) assert.ok(sessions.has(e.session), `${state}: entry ${e.id}'s session`);
+    // Every line that names a session names one the sample has: none is let through for naming nothing.
+    for (const e of data.conversation) if ("session" in e) assert.ok(e.session && sessions.has(e.session), `${state}: entry ${e.id}'s session`);
     // Two calls never share an object: a page can't change another page's sample.
     assert.notEqual(teamSample(state).tasks, data.tasks);
   }
@@ -145,6 +169,7 @@ test("each state the page must show is told apart, with what the owner is told a
       ["limit", "limit"],
       ["nothing", "nothing"],
       ["ended", "ended"],
+      ["same-names", "running"],
     ],
   );
   assert.deepEqual(titles("run"), [], "a run that is fine says nothing at the top");
@@ -583,15 +608,28 @@ test("the run's status says what counts as a turn, also where nothing is woken y
   assert.equal(turnsCounted(teamSample("ended")), "The run has ended.");
 });
 
-test("the page's parts are written in the order they are shown, at every width", () => {
-  assert.deepEqual(pageParts(390), ["side", "main", "streams"], "narrow: what waits for the owner comes first");
-  assert.deepEqual(pageParts(719), ["side", "main", "streams"]);
-  for (const width of [720, 1040, 1440]) assert.deepEqual(pageParts(width), ["streams", "main", "side"]);
-  // The stylesheet moves nothing out of that order, and changes its columns at the same width.
+test("the room's columns stand beside the conversation where they fit, in the order they are written, and the conversation always stays", () => {
+  // Narrow: the conversation alone. The two other columns open over it, from the header.
+  assert.deepEqual(pageParts(390), ["main"]);
+  assert.deepEqual(pageParts(ROOM_WIDTHS.rail - 1), ["main"]);
+  // Then who is in the team beside it, then the overview as well.
+  assert.deepEqual(pageParts(ROOM_WIDTHS.rail), ["streams", "main"]);
+  assert.deepEqual(pageParts(ROOM_WIDTHS.side - 1), ["streams", "main"]);
+  for (const width of [ROOM_WIDTHS.side, 1440, 1920]) assert.deepEqual(pageParts(width), ["streams", "main", "side"]);
+  // The stylesheet moves nothing out of the order it is written in. It has no widths of its own for the columns: the
+  // page measures the room, and says which of them stand beside the conversation.
   const css = read("web/src/team.css").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.doesNotMatch(css, /[\s{;]order\s*:/);
-  assert.match(css, /@container team \(min-width: 720px\)/);
-  assert.doesNotMatch(css, /@container team \(max-width/);
+  assert.doesNotMatch(css, /@(container|media)[^{]*(min|max)-width/);
+  assert.match(css, /\.team\[data-rail="inline"\] \{ grid-template-columns: [^;]+ minmax\(0, 1fr\); \}/);
+  assert.match(css, /\.team\[data-rail="inline"\]\[data-side="inline"\] \{ grid-template-columns: [^;]+ minmax\(0, 1fr\) auto; \}/);
+  const page = read("web/src/TeamPage.tsx");
+  assert.match(page, /const measure = \(\) => order\(pageParts\(room\.getBoundingClientRect\(\)\.width\)\);/);
+  assert.match(page, /const railInline = parts\.includes\("streams"\);/);
+  assert.match(page, /const sideInline = parts\.includes\("side"\);/);
+  // The page writes them in that order too: the left column, the conversation, the overview.
+  const at = ["<TeamRail", '<main className="team-main">', '<aside className="team-side"'].map((part) => page.indexOf(part));
+  assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2]);
 });
 
 test("every wake-up that waits has its reason in words, also one a later engine adds", () => {
@@ -684,7 +722,7 @@ test("a task's controls are what the engine says the owner can do now, each made
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).
 test("the Team page draws no control of its own, and its stylesheet uses only tokens and colour roles", () => {
-  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "TeamSetting.tsx"]) {
+  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "TeamSetting.tsx", "TeamRail.tsx", "TeamComposer.tsx", "TeamRoom.tsx"]) {
     const page = read(`web/src/${file}`);
     for (const tag of ["button", "select", "textarea", "input", "details", "dialog"])
       assert.doesNotMatch(page, new RegExp(`<${tag}\\b`), `${file} draws its own <${tag}>`);

@@ -27,6 +27,40 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 
 const cls = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(" ");
 
+/** The handlers of a button that follows its press (`subject`), around the button's own; none for one that doesn't. */
+export function usePress(subject: string | undefined, busy: boolean, own: ButtonHTMLAttributes<HTMLButtonElement>): ButtonHTMLAttributes<HTMLButtonElement> {
+  const press = useRef<Press | null>(null);
+  if (subject === undefined) return {};
+  const step = (event: PressEvent) => {
+    const next = pressStep(press.current, event, subject);
+    press.current = next.press;
+    return next.acts;
+  };
+  return {
+    onPointerDown: (e) => {
+      step({ type: "pointer" });
+      own.onPointerDown?.(e);
+    },
+    onKeyDown: (e) => {
+      if (e.key === " " || e.key === "Enter") step({ type: "key", repeat: e.repeat });
+      own.onKeyDown?.(e);
+    },
+    onKeyUp: (e) => {
+      if (e.key === "Enter") step({ type: "enter-up" });
+      own.onKeyUp?.(e);
+    },
+    onBlur: (e) => {
+      step({ type: "blur" });
+      own.onBlur?.(e);
+    },
+    onClick: (e) => {
+      const acts = step({ type: "click", detail: e.detail });
+      if (busy || !acts) e.preventDefault();
+      else own.onClick?.(e);
+    },
+  };
+}
+
 export function Button({
   variant = "secondary",
   size = "md",
@@ -40,38 +74,7 @@ export function Button({
   ref,
   ...rest
 }: ButtonProps) {
-  const press = useRef<Press | null>(null);
-  const step = (event: PressEvent) => {
-    const next = pressStep(press.current, event, subject ?? "");
-    press.current = next.press;
-    return next.acts;
-  };
-  const pressed: ButtonHTMLAttributes<HTMLButtonElement> =
-    subject === undefined
-      ? {}
-      : {
-          onPointerDown: (e) => {
-            step({ type: "pointer" });
-            rest.onPointerDown?.(e);
-          },
-          onKeyDown: (e) => {
-            if (e.key === " " || e.key === "Enter") step({ type: "key", repeat: e.repeat });
-            rest.onKeyDown?.(e);
-          },
-          onKeyUp: (e) => {
-            if (e.key === "Enter") step({ type: "enter-up" });
-            rest.onKeyUp?.(e);
-          },
-          onBlur: (e) => {
-            step({ type: "blur" });
-            rest.onBlur?.(e);
-          },
-          onClick: (e) => {
-            const acts = step({ type: "click", detail: e.detail });
-            if (busy || !acts) e.preventDefault();
-            else onClick?.(e);
-          },
-        };
+  const pressed = usePress(subject, busy, { ...rest, onClick });
   return (
     <button
       ref={ref}
@@ -98,11 +101,25 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   /** Rotate the icon while busy (a refresh), instead of replacing it with a spinner. */
   spinIcon?: boolean;
   type?: "button" | "submit";
+  /** As a `Button`'s: what a press does and to what, where the page can come to show another under it. */
+  subject?: string;
 }
 
 /** An icon-only button: always named, always with a tooltip, the same 28px target everywhere. */
-export function IconButton({ label, icon, size = "md", busy = false, spinIcon = false, type = "button", className, onClick, ...rest }: IconButtonProps) {
+export function IconButton({
+  label,
+  icon,
+  size = "md",
+  busy = false,
+  spinIcon = false,
+  type = "button",
+  className,
+  onClick,
+  subject,
+  ...rest
+}: IconButtonProps) {
   const { triggerProps, tooltip } = useTooltip(label);
+  const pressed = usePress(subject, busy, { ...triggerProps, ...rest, onClick });
   return (
     <>
       <button
@@ -114,6 +131,7 @@ export function IconButton({ label, icon, size = "md", busy = false, spinIcon = 
         onClick={busy ? (e) => e.preventDefault() : onClick}
         {...triggerProps}
         {...rest}
+        {...pressed}
       >
         {busy && !spinIcon ? <span className="ui-spinner" aria-hidden="true" /> : <span className={cls("ui-icon-slot", busy && "ui-spin")}>{icon}</span>}
       </button>

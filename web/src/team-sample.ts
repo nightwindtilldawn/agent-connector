@@ -17,6 +17,7 @@ export const SAMPLE_STATES = [
   "limit",
   "nothing",
   "ended",
+  "same-names",
 ] as const;
 export type SampleState = (typeof SAMPLE_STATES)[number];
 export const isSampleState = (value: string | null): value is SampleState => (SAMPLE_STATES as readonly string[]).includes(value ?? "");
@@ -29,6 +30,9 @@ const AUTH = "codex:sample-auth";
 const MOBILE = "codex:sample-mobile";
 const DOCS = "claude:sample-docs";
 const OLD_LEADER = "codex:sample-old-lead";
+/** Two sessions of one agent that were given the same long title: only the start of their ids tells them apart. */
+const TWINS = ["codex:7f3a9c21-sample-review", "codex:b84e0d56-sample-review"];
+const TWIN_TITLE = "Review the changes to the login screen and verify the mobile regression tests";
 
 const session = (key: string, agentName: string, title: string, extra: Partial<TeamSession> = {}): TeamSession => ({
   session: key,
@@ -85,8 +89,8 @@ const planTask = (key: string, title: string, agent: string, reviewer: string, e
   ...extra,
 });
 
-function run(extra: Partial<TeamRun> = {}): TeamRun {
-  return {
+function run(extra: Partial<TeamRun> = {}): NonNullable<TeamPageData["run"]> {
+  const of: TeamRun = {
     id: "run-sample",
     project: "C:\\Example\\my-app",
     leader: "designation-sample",
@@ -101,6 +105,9 @@ function run(extra: Partial<TeamRun> = {}): TeamRun {
     endedAt: null,
     ...extra,
   };
+  // The run's own record of who led it, as the engine keeps it: one leader, from its start, until it lost it or ended.
+  const led = of.leaderSession === null ? of.startedAt : of.endedAt;
+  return { ...of, leaders: [{ designation: "designation-sample", session: LEADER, from: of.startedAt, until: led }] };
 }
 
 const firstPlan: TeamPlan = {
@@ -574,6 +581,12 @@ function inState(state: SampleState): TeamPageData {
         ...data,
         run: run({ turnsUsed: 30 }),
         moreUpdates: 46,
+      };
+    case "same-names":
+      return {
+        ...data,
+        sessions: [...data.sessions, ...TWINS.map((key) => session(key, "Codex", TWIN_TITLE))],
+        candidates: [...(data.candidates ?? []), ...TWINS],
       };
     case "nothing":
       return quiet(data);

@@ -32,6 +32,7 @@ import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
+
 import { Workbench } from "./Workbench.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -51,8 +52,10 @@ function linkedKey() {
   return new URL(window.location.href).searchParams.get("session") || null;
 }
 
+/** The view the address names. Team is its own destination, beside the ones the workbench's own addresses name. */
 function linkedView() {
-  return viewAt(new URL(window.location.href));
+  const url = new URL(window.location.href);
+  return url.searchParams.get("view") === "team" && !url.searchParams.get("session") ? "team" : viewAt(url);
 }
 
 export function App() {
@@ -78,7 +81,7 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
@@ -281,7 +284,11 @@ export function App() {
     document.title = title;
   }, [title]);
 
-  const inWorkspace = view === "home" || view === "workspace";
+  const inWorkspace = view === "home" || view === "workspace" || view === "team";
+  // Whether any project has Team on. The workbench says so from the board it reads anyway, whenever it is shown. This
+  // page reads nothing for it: with Team off everywhere it asks the engine exactly what it asked before Team. So on
+  // Messages and Usage the top bar offers Team once the workbench has been shown in this visit, which it is at the start.
+  const [teamAnywhere, setTeamAnywhere] = useState(false);
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);
@@ -373,7 +380,9 @@ export function App() {
         waiting={waitingNow}
         onOpenWaiting={openSession}
         onOpenWorkspace={() => openView("workspace")}
-        workspaceOpen={inWorkspace}
+        workspaceOpen={inWorkspace && view !== "team"}
+        onOpenTeam={teamAnywhere || view === "team" ? () => openView("team") : undefined}
+        teamOpen={view === "team"}
         hooks={hooks}
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
@@ -422,6 +431,10 @@ export function App() {
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
           onSettings={openSettings}
           disconnected={!!error}
+          team={view === "team"}
+          onTeam={() => openView("team")}
+          onWorkspace={() => openView("workspace")}
+          onTeamProjects={setTeamAnywhere}
         />
       ) : (
         <>
