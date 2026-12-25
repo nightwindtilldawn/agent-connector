@@ -1101,6 +1101,16 @@ run("a session's own request stays its own when its leader asks for the same, wh
     w.view().waiting.map((x) => [x.id, x.by, x.waits]),
     [[mine.id, "session", "suggest"]],
   );
+  // Looked at in Auto again, it waits for the limit as before: a page that is open hears of that too.
+  w.workClaims.setSettings(w.project, { organize: "auto" });
+  const { revision } = w.view();
+  w.pass(11 * 60_000);
+  w.pass_();
+  assert.deepEqual(
+    w.view().waiting.map((x) => [x.id, x.waits]),
+    [[mine.id, "limit"]],
+  );
+  assert.ok(w.view().revision > revision);
 });
 
 run("a session with a part here that the owner put in another project's workstream isn't counted as in one here", async (w) => {
