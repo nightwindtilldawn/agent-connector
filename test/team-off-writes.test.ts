@@ -107,10 +107,10 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
     await act("the owner's reply", () => s.say("owner", WORKER));
     await act("an agent's message", () => s.say(LEAD, WORKER));
     await act("a pass after the messages", () => s.timers());
-    await act("a claim", () => s.ask(OTHER, "claim_task", { task: ids.three }));
-    await act("a report", () => s.ask(WORKER, "report_progress", { claim: blocked, progress: "blocked", blocker: "The door is shut." }));
+    await act("a claim", () => s.call(OTHER, "claim_task", { task: ids.three }));
+    await act("a report", () => s.call(WORKER, "report_progress", { claim: blocked, progress: "blocked", blocker: "The door is shut." }));
     await act("a report of work", () => s.call(WORKER, "report_progress", { claim: blocked, progress: "in_progress" }));
-    await act("a verdict", () => s.ask(REVIEWER2, "review_task", { review, verdict: "approved", findings: [], summary: "Looked." }));
+    await act("a verdict", () => s.call(REVIEWER2, "review_task", { review, verdict: "approved", findings: [], summary: "Looked." }));
     await act("an edit", () => {
       const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(ids.three!)!;
       s.workingState.update({ ...input, objective: "Do it another way." }, revision);
