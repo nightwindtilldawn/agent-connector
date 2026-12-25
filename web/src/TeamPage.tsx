@@ -13,6 +13,7 @@ import { composeTeam, rolesHeld, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
+import { organizes } from "./team-organized.ts";
 import {
   brief,
   feed,
@@ -349,12 +350,15 @@ export function TeamPage({
   const [updates, read] = useState(TEAM_UPDATES_SHOWN);
   const asks = useRef<TeamAsks>({});
   const leaderNow = data?.leader?.session ?? null;
+  const organized = organizes(data?.organization);
   useEffect(() => {
+    const policy = context.board.projects.find((p) => p.project === project.id)?.organize;
     asks.current = {
       updates,
       listed: context.sessions.map((s) => s.key),
       also: rolesHeld(context.board, project.id),
       talk: [...new Set([...(leaderNow ? [leaderNow] : []), ...place.led.map((l) => l.session)])],
+      organized: organized || (policy !== undefined && policy !== "off"),
     };
   });
   // Who led, as this browser saw it: an earlier leader's words stay in the conversation after another is chosen.
@@ -444,9 +448,12 @@ export function TeamPage({
   const shown = team.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
   const only = team.sessions.some((s) => s.session === place.session) ? place.session : null;
   const waiting = needs(data, shown);
-  // What session organization asks: every question, or those about the workstream that is shown.
+  // What session organization asks: every question, or those about the workstream or the session that is shown.
   const organization = data.organization ?? null;
-  const asked = organization && { ...organization, waiting: organization.waiting.filter((p) => shown === null || p.workstream === shown) };
+  const asked = organization && {
+    ...organization,
+    waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
+  };
   const owed = waiting.length + (asked ? waitingGroups(asked).length : 0);
   const settings = sample ? undefined : context.board.projects.find((p) => p.project === project.id);
   const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
@@ -549,6 +556,7 @@ export function TeamPage({
       )}
       <TeamRail
         roster={team}
+        headed={organized}
         place={{ ...place, stream: shown, session: only }}
         onPlace={setPlace}
         project={sample ? { id: project.id, name: "Sample project" } : project}

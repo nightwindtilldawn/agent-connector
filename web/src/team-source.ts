@@ -68,6 +68,8 @@ export interface TeamAsks {
   also?: readonly string[];
   /** Sessions whose own conversation is read beside those that led the run: the one that leads now. */
   talk?: readonly string[];
+  /** Session organization is on here, or something it placed stood at the last read. */
+  organized?: boolean;
 }
 
 /** One session looked up by its key, or null: the workbench's list holds only the newest, and a run's can be older. */
@@ -89,9 +91,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       api.teamWorkstreams(project, signal),
       optional(api.designationCandidates(project, signal), signal),
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
-      // An engine without it shows who the run, the roles and the tasks name. One that fails to answer is a failed read:
-      // sessions and questions that are there mustn't look gone.
-      built(api.organization(project, signal)),
+      // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
+      // look gone. Elsewhere the page can do without it.
+      asks.organized ? built(api.organization(project, signal)) : optional(api.organization(project, signal), signal),
     ]);
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];

@@ -23,8 +23,11 @@ export function TeamRail({
   onNewStream,
   onRead,
   organize,
+  headed = false,
 }: {
   roster: Roster;
+  /** Sessions are organized here: the workstream they are in is named also where everybody is in one. */
+  headed?: boolean;
   place: RoomPlace;
   onPlace: (next: Pick<RoomPlace, "stream" | "session">) => void;
   project: { id: string; name: string };
@@ -99,7 +102,7 @@ export function TeamRail({
         {roster.sessions.length === 0 && <p className="team-meta team-rail-empty">No session has a part here yet. Choose a leader to begin.</p>}
         {roster.groups.map((g) => (
           <div key={g.id} className="team-rail-group">
-            {roster.groups.length > 1 && <h3>{g.name}</h3>}
+            {(roster.groups.length > 1 || (headed && roster.workstreams.some((w) => w.id === g.id))) && <h3>{g.name}</h3>}
             {g.sessions.slice(0, whole.has(g.id) ? undefined : GROUP_SHOWN).map((s) => (
               <ListRow
                 key={s.session}

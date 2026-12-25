@@ -39,6 +39,13 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
     };
   });
   const listed = new Set(org.sessions.map((s) => s.session));
+  // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
+  const alsoIn = (primary: string | null, engines: RosterSession["also"], own?: RosterSession): RosterSession["also"] => {
+    const also = new Map(engines.map((a) => [a.workstream, a.as]));
+    for (const a of own?.also ?? []) if (!also.has(a.workstream)) also.set(a.workstream, a.as);
+    if (own?.place.workstream && !also.has(own.place.workstream)) also.set(own.place.workstream, own.tasks.some((t) => t.as === "review") ? "review" : "work");
+    return [...also].flatMap(([workstream, as]) => (workstream !== primary && workstreams.some((w) => w.id === workstream) ? [{ workstream, as }] : []));
+  };
   const sessions = org.sessions.flatMap((s): RosterSession[] => {
     const own = parts.get(s.session);
     if (!own && !s.place.workstream && s.state === "closed") return [];
@@ -62,10 +69,6 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
               : offered
                 ? `Offered “${offered}”`
                 : s.purpose;
-    // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
-    const also = new Map(s.also.map((a) => [a.workstream, a.as]));
-    for (const a of own?.also ?? []) if (!also.has(a.workstream)) also.set(a.workstream, a.as);
-    if (own?.place.workstream && !also.has(own.place.workstream)) also.set(own.place.workstream, own.tasks.some((t) => t.as === "review") ? "review" : "work");
     return [
       {
         session: s.session,
@@ -77,17 +80,19 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
         activity: does ?? (own ? presenceName(own.state) : ""),
         place: { workstream: s.place.workstream },
         whole: own?.whole ?? s.roles.some((r) => r.workstream === null),
-        also: [...also].flatMap(([workstream, as]) =>
-          workstream !== s.place.workstream && workstreams.some((w) => w.id === workstream) ? [{ workstream, as }] : [],
-        ),
+        also: alsoIn(s.place.workstream, s.also, own),
         tasks: own?.tasks.length ? own.tasks : s.tasks.flatMap(({ as, ...t }) => (as === "offer" ? [] : [{ ...t, as }])),
       },
     ];
   });
-  // One the engine's list doesn't have, and that has a part: as the page knows it.
+  // One that has a part and that the engine doesn't show in this project: the owner put it elsewhere, or nothing lists it.
+  // Its part is named, and neither a place nor what it does now is made up for it.
+  const rest = base.sessions
+    .filter((s) => !listed.has(s.session))
+    .map((s) => ({ ...s, place: { workstream: null }, activity: presenceName(s.state), also: alsoIn(null, [], s) }));
   return {
     workstreams,
     all: { ...base.all, needs: base.all.needs + waitingGroups(org).length },
-    sessions: [...sessions, ...base.sessions.filter((s) => !listed.has(s.session))],
+    sessions: [...sessions, ...rest],
   };
 }

@@ -130,7 +130,10 @@ const pages = (w: OrganizeWorld) => {
     );
     for (const s of org.sessions) {
       const at = s.place.workstream;
-      assert.equal(workbench.placementOf(s.session).stream ?? null, at, `${s.session} in the Workbench`);
+      assert.equal(workbench.placementOf(s.session).stream || null, at, `${s.session} in the Workbench`);
+      // It has a row there too, or is named with the reviews of a workstream it only reviews in.
+      if (at)
+        assert.ok(workbench.members(at).some((m) => m.key === s.session) || s.tasks.every((t) => t.as === "review"), `${s.session} is listed in the Workbench`);
       const row = inTeam.get(s.session);
       if (row) assert.equal(row.place.workstream, at, `${s.session} in the Team room`);
       else assert.ok(at === null && s.state === "closed", `${s.session} isn't in the Team room: only a closed one of no workstream is left out`);
@@ -228,7 +231,7 @@ test("the Team room, the Workbench and the engine have every session in the same
 test("what waits for the owner is asked in the Team room, once for each workstream, and approving it there places them everywhere", () =>
   served("suggest", async (w, page, streams) => {
     await w.days(streams);
-    const { org, data } = await page.agree();
+    const { org, data, inTeam } = await page.agree();
     const drawn = await page.drawn();
     for (const words of ["Documentation | New workstream", "Create and place", "Session organization: Suggest"]) assert.ok(drawn.includes(words), words);
     // The count is that of the cards, those of the run and those of organization, also where the overview is hidden.
@@ -243,6 +246,12 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     assert.ok(about > 0 && about < cards);
     assert.ok((await page.drawn({ places: { [w.project]: place } })).includes(`Needs you (${about})`));
     assert.ok((await page.markup({ side: false, places: { [w.project]: place } })).includes(`aria-label="Show the overview: ${about} need you"`));
+    // Under one session's: what is asked about it, and nobody else's.
+    const asked = org.waiting.find((p) => inTeam.has(p.session))!;
+    const own = await page.drawn({ places: { [w.project]: { ...place, stream: null, session: asked.session } } });
+    assert.ok(own.includes(`Needs you (${needs(data, null).length + 1})`), own.match(/Needs you[^|]*/)?.[0]);
+    // Each of the five cards has a Decline of its own: four of them are gone.
+    assert.equal(drawn.split("Decline").length - own.split("Decline").length, 4);
     await api.organize({ project: w.project, action: "approve", ids: org.waiting.map((p) => p.id) });
     const { team } = await page.agree();
     assert.deepEqual(
@@ -320,9 +329,12 @@ test("a read of organization that fails is a failed read of the page; an engine 
     const answering = (path: RegExp, status: number) => {
       globalThis.fetch = (input, init) =>
         path.test(String(input)) ? Promise.resolve(new Response(JSON.stringify({ error: "No" }), { status })) : through(input, init);
-      return loadTeam(w.project, undefined, "");
+      return loadTeam(w.project, undefined, "", { organized: true });
     };
     assert.equal((await answering(/working-state\/organization/, 500)).state, "failed");
+    // Where nothing is organized, as the board says, the room opens all the same.
+    const off = await loadTeam(w.project, undefined, "", {});
+    assert.ok(off.state === "ready" && off.answers.organization === null);
     assert.equal((await answering(/updates\?project/, 500)).state, "failed");
     const without = await answering(/working-state\/organization/, 404);
     assert.ok(without.state === "ready" && without.answers.organization === null && without.answers.projectUpdates === null);
@@ -394,6 +406,15 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
         { ...named, also: [], tasks: [task("Check", "review", "ready", "v") as never] },
         {
           ...named,
+          session: "a:elsewhere",
+          role: "Worker",
+          activity: "Working on “Taken”",
+          place: { workstream: "w" },
+          also: [],
+          tasks: [task("Taken", "work", "in_progress") as never],
+        },
+        {
+          ...named,
           session: "a:before",
           role: "Worker",
           activity: "Working on “Taken”",
@@ -418,7 +439,9 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       ["a:asked", "In this project", "Offered “Maybe”", "part v"],
       // The run named it for a task that another session took up since: that one works on it.
       ["a:before", "Worker", "Print paper", ""],
-      ["a:gone", "Reviewer", "Not known", ""],
+      ["a:gone", "Reviewer", "Not listed", ""],
+      // The owner put it elsewhere: it keeps its part in the run, and gets no place and no work from it.
+      ["a:elsewhere", "Worker", "Available", "work w"],
     ],
   );
   assert.equal(input.workstreams[0].note, "5 sessions");
