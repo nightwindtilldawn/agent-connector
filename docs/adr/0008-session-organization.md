@@ -40,7 +40,7 @@ One owner route answers it, whatever `organize` is set to: `GET /api/v1/working-
 
 Without a project, the same route answers every automatic place that stands. The Workbench groups its sessions with that.
 
-`POST` to it is the owner's word: `approve` or `decline` what waits, and `undo` places, by the ids shown. What can't be done any more is left out and said. `GET /api/v1/working-state/runs/updates` takes `?project=` in place of `?run=` for the updates of all of a project's tasks.
+`POST` to it is the owner's word: `approve` or `decline` what waits, and `undo` places, by the ids shown. What can't be done any more is left out and said. `GET /api/v1/working-state/runs/updates` takes `?project=` in place of `?run=` for the updates of the project's tasks that no run has or had.
 
 A session's project is where the Workbench shows it (`src/session-projects.ts`), so a session whose worktree was removed is still there. That is for the owner's eyes only: what an agent sees is decided more strictly (next section). A desktop-only source is answered to the desktop app only, as in the session list.
 
