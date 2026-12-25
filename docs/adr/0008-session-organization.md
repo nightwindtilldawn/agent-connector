@@ -22,7 +22,7 @@ One more per-project setting, `organize`, beside `team`: `off` (the default), `s
 |---|---|---|
 | `web/src/team-view.ts`, `streamRows` | The Team filter's rows are the workstreams of the run's tasks and its plan | A workstream with no task in the run has no row. The new answer gives every active workstream |
 | `web/src/team-compose.ts`, `inRun`, `candidates` | The sessions Team names are those of the run, the holders of roles and those listed as open now | An independent or closed session isn't there. The new answer has every top session of the project |
-| `src/team-updates.ts` | The conversation's updates are those of one run's tasks | Read for the project too, with the same shape |
+| `src/team-updates.ts` | The conversation's updates are those of one run's tasks | Read for the project too, for the tasks no run has or had, with the same shape |
 | `web/src/workspace.ts`, `placementOf` | Owner's choice, verified checkout, the one workstream of live work, the A5 slot, folder | Kept. The automatic place takes the A5 slot. The order becomes one shared function, so the Workbench and Team can't disagree |
 | Workstreams W1 to W6 | Names, revision, archive, owner choices, checkout matches, audit | Reused. The owner's choice and a checkout match end an automatic place by trigger |
 | Suggest grouping (#161) | The owner starts it, picks rows, undoes them. Needs every task in one workstream and no live work | Kept as it is. Its evidence idea (tasks held, reviews never decide) is the one used here |
