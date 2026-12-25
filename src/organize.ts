@@ -261,7 +261,7 @@ export class Organizer {
       const shown = [...scene.sessions.values()].filter((s) => visible(s.key) && (this.shownHere(scene, s) || part(s)));
       shown.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.key < b.key ? -1 : 1));
       // Where there are more than can be listed, those in a workstream come before the rest, however old they are.
-      const placed = shown.filter((s) => this.shown(scene, s).stream);
+      const placed = shown.filter((s) => scene.streams.has(this.shown(scene, s).stream ?? ""));
       const first = [...new Set([...shown.filter(part), ...placed])].slice(0, PLACED_LISTED);
       const listed = new Set([...new Set([...first, ...shown])].slice(0, Math.max(first.length, ORGANIZE_LIMITS.listed)).map((s) => s.key));
       const streams = this.streamsOf(scene);
@@ -660,7 +660,7 @@ export class Organizer {
           .slice(0, ORGANIZE_LIMITS.choices)
           .map(({ hiddenFromAgents: _hidden, ...s }) => s),
         ...suggestedPart(this.suggested(scene, [...scene.waiting.values()])),
-        sessions: rows.map((row, i) => this.forLeader(scene, page[i], row, visible, due.has(row.session), ownRun)),
+        sessions: rows.map((row, i) => this.forLeader(scene, page[i], row, due.has(row.session), ownRun)),
         total: shown.length,
         needWord: due.size,
         notShown: here.length - shown.length,
@@ -671,12 +671,12 @@ export class Organizer {
     return found;
   }
 
-  private forLeader(scene: Scene, s: Known, row: OrganizedSession, visible: Visibility, due: boolean, ownRun: ReadonlySet<string>) {
+  private forLeader(scene: Scene, s: Known, row: OrganizedSession, due: boolean, ownRun: ReadonlySet<string>) {
     const seen = (id: string | null) => (id && this.seen(scene, id) ? id : null);
     const at = seen(row.place.workstream);
     // A blocker of its own run's task is read in list_tasks, which answers the wake-up it raised (ADR 0007).
     const blocked = row.tasks.some((t) => t.column === "blocked" && ownRun.has(t.id));
-    const wait = this.waitsFor(scene, s, visible);
+    const wait = this.waitsFor(scene, s);
     const waitsFor = wait && (seen(wait.workstream) ? { workstream: wait.workstream } : this.suggested(scene, [wait]).map(({ name }) => ({ create: name }))[0]);
     return {
       session: row.session,
@@ -889,6 +889,8 @@ export class Organizer {
     const author: Author = { kind: "engine" };
     const place = scene.places.get(s.key);
     const waiting = scene.waiting.get(s.key);
+    // An agent's word that waits in Suggest is answered by the owner, or by that agent. In Auto newer work goes first.
+    if (scene.policy === "suggest" && waiting && !ENGINE[waiting.ground]) return null;
     const records = recordsPlace(scene.worked.get(s.key) ?? [], place?.workstream ?? null);
     if (records) {
       // Someone's word stands until it works on something newer than that word.
@@ -1095,7 +1097,11 @@ export class Organizer {
     // An agent's word takes the place of the engine's suggestion of the same, and of another agent's: it stands when the
     // records change, or when that one no longer leads. A session's own word gives way to no leader's.
     const stays = ENGINE[g.ground] || (was?.ground === "session" && g.ground === "lead") || was?.author === JSON.stringify(g.author);
-    if (same && was.waits === waits && stays) return "waiting";
+    if (same && stays) {
+      if (was.waits !== waits) this.run("UPDATE session_places SET waits = ? WHERE id = ?", waits, was.id);
+      was.waits = waits;
+      return "waiting";
+    }
     if (was) this.end(scene, was, "replaced");
     const row = this.row(scene, key, "workstream" in to ? { stream: to.workstream } : to, g, "waiting", { waits });
     scene.waiting.set(key, row);
@@ -1345,17 +1351,18 @@ export class Organizer {
     };
   }
 
-  /** What waits for the owner about a session, as a leader is told of it: not what only a task says whose holder it isn't told. */
-  private waitsFor(scene: Scene, s: Known, visible: Visibility): PlaceRow | undefined {
+  /**
+   * What waits for the owner about a session, as a leader is told of it: an agent's word. What the engine suggests is the
+   * owner's to see: it can come from, or go with, a task whose holder a leader that reviews isn't told of.
+   */
+  private waitsFor(scene: Scene, s: Known): PlaceRow | undefined {
     const wait = scene.waiting.get(s.key);
-    if (wait?.ground !== "records") return wait;
-    const worked = (scene.worked.get(s.key) ?? []).filter((w) => !visible.anonymous.has(w.task));
-    return recordsPlace(worked, scene.places.get(s.key)?.workstream ?? null)?.stream === wait.workstream ? wait : undefined;
+    return wait && !ENGINE[wait.ground] ? wait : undefined;
   }
 
   /** Whether the leader has something to say of a session: nothing certain places it, and what is known changed since its last word. */
   private due(scene: Scene, s: Known, visible: Visibility): boolean {
-    if (this.pinned(scene, s.key) || this.waitsFor(scene, s, visible) || !this.belongs(scene, s)) return false;
+    if (this.pinned(scene, s.key) || this.waitsFor(scene, s) || !this.belongs(scene, s)) return false;
     const place = scene.places.get(s.key);
     // A place from records is as certain where its task went to another since: the owner approved it, or it ends by itself.
     if (place && (place.ground === "records" || place.ground === "session")) return false;

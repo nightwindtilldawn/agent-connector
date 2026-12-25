@@ -1054,6 +1054,71 @@ run(
 );
 
 run(
+  "nothing in a reviewing leader's page changes with work it isn't told of: not a reference's suggestion, nor an agent's word",
+  async (w) => {
+    const [a, b] = [w.owner("Work of PR #77"), w.owner("Beta")];
+    await w.workClaims.designate(w.project, LEAD, REVIEWS);
+    w.db.prepare("UPDATE sessions SET title = 'See PR #77', title_rank = 0 WHERE key = ?").run(OTHER);
+    await w.says(WORKER, { purpose: "Printing", workstream: { existing: a } });
+    w.pass_();
+    const rows = async () => (await w.overview()).sessions.filter((x: { session: string }) => [OTHER, WORKER].includes(x.session));
+    const waits = () => new Map(w.view().waiting.map((x) => [x.session, [x.by, x.workstream]]));
+    assert.deepEqual(
+      [waits().get(OTHER), waits().get(WORKER)],
+      [
+        ["reference", a],
+        ["session", a],
+      ],
+    );
+    const before = await rows();
+    assert.equal(before.length, 2);
+    w.pass(1000);
+    for (const session of [OTHER, WORKER]) await w.leaves(session, await w.works(session, b));
+    w.pass_();
+    // The owner is told what the records say now. An agent's word waits for its answer.
+    assert.deepEqual(
+      [waits().get(OTHER), waits().get(WORKER)],
+      [
+        ["records", b],
+        ["session", a],
+      ],
+    );
+    const steady = (all: Array<Record<string, unknown>>) => all.map(({ state: _state, reachable: _reachable, ...row }) => row);
+    assert.deepEqual(steady(await rows()), steady(before));
+  },
+  "suggest",
+);
+
+run("a session's own request stays its own when its leader asks for the same, whatever each waits for", async (w) => {
+  w.workClaims.setSettings(w.project, { limits: { workstreamsPerDay: 1 } });
+  await w.says(WORKER, w.make("Printing", "Paper"));
+  assert.equal((await w.says(OTHER, w.make("Launch", "The launch"))).outcome, "waiting");
+  const [mine] = w.view().waiting;
+  assert.deepEqual([mine.by, mine.waits], ["session", "limit"]);
+  w.workClaims.setSettings(w.project, { organize: "suggest" });
+  await w.says(LEAD, { ...w.make("Launch", "The launch"), session: OTHER });
+  assert.deepEqual(
+    w.view().waiting.map((x) => [x.id, x.by, x.waits]),
+    [[mine.id, "session", "suggest"]],
+  );
+});
+
+run("a session with a part here that the owner put in another project's workstream isn't counted as in one here", async (w) => {
+  await w.planned([task("one"), task("two", { agent: WORKER2 })]);
+  const elsewhere = join(dirname(w.folder), "elsewhere");
+  mkdirSync(elsewhere, { recursive: true });
+  const own = w.projects.register(elsewhere);
+  assert.ok(own.ok);
+  w.act({ action: "create", project: own.root, name: "Theirs" });
+  const theirs = w.workstreams.snapshot().workstreams.find((x) => x.name === "Theirs")!.id;
+  w.puts(WORKER2, theirs);
+  w.pass_();
+  const v = w.view();
+  assert.equal(w.of(WORKER2).place.workstream, null);
+  assert.equal(v.placed.all, v.sessions.filter((x) => x.place.workstream).length);
+});
+
+run(
   "an approved place whose task went to another session needs a leader's word no more than before",
   async (w) => {
     const { ids } = await w.planned([task("one"), task("two", { dependencies: ["one"], agent: WORKER2 })]);
