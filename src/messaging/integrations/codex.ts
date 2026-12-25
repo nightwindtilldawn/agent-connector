@@ -63,7 +63,10 @@ function threadFile(db: Db, thread: string): string | null {
  * Codex's threads as messaging sees them: one the ledger knows, not hidden (codexThreadHidden: reviewer threads,
  * archived chats, untouched imported copies), and open in Codex now.
  */
-export function codexSessions(db: Db, deps: CodexDeps = {}): { eligibility(thread: string): Eligibility; list(): SessionInfo[] } {
+export function codexSessions(
+  db: Db,
+  deps: CodexDeps = {},
+): { eligibility(thread: string): Eligibility; folderNow(thread: string): string | null | undefined; list(): SessionInfo[] } {
   const threadOpen = deps.threadOpen ?? ((t: string) => toOpen(codexThreadState(t)));
   const row = db.prepare("SELECT file, cwd, title FROM sessions WHERE key = ?");
   const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
@@ -76,6 +79,11 @@ export function codexSessions(db: Db, deps: CodexDeps = {}): { eligibility(threa
         const e = self.eligibility(id);
         return e.ok ? [e.session] : [];
       });
+    },
+    /** The thread's folder as the ledger has it now. */
+    folderNow(thread: string): string | null | undefined {
+      const r = row.get(`codex:${thread}`) as { cwd?: string | null } | undefined;
+      return r ? (r.cwd ?? null) : undefined;
     },
     eligibility(thread: string): Eligibility {
       if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
@@ -149,9 +157,17 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (!canSend()) return { ok: false, reason: "Codex isn't installed where Agent Connector can find it." };
       return { ok: true, needsWake: threadOpen(thread) !== true };
     },
-    async dispatch(thread, message) {
-      const sent = await enqueue(thread, message.text, undefined, undefined, { messageId: clientIdOf(message.id), mayWake: false });
+    async dispatch(thread, message, { lastLook }) {
+      // Codex starts before it takes the message: the engine's last look is asked after that, by codexEnqueue.
+      let stopped: string | undefined;
+      const sent = await enqueue(thread, message.text, undefined, undefined, {
+        messageId: clientIdOf(message.id),
+        mayWake: false,
+        ...(lastLook && { lastLook: () => (stopped = lastLook()) }),
+      });
       if ("messageId" in sent) return { state: "queued", receipt: sent.messageId };
+      // Refused by the look, before anything was submitted: definite, whatever its words.
+      if (stopped) return { state: "refused", reason: stopped };
       // The request went out but no clear answer came back: Codex may have queued it.
       if (sent.uncertain || /didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
       return { state: "refused", reason: sent.error };

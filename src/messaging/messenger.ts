@@ -41,10 +41,19 @@ import {
   type Unavailable,
 } from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
-import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
+import {
+  type DeliveryRequest,
+  exchangeBudget,
+  type LastLookRequest,
+  type Limiter,
+  type LimitRefusal,
+  type LimitRequest,
+  type RecipientPlace,
+  sessionRate,
+} from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
 import { type Principal, sessionKey, type TrustLevel } from "./principal.ts";
-import type { Projects } from "./projects.ts";
+import type { Projects, Whereabouts } from "./projects.ts";
 
 export { contentProblem } from "./guards.ts";
 
@@ -52,6 +61,9 @@ export { contentProblem } from "./guards.ts";
 export const MAX_CHARS_CEILING = 32_000;
 /** A pull reply whose requester's turn can't be told goes natively this long after acceptance (never while known mid-turn). */
 export const PULL_UNKNOWN_FALLBACK_MS = 10 * 60_000;
+/** The reason on a reply that still waits: a limiter refused its native handoff once, so its text's deadline holds from then on. */
+const HELD_BACK = "A pause or a team run held this reply back. It still waits.";
+const TEXT_EXPIRED = "The reply reached the content retention limit.";
 /** get_replies: after this many answers in a row with nothing new, the answer says to stop checking. */
 export const PULL_STOP_AFTER = 3;
 /** get_replies: at most this many calls per message within PULL_WINDOW_MS; past it, refused for a while. */
@@ -190,13 +202,25 @@ const isEndpoint = (v: unknown): v is Endpoint =>
   AGENT_ID.test((v as Endpoint).agent) &&
   SESSION_ID.test((v as Endpoint).sessionId);
 
-/** What the transaction decided. */
+/** The recipient's folder as its source listed it; undefined when it wasn't listed. */
+const folderOf = (f: { recipient: Eligibility | null }): string | null | undefined => (f.recipient?.ok ? f.recipient.session.workspace : undefined);
+
 /**
  * What the transaction decided. `changed`: this call wrote the message's current state (only then is an event
  * emitted, and an accepted message dispatched, so an earlier request's message is never dispatched again).
- * `forNow`: refused without writing anything.
+ * `forNow`: refused without writing anything. `allowed`: for an accepting decision, what the last look compares with.
  */
-type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange } | { forNow: SendResult };
+type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; allowed?: Allowed } | { forNow: SendResult };
+
+/**
+ * What a decision allowed its message between: each session's folder as it was given for the decision (undefined: its
+ * source didn't list it), and the project the guards placed it in. No sender when it isn't an agent's session: the
+ * guards don't place that one.
+ */
+interface Allowed {
+  to: { folder: string | null | undefined; project: string | null };
+  from?: { folder: string | null; project: string | null };
+}
 
 /**
  * Requests (any outcome) one agent session may have journaled per minute. Denials and holds are journaled before
@@ -268,6 +292,20 @@ export class Messenger extends EventEmitter {
   }
 
   /**
+   * Records how an allowed handoff went and tells the limiters, in one transaction: so what a limiter reserved for
+   * the handoff is given back exactly when the journal says it definitely didn't happen.
+   */
+  private settleHandoff(id: string, state: MessageState, outcome: "queued" | "refused" | "uncertain", extra: Parameters<Journal["setState"]>[2]) {
+    const written = this.transaction(() => {
+      if (!this.journal.setState(id, state, extra)) return false;
+      for (const limiter of this.limiters) limiter.settled?.(id, outcome, Date.now());
+      return true;
+    });
+    const m = written ? this.journal.get(id) : undefined;
+    if (m) this.emitState(m);
+  }
+
+  /**
    * Both participants' place in the session hierarchy, read now (synchronously, so inside the transaction that
    * writes the decision): undefined when both may take part, else which one doesn't and why. A participant already
    * refused by its own source is left to that refusal (the guards deny it), so it's never turned into a "try again".
@@ -322,6 +360,70 @@ export class Messenger extends EventEmitter {
     };
   }
 
+  /**
+   * Where the recipient is, for the limiters of the decision these facts are for: by the folder the guards judged, and
+   * not known when there is no eligible recipient. Read inside that decision's transaction, only when a limiter asks,
+   * and once.
+   */
+  private placeIn(f: DispatchFacts): RecipientPlace {
+    let read: Whereabouts | undefined;
+    const folder = folderOf(f);
+    return { where: () => (read ??= this.deps.projects.whereNow(folder)) };
+  }
+
+  /** What these facts are allowed between, in the transaction that allows it: by the places the guards just used. */
+  private allowedBetween(f: DispatchFacts): Allowed {
+    const at = <F extends string | null | undefined>(folder: F) => ({ folder, project: this.deps.projects.place(folder)?.project?.id ?? null });
+    // The guards don't place the recipient of anyone else's message, so nothing is read for it here either.
+    if (f.from.kind !== "agent-session") return { to: { folder: folderOf(f), project: null } };
+    return { to: at(folderOf(f)), from: at(f.from.workspace) };
+  }
+
+  /** The folder a session works in now, by its source; `given` for a source whose sessions never change folder. */
+  private folderNow<F extends string | null | undefined>(s: Endpoint, given: F): F | string | null | undefined {
+    try {
+      const source = this.integrations.get(s.agent)?.sessions;
+      return source?.folderNow ? source.folderNow(s.sessionId) : given;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Where both sessions are, for the last look before a handoff. Nothing the decision read is reused where it can be
+   * read again without waiting: the folders are the ones their sources give now, and their projects are read now, each
+   * once and only when asked. When its source can't give a folder now:
+   *   - The recipient isn't known to be where it was: the projects of the folder as it was listed only claim it.
+   *   - The sender keeps its place, as one that has ended does for a waiting reply.
+   */
+  private placeAgain(from: Principal, to: Endpoint, allowed: Allowed): Pick<LastLookRequest, "where" | "moved"> {
+    let read: Whereabouts | undefined;
+    const where = () => (read ??= look());
+    const look = (): Whereabouts => {
+      const folder = this.folderNow(to, allowed.to.folder);
+      if (folder !== undefined) return this.deps.projects.whereNow(folder);
+      const was = this.deps.projects.whereNow(allowed.to.folder);
+      return {
+        folder: was.folder,
+        project: undefined,
+        projects: [],
+        claimedBy: (project, counted) => was.projects.includes(project) || was.claimedBy(project, counted),
+        apart: was.apart,
+      };
+    };
+    const moved: LastLookRequest["moved"] = () => {
+      if (from.kind !== "agent-session" || !allowed.from) return undefined;
+      const away = (at: Whereabouts, project: string | null) =>
+        project !== null && at.projects.includes(project) ? undefined : at.project === undefined ? "unread" : "moved";
+      const recipient = away(where(), allowed.to.project);
+      if (recipient) return { who: "recipient", how: recipient };
+      const folder = this.folderNow(from, allowed.from.folder);
+      const sender = away(this.deps.projects.whereNow(folder === undefined ? allowed.from.folder : folder), allowed.from.project);
+      return sender && { who: "sender", how: sender };
+    };
+    return { where, moved };
+  }
+
   /** Runs `body` as one immediate transaction. */
   private transaction<T>(body: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -339,15 +441,24 @@ export class Messenger extends EventEmitter {
    * Inside the transaction, once the guards allowed: every limiter reserves in a savepoint, or all are rolled back.
    * Returns the refusal, or null when every reservation held (the caller then accepts inside the savepoint's scope).
    */
-  private reserveAll(from: Principal, exchangeId: string, policy: MessagingPolicy, now: number, accept: () => void): string | null {
+  private reserveAll(request: LimitRequest, accept: () => void): LimitRefusal | null {
+    return this.limited((limiter) => limiter.reserve(request), accept);
+  }
+
+  /** The same, for a waiting reply claimed for a native handoff: only what a handoff costs is asked for. */
+  private claimAll(request: DeliveryRequest, accept: () => void): LimitRefusal | null {
+    return this.limited((limiter) => limiter.claim?.(request) ?? { ok: true }, accept);
+  }
+
+  private limited(ask: (limiter: Limiter) => { ok: true } | LimitRefusal, accept: () => void): LimitRefusal | null {
     this.db.exec("SAVEPOINT limits");
     try {
       for (const limiter of this.limiters) {
-        const r = limiter.reserve({ from, exchangeId, policy, now });
+        const r = ask(limiter);
         if (!r.ok) {
           this.db.exec("ROLLBACK TO limits");
           this.db.exec("RELEASE limits");
-          return r.reason;
+          return r;
         }
       }
       accept();
@@ -565,11 +676,8 @@ export class Messenger extends EventEmitter {
         createdAt: now,
       };
       // A recipient refused now is refused as any ineligible recipient is (the same words for every session).
-      const verdict = runGuards(
-        this.guards,
-        placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts,
-        this.deps,
-      );
+      const judged = placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts;
+      const verdict = runGuards(this.guards, judged, this.deps);
       // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
       const denied = (reason: string, why: string): Decision => {
         const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
@@ -601,19 +709,20 @@ export class Messenger extends EventEmitter {
       }
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
-      const refused = this.reserveAll(req.from, exchangeId, policy, now, () => {
+      const waits = this.waitForReplyDelivery(replyTo, to);
+      const refused = this.reserveAll({ messageId: id, from: req.from, to, ...this.placeIn(judged), exchangeId, policy, now, delivers: !waits }, () => {
         // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
         accepted = this.journal.insert({
           ...base,
           text: req.text,
           contactGrant: facts.contact?.grant,
-          state: this.waitForReplyDelivery(replyTo, to) ? "retrievable" : "accepted",
+          state: waits ? "retrievable" : "accepted",
         });
         this.recordParticipants(exchangeId, req.from, to);
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
       });
-      if (refused) return denied(refused, refused);
-      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
+      if (refused) return denied(refused.reason, refused.reason);
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), allowed: this.allowedBetween(judged) };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
@@ -637,8 +746,8 @@ export class Messenger extends EventEmitter {
     if (d.message.state !== "accepted") return resultOf(d.message);
     const current = this.journal.get(d.message.id)!;
     if (current.text === null) {
-      this.settle(current.id, "failed", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
-    } else await this.dispatch(current, framing);
+      this.settleHandoff(current.id, "failed", "refused", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
+    } else await this.dispatch(current, framing, d.allowed!);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -704,7 +813,7 @@ export class Messenger extends EventEmitter {
     gathered: Pick<Gathered, "recipient" | "workspace">,
     path: "pull" | "native",
     now: number,
-  ): { ok: true } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+  ): { ok: true; facts: DispatchFacts } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
     const recipient = gathered.recipient;
     const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
@@ -718,7 +827,7 @@ export class Messenger extends EventEmitter {
       facts,
       this.deps,
     );
-    if (v.kind === "allow") return { ok: true };
+    if (v.kind === "allow") return { ok: true, facts };
     // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
     if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
     const detail = v.kind === "deny" ? (v.detail ?? v.reason) : v.reason;
@@ -762,13 +871,13 @@ export class Messenger extends EventEmitter {
         try {
           // An explicitly requested pull can still be collected in the same
           // session. Never claim it for a native dispatch known to be blocked.
-          if (this.integrations.get(m.to.agent)?.delivery?.nativeBlocked) {
-            if (this.expirePull(m, now)) {
-              this.emitState(this.journal.get(m.id)!);
-              settled++;
-            }
+          const blocked = this.integrations.get(m.to.agent)?.delivery?.nativeBlocked;
+          if ((blocked || m.reason === HELD_BACK) && this.expirePull(m, now)) {
+            this.emitState(this.journal.get(m.id)!);
+            settled++;
             continue;
           }
+          if (blocked) continue;
           const turn = await this.turnOf(m.to);
           if (turn === true) continue;
           if (turn === "unknown" && now - (m.acceptedAt ?? m.createdAt) < PULL_UNKNOWN_FALLBACK_MS) continue;
@@ -785,8 +894,13 @@ export class Messenger extends EventEmitter {
   }
 
   private expirePull(m: JournalMessage, now: number) {
-    if (m.createdAt + this.currentPolicy().contentRetentionDays * DAY > now) return false;
-    return this.journal.setState(m.id, "expired", { reason: "The reply reached the content retention limit.", clearText: true, from: ["retrievable"] }, now);
+    if (this.textUntil(m) > now) return false;
+    return this.journal.setState(m.id, "expired", { reason: TEXT_EXPIRED, clearText: true, from: ["retrievable"] }, now);
+  }
+
+  /** When a waiting reply's text is due to be deleted. */
+  private textUntil(m: JournalMessage) {
+    return m.createdAt + this.currentPolicy().contentRetentionDays * DAY;
   }
 
   /** Claims a retrievable reply for native delivery (retrievable → accepted, durable), then dispatches it as any. */
@@ -796,7 +910,8 @@ export class Messenger extends EventEmitter {
     const gathered = await this.gather(m);
     if (isUnavailable(gathered)) return false; // checked again next pass
     const system = { kind: "system", component: "messenger" } as const;
-    let claimed: JournalMessage | undefined;
+    let claimed: { message: JournalMessage; allowed: Allowed } | undefined;
+    let heldBack = false;
     const changed = this.transaction(() => {
       const current = this.journal.get(id);
       if (current?.state !== "retrievable") return false;
@@ -813,14 +928,29 @@ export class Messenger extends EventEmitter {
         this.audit.record(system, "deliver", id, "denied", v.detail, now);
         return true;
       }
-      this.journal.setState(id, "accepted", { from: ["retrievable"] }, now);
-      this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
-      claimed = this.journal.get(id);
+      // What a native handoff costs beyond the reply's acceptance (a team run's turn, a pause): refused, it keeps
+      // waiting for get_replies or a later pass, until its content's retention ends. From then on a reply that was
+      // held back, or that a run counts, is never sent: gathering may have crossed that time as well.
+      const at = Math.max(now, Date.now());
+      if (current.reason === HELD_BACK && this.expirePull(current, at)) return true;
+      const request = { messageId: id, from: current.from, to: current.to, ...this.placeIn(v.facts), textUntil: this.textUntil(current), now: at };
+      const refused = this.claimAll(request, () => {
+        this.journal.setState(id, "accepted", { clearReason: true, from: ["retrievable"] }, now);
+        this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
+      });
+      if (refused) {
+        if (this.expirePull(current, at)) return true;
+        // Kept with the reply, so that it still counts after a restart, and once whatever held it is lifted.
+        if (current.reason !== HELD_BACK) this.journal.setState(id, "retrievable", { reason: HELD_BACK, from: ["retrievable"] }, now);
+        return false;
+      }
+      heldBack = current.reason === HELD_BACK;
+      claimed = { message: this.journal.get(id)!, allowed: this.allowedBetween(v.facts) };
       return true;
     });
     if (!changed) return false;
     this.emitState(this.journal.get(id)!);
-    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title });
+    if (claimed) await this.dispatch(claimed.message, { fromTitle: gathered.title }, claimed.allowed, { heldBack });
     return true;
   }
 
@@ -841,7 +971,7 @@ export class Messenger extends EventEmitter {
     if (!m) return {};
     const later = { reply: { id, state: m.state, note: "This reply couldn't be checked now. Try again shortly." } };
     if (m.state === "retrievable") {
-      if (this.integrations.get(m.to.agent)?.delivery?.nativeBlocked && this.expirePull(m, now)) {
+      if ((this.integrations.get(m.to.agent)?.delivery?.nativeBlocked || m.reason === HELD_BACK) && this.expirePull(m, now)) {
         changed.push(m.id);
         return {};
       }
@@ -859,7 +989,7 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "failed", { reason: "Its content was cleared before it could be delivered.", from: ["retrievable"] }, now);
         return {};
       }
-      this.journal.setState(id, "retrieved", { from: ["retrievable"] }, now);
+      this.journal.setState(id, "retrieved", { clearReason: true, from: ["retrievable"] }, now);
       this.audit.record(caller, "retrieve", id, "retrieved", null, now);
       return {
         reply: {
@@ -979,25 +1109,63 @@ export class Messenger extends EventEmitter {
     return { request, replies, note };
   }
 
-  /** Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. */
-  private async dispatch(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }) {
+  /**
+   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `allowed` is what the decision
+   * that accepted the message allowed it between.
+   * `waited`: it is a reply that waited for get_replies, and whether a limiter held it back meanwhile.
+   */
+  private async dispatch(
+    message: JournalMessage,
+    framing: { fromTitle: string | null; fromAgentName?: string },
+    allowed: Allowed,
+    waited?: { heldBack: boolean },
+  ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
     try {
       if (!delivery) {
-        this.settle(message.id, "failed", { reason: `${message.to.agent} sessions can't receive messages.`, from: ["accepted"] });
+        this.settleHandoff(message.id, "failed", "refused", { reason: `${message.to.agent} sessions can't receive messages.`, from: ["accepted"] });
         return;
       }
       const framed = this.framed(message, framing);
+      // The last look: the limiters decide again by what stands now (a pause, both sessions' projects, a run started
+      // or replaced there, its limit), so what the owner changed since the transaction allowed this message is not
+      // bypassed. It is asked here, and given to the delivery, because a delivery may wait before its handoff (the
+      // billing check, a client's own start-up): one that does asks again after its last wait, so nothing is awaited
+      // between the final look and the handoff. Once the handoff has begun, it is finished and counted.
+      let late = false;
+      const lastLook = () => {
+        const now = Date.now();
+        const textUntil = waited && this.textUntil(message);
+        const past = textUntil !== undefined && textUntil <= now;
+        if (past && waited?.heldBack) {
+          late = true;
+          return TEXT_EXPIRED;
+        }
+        const place = this.placeAgain(message.from, message.to, allowed);
+        for (const limiter of this.limiters) {
+          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, ...place, textUntil, now });
+          if (!still || still.ok) continue;
+          late = past;
+          return still.reason;
+        }
+        return undefined;
+      };
+      const stop = (reason: string) =>
+        late
+          ? this.settleHandoff(message.id, "expired", "refused", { reason: TEXT_EXPIRED, clearText: true, from: ["accepted"] })
+          : this.settleHandoff(message.id, "failed", "refused", { reason, from: ["accepted"] });
+      const stopped = lastLook();
+      if (stopped) return stop(stopped);
       let result: DispatchResult;
       try {
-        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false });
+        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false, lastLook });
       } catch (error) {
         result = { state: "uncertain" as const, reason: `Delivery failed partway: ${(error as Error).message}` };
       }
-      if (result.state === "queued") this.settle(message.id, "queued", { receipt: result.receipt ?? null, from: ["accepted"] });
-      else if (result.state === "refused") this.settle(message.id, "failed", { reason: result.reason, from: ["accepted"] });
-      else this.settle(message.id, "uncertain", { reason: result.reason, from: ["accepted"] });
+      if (result.state === "queued") this.settleHandoff(message.id, "queued", "queued", { receipt: result.receipt ?? null, from: ["accepted"] });
+      else if (result.state === "refused") stop(result.reason);
+      else this.settleHandoff(message.id, "uncertain", "uncertain", { reason: result.reason, from: ["accepted"] });
     } finally {
       this.dispatching.delete(message.id);
     }
@@ -1128,16 +1296,29 @@ export class Messenger extends EventEmitter {
       }
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
-      const refused = this.reserveAll(m.from, m.exchangeId, policy, now, () => {
-        this.journal.setState(id, this.waitForReplyDelivery(m.replyTo, m.to) ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
-        this.recordParticipants(m.exchangeId, m.from, m.to);
-        this.audit.record(user, "release", id, "accepted", "explicit pair", now);
-      });
+      const waits = this.waitForReplyDelivery(m.replyTo, m.to);
+      const judged = placedFacts || facts;
+      const refused = this.reserveAll(
+        { messageId: id, from: m.from, to: m.to, ...this.placeIn(judged), exchangeId: m.exchangeId, policy, now, delivers: !waits },
+        () => {
+          this.journal.setState(id, waits ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
+          this.recordParticipants(m.exchangeId, m.from, m.to);
+          this.audit.record(user, "release", id, "accepted", "explicit pair", now);
+        },
+      );
+      // What the owner can lift (a pause, a run's limit) keeps the message held: the owner's approval isn't spent on
+      // a denial, and the same card releases it once the cause is lifted.
+      if (refused?.forNow) return { forNow: { id, state: "held", reason: refused.reason } };
       if (refused) {
-        this.journal.setState(id, "denied", { reason: refused, clearText: true, from: ["held"] }, now);
-        this.audit.record(user, "release", id, "denied", refused, now);
+        this.journal.setState(id, "denied", { reason: refused.reason, clearText: true, from: ["held"] }, now);
+        this.audit.record(user, "release", id, "denied", refused.reason, now);
       }
-      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
+      return {
+        message: this.journal.get(id)!,
+        changed: true,
+        capped: refused ? undefined : this.cappedAfter(m.exchangeId, before),
+        allowed: this.allowedBetween(judged),
+      };
     });
     if ("forNow" in decided && decided.forNow.unavailable) this.emitState(this.journal.get(id)!);
     const title = sender?.ok ? sender.session.title : null;
@@ -1194,7 +1375,8 @@ export class Messenger extends EventEmitter {
     }
     const from = [m.state];
     if (seen === "observed") this.settle(m.id, "observed", { from });
-    else if (typeof seen === "object") this.settle(m.id, "failed", { reason: seen.failed, from });
+    // A definite refusal, also of a message its client had taken: what the limiters reserved for it is given back.
+    else if (typeof seen === "object") this.settleHandoff(m.id, "failed", "refused", { reason: seen.failed, from });
     else if (seen === "pending") {
       if (m.state !== "accepted") return false;
       this.settle(m.id, "queued", { from });

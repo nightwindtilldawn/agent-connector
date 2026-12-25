@@ -49,6 +49,7 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
+import type { TeamRuns } from "./team-runs.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -176,6 +177,8 @@ export interface ServerOptions {
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
   workingState?: WorkingState;
   workClaims?: WorkClaims;
+  /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
+  teamRuns?: TeamRuns;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -218,6 +221,7 @@ export function startServer({
   integrations,
   workingState = new WorkingState(db),
   workClaims,
+  teamRuns,
   workGuidelines,
   workstreams,
   initiativeIntake,
@@ -677,6 +681,37 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError || error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // Team runs (docs/team.md): the owner starts, pauses, resumes and stops a project's run, sets its turn limit
+          // and its leader, and pauses or resumes every delivery agents start. Only the owner's page calls these: no
+          // agent tool reads or changes a run.
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
+            const project = url.searchParams.get("project");
+            return json(res, 200, { pausedAll: teamRuns.pausedAll(), runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id) })) });
+          }
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // The exact project id from the board, as for a setting; the run's own id for everything after.
+              if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
+              else if (body?.action === "pause") result = teamRuns.pause(body.run);
+              else if (body?.action === "resume") result = teamRuns.resume(body.run);
+              else if (body?.action === "stop") result = teamRuns.stop(body.run);
+              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
+              else if (body?.action === "set-leader") result = teamRuns.setLeader(body.run, body.leader);
+              else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
+              else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
+              else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (body?.action === "pause-all") result = teamRuns.pauseAll();
+              else if (body?.action === "resume-all") result = teamRuns.resumeAll();
+              else return json(res, 400, { error: "Unsupported run action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
               throw error;
             }
           }

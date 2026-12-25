@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "ac-live-"));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { BackgroundCanon, claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } = await import(
-  "../src/live.ts"
-);
+const { BackgroundCanon, claudeFolderNow, claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } =
+  await import("../src/live.ts");
 
 const register = (name: string, v: object) => {
   mkdirSync(join(home, "sessions"), { recursive: true });
@@ -32,6 +31,38 @@ function fakeLookUp(answer: (pids: number[]) => Map<number, string | { start: st
 }
 
 const START = "134405417815847471";
+
+test("a session's folder is read from the registry as it is now, without waiting; what can't be told is undefined", () => {
+  clearRegistry();
+  assert.equal(claudeFolderNow("s1"), undefined, "no registry");
+  register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one" });
+  assert.equal(claudeFolderNow("s1"), "C:\\one");
+  register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\two" });
+  assert.equal(claudeFolderNow("s1"), "C:\\two", "the folder it moved to");
+  assert.equal(claudeFolderNow("s2"), undefined, "no such session");
+  register("b", { pid: process.pid, sessionId: "s2" });
+  assert.equal(claudeFolderNow("s2"), null, "a session that records no folder");
+  // The same session twice: told only when both agree.
+  register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\two" });
+  assert.equal(claudeFolderNow("s1"), "C:\\two");
+  register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\three" });
+  assert.equal(claudeFolderNow("s1"), undefined);
+  // Two names of one folder are one folder, as its short 8.3 name and its long one are.
+  register("a", { pid: process.pid, sessionId: "s1", cwd: home });
+  for (const cwd of [realpathSync.native(home), home.toUpperCase(), join(home, "sessions", "..")]) {
+    register("c", { pid: process.pid, sessionId: "s1", cwd });
+    const now = claudeFolderNow("s1");
+    assert.equal(now && realpathSync.native(now), realpathSync.native(home), cwd);
+  }
+  register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\three" });
+  assert.equal(claudeFolderNow("s1"), undefined);
+  // An entry whose process is gone, or a file being rewritten, says nothing.
+  register("a", { pid: 2147483647, sessionId: "s1", cwd: "C:\\two" });
+  assert.equal(claudeFolderNow("s1"), "C:\\three");
+  writeFileSync(join(home, "sessions", "c.json"), "{");
+  assert.equal(claudeFolderNow("s1"), undefined);
+  clearRegistry();
+});
 
 test("a partial Claude registry identifies unreadable live PID files and ignores stale or stray files", async () => {
   clearRegistry();

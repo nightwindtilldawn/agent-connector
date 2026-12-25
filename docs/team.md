@@ -122,9 +122,110 @@ A start with no time makes no record, so the row measured from it is no record's
 
 **Expiry.** Turn records are removed 30 days after they end, like file-change records. This happens after the first full read of the logs at startup, and daily. So an end that was written while the engine was down is read before anything is removed. A first read of old logs keeps a turn by the same rule: by its end, not its start. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A mark goes when it is 30 days old and no turn that is kept can still need it. A mark that waits for its record never goes.
 
+## Runs
+
+A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
+
+- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project. A project has one run that hasn't ended.
+- **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks; nothing gives a run tasks until plans are built.
+- **The leader.** The run records one designation. On this milestone alone, any leading designation can lead a run; the next milestone, which defines the Team leader role, requires `propose`.
+  - When the owner replaces that designation with another in the same project and scope, the run follows it in the same decision.
+  - When the designation ends any other way (removed, access revoked), the run has no leader until the owner names one.
+- **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Rows are written from the plans milestone.
+  - Two lookups answer for a task, and each reads its conditions every time. The stored link alone decides nothing.
+
+    | Lookup | Used for | Answers while |
+    |---|---|---|
+    | `runTaskOf` | Restrictions: the task and its review are reserved for the sessions it names | The run hasn't ended, the task is in the run's own project, and Team and agent claims are on there. The revision doesn't matter; `approved` says whether it is the approved one |
+    | `approvedRunTaskOf` | What the engine does by itself: offers, completion by the rule, wake-ups | The same, and the task is at the revision the owner approved |
+
+  - So an edit stops the engine's own actions for the task, and lifts no reservation while it waits for the owner.
+  - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
+  - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
+  - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
+  - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
+  - Both lookups answer the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
+  - A task done any other way (the owner's own edit, or in another project) doesn't complete the run until the owner approves it as it stands.
+
+### The turn limit
+
+- A turn is reserved for each delivery an agent starts to a session placed in a project with a run. It is reserved in the transaction that allows the delivery, so two deliveries can't both take the last turn.
+- The recipient's project is read for the turn limit once per decision, and again at the last look before the handoff (see Pausing). It is read from the disk each time, and only while a run hasn't ended.
+- **Which runs have a say** is one rule (`Projects.whereNow`):
+  - Two lookups say which project a folder is in: the ordinary placement, which the rest of the app goes by, and a strict one (`Projects.projectNow`, `src/messaging/git-project.ts`). They nearly always agree. A run in either one's project holds the delivery and counts its turn. If both name a project with a run, both runs do.
+  - The strict lookup takes Git's files only when they make sense: a linked worktree's `.git` file and `commondir` must name one repository, and that repository must have its `HEAD`, `objects` and `refs`. Otherwise its answer is "couldn't be read", which is never "no project".
+  - Any other project with a run may still claim the folder: its list of worktrees names it and no `.git` there says otherwise, the folder is inside the project and no `.git` or registered folder was found there or below, or, when the strict lookup found no project, the last turn for that folder, or for one around it, was counted there. If the strict lookup couldn't read the project, it also claims a folder inside it, and one whose `.git` file names an entry of its list.
+  - Lying inside something is evidence only for the nearest project around the folder. That is the innermost folder that is registered, or that has a `.git` the rest of the app takes for a repository or a worktree, also when its files are damaged. So with one project inside another, and a checkout in the inner one that can't be read, only the inner project's run has a say. With Team off there, the delivery is decided as if there were no run. A project's list of worktrees, and the last turn, still speak for the checkout they name.
+  - A path counts by where it leads. A folder reached through a junction or a symbolic link is in the project the link leads to, never in the one that holds the link. Only when a path doesn't resolve now is it read as it is written, with the links in it followed by what they say.
+  - A folder's short 8.3 name (`C:\Users\RUNNER~1`) and its long one are the same folder. The engine remembers which long name each short one stood for, so that also holds once the folder doesn't answer. A short name that doesn't resolve and that this engine never saw resolve may be any project's folder: while a run is open, such a delivery is refused for now.
+  - A claimed delivery can't be counted, so it is refused for now with that reason. It uses no turn, and is never let through uncounted.
+  - A project is gone, and claims nothing, only by what someone did on purpose: you unregistered its folder, or the folder isn't there any more, also when a link to another folder is there instead. A run that is still open for it then holds nothing. When the folder is there and its `.git` is missing or damaged, the project only can't be read: its run still holds deliveries to sessions in that folder and in its worktrees.
+  - Unregistering a folder that is also a repository changes nothing: it is still that project. The ledger keeps which folders you unregistered while a run was open there (`agent_projects_unregistered`), and writes nothing when none was.
+  - Otherwise no run has a say, and the delivery is decided as if there were none. So a submodule, a checkout made with `git init --separate-git-dir` or another repository inside a project with a run is not held by it.
+  - Messaging's own checks are unchanged and less strict: for a few seconds they go by where a folder last was.
+  - A session in one of the run's own worktrees that stays broken gets no messages from agents while that run is open. The same goes for a folder that was once a worktree, was deleted without `git worktree remove` and is used for something else without a repository of its own: `git worktree prune` in the run's project frees it. The owner's own messages still arrive.
+- The owner's own messages are never counted or held.
+- A turn is given back only when the delivery was definitely refused: the recipient's client refused it, or it was stopped before the handoff. That includes a client that took the message and then says it never ran it, such as Claude Code refusing a prompt that expired in its queue. A delivery that may or may not have arrived keeps its turn, for good.
+- At the limit, those deliveries are refused with the reason, and the run doesn't end. The owner raises the limit or stops the run.
+- A direct reply that waits for `get_replies` uses no turn. If it goes to its requester as a message later, it reserves one then, and keeps waiting while it can't.
+  - A reply that was held back this way is never sent, or handed over by `get_replies`, after the time its text is kept. It expires and its text is deleted, also once the pause is over: at the next pass, or at the last look before the handoff. The same goes for sending any waiting reply to a requester whose project has a run.
+- An engine that stopped between reserving and recording the handoff keeps the turn used. Nothing is sent again.
+
+### Pausing
+
+| | Holds | Survives a restart |
+|---|---|---|
+| Pause, on one run | Deliveries agents start to sessions in that run's project | Yes |
+| Pause all | Deliveries agents start, in every project, whether or not it has a run | Yes |
+
+- A held delivery is refused with the reason. Nothing is queued to send later.
+- The owner's own messages work. No running turn is stopped, and what it records still counts. Stop stays where the agent supports it.
+- A held message the owner approves while paused stays held, with the pause as its reason. It is sent when the owner approves it after resuming.
+- **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the recipient's project, the run there (whichever run that is), whether both sessions are still where the message was allowed, the run's pause and its limit, all as they are then.
+  - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
+  - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
+  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If its folder or project can't be read then, the message is recorded as failed with that reason, and its turn is given back.
+  - A message goes only where it was allowed. When a run has a say at the last look, and the recipient or the sending session is in another project than the one the message was allowed for, nothing is sent. It is recorded as failed, the reason says which of the two moved, and no turn is used. That holds even when messages between the new projects are allowed too: the sender can send again. The project can have changed because the session changed folder or because the folder was registered or unregistered.
+  - A sending session that has ended, or whose folder can't be told then, keeps the folder the message was allowed for.
+  - With no run having a say where the recipient is then, a move changes nothing: the message is handed over, as before Team. A turn it holds of the run it left stays used.
+  - Once the handoff has begun it finishes, and its turn stays used.
+- **The last look comes after every wait.** A delivery can wait before its handoff, and each one that does asks again after its last wait, with nothing awaited from there to the handoff (`lastLook` in `Delivery.dispatch`):
+
+  | Waits for | Looks again |
+  |---|---|
+  | The billing check, for any client | Before billing reserves anything, so a message stopped there leaves no money reserved |
+  | Codex: its app-server starting | Right before the message is queued in the thread |
+  | Grok (managed): its usage check | Right before the prompt, and before the owner's one-time confirmation is spent |
+  | Claude Code, DeepSeek Harness, Muse Code | They wait for nothing: the message leaves in the call itself |
+- **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
+- **Not re-checked at the last look:** the recipient's access, and with no run having a say, whether the two projects may still message each other. A recipient revoked, or moved to such a project, between the decision and the handoff still receives that one message, as before Team.
+
+With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
+
+### Routes
+
+All are the owner's, on the workbench, beside the other working-state routes.
+
+| Route | Body or query | Does |
+|---|---|---|
+| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first |
+| `POST /api/v1/working-state/runs` | `action: start`, `project`, `goal`, `leader`, `turnLimit` | Starts a run |
+| | `action: pause`, `resume` or `stop`, `run` | Pauses, resumes or stops it |
+| | `action: limit`, `run`, `turnLimit` | Sets the limit, never below the turns used |
+| | `action: set-leader`, `run`, `leader` | Names the designation that leads it |
+| | `action: approve-task`, `task`, `revision` | Approves a run's task at the revision the owner read. Refused when the task has changed since, or left the run's project |
+| | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
+| | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
+| | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
+
+### Before a wake-up
+
+`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
+
 ## Built so far
 
 | Milestone | State |
 |---|---|
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
+| M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |

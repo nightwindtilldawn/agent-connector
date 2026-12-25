@@ -56,6 +56,19 @@ async function setup(t: TestContext, mode: MuseMode, options: { turnTimeoutMs?: 
   return { workspace, db, peer, requests, authority, integration, close, id, state, transcript, count, disconnected: () => disconnected };
 }
 
+test("a delivery starts its turn in the call itself: nothing is waited for between the engine's last look and the handoff", async (t) => {
+  const f = await setup(t, "collaboration");
+  const written: string[] = [];
+  const write = f.peer.input.write;
+  f.peer.input.write = ((chunk: string, ...rest: unknown[]) => {
+    written.push(JSON.parse(chunk).method);
+    return Reflect.apply(write, f.peer.input, [chunk, ...rest]);
+  }) as typeof write;
+  const handing = f.integration.delivery!.dispatch(f.id, { id: "m-0123456789ab", text: "hello" }, { mayWake: false });
+  assert.deepEqual(written, ["turn/start"], "the frame left before anything was awaited");
+  assert.equal((await handing).state, "queued");
+});
+
 test("peers reach a collaboration session through Messenger only under the Muse override and the existing guards", async (t) => {
   const f = await setup(t, "collaboration");
   const [session] = await f.integration.sessions!.list!();

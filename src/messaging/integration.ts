@@ -104,11 +104,18 @@ export interface SessionSource {
    * For a bound caller, compare any process identity in the anchor with this same eligibility observation.
    */
   eligibility(sessionId: string, anchor?: Readonly<Record<string, unknown>>): Eligibility | Promise<Eligibility>;
+  /**
+   * The folder the session works in now, read without waiting: null when it has none, undefined when that can't be
+   * told now. For the last look before a handoff, which can't wait for `eligibility`. It decides nothing about
+   * access. A source whose sessions never change folder leaves it out: the folder `eligibility` gave still holds.
+   */
+  folderNow?(sessionId: string): string | null | undefined;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }
 
 export type DispatchResult = { state: "queued"; receipt?: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string };
+/** `failed` is a definite refusal: the client says it did not run the message. Anything less certain is `unknown`. */
 export type Observation = "observed" | "pending" | { failed: string } | "unknown";
 
 export interface Delivery {
@@ -120,8 +127,20 @@ export interface Delivery {
   availability(sessionId: string, request?: { from: Principal; text?: unknown }): { ok: true; needsWake: boolean } | { ok: false; reason: string };
   /** True when an active session can take a direct reply through the journal after this turn. */
   deferReply?(sessionId: string): boolean;
-  /** Hands over one message under its journal id. The engine never retries it on its own. */
-  dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false; billingId?: string }): Promise<DispatchResult>;
+  /**
+   * Hands over one message under its journal id. The engine never retries it on its own.
+   *
+   * `lastLook` is the engine's final check (a pause or a run's limit, as they stand now): it answers a reason to
+   * refuse now, or nothing. The engine asks it before calling. Every delivery that waits for anything before the
+   * message leaves for the client (a client's own start-up or usage check, or a wrapper's billing check) asks again
+   * after its last wait and before it reserves or spends anything of its own, with nothing awaited from there to the
+   * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
+   */
+  dispatch(
+    sessionId: string,
+    message: { id: string; text: string },
+    opts: { mayWake: false; billingId?: string; lastLook?: () => string | undefined },
+  ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */

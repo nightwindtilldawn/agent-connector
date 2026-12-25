@@ -536,6 +536,18 @@ export async function claudeReviewRecipient(session: string, lookup = lookUpStar
   return JSON.stringify([pid, process.start, process.path]);
 }
 
+/**
+ * The folder Claude Code's registry shows a session in now, read without waiting: null when it records none,
+ * undefined when the session isn't there, is there with two folders, or its file couldn't be read. Not evidence that the
+ * session is running: that is claudeSessionsVerified()'s.
+ */
+export function claudeFolderNow(session: string): string | null | undefined {
+  const folders = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.cwd ?? null] : [])))];
+  // Two names of one folder, as its short 8.3 name and its long one, are one.
+  const one = folders.length === 1 || new Set(folders.map((f) => canonicalPath(f) ?? f)).size === 1;
+  return one ? folders[0] : undefined;
+}
+
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({
   pid: v.pid,
   sessionId: v.sessionId,
