@@ -3241,7 +3241,6 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           why TEXT NOT NULL, evidence TEXT NOT NULL, -- a digest: the same evidence never moves a session twice
           waits TEXT CHECK (waits IS NULL OR waits IN ('suggest', 'same-evidence', 'returned', 'name', 'limit', 'trust')),
           prior TEXT, -- the place it replaced
-          emptied TEXT, -- a workstream this move left empty, which was archived with it
           approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
           state TEXT NOT NULL CHECK (state IN ('waiting', 'placed', 'ended')),
           reason TEXT CHECK (reason IS NULL OR reason IN ('moved', 'replaced', 'undone', 'declined', 'owner', 'checkout', 'archived', 'off', 'folder')),
@@ -3305,8 +3304,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           workstream TEXT PRIMARY KEY REFERENCES workstreams(id), project TEXT NOT NULL, name TEXT NOT NULL, purpose TEXT NOT NULL,
           author TEXT NOT NULL CHECK (json_valid(author)), approved INTEGER NOT NULL CHECK (approved IN (0, 1)),
           cleared INTEGER NOT NULL DEFAULT 0 CHECK (cleared IN (0, 1)), -- organization archived it itself, once it was empty
+          kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1)), -- the owner restored it since: theirs to archive from then on
           at INTEGER NOT NULL
         ) WITHOUT ROWID;
+        CREATE TRIGGER organized_workstreams_kept AFTER UPDATE OF state ON workstreams
+          WHEN NEW.state = 'active' AND OLD.state <> 'active' AND EXISTS (SELECT 1 FROM organized_workstreams o WHERE o.workstream = NEW.id AND o.cleared = 1)
+          BEGIN UPDATE organized_workstreams SET cleared = 0, kept = 1 WHERE workstream = NEW.id; END;
         CREATE TABLE organize_calls (session TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX organize_calls_session ON organize_calls(session, at);
       `);

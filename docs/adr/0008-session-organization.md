@@ -135,7 +135,7 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **Duplicates that exist already.** The leader can say `merge: { from, into }`. Agent Connector does it only when `from` was made by organization and the owner has put nothing in it: no task, choice, checkout, role, plan, new name or new purpose. Each session in it is then moved by the rules above, as if the leader had named it: one the owner placed, or that declined or left `into`, stays, and in Suggest each move waits. `from` is archived only once nothing is left in it. In any other case nothing happens, and the answer says `kept`.
 
-An automatic workstream that a move leaves empty, under the same conditions, is archived too. Its name isn't lost by that: when an agent asks for it again, the workstream is restored instead of the owner being asked. One the owner archived stays archived, and its name waits for the owner.
+An automatic workstream that a move leaves empty, under the same conditions, is archived too. Its name isn't lost by that: when an agent asks for it again, the workstream is restored instead of the owner being asked. One the owner archived stays archived, and its name waits for the owner. One the owner brings back is the owner's from then on: automation neither archives it nor opens it again.
 
 ### With Team's plans
 
@@ -157,8 +157,8 @@ The order, the same in the Workbench and in Team:
 1. the owner's choice, General and Unassigned included; 2. a verified checkout; 3. the one workstream of live work; 4. the automatic place; 5. the folder's project.
 
 - An automatic place is never stored as the owner's choice. When the owner places the session or a checkout matches it, the automatic place ends in that same statement.
-- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. When the workstream it left was archived because that move emptied it, the undo restores it first. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
-- An undone or declined place isn't tried again (rule 2 above).
+- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. When organization archived the workstream it left, because it was empty by then, the undo restores it first. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
+- An undone or declined place isn't tried again (rule 2 above). A new workstream that was declined is known by its name, whoever makes one of that name later.
 - **Archiving a workstream** ends the automatic places in it. Its sessions can be placed elsewhere.
 - Every step stays in the history. The audit log names the session, the leader or the engine that acted, never the owner.
 

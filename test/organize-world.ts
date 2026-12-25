@@ -278,12 +278,9 @@ export async function organizeWorld(root: string) {
     async leads(): Promise<boolean> {
       const read = await w.call("claude:lead", "list_tasks");
       if (!read.organization?.sessionsThatNeedAWord) return false;
-      const pages = [];
-      for (let cursor: string | null = "0"; cursor; ) {
-        const page = await w.call("claude:lead", "team_overview", { cursor });
-        pages.push(page);
-        cursor = page.next;
-      }
+      const pages: any[] = [];
+      for (let cursor: string | undefined; !pages.length || cursor; cursor = pages.at(-1)!.next ?? undefined)
+        pages.push(await w.call("claude:lead", "team_overview", cursor ? { cursor } : {}));
       // Those there are, then those that wait for the owner, which have a name and no id yet.
       const streams = [...pages[0].workstreams, ...(pages[0].suggested ?? [])] as Array<{ id?: string; name: string; purpose: string }>;
       const joined = (x: (typeof streams)[number]) => (x.id ? { existing: x.id } : { create: { name: x.name, purpose: x.purpose } });
