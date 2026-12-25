@@ -910,6 +910,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team (draft, switched off): before every change to the ledger the engine asks what became of everything on its way in the runs where a worker waits. Before, only a worker's own report asked, and only about the leader of the moment: a wake-up the former leader had started on wasn't counted at the next report, and the owner's answer was lost when the owner took the claim away before the engine's pass had heard that the client started on it.
 - Team (draft, switched off): before a message to a blocked worker is written, the engine asks what became of everything on its way to the run's waiting sessions and works out anew which tasks wait in a circle. Before, a leader's answer written right after the owner broke a circle was recorded as written into the circle and never counted.
 - Team (draft, switched off): a wake-up tells the leader by what it recorded of itself when it left. Before, the owner replacing the leader before the engine heard that the client had started on the wake-up lost that telling, and the third blocker wasn't the owner's.
 - Team (draft, switched off): whether a message is its run's leader's answer is fixed when the message is written: its sender led the run then, and the blocker was the leader's to answer. Before, that was asked when the engine heard that the client had started on the message, so replacing the leader in between changed whether the answer counted.
