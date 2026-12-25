@@ -258,7 +258,17 @@ test("what waits for the owner is asked in the Team room, once for each workstre
         .map((t) => t.id)
         .sort(),
     );
-    assert.ok(outside.length > 0 && outside.every((t) => t.session && drawn.includes(`${t.title} | Open`)));
+    // Each is named with everyone it is about, whom a filter on that session finds it by: also who only asked for it,
+    // whom a held offer is for, and who reviewed it.
+    const { load, context } = await page.read();
+    const seen = context.board.tasks.find((t) => t.id === outside[0].id)!;
+    const ask = { ...seen, id: "asked", claim: null, proposal: null, requests: [{ session: "a:asks" }], offers: [{ state: "held", to: "a:offered" }] };
+    const more = composeTeam(load.answers, { ...context, board: { ...context.board, tasks: [...context.board.tasks, ask as never] } });
+    assert.deepEqual(more.outside?.find((t) => t.id === "asked")?.sessions, ["a:asks", "a:offered"]);
+    const reviews = board.tasks.flatMap((t) => (t.proposal?.reviews ?? []).map((r) => [t.id, r.reviewer]));
+    assert.ok(reviews.some(([id]) => outside.some((t) => t.id === id)));
+    for (const [id, reviewer] of reviews) assert.ok(outside.find((t) => t.id === id)?.sessions.includes(reviewer) ?? true);
+    assert.ok(outside.length > 0 && outside.every((t) => t.sessions.length && drawn.includes(`${t.title} | Open`)));
     const cards = needs(data, null).length + outside.length + waitingGroups(org).length;
     assert.ok(waitingGroups(org).length === 5 && cards > 5);
     assert.ok(drawn.includes(`Needs you (${cards})`), drawn.match(/Needs you[^|]*/)?.[0]);
@@ -275,7 +285,7 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     // Under one session's: what is asked about it, and nobody else's.
     const asked = org.waiting.find((p) => inTeam.has(p.session))!;
     const own = await page.drawn({ places: { [w.project]: { ...place, stream: null, session: asked.session } } });
-    const its = outside.filter((t) => t.session === asked.session).length;
+    const its = outside.filter((t) => t.sessions.includes(asked.session)).length;
     assert.ok(own.includes(`Needs you (${needs(data, null).length + its + 1})`), own.match(/Needs you[^|]*/)?.[0]);
     // Each of the five cards has a Decline of its own: four of them are gone.
     assert.equal(drawn.split("Decline").length - own.split("Decline").length, 4);
@@ -321,11 +331,18 @@ test("with organization off the room is what the run, the roles and the tasks ma
         createElement(TeamRail, { roster: many, place, onPlace() {}, project: { id: "p", name: "p" }, projects: [], onProject() {}, headed }),
       );
     assert.deepEqual([/Show 1 more/.test(rail(false)), rail(false).includes("Nine 8"), /Show 1 more/.test(rail(true))], [false, true, true]);
-    const quiet = await page.drawn({ places: { [w.project]: { ...place, session: data.sessions[0].session } } }, (l) => ({
-      ...l,
-      answers: { ...l.answers, updates: { ...(l.answers.updates ?? { run: l.answers.runs.runs[0]?.id ?? "" }), updates: [], more: 7 } as never },
-    }));
-    assert.ok(!quiet.includes("Nothing in the conversation matches. | 7 earlier"));
+    assert.ok(rail(false).includes(`title="Nine 0\n${one.role} · ${one.activity}"`));
+    const { Conversation, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+    const on = { policy: "auto", standing: 0 } as Organization;
+    const talk = (organization: Organization | null) =>
+      renderToStaticMarkup(
+        createElement(Conversation, { data: { ...data, moreUpdates: 7, organization }, filter: null, items: [], narrowed: true, seeTask() {} }),
+      );
+    assert.deepEqual([/7 earlier updates/.test(talk(null)), /7 earlier updates/.test(talk(on))], [false, true]);
+    const tasks = (organization: Organization | null) =>
+      renderToStaticMarkup(createElement(Tasks, { data: { ...data, organization }, filter: null, open: null, openTask() {}, inPlan: () => false }));
+    assert.ok(tasks(null).includes("No run yet, so no tasks.") && !tasks(null).includes("Workbench"));
+    assert.ok(!tasks(on).includes("so no tasks") && tasks(on).includes("outside a run are in Plan"));
     // A place that stands is shown also after it was turned off.
     const off = { policy: "off", standing: 0 } as Organization;
     assert.deepEqual(
@@ -473,7 +490,7 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
     },
     org,
     (s) => s,
-    [{ id: "t", title: "Paper", workstream: "w", session: "a:in" }],
+    [{ id: "t", title: "Paper", workstream: "w", sessions: ["a:in"] }],
   );
   // All workstreams together have what their rows have, also where no run has a task: tasks, and what waits for the owner.
   assert.deepEqual(

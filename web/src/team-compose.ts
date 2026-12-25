@@ -28,7 +28,7 @@ import type {
   TeamTask,
 } from "./team-contract.ts";
 import { unanswered } from "./waiting.ts";
-import { needsOwner, ownerOf, type Task } from "./workspace.ts";
+import { needsOwner, type Task } from "./workspace.ts";
 
 /** What the workbench gives the page beside the page's own reads. */
 export interface TeamContext {
@@ -416,11 +416,19 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const organized = organizes(answers.organization) ? answers.organization : null;
   const listed = new Map((organized?.sessions ?? []).map((s) => [s.session, s]));
   // Independent sessions' work is part of this room, so what it asks of the owner is said here too, by the Workbench's rule.
+  const about = (t: BoardTask) => [
+    ...new Set([
+      ...(t.claim ? [t.claim.holder] : []),
+      ...t.requests.map((r) => r.session),
+      ...t.offers.filter((o) => o.state === "held").map((o) => o.to),
+      ...(t.proposal?.reviews ?? []).map((r) => r.reviewer),
+    ]),
+  ];
   const ofRuns = new Set(answers.runs.runs.flatMap((r) => r.tasks.map((t) => t.task)));
   const outside = organized
     ? board.tasks
         .filter((t) => t.project === project && t.column !== "done" && t.column !== "cancelled" && !ofRuns.has(t.id) && needsOwner(t as Task))
-        .map((t) => ({ id: t.id, title: t.title, workstream: streamOf(t.id), session: ownerOf(t as Task) ?? null }))
+        .map((t) => ({ id: t.id, title: t.title, workstream: streamOf(t.id), sessions: about(t) }))
     : [];
   const named = new Set<string>([...(answers.candidates?.map((c) => c.session) ?? []), ...listed.keys()]);
   for (const { d } of live) named.add(d.session);

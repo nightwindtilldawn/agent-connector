@@ -116,7 +116,7 @@ export function TeamRail({
                   </>
                 }
                 help={does(s)}
-                title={`${s.name}\n${does(s)}`}
+                title={`${s.name}\n${headed ? does(s) : `${s.role} · ${s.activity}`}`}
                 selected={place.session === s.session}
                 onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
                 end={

@@ -408,8 +408,8 @@ export interface OutsideTask {
   id: string;
   title: string;
   workstream: string | null;
-  /** Who holds it, or proposed what waits. */
-  session: string | null;
+  /** Everyone it is about: who holds it, asks for it, is offered it once the owner lets the offer go, or reviews it. */
+  sessions: string[];
 }
 
 /**

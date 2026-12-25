@@ -454,7 +454,7 @@ export function TeamPage({
     ...organization,
     waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
   };
-  const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.session === only));
+  const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
   const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
   const settings = sample ? undefined : context.board.projects.find((p) => p.project === project.id);
   const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
@@ -496,6 +496,8 @@ export function TeamPage({
     setJump({ to: "plan" });
   };
   const seeNeed = (task: string) => {
+    // One outside a run is decided in the Workbench: it is opened there where the filter leaves it out of the card.
+    if (data.outside?.some((t) => t.id === task) && !outside.some((t) => t.id === task)) return openTask(task);
     showSide();
     setJump({ to: "need", task });
   };
@@ -826,11 +828,11 @@ export function TeamPage({
               ))}
               {outside.length > 0 && (
                 <Card title="Outside a run" status={<Badge tone="warning">Your decision</Badge>}>
-                  <CardHelp>Sessions that work on their own wait for you with these. You decide each one in Plan.</CardHelp>
+                  <CardHelp>Sessions that work on their own wait for you with these. You decide each one in Plan, in the Workbench.</CardHelp>
                   <ul className="team-progress-tasks">
                     {outside.map((t) => (
                       <li key={t.id} className="team-need" data-task={t.id}>
-                        <span className="team-task-title" title={[t.title, t.session && sessionName(data, t.session)].filter(Boolean).join("\n")}>
+                        <span className="team-task-title" title={[t.title, ...t.sessions.map((s) => sessionName(data, s))].join("\n")}>
                           {t.title}
                         </span>
                         <PressButton size="sm" aria-label={`Open “${t.title}” in Plan`} subject={t.id} onPress={() => openTask(t.id)}>
@@ -931,9 +933,9 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
       {all.total === 0 ? (
         <p className="team-meta">
           {data.run
-            ? "No tasks yet. They are created when you approve the leader's plan."
+            ? `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
             : data.organization
-              ? "No run yet. Tasks outside a run are followed in Plan."
+              ? "No run yet. Tasks outside a run are followed in Plan, in the Workbench."
               : "No run yet, so there are no tasks to follow."}
         </p>
       ) : (
@@ -1436,7 +1438,10 @@ export function Tasks({
           {rows(data, list)}
         </>
       ) : (
-        <EmptyState>{data.run ? "No tasks here yet. They are created when you approve a plan." : "No run yet, so no tasks."}</EmptyState>
+        <EmptyState>
+          {data.run ? "No tasks here yet. They are created when you approve a plan." : data.organization ? "No run yet." : "No run yet, so no tasks."}
+          {data.organization && " This lists a run's tasks. Those outside a run are in Plan, in the Workbench."}
+        </EmptyState>
       )}
       {earlier.map(({ of, run, waiting }) => (
         <section key={run.id} className="team-tasks" aria-label={fromRun(run)}>
