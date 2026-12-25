@@ -11,7 +11,7 @@ import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from 
 import { Billing } from "../src/billing.ts";
 import { composeEngine, watchTurns } from "../src/compose.ts";
 import { openDb } from "../src/db.ts";
-import { type CallContext, Integrations } from "../src/messaging/integration.ts";
+import { type CallContext, Integrations, type WorkbenchReplies } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import type { TurnEvidence } from "../src/turn-records.ts";
@@ -53,6 +53,8 @@ export interface EngineOptions {
   providerManaged?: true;
   /** A look at a folder is waited for, and is over at once: git isn't asked, and nothing ever changed there. For tests that aren't about what a look sees. */
   quickLooks?: true;
+  /** The reply channel of its client, in place of the stand-in: the production one over a folder of the test's (team-reply-lifecycle.test.ts). */
+  replies?: WorkbenchReplies;
 }
 export const PEER = "peer:one";
 
@@ -178,6 +180,7 @@ export async function engine(opts: EngineOptions = {}) {
             },
             status: (_session: string, id: string) => (replied.has(id) ? { id, state: replied.get(id) } : undefined),
           },
+          ...(opts.replies && { replies: opts.replies }),
         } as never);
         if (opts.peer)
           all.register({
