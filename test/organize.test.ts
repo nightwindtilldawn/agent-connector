@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { OrganizedSession, OrganizeMode } from "../src/api-types.ts";
+import { type OrganizedSession, type OrganizeMode, PLAN_SCHEMA } from "../src/api-types.ts";
 import { engine, idOf, LEAD, OTHER, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function world(organize: OrganizeMode = "auto") {
@@ -120,6 +120,28 @@ run("a session's own word: a new workstream that agents see, and the next sessio
   assert.equal((await w.says(WORKER2, distinct("Ledger import"))).outcome, "placed");
   assert.deepEqual(w.names(), ["Billing ledger", "Ledger import"]);
   assert.equal(w.dispatched.length, 0);
+});
+
+run("Team's plans: a leader reads organized workstreams as an agent's words, and the card names one that a plan would double", async (w) => {
+  await w.says(OTHER, w.make("Billing ledger", "What each provider charges"));
+  const run = w.start();
+  const read = await w.read(LEAD);
+  assert.deepEqual(
+    read.run.workstreams.map((x: { name: string; organized?: object }) => [x.name, x.organized]),
+    [["Billing ledger", { name: true, purpose: true }]],
+  );
+  assert.match(read.organizedNote, /an agent's, not the owner's/);
+  // What the owner writes over it is the owner's.
+  w.act({ action: "rename", workstream: w.id("Billing ledger"), name: "Billing" });
+  assert.deepEqual(w.teamPlans.planning(w.project)[0].organized, { purpose: true });
+  const plan = { schema: PLAN_SCHEMA, workstream: { create: { name: "BILLING", purpose: "Bills" } }, tasks: [task("one")] };
+  await w.call(LEAD, "propose_plan", { run, designation: w.leader, plan });
+  const card = () => w.teamPlans.card(w.teamPlans.waitingFor(run)!.id);
+  assert.deepEqual([(await card())?.notes.map((n: { code: string }) => n.code), (await card())?.approvable], [["workstream-alike"], true]);
+  // While the plan waits, its name is not given to a session: that waits for the owner.
+  assert.equal((await w.says(WORKER, { purpose: "Bills", workstream: { create: { name: "billing", distinct: true } } })).outcome, "choose");
+  w.act({ action: "archive", workstream: w.id("Billing") });
+  assert.equal((await w.says(WORKER, { purpose: "Bills", workstream: { create: { name: "billing", distinct: true } } })).outcome, "waiting");
 });
 
 run("a purpose alone is kept, and answered with the workstreams there are", async (w) => {

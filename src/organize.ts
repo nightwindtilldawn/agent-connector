@@ -370,6 +370,18 @@ export class Organizer {
     return null;
   }
 
+  /** Which words of a workstream organization made are an agent's still: what the owner changed is the owner's. */
+  wordsOf(workstream: string): { name?: true; purpose?: true } | null {
+    const row = this.one<{ name: string; purpose: string; given: string; said: string | null }>(
+      `SELECT o.name, o.purpose, w.name AS given, n.purpose AS said FROM organized_workstreams o JOIN workstreams w ON w.id = o.workstream
+        LEFT JOIN team_workstream_notes n ON n.workstream = o.workstream WHERE o.workstream = ?`,
+      workstream,
+    );
+    if (!row) return null;
+    const words = { ...(row.name === row.given && { name: true as const }), ...(row.purpose && row.purpose === row.said && { purpose: true as const }) };
+    return Object.keys(words).length ? words : null;
+  }
+
   // ---- agents ----
 
   /** Refuses a call its caller may not make now: before anything else, and again before a stored answer is repeated. */

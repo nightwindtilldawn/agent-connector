@@ -38,6 +38,7 @@ import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messa
 import { hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
+import { initiativeKey } from "./workstream-name.ts";
 
 /** How long a plan key may be. A task's id is the key after a short mark of its run, within a task id's own limit. */
 export const PLAN_KEY_LIMIT = 40;
@@ -245,6 +246,8 @@ export interface PlanningWorkstream {
   purpose: string;
   /** In what a leader reads, for a workstream a plan created: which of these an agent proposed. */
   fromPlan?: PlanText;
+  /** For one session organization made (src/organize.ts): which of these are an agent's words still. */
+  organized?: { name?: true; purpose?: true };
 }
 
 /** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
@@ -466,6 +469,8 @@ export interface TeamPlansDeps {
    * can be asked for a plan again, though nothing about the run changed.
    */
   shown?: (shown: { workstream: string; at: number }) => void;
+  /** Which words of a workstream session organization took from an agent and nobody changed since, or null. */
+  organized?: (workstream: string) => { name?: true; purpose?: true } | null;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -593,7 +598,8 @@ export class TeamPlans {
       .filter((w) => !w.hidden && (!scope || w.id === scope))
       .map((w) => {
         const fromPlan = this.agentText(w.id);
-        return { id: w.id, name: w.name, purpose: w.purpose ?? "", ...(fromPlan && { fromPlan }) };
+        const organized = this.deps.organized?.(w.id);
+        return { id: w.id, name: w.name, purpose: w.purpose ?? "", ...(fromPlan && { fromPlan }), ...(organized && { organized }) };
       });
   }
 
@@ -920,6 +926,14 @@ export class TeamPlans {
     }
     if (existing?.hidden && existing.project === run.project)
       notes.push({ code: "workstream-hidden", message: `The plan names "${existing.name}", which you hid from agents.` });
+    // The exact name is refused (`conflicts`). One that differs only in case or spaces would be a second of the same.
+    const wanted = "create" in proposal.workstream && row.state === "proposed" ? proposal.workstream.create.name : null;
+    const alike = wanted === null ? undefined : this.sameName(run.project, wanted);
+    if (alike && alike.name !== wanted)
+      notes.push({
+        code: "workstream-alike",
+        message: `The plan makes a workstream named "${wanted}", and "${alike.name}" is active here already. To use that one, edit the plan and choose it.`,
+      });
     const observed = review.observed(sessions);
     // The checks claim_task and review_task make of a session, in their order (docs/team.md, "The card"): the
     // dispatcher's, then the claim's or the review's. Each is asked of the function that makes it.
@@ -1101,6 +1115,12 @@ export class TeamPlans {
     const refused = taken.length ? null : this.deps.state.createRefusal(this.taskInputs(run, proposal));
     if (refused) found.push({ code: "tasks-refused", message: refused });
     return found;
+  }
+
+  /** The active workstream of a project whose name is the same but for case, spaces or how its letters are written. */
+  private sameName(project: string, name: string): StreamRow | undefined {
+    const key = initiativeKey(name);
+    return this.all<StreamRow>(`${STREAMS} WHERE w.project = ? AND w.state = 'active'`, project).find((w) => initiativeKey(w.name) === key);
   }
 
   /** A plan's tasks as the owner's create takes them: the ids they get, and their dependencies as those ids. */
