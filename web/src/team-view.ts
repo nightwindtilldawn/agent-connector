@@ -452,7 +452,14 @@ export function notices(data: TeamPageData): PageNotice[] {
     });
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
-    out.push({ id: "nothing", tone: "neutral", title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." });
+    // Where sessions are organized, the page also has what others work on and ask: this is said of the run alone.
+    out.push({
+      id: "nothing",
+      tone: "neutral",
+      ...(data.organization
+        ? { title: "Nothing to do in the run right now", text: "None of its tasks is ready or being worked on, and none of them waits for you." }
+        : { title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." }),
+    });
   // Not while it can't propose one: the page asks for that to be put right first.
   if (state === "running" && data.leader && !data.leader.lacks.length && !data.planBlocked && !data.planStalled && data.needsPlan)
     out.push({

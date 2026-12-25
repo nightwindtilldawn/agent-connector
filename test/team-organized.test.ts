@@ -22,7 +22,7 @@ import { feed, NO_FILTER, ROOM_KEY, type RoomPrefs, roster, rosterInput } from "
 import { rosterOf } from "../web/src/team-roster.ts";
 import { waitingGroups } from "../web/src/session-places.ts";
 import { loadTeam, type TeamLoad } from "../web/src/team-source.ts";
-import { needs, pageState } from "../web/src/team-view.ts";
+import { needs, notices, pageState } from "../web/src/team-view.ts";
 import { needsOwner, type Task, workspace } from "../web/src/workspace.ts";
 import { CAST, organizeWorld, type OrganizeWorld } from "./organize-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -273,6 +273,28 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     assert.ok(waitingGroups(org).length === 5 && cards > 5);
     assert.ok(drawn.includes(`Needs you (${cards})`), drawn.match(/Needs you[^|]*/)?.[0]);
     assert.ok((await page.markup({ side: false })).includes(`aria-label="Show the overview: ${cards} need you"`));
+    // A run with nothing to do says so of itself alone, above what the others ask.
+    const still = {
+      ...data,
+      ...{
+        tasks: [],
+        loops: [],
+        permissions: [],
+        wakes: [],
+        earlierWakes: [],
+        earlier: [],
+        card: null,
+        needsPlan: false,
+        planBlocked: null,
+        planStalled: null,
+      },
+      messaging: true,
+      sessions: data.sessions.map((s) => ({ ...s, working: false })),
+      leader: data.leader && { ...data.leader, lacks: [] },
+    };
+    assert.equal(pageState(still), "nothing");
+    const said = (organization: Organization | null) => notices({ ...still, organization }).find((n) => n.id === "nothing")?.text ?? "";
+    assert.ok(/none of them waits for you/.test(said(org)) && /nothing waits for you/.test(said(null)));
     // Under a workstream's filter: those about it, in the heading and where the overview is hidden alike.
     const place = { stream: streams.checkout, session: null, seen: 0, led: [] };
     const about =
