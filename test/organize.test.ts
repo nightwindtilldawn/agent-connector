@@ -7,8 +7,6 @@ import { test } from "node:test";
 import type { OrganizedSession, OrganizeMode } from "../src/api-types.ts";
 import { engine, idOf, LEAD, OTHER, task, WORKER, WORKER2 } from "./team-engine.ts";
 
-type World = Awaited<ReturnType<typeof engine>>;
-
 async function world(organize: OrganizeMode = "auto") {
   const s = await engine();
   if (organize !== "off") s.workClaims.setSettings(s.project, { organize });
@@ -166,6 +164,7 @@ run("a run's assignment places a session before it can start, and ends when anot
   );
   await w.workClaims.readForTask(ids.two, OTHER);
   w.teamRuns.setAgent(ids.two, OTHER);
+  await w.workClaims.teamSettled();
   w.pass_();
   assert.deepEqual([w.at(OTHER), w.of(WORKER2).tasks.length], ["Work 1", 0]);
   // The leader of the run takes part in its workstream.
