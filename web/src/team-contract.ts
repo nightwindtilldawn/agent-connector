@@ -143,16 +143,6 @@ export interface LeaderTalk {
 }
 
 /** One read of everything the page asks for itself. The board, the sessions and the requests come from the workbench. */
-/**
- * A session that led the project, from when until when (null: it leads now), as the page itself saw it. The engine
- * keeps who led a run for the run's time, and who leads now. Who led between runs before now it doesn't list.
- */
-export interface LedBefore {
-  session: string;
-  from: number;
-  until: number | null;
-}
-
 export interface TeamAnswers {
   runs: TeamRunsAnswer;
   /** For the run that is shown; null when there is none. */
@@ -430,8 +420,11 @@ export interface TeamPageData {
   /** The project's agent setting. A run needs it on. */
   mode: AgentWriteMode;
   pausedAll: boolean;
-  /** The project's run that hasn't ended, or its latest ended one, or null when it never had one. */
-  run: TeamRun | null;
+  /**
+   * The project's run that hasn't ended, or its latest ended one, or null when it never had one. With the engine's own
+   * record of who led it and when, and of who is in it now, where this engine answers that.
+   */
+  run: (TeamRun & Partial<Pick<TeamRunRecord, "leaders" | "sessions">>) | null;
   /** The part of the project the open run is led for, as the engine says: one workstream, or null for all of it. Null itself with no open run, and when the engine doesn't say. */
   runScope: { workstream: string | null } | null;
   /** Why no plan can be asked of the open run's leader, by the engine's code and in its words, or null. */

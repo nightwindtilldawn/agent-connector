@@ -111,6 +111,9 @@ export function teamWorld(
   const refused = new Map<string, string>();
   /** What the owner wrote to a session from the app, where the world takes replies (`server.replies`). */
   const written = new Map<string, Player>();
+  /** The sessions whose client refuses what the owner writes to them from the app, and each reply it refused. */
+  const noReplies = new Set<Player>();
+  const repliesRefused = new Map<string, Player>();
   let said = 0;
   const say = (p: Player, by: "owner" | "agent", text: string, at = Date.now()) => {
     const message = by === "owner" ? { role: "user", content: text } : { role: "assistant", content: [{ type: "text", text }] };
@@ -160,13 +163,23 @@ export function teamWorld(
           send: (session: string, text: string) => {
             const p = mine(session);
             if (!p || closed.has(p)) return { error: `That ${name} session isn't open.` };
-            const reply = `reply-${written.size + 1}`;
+            const reply = `reply-${written.size + repliesRefused.size + 1}`;
+            // The engine took it, and the session's client didn't: nothing reaches the conversation.
+            if (noReplies.has(p)) {
+              repliesRefused.set(reply, p);
+              return { id: reply };
+            }
             written.set(reply, p);
             say(p, "owner", text);
             changed();
             return { id: reply };
           },
-          status: (session: string, reply: string) => (written.get(reply) === mine(session) ? { id: reply, state: "started" as const } : undefined),
+          status: (session: string, reply: string) =>
+            repliesRefused.get(reply) === mine(session)
+              ? { id: reply, state: "refused" as const, reason: "The client refused it." }
+              : written.get(reply) === mine(session)
+                ? { id: reply, state: "started" as const }
+                : undefined,
           checkedIn: () => new Set<string>(players.filter((p) => titles[p][0] === id && !closed.has(p))),
         },
       }),
@@ -391,6 +404,8 @@ export function teamWorld(
     },
     /** What the session's client does with the next wake-ups it is given. */
     takes: (p: Player, answer: "queued" | "refused" | "uncertain") => void takes.set(p, answer),
+    /** The session's client refuses what the owner writes to it from the app, or takes it again (`server.replies`). */
+    refusesReplies: (p: Player, on: boolean) => void (on ? noReplies.add(p) : noReplies.delete(p)),
     /** The session's client says it is in a turn, or no longer. */
     /** How well a session's calls are identified from now on. */
     trust(p: Player, trust: TrustLevel) {

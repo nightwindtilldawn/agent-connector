@@ -8,14 +8,11 @@ import { test } from "node:test";
 import type { TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
 import {
   brief,
-  FOLLOWED_FOR,
   feed,
   feedEnd,
   filtered,
   followed,
-  LED_KEPT,
   leaderOptions,
-  ledStep,
   matchSent,
   NO_FILTER,
   NO_PLACE,
@@ -66,16 +63,16 @@ const update = (data: TeamPageData, id: string, change: Partial<Extract<TeamEntr
   return { ...from, ...change, id, at };
 };
 
-test("the room remembers the project, the filter, what was read, who led and the overview's width, and guesses nothing it can't read", () => {
+test("the room remembers the project, the filter, what was read and the overview's width, and guesses nothing it can't read", () => {
   const s = storage();
   assert.deepEqual(readRoom(s), { project: null, side: true, sideWidth: SIDE_WIDTH.reset, places: {} });
   assert.deepEqual(readRoom(undefined), readRoom(s), "a browser without storage has the defaults");
   let prefs = withPlace({ ...readRoom(s), project: "p1", side: false, sideWidth: 400 }, "p1", { stream: "ws-1", seen: 50 });
-  prefs = withPlace(prefs, "p2", { session: "codex:a", led: [{ session: "codex:a", from: 5, until: null }] });
+  prefs = withPlace(prefs, "p2", { session: "codex:a" });
   writeRoom(s, prefs);
   assert.deepEqual([...s.kept.keys()], [ROOM_KEY], "one key, and no other");
   assert.deepEqual(readRoom(s), prefs);
-  assert.deepEqual(placeOf(prefs, "p1"), { stream: "ws-1", session: null, seen: 50, led: [] });
+  assert.deepEqual(placeOf(prefs, "p1"), { stream: "ws-1", session: null, seen: 50 });
   assert.equal(placeOf(prefs, "elsewhere"), NO_PLACE);
   // One project's place never changes another's.
   assert.deepEqual(placeOf(withPlace(prefs, "p1", { stream: null }), "p2"), placeOf(prefs, "p2"));
@@ -101,11 +98,13 @@ test("the room remembers the project, the filter, what was read, who led and the
       }),
     }),
   );
+  // Who led is never read from the browser, also where an earlier version of the room kept it: the engine's record
+  // is the only one (test/team-room-findings.test.ts, B5).
   assert.deepEqual(odd, {
     project: null,
     side: true,
     sideWidth: SIDE_WIDTH.max,
-    places: { p1: { stream: null, session: null, seen: 0, led: [{ session: "a", from: 1, until: null }] } },
+    places: { p1: { stream: null, session: null, seen: 0 } },
   });
   assert.equal(readRoom(storage({ [ROOM_KEY]: JSON.stringify({ sideWidth: 10 }) })).sideWidth, SIDE_WIDTH.min);
   // A browser that refuses to keep anything changes nothing else.
@@ -124,36 +123,6 @@ test("the room remembers the project, the filter, what was read, who led and the
   assert.equal(roomProject(prefs, projects), "p1");
   assert.equal(roomProject({ ...prefs, project: "gone" }, projects), "p0");
   assert.equal(roomProject(prefs, []), null);
-});
-
-test("who led is kept as the page saw it: a time ends where the next begins, and nothing changes while the same one leads", () => {
-  const a = { session: "a", since: 10 };
-  let led = ledStep([], a, 100);
-  assert.deepEqual(led, [{ session: "a", from: 10, until: null }]);
-  assert.equal(ledStep(led, a, 500), led, "the same leader: the same list, so nothing is written");
-  led = ledStep(led, { session: "b", since: 40 }, 500);
-  assert.deepEqual(led, [
-    { session: "a", from: 10, until: 40 },
-    { session: "b", from: 40, until: null },
-  ]);
-  // Nobody leads: the time ends now. Nobody still leads: nothing changes.
-  led = ledStep(led, null, 70);
-  assert.deepEqual(led.at(-1), { session: "b", from: 40, until: 70 });
-  assert.equal(ledStep(led, null, 900), led);
-  assert.equal(ledStep([], null, 900).length, 0);
-  // The same session appointed again is a new time of its own.
-  led = ledStep(led, { session: "b", since: 80 }, 90);
-  led = ledStep(led, { session: "b", since: 95 }, 99);
-  assert.deepEqual(led.slice(-2), [
-    { session: "b", from: 80, until: 95 },
-    { session: "b", from: 95, until: null },
-  ]);
-  // A time never ends before it began, whatever the clocks say.
-  assert.deepEqual(ledStep([{ session: "x", from: 50, until: null }], { session: "y", since: 20 }, 60)[0], { session: "x", from: 50, until: 50 });
-  // Only the newest are kept.
-  for (let i = 0; i < 20; i++) led = ledStep(led, { session: `s${i}`, since: 100 + i }, 200);
-  assert.equal(led.length, LED_KEPT);
-  assert.deepEqual(led.at(-1), { session: "s19", from: 119, until: null });
 });
 
 test("the left column: every workstream with its progress and what needs the owner, and each session once under its primary workstream", () => {
@@ -343,7 +312,7 @@ test("the feed: one conversation, with the owner's words, the leader's, each ses
   assert.deepEqual(
     (["progress", "blocked", "proposed", "approved", "changes-requested"] as const).map((did) => [
       updateStatus(did).label,
-      partIn(data, { session: AUTH, did }),
+      partIn(data, { session: AUTH, did, at: data.run!.startedAt + 1 }),
     ]),
     [
       ["Progress", "Worker"],
@@ -353,7 +322,8 @@ test("the feed: one conversation, with the owner's words, the leader's, each ses
       ["Changes requested", "Reviewer"],
     ],
   );
-  assert.equal(partIn(data, { session: LEAD, did: "progress" }), "Leader");
+  // The leader's own report is the leader's while the run's record says it led.
+  assert.equal(partIn(data, { session: LEAD, did: "progress", at: data.run!.startedAt + 1 }), "Leader");
 });
 
 test("the feed folds an update that only replaces the one before it, and drops a line of its own that repeats", () => {
@@ -476,12 +446,12 @@ test("what is new since the owner last read is marked once, before the first lin
 test("a message written here is the owner's in the feed: on its way before the conversation has it, then that line, and never twice", () => {
   const data = teamSample("run");
   const end = data.conversation.at(-1)!.at;
-  const sent = (m: Partial<SentMessage> = {}): SentMessage => ({ id: "m1", session: LEAD, text: "How is login?", at: end + 100, state: "waiting", ...m });
+  const sent = (m: Partial<SentMessage> = {}): SentMessage => ({ id: "m1", session: LEAD, text: "How is login?", at: end + 100, state: "started", ...m });
   // Not in the conversation yet: shown at its time, as it stands.
-  let items = feed(data, NO_FILTER, [sent()]);
+  let items = feed(data, NO_FILTER, [sent({ state: "waiting" })]);
   const pending = items.at(-1)!;
   assert.ok(pending.kind === "owner" && !pending.goal && pending.id === "sent:m1" && pending.sent?.state === "waiting" && pending.to === LEAD);
-  // The conversation has it: that line is the owner's, once, and its delivery is over whatever the last check said.
+  // The engine says it went in, and the conversation has it: that line is the owner's, once.
   const arrived = withLines([{ kind: "to-leader", id: "w1", at: end + 150, text: "How  is login?\n", session: LEAD }]);
   items = feed(arrived, NO_FILTER, [sent()]);
   assert.deepEqual(
@@ -512,7 +482,8 @@ test("a message written here is the owner's in the feed: on its way before the c
     [[["w2", "m2"]], 0],
     "a line from before the message was sent isn't it",
   );
-  // Another session's line, other words, or a line long after aren't it. A clock a little behind still is.
+  // Another session's line, other words, a line long after, or one dated before the message was written aren't it:
+  // the same words written there earlier are somebody else's (test/team-room-findings.test.ts, B1).
   const not = (line: Partial<Extract<TeamEntry, { kind: "to-leader" }>>, m: Partial<SentMessage> = {}) =>
     matchSent([{ kind: "to-leader", id: "w", at: end + 150, text: "How is login?", session: LEAD, ...line }], [sent(m)]).mine.size === 0;
   assert.deepEqual(
@@ -521,9 +492,11 @@ test("a message written here is the owner's in the feed: on its way before the c
       not({ text: "How is signup?" }),
       not({ at: end + 100 + 25 * 3_600_000 }),
       not({ at: end + 100 - 60_000 }),
+      not({ at: end + 99 }),
       not({ at: end - 10 * 60_000 }),
+      not({ at: end + 100 }),
     ],
-    [true, true, true, false, true],
+    [true, true, true, true, true, true, false],
   );
   // One that failed was never sent, so no line is it; it stays in the feed as not sent.
   assert.ok(not({}, { state: "failed" }));
@@ -580,7 +553,8 @@ test("a sent message's record: each step the engine reports, kept for the projec
   // A step for another message changes nothing.
   assert.deepEqual(sentStep(sent, { type: "status", id: "other", state: "refused" }), sent);
 
-  // Followed: the engine has it and hasn't said how it ended, and it isn't old.
+  // Followed: the engine has it and hasn't said how it ended. A leader's turn can be long, so its age ends nothing:
+  // the engine saying that it no longer knows the delivery does (test/team-room-findings.test.ts, B2).
   const all: SentMessage[] = (["sending", "waiting", "taken", "started", "refused", "failed"] as const).map((state) => ({
     id: state,
     session: LEAD,
@@ -589,10 +563,19 @@ test("a sent message's record: each step the engine reports, kept for the projec
     state,
   }));
   assert.deepEqual(
-    followed(all, 6000).map((m) => m.id),
+    followed(all).map((m) => m.id),
     ["waiting", "taken"],
   );
-  assert.deepEqual(followed(all, 5000 + FOLLOWED_FOR), []);
+  const lost = sentStep(sentStep(all, { type: "lost", id: "waiting" }), { type: "lost", id: "started" });
+  assert.deepEqual(
+    lost.map((m) => m.state),
+    ["sending", "unknown", "taken", "started", "refused", "failed"],
+    "only one the engine still had is lost; one that was delivered stays delivered",
+  );
+  assert.deepEqual(
+    followed(lost).map((m) => m.id),
+    ["taken"],
+  );
 
   // Kept by project, the newest only, and nothing that isn't a message is read back.
   const s = storage();

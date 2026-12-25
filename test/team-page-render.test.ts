@@ -666,3 +666,72 @@ test("the whole room: who is in the team, the one conversation with its composer
     delete begun.load;
   }
 });
+
+test("a folded update opens to everything its session wrote and reported, as it did before another came after it", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const update = { kind: "update" as const, session: base.sessions[1].session, task: "t-reset", workstream: "ws-login", did: "progress" as const };
+  const note = "Checked the reset mail.\nThe link is right.\nThe third line: the token expires too early.";
+  const first = { ...update, id: "a", at: 1, summary: null, original: note, report: null };
+  const second = { ...update, id: "b", at: 2, summary: null, original: "Now on the token.", report: null };
+  const draw = (conversation: object[]) =>
+    text(renderToStaticMarkup(createElement(Conversation, { data: { ...base, conversation }, filter: null, seeTask() {} })));
+  // Alone, the note opens to all three of its lines.
+  const third = /The link is right\.\nThe third line: the token expires too early\./;
+  assert.match(draw([first]), third);
+  // Another update from the same session about the same task folds it under the newer one. It still opens to all of it.
+  const folded = draw([first, second]);
+  assert.match(folded, /1 earlier update on this/);
+  assert.equal(folded.split("team-update").length, draw([first]).split("team-update").length, "the two are one update in the feed");
+  assert.match(folded, third, "the folded update's third line can still be read");
+  // And to the report it came with.
+  const reported = {
+    ...update,
+    id: "r",
+    at: 1,
+    summary: "Halfway.",
+    original: null,
+    report: {
+      task: { revision: 1, acceptance: ["It works."] },
+      progress: { schema: "report/1", revision: 1, summary: "Halfway.", criteria: [{ index: 0, status: "in-progress" }], next: "Write the tests." },
+    },
+  };
+  const both = draw([reported, second]);
+  assert.match(both, /1 earlier update on this/);
+  assert.match(both, /Full report/);
+  assert.match(both, /Next, the agent says: Write the tests\./);
+});
+
+test("a message that wasn't delivered says where sending it again goes, and is never offered to a session that no longer leads", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const { feed, NO_FILTER } = await vite.ssrLoadModule("/src/team-room.ts");
+  const base = teamSample("run");
+  const lead = base.leader!.session;
+  const docs = "claude:sample-docs";
+  const refused = {
+    id: "m1",
+    session: lead,
+    text: "Please go ahead",
+    at: base.conversation.at(-1)!.at + 1000,
+    state: "refused",
+    reason: "The session closed.",
+  };
+  const draw = (data: TeamPageData) =>
+    written(
+      renderToStaticMarkup(
+        createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, [refused]), seeTask() {}, again() {}, takeBack() {} }),
+      ),
+    );
+  // The session it was written to still leads: the button names it.
+  assert.match(
+    draw(base),
+    /You ·[^|]* \| Please go ahead \| Not delivered: The session closed\. \| Send again to Claude Code · Lead the login work \| Edit it$/,
+  );
+  // Another session leads now. The message says who it was for, and only taking it back is offered.
+  const changed = draw({ ...base, leader: { ...base.leader!, session: docs } });
+  assert.doesNotMatch(changed, /Send again/);
+  assert.match(
+    changed,
+    /You ·[^|]*· to Claude Code · Lead the login work \| Please go ahead \| Not delivered: The session closed\. \| It was written to Claude Code · Lead the login work, which doesn't lead now\. Edit it to send it to Claude Code · Docs and reviews\. \| Edit it$/,
+  );
+});

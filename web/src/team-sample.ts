@@ -85,8 +85,8 @@ const planTask = (key: string, title: string, agent: string, reviewer: string, e
   ...extra,
 });
 
-function run(extra: Partial<TeamRun> = {}): TeamRun {
-  return {
+function run(extra: Partial<TeamRun> = {}): NonNullable<TeamPageData["run"]> {
+  const of: TeamRun = {
     id: "run-sample",
     project: "C:\\Example\\my-app",
     leader: "designation-sample",
@@ -101,6 +101,9 @@ function run(extra: Partial<TeamRun> = {}): TeamRun {
     endedAt: null,
     ...extra,
   };
+  // The run's own record of who led it, as the engine keeps it: one leader, from its start, until it lost it or ended.
+  const led = of.leaderSession === null ? of.startedAt : of.endedAt;
+  return { ...of, leaders: [{ designation: "designation-sample", session: LEADER, from: of.startedAt, until: led }] };
 }
 
 const firstPlan: TeamPlan = {
