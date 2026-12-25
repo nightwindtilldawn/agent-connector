@@ -111,6 +111,8 @@ export async function diagnosticDirectoryId(path: string, signal?: AbortSignal) 
 type Evidence = ContactScope & { identity: string };
 type Grant = ProjectConsent & { identity: string };
 const columns = "root,kind,registered_at AS registeredAt,revision,created_at AS createdAt";
+/** How long the owner may confirm what a preview showed. */
+const CONFIRMATION_MS = 5 * 60_000;
 const owner = { kind: "user" } as const;
 export class ProjectConsents {
   private db: Db;
@@ -196,7 +198,7 @@ export class ProjectConsents {
     if (!evidence) return null;
     const confirmation = randomUUID();
     if (this.previews.size >= 64) this.previews.delete(this.previews.keys().next().value!);
-    this.previews.set(confirmation, { evidence, until: Date.now() + 300000 });
+    this.previews.set(confirmation, { evidence, until: Date.now() + CONFIRMATION_MS });
     return { root: ref.id, kind: ref.kind, registeredAt: evidence.registeredAt, confirmation };
   }
   add(confirmation: string): boolean {

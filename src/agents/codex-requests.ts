@@ -5,11 +5,8 @@
 // follow agent-hud-open's agents/src/hooks/request.rs and
 // platform/src/hooks/reviewer.rs.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { parseClaudeRequest, type ParsedRequest } from "./claude-requests.ts";
+import { cap, parseClaudeRequest, str, type ParsedRequest } from "./claude-requests.ts";
 import { logOnce } from "../log-once.ts";
-
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-const cap = (s: string, n = 2048) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /** Other names Codex (and the agents it borrowed from) gives the same tools. */
 const TOOL_KINDS: Record<string, string> = {

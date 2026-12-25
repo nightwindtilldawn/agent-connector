@@ -9,7 +9,7 @@ import { transcriptFrame } from "./transcriptFrame.ts";
 // own, under its own name, open.
 import { useEffect, useRef, type ReactNode } from "react";
 import type { ConversationItem, MeasuredFile, TurnChanges } from "./api.ts";
-import { countText, editDiff, type DiffLine, type EditDiff } from "./diffs.ts";
+import { countText, editDiff, type DiffLine } from "./diffs.ts";
 import { Markdown } from "./markdown.tsx";
 import { baseName, summarize, type Category } from "./toolView.ts";
 import { nodesOf, type Node, type Step } from "./transcriptModel.ts";

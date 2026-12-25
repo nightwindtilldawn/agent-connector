@@ -11,6 +11,7 @@ export function AgentObservations({ enrollment, changes }: { enrollment: string;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     return watchQuery(
       changes,

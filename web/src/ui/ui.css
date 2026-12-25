@@ -174,7 +174,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-segmented > button:hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
 .ui-segmented > button[aria-checked="true"] { background: var(--color-bg-selected); color: var(--color-accent-fg); font-weight: var(--font-weight-semibold); }
 .ui-segmented > button:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
-.ui-segmented:has(> button:disabled) { opacity: 1; }
 .ui-segmented > button:disabled { color: var(--color-fg-disabled); background: none; cursor: default; }
 .ui-choice-list { display: flex; flex-direction: column; gap: var(--space-1-5); }
 .ui-choice {
@@ -227,7 +226,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-row-text { min-width: 0; flex: 1; }
 .ui-row--stack > .ui-row-text { flex: none; }
 .ui-row-control { flex: none; min-width: 0; }
-.ui-row--stack > .ui-row-control { flex: none; }
 .ui-row-label, .ms-label { display: block; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
 .ui-row-help, .ms-help { display: block; margin-top: var(--space-0-5); font-size: var(--font-size-sm); line-height: var(--line-height-normal); color: var(--color-fg-secondary); }
 .ui-rows > .ui-row:last-child, .ui-group-body > .ui-row:last-child { border-bottom: 0; }
@@ -347,7 +345,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 }
 .ui-confirm--danger { background: var(--color-danger-bg); }
 .ui-confirm-text { font-size: var(--font-size-sm); line-height: var(--line-height-tight); color: var(--color-fg-primary); }
-p.ui-confirm-text { margin: 0; }
 :is(.ui-row, .ms-item, .ms-item-row):has(> .ui-confirm) { flex-wrap: wrap; row-gap: var(--space-2); }
 :is(.ui-row, .ms-item, .ms-item-row) > .ui-confirm { flex: 1 0 100%; }
 :is(.ui-row, .ms-item, .ms-item-row) > .ui-confirm .ui-confirm-text { margin-right: auto; }

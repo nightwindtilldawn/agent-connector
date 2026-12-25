@@ -520,7 +520,6 @@
   color: var(--color-danger-fg);
   background: var(--color-danger-bg);
 }
-.wb-tag.attentionTag,
 .notice {
   background: var(--color-warning-bg);
   color: var(--color-warning-fg);
@@ -536,7 +535,6 @@
   margin: 6px 0 12px;
 }
 .listing,
-.worktree,
 .content > .reviewLine {
   width: 100%;
   padding: 14px 8px;
@@ -550,9 +548,6 @@
 .listing small,
 .listing .wbMeter {
   margin-top: 5px;
-}
-.worktree > small {
-  padding-left: 34px;
 }
 .sessionTitle {
   padding: 8px 28px 16px;

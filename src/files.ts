@@ -1,5 +1,5 @@
 // Small file helpers shared by agents.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 import { join } from "node:path";
 
@@ -7,7 +7,7 @@ import { join } from "node:path";
 export function findFiles(root: string, keep: (name: string) => boolean, depth = 6): string[] {
   const out: string[] = [];
   const walk = (dir: string, level: number) => {
-    let entries;
+    let entries: import("node:fs").Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -31,6 +31,21 @@ export function statOrNull(path: string) {
     return statSync(path);
   } catch {
     return null;
+  }
+}
+
+/** The last `bytes` of a file as text, from its first whole line. Throws when it can't be read. */
+export function readTail(path: string, bytes: number): string {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, bytes);
+    const buf = Buffer.alloc(length);
+    readSync(fd, buf, 0, length, size - length);
+    const text = buf.toString("utf8");
+    return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    closeSync(fd);
   }
 }
 

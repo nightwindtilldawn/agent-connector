@@ -1,6 +1,6 @@
 # Agent Connector roadmap
 
-Status: **revision 2** (2026-12-02). The development stages: what each delivers, what it depends on, and where it
+Status: **revision 3** (2026-12-24). The development stages: what each delivers, what it depends on, and where it
 stands. The architecture they build is in [architecture.md](architecture.md); a stage's detailed design is
 written when the stage begins. Future stages stay short until then: entries marked *provisional* are direction,
 not commitments.
@@ -10,7 +10,7 @@ aren't stages.
 
 ## Billing compatibility before rollout
 
-[Usage & Billing](../README.md#usage--billing) enforces subscription proof or qualified spending controls. An explicit Provider Managed override can delegate billing on Codex and Claude Code queues. Managed Grok hosted execution and Claude workbench memory tasks stay disabled. R1 restrictions remain independent.
+[Usage & Billing](../README.md#usage--billing) enforces subscription proof or qualified spending controls. An explicit Provider Managed override can delegate billing on Codex and Claude Code queues and in a [Grok Build session the owner opens](../README.md#your-own-grok-build-sessions). The AppContainer Grok launcher and Claude workbench memory tasks stay disabled. R1 restrictions remain independent.
 
 ## Stages
 
@@ -24,8 +24,8 @@ aren't stages.
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
 | **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
-| 8 | Shared memory and Dreaming | 7 | The owner workbench has shipped. Qualify Claude reads first, structured proposals second and Codex per thread independently. Real data requires separate owner approval. [Trusted Local Agent profile](adr/0003-trusted-local-agent-profile.md) · [Acceptance gates](stage-8-design.md#6-acceptance-evidence) |
-| 9 | AI Coop | 7, 8 | Shared Working State foundation brought forward on 11 December: task records and a read-only planning board, then claiming, progress and coordination. [Memory delivery](memory-delivery-recommendation.md) |
+| 8 | Shared memory and Dreaming | 7 | The owner workbench has shipped. [Shared Memory in ordinary sessions](ordinary-mcp-memory.md) is merged and unreleased. On the launcher path, qualify Claude reads first, structured proposals second and Codex per thread independently. Real data there requires separate owner approval. [Trusted Local Agent profile](adr/0003-trusted-local-agent-profile.md) · [Acceptance gates](stage-8-design.md#6-acceptance-evidence) |
+| 9 | AI Coop | 7, 8 | Brought forward on 11 December. Merged and unreleased: [task records](working-state.md), claiming, offers, reports, reviews, guidelines and workstreams |
 | later | Team Reflection | 9 | possible |
 
 Details of Stages 1–6 are in the CHANGELOG versions that shipped them.
@@ -40,16 +40,20 @@ versioned events and the audit log.
 The milestone table records the implementation and release history. [Stage 7 milestones](stage-7-design.md#11-milestones)
 
 **Grok CLI as a sender:** the identity foundation shipped in v0.5.0. One-way sending is merged and unreleased (PR #95
-to #98, 10 December): it passed the three live sender checks, and a session opened before the installation is now told
-to open a new one in draft #133. The real CLI passed first contact with a local managed recipient and
+to #98, 10 December): it passed the three live sender checks. Since PR #133 (12 December) a session opened before the
+installation is told to open a new one. The real CLI passed first contact with a local managed recipient and
 separate routing for two windows sharing a leader, using scripted local models. Hosted Auto-review is open.
 Remote workers are disabled and deferred outside local acceptance. [CLI evidence](grok-cli-integration.md#7-acceptance-criteria). Sender qualification is separate from the released Stage 7 scope.
 
 **Managed Grok Build, two-way:** a Grok session the engine starts and owns over native ACP, so Grok can receive and
-answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. On the
-branch `claude/grok-managed-completion`, not merged: opening, reusing and closing it from Settings, replies that wait
-for a busy turn (from PR #118), configurable review limits, session file grants and a non-pausing deadline.
-The pinned client passed a scripted loopback round trip. Hosted prompts remain disabled, including the earlier supervised route. Billing and hosted qualification require a separate review and owner approval. [Managed Grok Build](../experiments/grok-acp/README.md)
+answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. PR #133
+(12 December) added opening, reusing and closing it from Settings, replies that wait for a busy turn (from PR #118),
+configurable review limits, session file grants and a non-pausing deadline. The pinned client passed a scripted loopback
+round trip. This AppContainer route takes no hosted prompts. [Managed Grok Build](../experiments/grok-acp/README.md)
+
+**Grok Build on the owner's account:** a separate route starts the installed client. Its supervised exchange succeeded on
+22 December. Since PR #267 (23 December) a release the owner has reviewed can open owner, coding and collaboration
+sessions. No live session of these three types is recorded yet. [Setup](../experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ## Stage 8: shared memory and Dreaming
 
@@ -178,6 +182,11 @@ R1 itself hasn't run. All four of these gates are outstanding. Each is separate,
 - **What follows.** Project knowledge stays owner-only. The memory direction is the owner's decision.
 [Pilot results](stage-8a-pilot-results.md) · [Pilot runner](stage-8a-pilot-runner.md)
 
+**Shared Memory in ordinary sessions, 16 December.** The owner approved an opt-in path apart from the launcher. Existing Codex and Claude Code sessions search, read and contribute through five MCP tools. Nothing private is shared until the owner publishes it. Merged and unreleased.
+- Manual mode: the owner approves one session at a time. [ADR 0005](adr/0005-ordinary-mcp-memory.md), PR #194
+- Project Trusted mode: one owner decision covers an integration's eligible sessions in the project. [ADR 0006](adr/0006-project-trusted-memory.md), PR #195
+- [Guide](ordinary-mcp-memory.md)
+
 ## Stage 9: AI Coop
 
 The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.
@@ -187,7 +196,10 @@ The same opt-in personal profile applies through Stage 9. OS containment, separa
 - a read-only planning board;
 - then authorized task claiming, progress updates and autonomous coordination.
 
-Next, with its design approved by the owner on 12 December and nothing built yet: [roles, assignment, reports, review and guidelines](working-state-teams.md). It has five milestones, and none depends on Stage 8B, Dreaming or R1.
+Merged since then, all unreleased:
+- [claiming and progress](working-state-claiming.md) (PR #127);
+- [roles, assignment, reports, review and guidelines](working-state-teams.md), in five milestones (PR #135, #136, #137, #143, #144). None depends on Stage 8B, Dreaming or R1;
+- [workstreams](workbench-workstreams-and-board-transition.md) in the Workbench (PR #154 to #160), which replaced the planning board (PR #176).
 
 Task records describe work and never authorize it. [Memory delivery](memory-delivery-recommendation.md)
 
@@ -227,3 +239,4 @@ memory, not collaboration.
   Reflection named, Stage 8's increments provisional, new memory requirements.
 - **Revision 2 (2026-12-02).** Unified Shared Context: Stage 8 develops Shared Knowledge, Stage 9 Shared Working
   State; governance stays with the control plane. Documentation only.
+- **Revision 3 (2026-12-24).** Status only: Grok, Shared Memory in ordinary sessions, and Stage 9's merged work.

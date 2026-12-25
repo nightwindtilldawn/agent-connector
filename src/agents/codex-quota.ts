@@ -5,14 +5,11 @@
 //    account/rateLimits/read and account/read).
 // 2. Otherwise the windows Codex's sessions last recorded: each call's
 //    `token_count` event carries `rate_limits`.
-//
-// Codex isn't installed on the machine this was written on: written from the
-// reference, untested on real data.
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles } from "../files.ts";
-import { codexExecutable } from "./codex-hook-review.ts";
+import { CODEX_CLIENT, codexExecutable } from "./codex-hook-review.ts";
 import { clampPercent, startJsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
 
 function period(minutes: unknown): { short: string; name: string } | null {
@@ -149,7 +146,7 @@ export async function codexFromAppServer(command: string[]): Promise<QuotaReadin
   const server = startJsonProcess(command, ["app-server", "--listen", "stdio://"], { env: { CODEX_HOME: config.codexHome } });
   try {
     const deadline = Date.now() + 30_000;
-    server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } } });
+    server.send({ id: 1, method: "initialize", params: { clientInfo: CODEX_CLIENT } });
     const init = await server.next((m) => m?.id === 1, deadline);
     if (!init) throw new Error(`Codex app-server didn't start${server.stderr() ? `: ${server.stderr().slice(0, 200)}` : ""}`);
     if (init.error) throw new Error(`Codex: ${init.error.message ?? "app-server error"}`);
@@ -160,13 +157,14 @@ export async function codexFromAppServer(command: string[]): Promise<QuotaReadin
     for (let i = 0; i < 2; i++) {
       const m = await server.next((x) => x?.id === 2 || x?.id === 3, deadline);
       if (!m) break;
-      if (m.id === 2) m.error ? (refused = String(m.error.message ?? "app-server error")) : (limits = m.result);
-      else accountResult = m.result;
+      if (m.id === 3) accountResult = m.result;
+      else if (m.error) refused = String(m.error.message ?? "app-server error");
+      else limits = m.result;
     }
     const acct = accountResult?.account;
     if (!limits) {
       if (accountResult?.requiresOpenaiAuth === true && !acct) throw new Error("Codex isn't signed in. Run codex login with ChatGPT to read its quota.");
-      if (acct && acct.type && acct.type !== "chatgpt") {
+      if (acct?.type && acct.type !== "chatgpt") {
         return {
           agent: "codex",
           windows: [],

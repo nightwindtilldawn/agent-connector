@@ -1,27 +1,10 @@
 // Plan limits: how much of each agent's usage windows is spent and when they
-// reset. A compact meter for the top bar, and the full panel.
+// reset, in a panel.
 import { useState } from "react";
-import { resetsIn } from "./activity.ts";
+import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
-import { formatMoney, shownBalances, toolbarBalance } from "./money.ts";
-
-/**
- * What a quota is called where it isn't one program's: Grok's credits cover
- * grok.com chat and Grok CLI alike, and Grok Bot has an allowance of its own.
- */
-const QUOTA_NAMES: Record<string, { name: string; short: string }> = {
-  grok: { name: "SuperGrok", short: "SuperGrok" },
-  "grok-bot": { name: "SuperGrok · Bot", short: "Bot" },
-  antigravity: { name: "Antigravity", short: "Antigravity" },
-};
-const quotaName = (agent: string) => QUOTA_NAMES[agent]?.name ?? AGENTS[agent]?.name ?? agent;
-const quotaShort = (agent: string) => QUOTA_NAMES[agent]?.short ?? AGENTS[agent]?.short ?? agent;
-
-const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
-
-// resetsIn lives in activity.ts (plain, tested with Node); kept importable from here.
-export { resetsIn };
+import { formatMoney, shownBalances } from "./money.ts";
 
 function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
   const used = Math.round(w.usedPercent);
@@ -35,7 +18,7 @@ function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
         </strong>
       </div>
       <div className="meter" role="meter" aria-valuenow={w.usedPercent} aria-valuemin={0} aria-valuemax={100} aria-label={w.name}>
-        <span className={contribution ? "low" : level(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
+        <span className={contribution ? "low" : limitLevel(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
       </div>
       {inspector && !contribution && <span className="limit-reset">{100 - used}% remaining</span>}
       {w.resetAt != null && (
@@ -44,42 +27,6 @@ function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
         </div>
       )}
     </div>
-  );
-}
-
-/** One chip per agent with its first two windows (5h and week). */
-export function LimitChips({ quotas }: { quotas: QuotaReading[] }) {
-  return (
-    <>
-      {quotas
-        .filter((q) => q.windows.length || q.balances?.length)
-        .map((q) => (
-          <span
-            key={q.agent}
-            className="chip limit-chip"
-            title={q.windows.map((w) => `${w.name}: ${Math.round(w.usedPercent)}%${w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : ""}`).join("\n")}
-          >
-            <span className="limit-agent">{quotaShort(q.agent)}</span>
-            {/* The balance in the account's toolbar currency (pools in that currency together). */}
-            {[toolbarBalance(q)]
-              .filter((t) => t && !t.missing)
-              .map((t) => (
-                <span key={t!.currency} className="limit-mini balance">
-                  {formatMoney(t!.amount, t!.currency)}
-                </span>
-              ))}
-            {/* A product's share of a total stays in the panel; the chip shows totals. */}
-            {q.windows
-              .filter((w) => !w.id.startsWith("product:"))
-              .slice(0, 2)
-              .map((w) => (
-                <span key={w.id} className={`limit-mini ${level(w.usedPercent)}`}>
-                  {w.short} {Math.round(w.usedPercent)}%
-                </span>
-              ))}
-          </span>
-        ))}
-    </>
   );
 }
 
@@ -113,7 +60,7 @@ export function LimitsPanel({
     <section className="limits pad">
       <div className="limits-title">
         <h3 className="group">{inspector ? "Provider usage" : "Plan limits"}</h3>
-        <button className="link" disabled={busy} onClick={refresh}>
+        <button type="button" className="link" disabled={busy} onClick={refresh}>
           {busy ? "Reading…" : "Refresh"}
         </button>
       </div>

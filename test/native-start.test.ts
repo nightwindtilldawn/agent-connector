@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
@@ -605,13 +606,19 @@ test("Codex and Claude Code list their own models with control requests only", a
     codex.sent.map((m) => m.method),
     ["initialize", "initialized", "model/list", "model/list"],
   );
+  // The name Codex records as a new thread's originator, which later recognizes the thread.
+  assert.deepEqual(codex.sent[0].params, { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
   const reply = (models: unknown) =>
     scripted((m) => ({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models } } }));
   const claude = reply([
     { value: "default", displayName: "Default" },
     { value: "sonnet", displayName: "Sonnet", description: "Everyday" },
+    { value: "claude-nova-6[1m]", displayName: "Nova 6" }, // a family not known here
   ]);
-  assert.deepEqual(await claudeModels(claude.process), [{ id: "sonnet", name: "Sonnet", description: "Everyday" }]);
+  assert.deepEqual(await claudeModels(claude.process), [
+    { id: "sonnet", name: "Sonnet", description: "Everyday" },
+    { id: "claude-nova-6[1m]", name: "Nova 6", description: "" },
+  ]);
   assert.deepEqual(
     claude.sent.map((m) => [m.type, m.request.subtype]),
     [["control_request", "initialize"]],

@@ -2,7 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
-import { APP_BEARER, freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -27,10 +27,8 @@ mkdirSync(join(root, "codex"), { recursive: true });
 const { parseCodexRequest, codexReviewerIsUser } = await import("../src/agents/codex-requests.ts");
 const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await import("../src/hooks-install.ts");
 const { openDb } = await import("../src/db.ts");
-const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { startServer } = await import("../src/server.ts");
 const { DeepSeekAsks, parseAsk, deepseekResponse } = await import("../src/deepseek-asks.ts");
 const { DSH_PLUGIN_SOURCE } = await import("../src/dsh-plugin-install.ts");
 const plugin = await import(pathToFileURL(DSH_PLUGIN_SOURCE).href);
@@ -107,22 +105,9 @@ test("Codex: the hook goes into ~/.codex/hooks.json and comes out, leaving a val
 });
 
 test("Codex: hook → card → decision, and a turn reviewed by someone else is not held", async () => {
-  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests,
-    webDir: join(root, "web"),
-    dataDir,
-    port,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), requests, webDir: join(root, "web"), dataDir });
   const runHook = (payload: object) => {
     const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "codex"], {
       env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
@@ -178,11 +163,11 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
 
 /** A Harness host: one session, and an approval card the user answers (or not) after `harnessMs`. */
 function fakeHarness(harness: { answer?: unknown; ms?: number }) {
-  const handlers = new Map<string, Function>();
+  const handlers = new Map<string, (...args: any[]) => any>();
   const ctx = {
     agents: { list: () => [{ id: "session-1" }] },
     get: () => undefined,
-    on: (name: string, fn: Function) => handlers.set(name, fn),
+    on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
   };
   let harnessCardClosed = false;
   /** The Harness's own card: answers after `ms` unless its signal aborts first. */

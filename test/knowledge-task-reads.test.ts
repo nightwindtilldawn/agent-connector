@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads, DEFAULT_READ_LIMITS, TASK_LIFETIME_MS, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
-import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
+import { evidenceStore, sha } from "./evidence-store.ts";
 
 const windows = { skip: process.platform !== "win32" };
 const live = () => true;
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 test("upgrading a populated v11 ledger preserves private records and access withdrawal history with no trust or grants", (t) => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -40,29 +34,8 @@ test("upgrading a populated v11 ledger preserves private records and access with
   assert.equal(db.prepare("SELECT generation FROM knowledge_access_epochs WHERE subject='integration:claude'").get()?.generation, 2);
 });
 function setup(t: TestContext, limits = DEFAULT_READ_LIMITS) {
-  const temp = realpathSync.native(tmpdir());
-  const dir = mkdtempSync(join(temp, "ac-task-reads-"));
-  const path = join(dir, "test.db"),
-    workspace = join(dir, "workspace");
-  mkdirSync(workspace);
-  const db = openDb(path);
-  t.after(() => {
-    db.close();
-    const target = realpathSync.native(dir);
-    assert.ok(target === dir && dirname(target) === temp && basename(target).startsWith("ac-task-reads-"));
-    rmSync(target, { recursive: true, maxRetries: 3, retryDelay: 200 });
-  });
-  const p = new Projects(db).register(workspace);
-  assert.ok(p.ok);
-  const enrollment = randomUUID(),
-    audience = randomUUID(),
-    profile = sha("fixed synthetic profile");
-  const owner = new KnowledgeEnrollment(db);
-  owner.change({ action: "enroll", id: enrollment, root: p.root });
-  const curation = new OwnerCuration(db, owner);
-  let now = Date.now();
-  const clock = () => now;
-  const store = new ClaudeTaskReads(db, limits, clock);
+  const made = evidenceStore(t, { prefix: "ac-task-reads-", profile: "fixed synthetic profile", limits });
+  const { store, curation, enrollment, audience, profile, clock, setClock } = made;
   function submit(body: string, intakeCollection?: string) {
     const id = randomUUID();
     curation.change({ action: "submit", enrollment, id, item: id, predecessor: null, body, intakeCollection });
@@ -78,31 +51,14 @@ function setup(t: TestContext, limits = DEFAULT_READ_LIMITS) {
       profile,
       epoch: view.epoch,
       collection: view.collection.id,
-      launchedAt: now,
-      expiresAt: now + 2 * TASK_LIFETIME_MS,
+      launchedAt: clock(),
+      expiresAt: clock() + 2 * TASK_LIFETIME_MS,
       operations,
     };
-    assert.equal(s.grant(g).expiresAt, now + TASK_LIFETIME_MS);
+    assert.equal(s.grant(g).expiresAt, clock() + TASK_LIFETIME_MS);
     return g;
   }
-  return {
-    path,
-    db,
-    workspace,
-    root: p.root,
-    enrollment,
-    audience,
-    profile,
-    owner,
-    curation,
-    clock,
-    advance: (ms: number) => {
-      now += ms;
-    },
-    store,
-    submit,
-    authorize,
-  };
+  return { ...made, advance: (ms: number) => setClock(clock() + ms), submit, authorize };
 }
 
 test("owner configures a bounded named intake; ordinary submissions, corrections and retries cannot widen its audience", windows, (t) => {

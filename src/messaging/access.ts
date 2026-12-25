@@ -8,6 +8,7 @@
 // Another process (an installer's command line) may write here through its own
 // connection to the ledger: every check reads the table, nothing is cached.
 import type { Db } from "../db.ts";
+import { writeTransaction } from "../transaction.ts";
 import type { AgentSessionPrincipal } from "./principal.ts";
 import { sessionKey } from "./principal.ts";
 
@@ -67,16 +68,7 @@ export class AgentAccess {
       this.db.prepare("INSERT OR IGNORE INTO agent_access_revocations (subject, revoked_at, reason) VALUES (?, ?, ?)").run(key, now, reason);
     };
     if (this.db.isTransaction) run();
-    else {
-      this.db.exec("BEGIN IMMEDIATE");
-      try {
-        run();
-        this.db.exec("COMMIT");
-      } catch (error) {
-        if (this.db.isTransaction) this.db.exec("ROLLBACK");
-        throw error;
-      }
-    }
+    else writeTransaction(this.db, run);
     return true;
   }
 

@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +16,7 @@ import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { antigravityDesktopServer, antigravityHelper } from "../src/agents/native-locations.ts";
 import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
-import { test, type TestContext } from "node:test";
+import { before, test, type TestContext } from "node:test";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { Billing } from "../src/billing.ts";
 import { inspectClient } from "../src/client-compatibility.ts";
@@ -32,6 +33,9 @@ import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { stats } from "../src/stats.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const desktop = "antigravity-desktop";
 const owner = { kind: "user" } as const;

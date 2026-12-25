@@ -18,6 +18,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
   const [intake, setIntake] = useState<{ id: string; name: string; enrollment: string }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     return watchQuery(
       changes,

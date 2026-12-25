@@ -21,6 +21,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryId, setRetryId] = useState(() => crypto.randomUUID());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     return watchQuery(
       changes,

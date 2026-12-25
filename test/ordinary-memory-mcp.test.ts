@@ -1,6 +1,7 @@
 // The two MCP clients and both ordinary relay processes talk only to this ephemeral
 // engine. Synthetic fixtures stand in for provider runtime observations. No client
 // launcher, provider account, inference request or experiment harness is involved.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";

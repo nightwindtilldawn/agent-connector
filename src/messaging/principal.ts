@@ -46,3 +46,6 @@ export const meetsTrust = (have: TrustLevel, need: TrustLevel) => RANK[have] >= 
 
 /** A session's key as the rest of the app writes it: "<agent>:<session id>". */
 export const sessionKey = (p: { agent: string; sessionId: string }) => `${p.agent}:${p.sessionId}`;
+
+/** A session key as a caller gives it, in its two parts: the agent's id, then the session's. */
+export const SESSION_KEY = /^([\w-]{1,40}):([\w-]{1,128})$/;

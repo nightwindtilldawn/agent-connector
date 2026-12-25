@@ -54,7 +54,15 @@ function fixture(t: { after(fn: () => void): void }) {
     started.push(session);
     return session;
   });
-  return { a, b, started, launcher, failNext: (reason: string) => void (failNext = reason) };
+  return {
+    a,
+    b,
+    started,
+    launcher,
+    failNext: (reason: string) => {
+      failNext = reason;
+    },
+  };
 }
 
 test("a launcher opens one session, returns it again in its workspace, and refuses another workspace until it is closed", async (t) => {

@@ -3,7 +3,7 @@
 // src/crates/agents/src/hooks/request.rs and request/decision.rs.
 
 import type { Decision, Question, RequestView } from "../api-types.ts";
-export type { Decision, Question, RequestKind } from "../api-types.ts";
+export type { Decision } from "../api-types.ts";
 
 export interface ParsedRequest extends Omit<RequestView, "id" | "agent" | "createdAt"> {
   input: Record<string, any>;
@@ -14,9 +14,11 @@ export interface ParsedRequest extends Omit<RequestView, "id" | "agent" | "creat
 
 const DENIED = "The user denied this tool call in Agent Connector.";
 
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+/** A payload's text, trimmed; undefined when it is blank or not text. */
+export const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const base = (p: string) => p.split(/[\\/]/).pop() ?? p;
-const cap = (s: string, n = 2048) => (s.length > n ? s.slice(0, n) + "…" : s);
+/** Text for a card, cut when it is long. */
+export const cap = (s: string, n = 2048) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 function summary(tool: string, input: any): string {
   switch (tool) {

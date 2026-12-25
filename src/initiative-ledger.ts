@@ -1,12 +1,11 @@
 // Private engine service. The owner adapter supplies verified root evidence,
 // qualification and the actual recipient tuples, never an agent argument.
 import { supportedInitiativeMode } from "./api-types.ts";
-import { randomBytes } from "node:crypto";
 import type { InitiativeMode, InitiativeSettingResult, InitiativeSettings } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { backfillNames, initiativeKey } from "./initiative-names.ts";
-import type { Recipient, Publication, DiscoveryAdmission } from "./initiative-discovery.ts";
+import { type DiscoveryAdmission, opaque, type Publication, type Recipient } from "./initiative-discovery.ts";
 
 export interface OrganizationWrites {
   initiativeWrite<T>(
@@ -33,6 +32,8 @@ function available(probe: () => boolean) {
     return false;
   }
 }
+/** How long the owner may confirm what a preview showed. */
+const CONFIRMATION_MS = 5 * 60_000;
 const owner = { kind: "user" } as const;
 const stale = () => new Error("Refresh this project and review the current scope.");
 export class InitiativeLedger {
@@ -190,8 +191,8 @@ export class InitiativeLedger {
     const now = Date.now();
     for (const [id, p] of this.previews) if (p.until <= now) this.previews.delete(id);
     if (this.previews.size >= 100) throw stale();
-    const token = randomBytes(32).toString("base64url");
-    this.previews.set(token, { root, inc, generation, edit, revision, until: now + 300000 });
+    const token = opaque();
+    this.previews.set(token, { root, inc, generation, edit, revision, until: now + CONFIRMATION_MS });
     return { token, root, revision, edit: structuredClone(edit), previous: this.root(root).mode };
   }
   confirm(token: string) {
