@@ -128,6 +128,7 @@ Import them from `./ui/index.ts`.
 | `Actions` | Every group of adjacent controls | Spacing is `--gap-controls`. `align="end"` for a form's closing actions. |
 | `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. Give it a `subject` (an id, with its revision) when what it is about can change behind it: the question then closes and says so, and confirms nothing. |
 | `CopyField` | A path or command the owner copies | Shows the value in monospace with a small Copy button, and announces "Copied". |
+| `Menu` | A button that opens a short list: choose one of several (who leads), or pick an action or a text to insert | `label` names the button; `children` replace its text. Each item has `label`, optional `help`, `mark`, `group` (a heading before it), `disabled`, and `checked` where the list is a choice of one (the item is then a `menuitemradio`). `footer` adds a row under the list for a related action. Arrow keys, Home and End move; Enter or Space chooses; Escape or a press outside closes and gives the focus back to the button. `align="end"` and `up` say which way it opens. |
 
 Page actions go in the dialog header, just before Close, as an `IconButton` inside `SettingsHeaderActions`
 (exported from `settingsParts.tsx`). A page's refresh is `PageRefresh` (below). Never put a standalone page-level
@@ -192,6 +193,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. |
 | `TextArea` | Longer text |
+| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `tools` go at the left of its foot (a `Menu` of prompts, who it goes to); `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
 | `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon. Errors and warnings are announced politely; `urgent` announces at once, for input that blocks the next step. |
 
@@ -209,6 +211,8 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
+| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` draws it as a drawer at the right edge; `footer` for its closing actions. It renders nothing while closed. |
+| `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
 for what has no component of its own:
@@ -230,6 +234,9 @@ for what has no component of its own:
 | `Badge` | A short state in a card's head (Needs attention, Session open, Ended). `icon` adds the tone's icon. |
 | `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms. `note` adds a sentence under the line that wraps, for why a state is what it is. |
 | `Identity` | An agent or session: logo, title and metadata |
+| `Avatar` | An agent's mark in a list or beside what it said. `presence` adds a dot for a session's state (`running`, `open`, `closed`, `unknown`), always with the state in words nearby. `size`: `sm`, `md` (default), `lg`. |
+| `ProgressBar` | How much of a known total is done or used, with `label` as its accessible name. `tone="warning"` or `"danger"` when the amount itself is the concern (a limit nearly reached). |
+| `ProgressRing` | The same, in the space of an icon, as a row's mark. The row says the numbers in words. |
 
 Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
 do. A state that is fine shows no warning colour at all.
@@ -245,8 +252,11 @@ do. A state that is fine shows no warning colour at all.
 - **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
   `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices.
 - **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
-  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96) and
-  the tooltip's widest line (280). Spacing, type, radius, borders, colour and timing always come from tokens.
+  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96),
+  the tooltip's widest line (280), a dialog's widths (520, 760 wide, 560 as a drawer) and tallest (86vh), a menu's
+  widths (220 to 360) and tallest list (60vh), a composer's tallest field (240), an avatar (24, 32, 36) with its
+  presence dot (9), a list row's least height (36), a progress bar's height (6) and a progress ring (20). Spacing,
+  type, radius, borders, colour and timing always come from tokens.
 
 ## Adoption
 

@@ -327,14 +327,18 @@ export function overwrites(stream: TeamWorkstream, draft: StreamDraft): string |
 // ---- the page's parts ----
 
 export type PagePart = "streams" | "main" | "side";
-/** From this width of the page its parts stand side by side (the same width in team.css). */
-const WIDE = 720;
-const SIDE_BY_SIDE: readonly PagePart[] = ["streams", "main", "side"];
-/** One under another: what waits for the owner first, then the conversation, then the filter and the leader. */
-const STACKED: readonly PagePart[] = ["side", "main", "streams"];
+/**
+ * From these widths of the room a column stands beside the conversation (the same widths in team.css): first the
+ * workstreams and agents, then the overview as well. Under them a column opens over the conversation instead.
+ */
+export const ROOM_WIDTHS = { rail: 760, side: 1100 } as const;
 
-/** The page's parts in the order they are shown at a width: the page writes them in it, so the keyboard goes the way the eye does. */
-export const pageParts = (width: number): readonly PagePart[] => (width < WIDE ? STACKED : SIDE_BY_SIDE);
+/**
+ * The room's columns that stand side by side at a width, in the order they are written and shown: the keyboard goes
+ * the way the eye does at every width, and the conversation is never taken away.
+ */
+export const pageParts = (width: number): readonly PagePart[] =>
+  width >= ROOM_WIDTHS.side ? ["streams", "main", "side"] : width >= ROOM_WIDTHS.rail ? ["streams", "main"] : ["main"];
 
 // ---- the run ----
 
@@ -1552,7 +1556,7 @@ export function advised(data: TeamPageData, task: TeamTask): string[] {
       // One given before the owner let such reviews count is never raised afterwards: only a later one counts.
       const advice = r.beforeSetting ? "That was advice when it was given, and it stays advice" : "That is advice only here";
       if (r.verdict === "approved") return `${who} approved it. ${advice}.`;
-      return `${who} asked for changes. ${advice}${runOpen(data) ? ", and what it found is under “Updates from agents”" : ""}.`;
+      return `${who} asked for changes. ${advice}${runOpen(data) ? ", and what it found is in the conversation" : ""}.`;
     });
   return [...new Set(said)];
 }

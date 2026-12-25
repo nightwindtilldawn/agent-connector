@@ -1,0 +1,409 @@
+// The preview window for `capture.mjs --only room`: the Team room (docs/team.md, "The Team room") in a hidden window
+// on a private engine. It takes the room's pictures at the sizes and in the themes its review asks for, presses what
+// the owner would press, and checks what the room promises: nothing of Team while Team is off, a composer that is
+// always there, a leader chosen from the header, filters over the one conversation, a feed that keeps its place while
+// lines arrive, and columns that never push the page wider than its window.
+const { app, BrowserWindow, session } = require("electron");
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+
+const OUT = process.env.TEAM_PREVIEW_OUT;
+const SIZES = [
+  [1920, 1080],
+  [1440, 900],
+  [1280, 720],
+  [900, 800],
+  [390, 800],
+];
+const THEMES = ["light", "dark"];
+const ALL = ["run", "no-leader", "no-run", "paused", "ended", "leader-closed", "nothing", "limit"];
+const STATES = process.env.TEAM_PREVIEW_STATES ? process.env.TEAM_PREVIEW_STATES.split(",") : ALL;
+
+app.setPath("userData", process.env.TEAM_PREVIEW_PROFILE);
+app.disableHardwareAcceleration();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const waiting = new Map();
+let asked = 0;
+process.on("message", ({ id, answer, error }) => {
+  const { done, fail } = waiting.get(id);
+  waiting.delete(id);
+  if (error) fail(Error(error));
+  else done(answer);
+});
+const ask = (message) =>
+  new Promise((done, fail) => {
+    waiting.set(++asked, { done, fail });
+    process.send({ id: asked, ...message });
+  });
+
+app
+  .whenReady()
+  .then(async () => {
+    const bearers = new Map();
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const bearer = bearers.get(new URL(details.url).origin);
+      if (bearer) details.requestHeaders.Authorization = `Bearer ${bearer}`;
+      callback({ requestHeaders: details.requestHeaders });
+    });
+    const w = new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false } });
+    w.webContents.setFrameRate(30);
+    const run = (code) =>
+      w.webContents.executeJavaScript(code).catch((e) => {
+        throw Error(`${e.message}\n  in: ${code.slice(0, 200)}`);
+      });
+    const wait = async (code, what = code) => {
+      for (let i = 0; i < 150; i++) {
+        if (await run(`Boolean(${code})`)) return;
+        await sleep(80);
+      }
+      throw Error(`Timed out: ${what}. The page shows: ${await run("document.body.innerText.slice(0, 1800)")}`);
+    };
+    const failures = [];
+    const saved = [];
+    const check = (ok, what) => {
+      if (!ok) failures.push(what);
+    };
+    // Paths under the preview's temporary folder or the user's profile never reach a picture.
+    const mask = () =>
+      run(`(() => {
+        const swap = (s) => s.split(${JSON.stringify(process.env.TEAM_PREVIEW_TEMP)}).join("C:\\\\Example").split(${JSON.stringify(process.env.TEAM_PREVIEW_HOME)}).join("%USERPROFILE%").replace(/Example\\\\\\d+\\\\Example/g, "Example");
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.includes(":\\\\")) n.nodeValue = swap(n.nodeValue);
+        for (const el of document.querySelectorAll("[title]")) if (el.title.includes(":\\\\")) el.title = swap(el.title);
+      })()`);
+    const shot = async (name) => {
+      await mask();
+      await sleep(300);
+      writeFileSync(join(OUT, `${name}.png`), (await w.webContents.capturePage()).toPNG());
+      saved.push(name);
+    };
+    const size = async ([width, height]) => {
+      w.setContentSize(width, height);
+      await sleep(120);
+    };
+
+    // ---- the page's parts ----
+    const button = (text, inside = "") => `[...document.querySelectorAll(${JSON.stringify(`${inside} button`)})].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+    const labelled = (label, inside = "") => `document.querySelector(${JSON.stringify(`${inside} [aria-label="${label}"]`)})`;
+    const radio = (group, text) => `[...document.querySelectorAll('[aria-label=${JSON.stringify(group)}] [role=radio]')].find((b) => b.textContent === ${JSON.stringify(text)})`;
+    const field = (label, inside = ".team") =>
+      `(() => { const l = [...document.querySelectorAll(${JSON.stringify(`${inside} label`)})].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); return l && document.getElementById(l.htmlFor); })()`;
+    const row = (text) => `[...document.querySelectorAll(".team-rail .ui-list-row-main")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
+    const item = (text) => `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
+    const says = (text, inside = ".team") => `document.querySelector(${JSON.stringify(inside)})?.textContent.includes(${JSON.stringify(text)})`;
+    const click = async (code, what = code) => {
+      await wait(code, what);
+      await run(`${code}.click(); void 0`);
+    };
+    /** Types into a field as a person's input reaches React: the native setter, then the event. */
+    const type = async (code, text, what) => {
+      await wait(code, what);
+      await run(`(() => { const el = ${code}; const proto = { TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement }[el.tagName] ?? HTMLInputElement;
+        Object.getOwnPropertyDescriptor(proto.prototype, "value").set.call(el, ${JSON.stringify(text)}); el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
+    };
+    const composer = `document.querySelector(".team-compose textarea")`;
+    const enter = (shift = false) => run(`${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: ${shift}, bubbles: true, cancelable: true })); void 0`);
+    const scroller = `document.querySelector(".team-scroll")`;
+    /** Nothing in the window may be wider than it, at any size: no column, no row, no dialog. */
+    const fits = async (name) => {
+      const wide = await run(`(() => { const limit = document.documentElement.clientWidth + 1;
+        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName));
+      })()`);
+      const scrolls = await run("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1");
+      if (wide.length || scrolls) failures.push(`${name}: wider than the window: ${wide.join(", ") || "the page scrolls sideways"}`);
+    };
+
+    // ---- getting there ----
+    let origin = "";
+    const open = async (options) => {
+      const opened = await ask({ world: options });
+      origin = opened.origin;
+      bearers.set(origin, opened.bearer);
+      await size([1440, 900]);
+      await w.loadURL(`${origin}/?view=workspace#pair=${opened.pair}`);
+      await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    };
+    const load = async (query, theme = "light") => {
+      await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); void 0`).catch(() => {});
+      await w.loadURL(`${origin}/${query}`);
+      await wait("document.querySelector('[aria-label=Settings]')", "the app");
+    };
+    const room = async (query = "", theme = "light") => {
+      await load(`?view=team${query}`, theme);
+      await wait(`document.querySelector(".team[data-state]")`, "the Team room");
+    };
+
+    // ---- Team off: nothing of it, and nothing kept ----
+    await open({ web: "this", replies: true });
+    check(!(await run(`Boolean(document.querySelector('.topbar [aria-label="Team"]'))`)), "Team off: the top bar offers Team");
+    await load("?view=team");
+    await wait(says("No project has Team turned on."), "the room's empty state with Team off");
+    check(!(await run(`Boolean(document.querySelector(".team-main, .team-rail, .team-compose"))`)), "Team off: a part of the room is drawn");
+    check((await run(`Object.keys(localStorage).filter((k) => k.includes("team")).join(",")`)) === "", "Team off: the browser kept something of Team");
+    await shot("room-team-off-light-1440x900");
+    await ask({ step: "team-on" });
+    await load("?view=workspace");
+    await wait(`document.querySelector('.topbar [aria-label="Team"]')`, "Team in the top bar once a project has it on");
+
+    // ---- made-up data: every state at every size, in both themes ----
+    if (process.env.TEAM_PREVIEW_ROOM !== "real")
+      for (const state of STATES)
+        for (const theme of THEMES)
+          for (const at of SIZES) {
+            // The first state at every size; the others at the sizes that differ most.
+            if (state !== STATES[0] && ![1440, 390].includes(at[0])) continue;
+            await size(at);
+            await room(`&team-sample=${state}`, theme);
+            await sleep(200);
+            const name = `room-${state}-${theme}-${at[0]}x${at[1]}`;
+            await fits(name);
+            check(await run(`document.querySelector(".team[data-sample]") && ${says("Made-up data")}`), `${name}: the made-up data isn't marked as made up`);
+            check(await run(`Boolean(${composer})`), `${name}: no composer`);
+            await shot(name);
+          }
+
+    // ---- what the owner presses, on made-up data ----
+    if (process.env.TEAM_PREVIEW_ROOM !== "real")
+      for (const theme of THEMES) {
+        await size([1440, 900]);
+        await room("&team-sample=run", theme);
+        // The leader is chosen from the header.
+        await click(`document.querySelector(".team-leader-menu")`, "the leader's menu");
+        await wait(`document.querySelector("[role=menu]")`, "the open menu");
+        check(await run(`document.querySelector("[role=menu] [aria-checked=true]")?.textContent.includes("Lead the login work")`), "The leader's menu doesn't mark who leads");
+        await shot(`room-leader-menu-${theme}-1440x900`);
+        await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); void 0`);
+        await wait(`!document.querySelector("[role=menu]")`, "the menu closed by Escape");
+        check(await run(`document.activeElement === document.querySelector(".team-leader-menu")`), "Escape doesn't give the focus back to the leader's button");
+        // An update opens to its details, in place.
+        await run(`for (const d of document.querySelectorAll(".team-talk details")) d.open = true; void 0`);
+        await shot(`room-details-${theme}-1440x900`);
+        // A workstream, then a session, filters the one conversation.
+        await click(row("Mobile app"), "the Mobile app workstream");
+        await wait(says("Only updates about Mobile app", ".team-filter"), "the workstream's filter");
+        check(!(await run(says("Reset email bug fixed", ".team-talk"))), "A workstream's filter shows another workstream's update");
+        check(await run(says("Get login stable by Friday", ".team-talk")), "A workstream's filter hides what the owner said");
+        await shot(`room-workstream-${theme}-1440x900`);
+        await click(row("Codex · Auth"), "the Codex · Auth session");
+        await wait(says("Only what Codex · Auth said", ".team-filter"), "the session's filter");
+        check(await run(`document.querySelectorAll(".team-talk .team-msg").length === 1`), "A session's filter shows other sessions' updates");
+        await shot(`room-agent-${theme}-1440x900`);
+        await click(button("Show everything", ".team-filter"), "Show everything");
+        // Searching the conversation.
+        await click(labelled("Search the conversation", ".team-main-tools"), "Search");
+        await type(field("Search the conversation", ".team-filter"), "camera", "the search field");
+        await wait(`document.querySelectorAll(".team-talk .team-msg").length === 1`, "the one update that says camera");
+        await shot(`room-search-${theme}-1440x900`);
+        await click(labelled("Close the search", ".team-main-tools"), "Close the search");
+        // Quick prompts fill the composer and send nothing.
+        await click(button("Quick prompts", ".team-compose"), "Quick prompts");
+        await wait(`document.querySelector(".team-compose [role=menu]")`, "the prompts");
+        await shot(`room-quick-prompts-${theme}-1440x900`);
+        await click(item("Ask for a status summary"), "a prompt");
+        await wait(`${composer}.value.startsWith("Give me a short status summary")`, "the prompt in the composer");
+        // The plan and the tasks are one press away, and the composer stays.
+        await click(radio("What to show", "Plan"), "Plan");
+        await wait(says("Approve revision 2 of the plan?", ".team-main"), "the plan");
+        check(await run(`${composer}.value.startsWith("Give me a short status summary")`), "The draft was lost when the plan was shown");
+        await shot(`room-plan-${theme}-1440x900`);
+        await click(radio("What to show", "Tasks and rubrics"), "Tasks");
+        await wait(`document.querySelector(".team-tasks")`, "the tasks");
+        await shot(`room-tasks-${theme}-1440x900`);
+        await click(radio("What to show", "Conversation"), "Conversation");
+        // A decision's "Review" in the feed goes to its card, and the conversation stays where it was.
+        await click(button("Review", ".team-talk"), "Review, on the blocked update");
+        check(await run(`document.activeElement?.classList.contains("team-need") || document.activeElement?.closest(".team-side")`), "Review doesn't go to what waits for the owner");
+        // The overview hides and shows, and its width is the owner's.
+        await click(labelled("Hide the overview", ".team-main-tools"), "Hide the overview");
+        await wait(`document.querySelector(".team").dataset.side === "hidden"`, "the overview hidden");
+        check(await run(`document.querySelector(".team-main-tools .ui-badge")?.textContent === "7"`), "With the overview hidden, the header doesn't say how much needs the owner");
+        await shot(`room-overview-hidden-${theme}-1440x900`);
+        await click(`document.querySelector('.team-main-tools [aria-label^="Show the overview"]')`, "Show the overview");
+        // Start a run opens over the conversation, never above it.
+        await room("&team-sample=ended", theme);
+        await click(button("Start another run…", ".team-compose"), "Start another run");
+        await wait(`document.querySelector("dialog[open]")?.textContent.includes("Start another run")`, "the start dialog");
+        await shot(`room-start-run-${theme}-1440x900`);
+        await click(labelled("Close", "dialog[open]"), "Close");
+        // Narrow: the columns open over the conversation.
+        await size([390, 800]);
+        await room("&team-sample=run", theme);
+        check((await run(`document.querySelector(".team").dataset.rail`)) === "closed", "Narrow: the left column isn't a drawer");
+        await click(labelled("Show workstreams and agents", ".team-main-head"), "Show workstreams and agents");
+        await wait(`document.querySelector(".team").dataset.rail === "open"`, "the left column open");
+        await shot(`room-rail-open-${theme}-390x800`);
+        await click(row("Login fixes"), "a workstream, in the drawer");
+        await wait(`document.querySelector(".team").dataset.rail === "closed"`, "the drawer closed by choosing");
+        await click(`document.querySelector('.team-main-tools [aria-label^="Show the overview"]')`, "Show the overview");
+        await wait(`document.querySelector(".team").dataset.side === "open"`, "the overview open");
+        await fits(`room-side-open-${theme}-390x800`);
+        await shot(`room-side-open-${theme}-390x800`);
+        await run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); void 0`);
+        await wait(`document.querySelector(".team").dataset.side === "closed"`, "the overview closed by Escape");
+        await run(`localStorage.removeItem("agent-connector.team-room"); void 0`);
+      }
+
+    // ---- the engine's own data: the owner's part pressed in the room ----
+    await size([1440, 900]);
+    await room("");
+    const real = async (name, prepare = async () => {}) => {
+      for (const theme of THEMES)
+        for (const at of [
+          [1440, 900],
+          [390, 800],
+        ]) {
+          await size(at);
+          await room("", theme);
+          await prepare();
+          await sleep(200);
+          await fits(`real-${name}-${theme}-${at[0]}x${at[1]}`);
+          check(!(await run(`Boolean(document.querySelector(".team[data-sample]")) || ${says("Made-up data")}`)), `${name}: the engine's own data is marked as made up`);
+          await shot(`real-${name}-${theme}-${at[0]}x${at[1]}`);
+        }
+      await size([1440, 900]);
+      await room("");
+    };
+    // Nobody leads, and there is no run: the room is there all the same, and says what to do first.
+    await wait(says("Nobody leads yet. Choose a leader to write to.", ".team-compose"), "why nothing can be written yet");
+    check(await run(`${composer}.disabled`), "No leader: the composer takes text for nobody");
+    await real("no-leader");
+    // The leader is chosen from the header, by the existing designation.
+    await click(`document.querySelector(".team-leader-menu")`, "the leader's menu");
+    await click(item("Lead the login work"), "a session to lead");
+    await wait(`document.querySelector(".team-leader-menu").textContent.includes("Leader · Claude Code · Lead the login work")`, "the leader in the header");
+    await wait(`!${composer}.disabled`, "the composer, once somebody leads");
+    await real("no-run");
+    // Writing to the leader: Shift+Enter is a new line, Enter sends, and the message is the owner's in the feed.
+    await type(composer, "Before any run: which part of login worries you most?", "the composer");
+    await enter(true);
+    check(!(await run(`Boolean(document.querySelector(".team-line--owner"))`)), "Shift+Enter sent the message");
+    await enter();
+    await wait(`document.querySelector(".team-line--owner .team-bubble")?.textContent.startsWith("Before any run")`, "the owner's message in the feed");
+    check((await run(`${composer}.value`)) === "", "The composer kept the text it sent");
+    await sleep(1500);
+    const delivery = await run(`document.querySelector(".team-line--owner")?.dataset.state ?? "delivered"`);
+    console.log(`Room: a message typed here ${delivery === "failed" || delivery === "refused" ? "was not delivered on this private engine, and the room says so" : `stands as "${delivery}"`}.`);
+    await shot(`real-message-${delivery}-light-1440x900`);
+    await ask({ step: "leader-answers" });
+    await wait(says("The reset link, because people write to us about it.", ".team-talk"), "the leader's answer in the feed, with no run open");
+    await real("before-run");
+
+    // A run is started from a dialog, and its goal is the owner's line in the same conversation.
+    await click(button("Start a run…", ".team-compose"), "Start a run");
+    await type(field("Goal", "dialog[open]"), "Get login stable by Friday, and keep the mobile build moving.", "the goal");
+    await type(field("Turn limit", "dialog[open]"), "20", "the turn limit");
+    await click(button("Start run", "dialog[open]"), "Start run");
+    await wait(`!document.querySelector("dialog[open]")`, "the dialog closed once the run started");
+    await wait(says("The run started.", ".team-talk"), "the started run");
+    check(await run(says("Before any run: which part of login worries you most?", ".team-talk")), "Starting a run took the earlier conversation away");
+    await ask({ step: "talk" });
+    await wait(says("Login comes first.", ".team-talk"), "the leader's own words");
+    await ask({ step: "propose" });
+    await wait(says("Approve the plan?", ".team-side"), "the plan under Needs you");
+    await real("plan-waits");
+    await click(button("Review the plan", ".team-side"), "Review the plan");
+    await wait(says("Approve the plan?", ".team-main"), "the plan");
+    await click(button("Approve", ".team-main"), "Approve");
+    await click(radio("What to show", "Conversation"), "Conversation");
+    await wait(says("You approved the plan.", ".team-talk"), "the approval in the feed");
+    await ask({ step: "work" });
+    await wait(`document.querySelectorAll(".team-talk .team-update").length > 0`, "the sessions' updates");
+    await real("working");
+
+    // Lines that arrive while the owner reads back move nothing; at the end, the feed follows.
+    await ask({ step: "long-talk" });
+    await wait(says("Answer 24:", ".team-talk"), "a long conversation");
+    await run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
+    await sleep(200);
+    await run(`${scroller}.scrollTop = 300; void 0`);
+    await sleep(200);
+    await ask({ step: "more-talk" });
+    await wait(says("Line 1 since then", ".team-talk"), "a line arriving");
+    check(Math.abs((await run(`${scroller}.scrollTop`)) - 300) < 4, "A line that arrived moved the conversation while it was read");
+    await wait(`[...document.querySelectorAll(".team-latest button")].some((b) => b.textContent.includes("Jump to latest"))`, "Jump to latest");
+    await shot("real-long-reading-back-light-1440x900");
+    await click(`document.querySelector(".team-latest button")`, "Jump to latest");
+    await sleep(900);
+    check(await run(`${scroller}.scrollHeight - ${scroller}.scrollTop - ${scroller}.clientHeight < 48`), "Jump to latest doesn't reach the end");
+    await ask({ step: "more-talk" });
+    await wait(says("Line 2 since then", ".team-talk"), "another line arriving");
+    await sleep(200);
+    check(await run(`${scroller}.scrollHeight - ${scroller}.scrollTop - ${scroller}.clientHeight < 48`), "At its end, the conversation doesn't follow a new line");
+    await real("long");
+
+    // Paused, from the overview.
+    await click(button("Pause this run", ".team-side"), "Pause this run");
+    await wait(says("This run is paused", ".team-side"), "the paused run");
+    await real("paused");
+    await click(button("Resume this run", ".team-side"), "Resume this run");
+    await wait(`!${says("This run is paused", ".team-side")}`, "the run resumed");
+
+    // Another leader, from the header: the conversation, the workstreams and the tasks stay.
+    const lines = await run(`document.querySelectorAll(".team-talk > li").length`);
+    await click(`document.querySelector(".team-leader-menu")`, "the leader's menu");
+    await wait(`document.querySelector("[role=menu]")`, "the open menu");
+    await shot("real-leader-menu-light-1440x900");
+    await click(item("Docs and reviews"), "another session to lead");
+    await wait(`document.querySelector(".team-leader-menu").textContent.includes("Docs and reviews")`, "the new leader in the header");
+    await wait(says("Leader changed to Claude Code · Docs and reviews.", ".team-talk"), "the change, said in the conversation");
+    check((await run(`document.querySelectorAll(".team-talk > li").length`)) >= lines, "A new leader took lines out of the conversation");
+    for (const kept of ["Login comes first.", "Before any run: which part of login worries you most?"]) check(await run(says(kept, ".team-talk")), `A new leader took "${kept}" out of the conversation`);
+    check(await run(says("Login fixes", ".team-rail")), "A new leader took the workstream away");
+    await real("leader-switched");
+
+    // A session that closed: the room says so beside it, and where it leads, why nothing can be written.
+    await ask({ step: "close-leader" });
+    await wait(says("is closed. Agent Connector doesn't open it", ".team-compose"), "a closed leader, said at the composer");
+    check(await run(`${composer}.disabled`), "A closed leader: the composer still takes text");
+    await real("disconnected");
+    await ask({ step: "open-leader" });
+    await wait(`!${composer}.disabled`, "the leader open again");
+
+    // After the run the room is the same room.
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button, .team-side button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run");
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button")].filter((b) => b.textContent.trim() === "Stop run").at(-1)`, "Stop run, confirmed");
+    await wait(says("The run ended.", ".team-talk"), "the ended run");
+    check(!(await run(`${composer}.disabled`)), "After a run, the composer is closed");
+    check(await run(says("Login comes first.", ".team-talk")), "The run's conversation is gone once it ended");
+    await ask({ step: "after-run" });
+    await wait(says("Nothing more is running. Tell me when you want the next run.", ".team-talk"), "what the leader says after the run");
+    await real("ended");
+
+    // Every control is reached with Tab, and shows where the focus is.
+    w.webContents.debugger.attach("1.3");
+    await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await run(`document.querySelector(".team button, .team select").focus(); void 0`);
+    const seen = [];
+    const unringed = [];
+    for (let i = 0; i < 200; i++) {
+      const at = await run(`(() => { const el = document.activeElement; if (!el || !el.closest(".team")) return null; const s = getComputedStyle(el); const box = el.closest(".ui-composer") ? getComputedStyle(el.closest(".ui-composer")) : s;
+        // The app's resize handle shows the focus as its own line.
+        const line = el.getAttribute("role") === "separator" && !/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(el, "::after").backgroundColor);
+        return { name: (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 50), ring: line || (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) || (box.outlineStyle !== "none" && parseFloat(box.outlineWidth) > 0) }; })()`);
+      if (!at) break;
+      seen.push(at.name);
+      if (!at.ring) unringed.push(at.name);
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
+      await sleep(40);
+    }
+    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Send", "Pause all"])
+      check(
+        seen.some((s) => s.includes(name)),
+        `Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`,
+      );
+    check(unringed.length === 0, `Keyboard: no focus outline on: ${unringed.join(" | ")}`);
+    w.webContents.debugger.detach();
+
+    if (failures.length) {
+      console.error(failures.join("\n"));
+      return app.exit(1);
+    }
+    console.log(`Team room checks passed. ${saved.length} pictures.`);
+    app.exit(0);
+  })
+  .catch((error) => {
+    console.error(error);
+    app.exit(1);
+  });

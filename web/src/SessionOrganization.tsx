@@ -70,11 +70,9 @@ interface Shown {
 export function SessionOrganization({ project, changes, ...shown }: Shown & { project: string; changes: EventTarget }) {
   const [now, show] = useState<Organization | null>(null);
   const [failed, fail] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [said, say] = useState<string[]>([]);
+  const deciding = useOrganizing(changes);
   useEffect(() => {
     show(null);
-    say([]);
     return watchQuery(
       changes,
       (signal) => api.organization(project, signal),
@@ -86,8 +84,14 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
     );
   }, [project, changes]);
   if (!now) return failed ? <Notice tone="warning">How sessions are organized couldn't be read. It is tried again at the next change.</Notice> : null;
+  return <OrganizationPanel key={project} now={now} {...deciding} {...shown} />;
+}
 
-  async function decide(request: OrganizationRequest) {
+/** The owner's decisions, one at a time, and what the last one couldn't do. */
+export function useOrganizing(changes: EventTarget) {
+  const [busy, setBusy] = useState(false);
+  const [said, say] = useState<string[]>([]);
+  const decide = async (request: OrganizationRequest) => {
     setBusy(true);
     say([]);
     try {
@@ -99,8 +103,8 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
       setBusy(false);
       changes.dispatchEvent(new Event("change"));
     }
-  }
-  return <OrganizationPanel now={now} busy={busy} said={said} decide={decide} {...shown} />;
+  };
+  return { busy, said, decide };
 }
 
 /** The same, for a page that reads the project's organization itself. */
@@ -111,17 +115,20 @@ export function OrganizationPanel({
   decide,
   nameOf,
   open,
+  part,
 }: Shown & {
   now: Organization;
+  /** Only what waits for the owner, or only what was placed. Left out: both. */
+  part?: "waiting" | "placed";
   busy: boolean;
   /** What the last decision couldn't do, in words. */
   said: string[];
   decide: (request: OrganizationRequest) => Promise<unknown>;
 }) {
   const { project } = now;
-  const groups = waitingGroups(now);
+  const groups = part === "placed" ? [] : waitingGroups(now);
   const standing = now.recent.filter((c) => !c.ended);
-  if (now.policy === "off" && !groups.length && !now.recent.length) return null;
+  if (part === "waiting" ? !groups.length && !said.length : now.policy === "off" && !groups.length && !now.recent.length) return null;
   const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
   const session = (key: string) => (
     <Button variant="quiet" size="sm" onClick={() => open(key)}>
@@ -131,10 +138,12 @@ export function OrganizationPanel({
   const has = coverage(now);
   return (
     <div className="organized">
-      <p>
-        {has.placed} of {has.sessions} sessions are in a workstream
-        {has.automatic > 0 && <>, {has.automatic} of them placed automatically</>}.
-      </p>
+      {part !== "waiting" && (
+        <p>
+          {has.placed} of {has.sessions} sessions are in a workstream
+          {has.automatic > 0 && <>, {has.automatic} of them placed automatically</>}.
+        </p>
+      )}
       {said.length > 0 && <Notice tone="warning">{said.join(" ")}</Notice>}
       {groups.map((g) => {
         const ids = g.rows.map((r) => r.id);
@@ -164,7 +173,7 @@ export function OrganizationPanel({
           </section>
         );
       })}
-      {now.recent.length > 0 && (
+      {part !== "waiting" && now.recent.length > 0 && (
         <Disclosure summary="Placed automatically" meta={String(now.recent.length)}>
           <ul>
             {now.recent.map((c) => (
