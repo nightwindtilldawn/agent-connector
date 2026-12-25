@@ -16,13 +16,14 @@ const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 /**
  * The left column from the engine's answer, with what the page's own data says of the run on top. Every session that
  * is in a workstream is listed, also one that no run, role or task names; of the rest, those with a part in the
- * project and those that aren't closed. A closed session in no workstream is left to the Workbench.
+ * project and those that aren't closed. A closed session in no workstream is left to the Workbench. The engine places
+ * nothing in an archived workstream and lists none: one that the run still has tasks in stays as the page has it.
  */
 export function organizedInput(base: RosterInput, org: Organization, nameOf: (session: string) => string, outside: readonly OutsideTask[] = []): RosterInput {
   const run = new Map(base.workstreams.map((w) => [w.id, w]));
   const parts = new Map(base.sessions.map((s) => [s.session, s]));
   const inside = (id: string) => org.sessions.filter((s) => s.place.workstream === id).length;
-  const workstreams = org.workstreams.map((w): RosterWorkstream => {
+  const active = org.workstreams.map((w): RosterWorkstream => {
     const own = run.get(w.id);
     // All its tasks, a run's and the others, as the Workbench counts them. How far the run is, the overview says.
     const { total, done, blocked, review } = w.tasks;
@@ -44,6 +45,7 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
       needs: (own?.needs ?? 0) + Number(org.waiting.some((p) => p.workstream === w.id)) + outside.filter((t) => t.workstream === w.id).length,
     };
   });
+  const workstreams = [...active, ...base.workstreams.filter((w) => !active.some((a) => a.id === w.id))];
   const listed = new Set(org.sessions.map((s) => s.session));
   // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
   const alsoIn = (primary: string | null, engines: RosterSession["also"], own?: RosterSession): RosterSession["also"] => {

@@ -347,7 +347,7 @@ test("with organization off the room is what the run, the roles and the tasks ma
       ...rosterInput(data),
       sessions: Array.from({ length: 9 }, (_, i) => ({ ...one, session: `a:${i}`, name: `Nine ${i}`, leader: false })),
     });
-    const place = { stream: null, session: null, seen: 0, led: [] };
+    const place = { stream: null, session: null, seen: 0 };
     const rail = (headed: boolean) =>
       renderToStaticMarkup(
         createElement(TeamRail, { roster: many, place, onPlace() {}, project: { id: "p", name: "p" }, projects: [], onProject() {}, headed }),
@@ -514,6 +514,30 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
     (s) => s,
     [{ id: "t", title: "Paper", workstream: "w", sessions: ["a:in"] }],
   );
+  // An archived workstream, which the engine doesn't list, stays while the run has tasks in it. They are counted once,
+  // and whoever has one is found by it.
+  const old = { ...stream("old"), tasks: { total: 2, done: 1, blocked: 0, review: 0 }, note: "1 of 2 done · archived", needs: 1 };
+  const archived = organizedInput(
+    {
+      workstreams: [old],
+      all: { note: "1 of 2 done", needs: 1, done: 1, total: 2 },
+      sessions: [{ ...named, place: { workstream: "old" }, also: [], tasks: [task("Check", "review", "ready", "old") as never] }],
+    },
+    org,
+    (s) => s,
+  );
+  assert.deepEqual(
+    [archived.all, archived.workstreams.map((x) => [x.id, x.note, x.needs])],
+    [
+      { note: "2 of 5 done", total: 5, done: 2, needs: 1 },
+      [
+        ["w", "1 of 3 done · 5 sessions", 0],
+        ["v", "0 sessions", 0],
+        ["old", "1 of 2 done · archived", 1],
+      ],
+    ],
+  );
+  assert.deepEqual(archived.sessions.find((s) => s.session === "a:reviewer")?.also, [{ workstream: "old", as: "review" }]);
   // All workstreams together have what their rows have, also where no run has a task: tasks, and what waits for the owner.
   assert.deepEqual(
     [input.all, input.workstreams.map((x) => [x.note, x.needs])],
