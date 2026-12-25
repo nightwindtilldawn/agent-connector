@@ -122,6 +122,37 @@ run("a session's own word: a new workstream that agents see, and the next sessio
   assert.equal(w.dispatched.length, 0);
 });
 
+run(
+  "a workstream that waits for the owner is offered to the next session by name, so that both wait for one",
+  async (w) => {
+    assert.equal((await w.says(OTHER, w.make("Billing ledger", "What each provider charges"))).outcome, "waiting");
+    const asked = await w.call(WORKER, "organize_sessions", { sessions: [w.make("Ledger of billing", "Provider charges")] });
+    assert.equal(asked.results[0].outcome, "choose");
+    const [first] = asked.results[0].related;
+    assert.deepEqual(
+      [first.name, first.suggested, first.id, asked.suggested],
+      ["Billing ledger", true, undefined, [{ name: "Billing ledger", purpose: "What each provider charges" }]],
+    );
+    assert.equal((await w.says(WORKER, { purpose: "Charges", workstream: { create: { name: "billing LEDGER" } } })).outcome, "waiting");
+    const read = await w.overview();
+    assert.deepEqual(read.suggested, [{ name: "Billing ledger", purpose: "What each provider charges" }]);
+    assert.deepEqual(read.sessions.find((x: { session: string }) => x.session === OTHER).waiting, { create: "Billing ledger" });
+    assert.equal(w.s.organizer.decide({ project: w.project, action: "approve", ids: w.view().waiting.map((x) => x.id) }).done, 2);
+    assert.deepEqual([w.names(), w.at(OTHER), w.at(WORKER)], [["Billing ledger"], "Billing ledger", "Billing ledger"]);
+    // Once it is declined or made, it is offered no more.
+    assert.equal((await w.overview()).suggested, undefined);
+  },
+  "suggest",
+);
+
+run("a name an agent can't know is held is suggested to nobody", async (w) => {
+  w.hide(w.owner("Secret launch"));
+  assert.equal((await w.says(OTHER, w.make("Secret launch", "The launch"))).outcome, "waiting");
+  assert.equal((await w.overview()).suggested, undefined);
+  const next = await w.call(WORKER, "organize_sessions", { sessions: [w.make("Launch secrets", "The launch")] });
+  assert.deepEqual([next.results[0].outcome, next.suggested], ["placed", undefined]);
+});
+
 run("Team's plans: a leader reads organized workstreams as an agent's words, and the card names one that a plan would double", async (w) => {
   await w.says(OTHER, w.make("Billing ledger", "What each provider charges"));
   const run = w.start();

@@ -432,13 +432,19 @@ export class Organizer {
       const { name, distinct } = e.to.create;
       const same = made.get(initiativeKey(name) as string);
       if (same) return { ...base, ...this.outcome(scene, key, this.settle(scene, key, same, g, caller.principal)) };
+      // One that waits for the owner is offered like one that is there. Asking for exactly its name joins it.
+      const wanted = suggestions([...scene.waiting.values()].filter((w) => w.session !== key));
+      const joins = wanted.some((s) => initiativeKey(s.name) === initiativeKey(name));
       const worked = new Map<string, number>();
       for (const w of scene.worked.get(key) ?? []) if (w.stream) worked.set(w.stream, (worked.get(w.stream) ?? 0) + 1);
       const alike = related(
         { name, purpose: e.to.create.purpose || purpose, refs: references(name, e.to.create.purpose, purpose, known.title) },
-        [...scene.streams.values()].filter((s) => s.active && !s.hidden).map((s) => ({ ...s, refs: this.citedIn(scene, s.id) })),
+        [
+          ...[...scene.streams.values()].filter((s) => s.active && !s.hidden).map((s) => ({ ...s, refs: this.citedIn(scene, s.id) })),
+          ...(joins ? [] : wanted).map((s) => ({ ...s, refs: new Set(references(s.name, s.purpose)) })),
+        ],
         worked,
-      ).filter((r) => r.sameName || !distinct);
+      ).filter((r) => r.sameName || !(distinct || joins));
       if (alike.length) return { ...base, outcome: "choose", related: alike };
       const done = this.create(scene, key, { name, purpose: e.to.create.purpose || purpose }, g, caller.principal);
       const place = scene.places.get(key);
@@ -460,12 +466,24 @@ export class Organizer {
     if (!outcome.ok || !Array.isArray(outcome.results)) return outcome;
     const rows = outcome.results as Array<{ outcome: string; related?: Related[] }>;
     if (!rows.some((r) => r.outcome === "choose" || r.outcome === "noted")) return outcome;
-    const streams = this.deps.claims().inProject(caller, (project) => this.choices(this.streams(project))) ?? [];
+    const [streams, asked] = this.deps
+      .claims()
+      .inProject(caller, (project) => [
+        this.choices(this.streams(project)),
+        suggestions(this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state = 'waiting' ORDER BY seq", project)),
+      ]) ?? [[], []];
     const visible = new Set(streams.map((s) => s.id));
+    const now = (r: Related): object[] => {
+      if (!r.suggested) return visible.has(r.id) ? [r] : [];
+      const { id, ...rest } = r;
+      const s = asked.find((x) => x.id === id);
+      return s ? [{ name: s.name, ...rest }] : [];
+    };
     return {
       ...outcome,
-      results: rows.map((r) => ({ ...r, ...(r.related && { related: r.related.filter((x) => visible.has(x.id)) }) })),
+      results: rows.map((r) => ({ ...r, ...(r.related && { related: r.related.flatMap(now) }) })),
       workstreams: streams,
+      ...suggestedPart(asked),
     };
   }
 
@@ -493,6 +511,7 @@ export class Organizer {
           .filter((s) => !s.hiddenFromAgents)
           .slice(0, ORGANIZE_LIMITS.choices)
           .map(({ hiddenFromAgents: _hidden, ...s }) => s),
+        ...suggestedPart(suggestions([...scene.waiting.values()])),
         sessions: rows.map((row, i) => this.forLeader(scene, page[i], row, due.has(row.session), ownRun)),
         total: shown.length,
         needWord: due.size,
@@ -509,6 +528,8 @@ export class Organizer {
     const at = seen(row.place.workstream);
     // A blocker of its own run's task is read in list_tasks, which answers the wake-up it raised (ADR 0007).
     const blocked = row.tasks.some((t) => t.column === "blocked" && ownRun.has(t.id));
+    const wait = scene.waiting.get(row.session);
+    const waitsFor = wait && (seen(wait.workstream) ? { workstream: wait.workstream } : suggestions([wait]).map(({ name }) => ({ create: name }))[0]);
     return {
       session: row.session,
       agent: row.agent,
@@ -519,7 +540,7 @@ export class Organizer {
       ...(s.named && s.title ? { name: s.title } : { folder: s.cwd ? basename(s.cwd) : null, cites: references(s.title, scene.planned.get(s.key)) }),
       ...(row.purpose && { purpose: row.purpose, purposeBy: row.purposeBy }),
       place: at ? { workstream: at, by: row.place.by } : row.place.by === "owner" || row.place.workstream ? { workstream: null, organized: true } : null,
-      ...(scene.waiting.has(row.session) && { waiting: true }),
+      ...(wait && { waiting: waitsFor ?? true }),
       also: row.also.filter((a) => seen(a.workstream)),
       roles: row.roles.map((r) => ({ ...r, ...(r.workstream && !seen(r.workstream) && { workstream: null, part: true }) })),
       tasks: row.tasks.map((t) => ({ ...t, workstream: seen(t.workstream) })),
@@ -553,6 +574,7 @@ export class Organizer {
       return {
         thisSession: "Nothing says which workstream this session belongs to. Call organize_sessions once you know.",
         workstreams: this.choices(scene.streams),
+        ...suggestedPart(suggestions([...scene.waiting.values()])),
       };
     }, false);
   }
@@ -1481,6 +1503,18 @@ const ident = (value: unknown, field: string) => {
   if (typeof value !== "string" || !value || value.length > 64) throw invalid(`${field} is an id, as the tools show it.`);
   return value;
 };
+
+/** The workstreams sessions asked for that aren't made yet, each once. One whose name agents can't know is held isn't said. */
+function suggestions(waiting: readonly PlaceRow[]): Array<{ id: string; name: string; purpose: string; suggested: true }> {
+  const found = new Map<string, { id: string; name: string; purpose: string; suggested: true }>();
+  for (const w of [...waiting].sort((a, b) => a.seq - b.seq)) {
+    const key = w.create_name === null || w.waits === "name" ? null : initiativeKey(w.create_name);
+    if (key && !found.has(key)) found.set(key, { id: w.id, name: w.create_name as string, purpose: w.create_purpose ?? "", suggested: true });
+  }
+  return [...found.values()];
+}
+const suggestedPart = (asked: ReturnType<typeof suggestions>) =>
+  asked.length ? { suggested: asked.slice(0, ORGANIZE_LIMITS.choices).map(({ name, purpose }) => ({ name, purpose })) } : {};
 
 function asked(args: Record<string, unknown>): { entries: Asked[]; merge: Array<{ from: string; into: string }> } {
   const { sessions = [], merge = [] } = args;

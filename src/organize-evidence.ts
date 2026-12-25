@@ -92,12 +92,15 @@ const shared = (a: Set<string>, b: Set<string>) => [...a].filter((w) => b.has(w)
 
 export interface Described {
   id: string;
+  /** Asked for by a session and not made yet: `id` is the suggestion's. */
+  suggested?: true;
   name: string;
   purpose: string;
   refs: ReadonlySet<string>;
 }
 export interface Related {
   id: string;
+  suggested?: true;
   /** Its name is the same but for case and spaces: no second one can be made. */
   sameName: boolean;
   words: string[];
@@ -128,7 +131,16 @@ export function related(
       const nameAlike = inName.length > 0 && inName.length >= Math.min(name.size, itsName.size) / 2;
       const alike = nameAlike || (inAll.length > 1 && inAll.length >= Math.min(all.size, itsAll.size) * 0.4);
       const score = (sameName ? 1000 : 0) + refs.length * 20 + tasks * 10 + inName.length * 5 + inAll.length;
-      return { id: s.id, sameName, words: inAll, refs, tasks, score, counts: sameName || refs.length > 0 || tasks > 0 || alike };
+      return {
+        id: s.id,
+        ...(s.suggested && { suggested: s.suggested }),
+        sameName,
+        words: inAll,
+        refs,
+        tasks,
+        score,
+        counts: sameName || refs.length > 0 || tasks > 0 || alike,
+      };
     })
     .filter((s) => s.counts)
     .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
