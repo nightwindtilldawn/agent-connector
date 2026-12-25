@@ -1834,14 +1834,18 @@ test("a delivery its client definitely refuses after taking it gives the turn ba
   s.seen(s.beta, next.id!);
   assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()[next.id!]], [1, "used"]);
 
-  // An uncertain handoff keeps its turn: the follower never learns a refusal for it.
+  // An uncertain handoff keeps its turn, for good. The journal takes in the client's refusal afterwards, so nothing
+  // counts on the message any more, and the limiter isn't told of it.
   s.runs.setLimit(run.id, 3);
   s.beta.state.next = "uncertain";
   const unsure = await s.send(A2, toB2, "may have arrived");
   s.beta.state.next = "queued";
   s.beta.evidence.set(unsure.id!, { failed: "expired" });
   s.messenger.follow();
-  assert.deepEqual([s.messenger.journal.get(unsure.id!)!.state, s.runs.run(run.id)!.turnsUsed, s.turns()[unsure.id!]], ["uncertain", 2, "uncertain"]);
+  assert.deepEqual([s.messenger.journal.get(unsure.id!)!.state, s.runs.run(run.id)!.turnsUsed, s.turns()[unsure.id!]], ["failed", 2, "uncertain"]);
+  s.messenger.follow();
+  assert.equal(s.runs.reconcile(), 0);
+  assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()[unsure.id!]], [2, "uncertain"]);
 
   // An engine that stopped mid-handoff: after the restart the client's refusal is as definite, and gives the turn back.
   s.beta.integration.delivery!.dispatch = () => new Promise(() => {});
