@@ -2236,7 +2236,7 @@ export interface PlaceChange {
   author: string | null;
   approved: boolean;
   /** How it ended since, if it did. */
-  ended: "moved" | "undone" | "owner" | "checkout" | "archived" | "folder" | null;
+  ended: "moved" | "undone" | "reassigned" | "owner" | "checkout" | "archived" | "folder" | null;
 }
 /** GET /api/v1/working-state/organization?project= */
 export interface Organization {

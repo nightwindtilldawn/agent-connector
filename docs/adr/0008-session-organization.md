@@ -81,7 +81,7 @@ Everything in it that a session or a user wrote is marked as such: information, 
 
 The first three are strong, the last two weak. None needs `list_tasks`. No provider is named anywhere in this: a tool is there when the integration declares it, and what a session's source may show is the integration's own declaration.
 
-**Records.** A task counts from when the session claimed it, or from when the run assigned it, whether or not it could start yet. Once another session is assigned instead, an assignment that was never claimed no longer counts. Of the last three such tasks in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
+**Records.** A task counts from when the session claimed it, or from when the run assigned it, whether or not it could start yet. Once another session is assigned instead, an assignment that was never claimed no longer counts. A place that rested on nothing else ends in Auto, and the session is where it was before. One the owner approved stays. Of the last three such tasks in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
 
 **The session itself.** `organize_sessions` without a session means "this one". The tool's guidance asks for one call, once the session knows what it is for, and another when that changes. `list_tasks` reminds a session at most three times, and only while no evidence places it.
 
@@ -105,16 +105,16 @@ The answer tells the agent the outcome for each session: `placed`, `unchanged`, 
 
 ### Reassessment goes by evidence, not by the clock
 
-Every answer and every place records a digest of the session's evidence: its name, the tasks it held, reviewed and is assigned now, with the workstream of each, the references, its worktree and where the others in it are, and its own purpose. A session is due again when that digest changed, and not before. There is no waiting time. A progress note is not in it: every working session would be due again at every note, for nothing that says what it is for.
+Every answer and every place records the session's evidence: its name, the tasks it held, reviewed and is assigned now, with the workstream of each, the references, its worktree and where the others in it are, and its own purpose. A session is due again when that changed, and not before. There is no waiting time. A progress note is not in it: every working session would be due again at every note, for nothing that says what it is for.
 
 Against going back and forth:
 
 - **The same evidence never moves a session twice.** Two answers that disagree on the same evidence leave it where it is, and the second waits for the owner.
-- **A session returns to a workstream it was moved out of only by records,** that is, by a task it held there since. Anyone's word for it waits.
+- **A session returns to a workstream it was moved out of only by records,** that is, by a task it held there since, also after the owner took every place back. Anyone's word for it waits.
 - A weak ground never moves a session that has a strong one.
 - **A leader's merge counts as new evidence:** that two workstreams are one is news about them, whatever is known of each session.
 
-For the leader, the digest is made only from what the overview shows it.
+For the leader, only what the overview shows it counts, for what is due and for whether anything new is known since a place was made. A leader that also reviews isn't told who holds a task it could review, and can't tell it from what becomes of its word either.
 
 ## Workstreams: matching before creating
 
@@ -128,6 +128,8 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 6. Otherwise it is created, attributed to the session that asked.
 
 **One that only waits is offered too.** What waits for the owner has a name and no id yet. It is among the candidates, in the leader's overview and in the reminder, marked `suggested`, and an agent joins it by asking for exactly its name. Without this, two sessions in Suggest would each ask for their own version of the same workstream, and approving both would make a duplicate. One that waits because its name is held (3) is offered to nobody.
+
+**What waited is done in Auto only if it could be asked for now:** the session that asked still has access, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner.
 
 **Automatic workstreams are visible to agents,** so that others find and join them and a plan can name them. Suggest creates nothing before the owner approves, and what is approved is visible too. A workstream the owner hid stays hidden, and is named to nobody but the owner.
 
@@ -181,7 +183,7 @@ What the limit still means: work in several workstreams at once can be seen and 
 One migration, 45.
 
 - `work_project_settings`: `organize`, `organize_identity`. The limit goes with the others in `limits`.
-- `session_places`: one row for each place or suggestion, with session, workstream or proposed name, ground, author, evidence digest, reason, the row it replaced, and how it ended. Storage allows one place and one waiting row for a session.
+- `session_places`: one row for each place or suggestion, with session, workstream or proposed name, ground, author, the evidence it was made on, reason, the row it replaced, and how it ended. Storage allows one place and one waiting row for a session.
 - `session_purposes`: what the session and the leader said it is for, with the evidence it was said on.
 - `session_reminders`: how often a session was reminded for the same evidence.
 - `organized_workstreams`: which workstreams organization made, for whom, with the name and purpose it gave.

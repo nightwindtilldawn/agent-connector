@@ -25,13 +25,22 @@ export interface Evidence {
   beside: string | null;
 }
 
-/** The same for the same evidence, in whatever order it was read. */
-export function evidenceDigest(e: Evidence): string {
-  const tasks = (rows: readonly { task: string; stream: string | null }[]) => [...new Set(rows.map((r) => JSON.stringify([r.task, r.stream])))].sort();
-  return createHash("sha256")
-    .update(JSON.stringify([e.name, tasks(e.worked), tasks(e.reviewed), [...new Set(e.refs)].sort(), e.purpose, e.beside]))
-    .digest("hex");
+type Row = { task: string; stream: string | null };
+/** Evidence as a place keeps it: the same text for the same evidence, in whatever order it was read. */
+export function evidenceText(e: Evidence): string {
+  const tasks = (rows: readonly Row[]) => [...new Set(rows.map((r) => JSON.stringify([r.task, r.stream])))].sort();
+  return JSON.stringify([e.name, tasks(e.worked), tasks(e.reviewed), [...new Set(e.refs)].sort(), e.purpose, e.beside]);
 }
+export function readEvidence(text: string): Evidence {
+  const [name, worked, reviewed, refs, purpose, beside] = JSON.parse(text) as [string | null, string[], string[], string[], string | null, string | null];
+  const rows = (kept: string[]) =>
+    kept.map((r) => {
+      const [task, stream] = JSON.parse(r) as [string, string | null];
+      return { task, stream, at: 0 };
+    });
+  return { name, worked: rows(worked), reviewed: rows(reviewed), refs, purpose, beside };
+}
+export const evidenceDigest = (e: Evidence): string => createHash("sha256").update(evidenceText(e)).digest("hex");
 
 /** A pull request or an issue: "#280", or its address. Two digits at least, so that "step #2" is none. */
 const REFERENCE = /(?:^|[^\w&#/])#(\d{2,6})(?![\w-])|\/(?:pull|issues)\/(\d{1,6})(?!\d)|\bPRs?\s+#?(\d{1,6})\b/giu;

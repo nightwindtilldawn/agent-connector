@@ -86,6 +86,7 @@ export function coverage({ sessions, moreSessions }: Pick<Organization, "session
 const ENDED: Record<NonNullable<PlaceChange["ended"]>, string> = {
   moved: "moved on since",
   undone: "undone",
+  reassigned: "its task went to another session",
   owner: "you placed it since",
   checkout: "its checkout places it since",
   archived: "the workstream was archived",

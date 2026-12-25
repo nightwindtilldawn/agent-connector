@@ -32,7 +32,19 @@ import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
 import { meetsTrust, SESSION_KEY, sessionKey, type AgentSessionPrincipal, type Principal } from "./messaging/principal.ts";
-import { type Evidence, evidenceDigest, recordsPlace, referencePlace, references, type Related, related, STRONG, type TaskWork } from "./organize-evidence.ts";
+import {
+  type Evidence,
+  evidenceDigest,
+  evidenceText,
+  readEvidence,
+  recordsPlace,
+  referencePlace,
+  references,
+  type Related,
+  related,
+  STRONG,
+  type TaskWork,
+} from "./organize-evidence.ts";
 import { placeOf, type PlaceShown } from "./session-place.ts";
 import { type AgentCaller, type AgentOutcome, ClaimError, organizeOff, type WorkClaims } from "./working-claims.ts";
 import { agentText, storedProgressReport } from "./working-reports.ts";
@@ -124,6 +136,8 @@ interface Ground {
   author: Author;
   /** Two workstreams are said to be one: that is new, whatever is known of each session. */
   merging?: true;
+  /** What the leader whose word it is may see: whether anything new is known is judged by that alone. */
+  visible?: Visibility | null;
 }
 type Settled = "placed" | "unchanged" | "waiting" | "kept";
 interface Task {
@@ -152,11 +166,13 @@ interface Scene {
   /** The tasks each works on now. */
   live: Map<string, Array<{ task: string; as: "work" | "review" }>>;
   assigned: Map<string, string[]>;
+  /** The sessions some run of the project, ended or not, still names for a task. */
+  named: Set<string>;
   recorded: Map<string, Set<string>>;
   cited: Map<string, Set<string>>;
   planned: Map<string, string>;
-  /** The kept answers of this reading. */
-  digests: Map<string, string>;
+  /** What is known of each session, as a place keeps it, once read. */
+  facts: Map<string, string>;
 }
 
 export interface OrganizeDeps {
@@ -185,7 +201,17 @@ const push = <K, V>(map: Map<K, V[]>, key: K, value: V) => void (map.get(key)?.p
 const invalid = (message: string) => new ClaimError("invalid", message);
 const notLeader = () =>
   new ClaimError("not-leader", "Only the session that leads this project's Team may do this. You can organize your own session: leave `session` out.");
+const FOLDER_UNKNOWN = "Agent Connector can't verify this project's folder now. Try again later.";
 const authorOf = (row: PlaceRow) => JSON.parse(row.author) as Author;
+/** A listed session as its access is checked: nothing vouches for it here. */
+const principalOf = (s: Known): AgentSessionPrincipal => ({
+  kind: "agent-session",
+  agent: s.agent,
+  sessionId: s.id,
+  workspace: s.cwd,
+  evidence: [],
+  trust: "routing",
+});
 
 /** What an agent asked for, checked on its own. */
 interface Asked {
@@ -255,7 +281,7 @@ export class Organizer {
             waits: w.waits as PlaceWait,
             at: w.at,
           })),
-        recent: this.recent(project).filter((c) => visible(c.session)),
+        recent: this.recent(project, visible),
         standing: [...scene.places.keys()].filter(visible).length,
         moreSessions: shown.length - listed.size,
       };
@@ -279,13 +305,18 @@ export class Organizer {
     });
   }
 
-  private recent(project: string): PlaceChange[] {
-    return this.all<PlaceRow & { was: string | null }>(
+  /** The newest changes this reader may see: those of other sessions take none of the room. */
+  private recent(project: string, visible: (session: string) => boolean): PlaceChange[] {
+    const newest = this.db.prepare(
       `SELECT p.*, b.workstream AS was FROM session_places p LEFT JOIN session_places b ON b.id = p.prior
-        WHERE p.project = ? AND p.placed_at IS NOT NULL ORDER BY p.placed_at DESC, p.seq DESC LIMIT ?`,
-      project,
-      ORGANIZE_LIMITS.recent,
-    ).map((p) => {
+        WHERE p.project = ? AND p.placed_at IS NOT NULL ORDER BY p.placed_at DESC, p.seq DESC`,
+    );
+    const rows: Array<PlaceRow & { was: string | null }> = [];
+    for (const row of newest.iterate(project)) {
+      const p = row as unknown as (typeof rows)[number];
+      if (visible(p.session) && rows.push(p) === ORGANIZE_LIMITS.recent) break;
+    }
+    return rows.map((p) => {
       const author = authorOf(p);
       return {
         id: p.id,
@@ -311,6 +342,8 @@ export class Organizer {
       throw invalid("ids lists what to decide, by the ids shown.");
     return this.writing(() => {
       if (all && revision !== this.revision()) throw new ClaimError("stale", "Sessions were organized since. Look again before you undo everything.");
+      // Another folder at the project's path gets nothing that was asked or said for the first: this ends it.
+      if (this.deps.claims().settings(project).organize !== "off") this.identified(project);
       const scene = this.scene(project);
       const owner: Principal = { kind: "user" };
       const result: OrganizationResult = { done: 0, skipped: [], notes: [] };
@@ -339,6 +372,7 @@ export class Organizer {
   }
 
   private approve(scene: Scene, row: PlaceRow, owner: Principal): string | null {
+    if (!this.same(scene.project)) return FOLDER_UNKNOWN;
     const session = scene.sessions.get(row.session);
     if (!session || !this.belongs(scene, session)) return "The session isn't in this project any more.";
     let to = row.workstream;
@@ -358,18 +392,29 @@ export class Organizer {
   /** Takes back one place. After a move the session is where it was, if it could be there now. With `all`, nothing comes back. */
   private undo(scene: Scene, row: PlaceRow, owner: Principal, all: boolean, notes: string[]): null {
     this.end(scene, row, "undone");
-    const before = !all && row.prior ? this.one<PlaceRow>("SELECT * FROM session_places WHERE id = ?", row.prior) : undefined;
-    if (before?.reason === "moved" && before.workstream) {
+    const before = all ? undefined : this.before(row);
+    if (before) {
       const stays = this.reopened(scene, row.session, before.workstream, owner);
       if (stays) notes.push(`It is taken back. ${stays}`);
-      else this.insert(scene, row.session, before.workstream, { ground: before.ground, why: before.why, author: authorOf(before) }, null, !!before.approved);
+      else this.putBack(scene, before);
     }
     this.clear(scene, row.workstream as string, owner);
     return null;
   }
 
+  /** The place a session was moved out of to this one. */
+  private before(row: PlaceRow): (PlaceRow & { workstream: string }) | undefined {
+    const was = row.prior ? this.one<PlaceRow>("SELECT * FROM session_places WHERE id = ?", row.prior) : undefined;
+    return was?.reason === "moved" && was.workstream ? { ...was, workstream: was.workstream } : undefined;
+  }
+
+  private putBack(scene: Scene, was: PlaceRow & { workstream: string }) {
+    this.insert(scene, was.session, was.workstream, { ground: was.ground, why: was.why, author: authorOf(was) }, null, !!was.approved);
+  }
+
   /** Whether a session can go back to where a move took it from, which is opened again for that. Otherwise why not, for the owner. */
   private reopened(scene: Scene, key: string, stream: string, owner: Principal): string | null {
+    if (!this.same(scene.project)) return `The session isn't put back where it was. ${FOLDER_UNKNOWN}`;
     const session = scene.sessions.get(key);
     const was = scene.streams.get(stream);
     if (!session || !this.belongs(scene, session)) return "The session isn't in this project any more.";
@@ -443,6 +488,7 @@ export class Organizer {
         ground: by,
         author,
         why: clip(purpose ? `${by === "session" ? "It says" : "The leader says"}: ${purpose}` : "", ORGANIZE_LIMITS.why),
+        ...(by === "lead" && { visible }),
       };
       if ("existing" in e.to) {
         const to = this.seen(scene, e.to.existing);
@@ -708,12 +754,15 @@ export class Organizer {
       const engine: Principal = { kind: "system", component: "organize" };
       this.leave(scene, engine);
       let left = ORGANIZE_LIMITS.pass;
+      const leaders = new Map<string, Visibility | null>();
       if (scene.policy === "auto")
         for (const w of [...scene.waiting.values()].sort((a, b) => a.seq - b.seq)) {
           if (left <= 0) return true;
           const session = scene.sessions.get(w.session);
           if ((w.waits !== "suggest" && w.waits !== "limit") || !session || !this.belongs(scene, session)) continue;
-          const g: Ground = { ground: w.ground, why: w.why, author: authorOf(w) };
+          const visible = this.stillAsked(scene, w, session, leaders);
+          if (visible === null) continue;
+          const g: Ground = { ground: w.ground, why: w.why, author: authorOf(w), visible };
           const done = w.workstream
             ? this.settle(scene, w.session, w.workstream, g, engine)
             : this.create(scene, w.session, { name: w.create_name as string, purpose: w.create_purpose ?? "" }, g, engine);
@@ -722,6 +771,7 @@ export class Organizer {
       for (const s of scene.sessions.values()) {
         if (left <= 0) return true;
         if (!this.belongs(scene, s) || this.pinned(scene, s.key)) continue;
+        if (this.withdraw(scene, s, engine)) left--;
         const found = this.found(scene, s);
         if (!found || (scene.policy === "suggest" && scene.waiting.size >= ORGANIZE_LIMITS.waiting && !scene.waiting.has(s.key))) continue;
         if (this.deps.standing(s.key) !== "top") continue;
@@ -731,6 +781,45 @@ export class Organizer {
       }
       return false;
     }, false);
+  }
+
+  /**
+   * Whether an agent's word that waited may still be done without the owner: its session has access, and, if it speaks
+   * of another, leads this project and is shown that session. Then what a leader may see. Null: the owner decides.
+   */
+  private stillAsked(scene: Scene, w: PlaceRow, about: Known, leaders: Map<string, Visibility | null>): Visibility | undefined | null {
+    const author = authorOf(w);
+    if (author.kind !== "session") return undefined;
+    const s = scene.sessions.get(author.session);
+    if (!s || !this.deps.access.check(principalOf(s), author.integration).ok) return null;
+    if (w.ground !== "lead") return undefined;
+    const caller: AgentCaller = { principal: { ...principalOf(s), trust: author.trust }, integration: author.integration, request: "" };
+    const who = JSON.stringify([author.session, author.integration, author.trust]);
+    if (!leaders.has(who)) leaders.set(who, this.deps.claims().leadsProject(caller, scene.project) ? this.visibility(scene, caller) : null);
+    const visible = leaders.get(who) ?? null;
+    return visible?.shows(about) ? visible : null;
+  }
+
+  /** Whether a place from records has any: a task the session held, or one a run names it for, begun or not. */
+  private rests = (scene: Scene, key: string) => !!scene.worked.get(key)?.length || scene.named.has(key);
+
+  /**
+   * An assignment that went to another session before this one began it says nothing of this one any more. It is where
+   * it was before, or nowhere. What the owner approved stays, and so does everything while nothing is done unasked.
+   */
+  private withdraw(scene: Scene, s: Known, engine: Principal): boolean {
+    if (this.rests(scene, s.key)) return false;
+    const waiting = scene.waiting.get(s.key);
+    if (waiting?.ground === "records") this.end(scene, waiting, "replaced");
+    const place = scene.places.get(s.key);
+    if (place?.ground !== "records" || place.approved || scene.policy !== "auto") return false;
+    this.end(scene, place, "reassigned");
+    const before = this.before(place);
+    const was = before && scene.streams.get(before.workstream);
+    if (before && was?.active && !this.barred(scene, s.key, was.name, was.id)) this.putBack(scene, before);
+    this.audit.record(engine, "organize-place", place.id, "reassigned", null, scene.at);
+    this.clear(scene, place.workstream as string, engine);
+    return true;
   }
 
   /** Ends what sessions have here whose folder is another project's now: they are organized there, or not at all. */
@@ -756,6 +845,8 @@ export class Organizer {
       const word = [place, waiting].filter((p): p is PlaceRow => !!p && p.ground !== "records" && STRONG[p.ground]);
       if (word.some((p) => records.newest <= (p.placed_at ?? p.at))) return null;
       if (place?.workstream === records.stream) return null;
+      // Taken back since it was moved on from there: only work it began there after that puts it there again.
+      if (!place && records.newest <= this.leftAt(s.key, records.stream)) return null;
       const titles = records.tasks.map((t) => `"${scene.tasks.get(t)?.record.title ?? t}"`);
       return { stream: records.stream, ground: "records", author, why: clip(`It worked on ${titles.join(", ")}.`, ORGANIZE_LIMITS.why) };
     }
@@ -773,15 +864,15 @@ export class Organizer {
   private settle(scene: Scene, key: string, to: string, g: Ground, actor: Principal): Settled {
     if (this.pinned(scene, key) || this.barred(scene, key, scene.streams.get(to)?.name, to)) return "kept";
     const known = scene.sessions.get(key) as Known;
-    const digest = this.digest(scene, known);
+    const facts = this.facts(scene, known);
     const place = scene.places.get(key);
     const waiting = scene.waiting.get(key);
     const stronger = !!place && STRONG[g.ground] && !STRONG[place.ground];
     if (place?.workstream === to) {
       // Said again on what is known now: that is what it rests on from here.
-      if (place.evidence !== digest || stronger) {
+      if (place.evidence !== facts || stronger) {
         const ground = STRONG[g.ground] || !STRONG[place.ground] ? g : { ground: place.ground, why: place.why, author: authorOf(place) };
-        const next = { ground: ground.ground, why: ground.why || place.why, author: JSON.stringify(ground.author), evidence: digest };
+        const next = { ground: ground.ground, why: ground.why || place.why, author: JSON.stringify(ground.author), evidence: facts };
         this.run(
           "UPDATE session_places SET ground = ?, why = ?, author = ?, evidence = ? WHERE id = ?",
           next.ground,
@@ -798,7 +889,7 @@ export class Organizer {
     const waits: PlaceWait | null =
       scene.policy === "suggest"
         ? "suggest"
-        : place && !g.merging && !stronger && place.evidence === digest
+        : place && !g.merging && !stronger && this.nothingNew(scene, place, known, g.visible)
           ? "same-evidence"
           : g.ground !== "records" && this.moved(key, to)
             ? "returned"
@@ -815,7 +906,7 @@ export class Organizer {
       return this.wait(scene, key, wanted, g, this.nameFor(scene, initiativeKey(wanted.name) as string) ? "suggest" : "name");
     }
     const place = scene.places.get(key);
-    if (place && STRONG[place.ground] && place.evidence === this.digest(scene, scene.sessions.get(key) as Known))
+    if (place && STRONG[place.ground] && this.nothingNew(scene, place, scene.sessions.get(key) as Known, g.visible))
       return this.wait(scene, key, wanted, g, "same-evidence");
     const made = this.make(scene, wanted.name, wanted.purpose, g.author, actor);
     if ("waits" in made) return this.wait(scene, key, wanted, g, made.waits);
@@ -837,7 +928,6 @@ export class Organizer {
     if (cleared) {
       this.bringBack(scene, cleared, actor);
       if (purpose) this.describeStream(scene, cleared, purpose);
-      this.waitFor(scene, key, cleared);
       return { stream: cleared };
     }
     const today = this.one<{ n: number }>(
@@ -1004,7 +1094,7 @@ export class Organizer {
       g.ground,
       JSON.stringify(g.author),
       g.why,
-      this.digest(scene, scene.sessions.get(session)),
+      this.facts(scene, scene.sessions.get(session) as Known),
       more.waits ?? null,
       more.prior ?? null,
       more.approved ? 1 : 0,
@@ -1016,7 +1106,7 @@ export class Organizer {
     return this.one<PlaceRow>("SELECT * FROM session_places WHERE id = ?", id) as PlaceRow;
   }
 
-  private end(scene: Scene, row: PlaceRow, reason: "moved" | "replaced" | "undone" | "declined"): null {
+  private end(scene: Scene, row: PlaceRow, reason: "moved" | "replaced" | "undone" | "declined" | "reassigned"): null {
     this.run("UPDATE session_places SET state = 'ended', reason = ?, ended_at = ? WHERE id = ?", reason, scene.at, row.id);
     if (row.state === "placed") scene.places.delete(row.session);
     else scene.waiting.delete(row.session);
@@ -1037,7 +1127,9 @@ export class Organizer {
     this.deps.workstreams.organizeWithin(scene.at, actor).restore(stream);
     // The ledger takes every restore for the owner's (the trigger organized_workstreams_kept). This one is organization's.
     this.run("UPDATE organized_workstreams SET cleared = 0, kept = 0 WHERE workstream = ?", stream);
-    (scene.streams.get(stream) as Stream).active = true;
+    const back = scene.streams.get(stream) as Stream;
+    back.active = true;
+    this.waitFor(scene, initiativeKey(back.name) as string, stream);
     this.bump();
   }
 
@@ -1079,6 +1171,18 @@ export class Organizer {
     return !!this.one("SELECT 1 FROM session_places WHERE session = ? AND workstream = ? AND reason = 'moved' LIMIT 1", key, to);
   }
 
+  /** When a session was last moved on from a workstream to another one here. */
+  private leftAt(key: string, stream: string): number {
+    return (
+      this.one<{ at: number | null }>(
+        `SELECT max(p.ended_at) AS at FROM session_places p JOIN session_places n ON n.session = p.session AND n.prior = p.id
+          WHERE p.session = ? AND p.workstream = ? AND p.reason = 'moved'`,
+        key,
+        stream,
+      )?.at ?? Number.NEGATIVE_INFINITY
+    );
+  }
+
   /** Keeps what was said of a session, with what was known then: it is asked again only once that changed. */
   private noted(scene: Scene, key: string, by: "session" | "lead", e: Asked, author: Author, visible: Visibility | null) {
     const was = scene.purposes.get(key) ?? {};
@@ -1086,7 +1190,7 @@ export class Organizer {
     const also = by === "session" ? [...new Set(e.also)].filter((id) => this.seen(scene, id)) : [];
     const next: Purpose = { purpose, also: JSON.stringify(also), evidence: "", at: scene.at };
     scene.purposes.set(key, { ...was, [by]: next });
-    scene.digests.delete(key);
+    scene.facts.delete(key);
     const known = scene.sessions.get(key) as Known;
     next.evidence = by === "lead" && visible ? this.digest(scene, known, visible) : this.digest(scene, known);
     this.run(
@@ -1176,8 +1280,7 @@ export class Organizer {
       shows: (s) => {
         const integration = this.deps.integrations.get(s.agent);
         if (!integration?.teamOverview || integration.workbench?.desktopOnly) return false;
-        const principal: AgentSessionPrincipal = { kind: "agent-session", agent: s.agent, sessionId: s.id, workspace: s.cwd, evidence: [], trust: "routing" };
-        if (!this.deps.access.check(principal, integration.id).ok) return false;
+        if (!this.deps.access.check(principalOf(s), integration.id).ok) return false;
         const at = s.cwd ? projectOf(s.cwd) : undefined;
         if (at !== undefined) return at === scene.project;
         const recorded = scene.recorded.get(s.key);
@@ -1190,7 +1293,7 @@ export class Organizer {
   private due(scene: Scene, s: Known, visible: Visibility): boolean {
     if (this.pinned(scene, s.key) || scene.waiting.has(s.key) || !this.belongs(scene, s)) return false;
     const place = scene.places.get(s.key);
-    if (place && (place.ground === "records" || place.ground === "session")) return false;
+    if (place && ((place.ground === "records" && this.rests(scene, s.key)) || place.ground === "session")) return false;
     if (!place && recordsPlace(scene.worked.get(s.key) ?? [], null)) return false;
     return scene.purposes.get(s.key)?.lead?.evidence !== this.digest(scene, s, visible);
   }
@@ -1247,10 +1350,11 @@ export class Organizer {
       reviewed: new Map(),
       live: new Map(),
       assigned: new Map(),
+      named: new Set(),
       recorded: new Map(),
       cited: new Map(),
       planned: new Map(),
-      digests: new Map(),
+      facts: new Map(),
     };
     for (const p of this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state <> 'ended'", project))
       (p.state === "placed" ? scene.places : scene.waiting).set(p.session, { ...p });
@@ -1260,10 +1364,16 @@ export class Organizer {
     for (const c of claims) {
       record(c.session, c.project);
       const task = tasks.get(c.task);
-      if (!task) continue;
+      // What it did while the task was another project's is that project's to know. What it holds now is here.
+      if (!task || (c.project !== project && c.state !== "active")) continue;
       push(scene.worked, c.session, { task: c.task, stream: task.stream, at: c.acquired_at });
       if (c.state === "active") push(scene.live, c.session, { task: c.task, as: "work" });
     }
+    for (const { agent } of this.all<{ agent: string }>(
+      "SELECT DISTINCT rt.agent FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run WHERE r.project = ? AND rt.agent IS NOT NULL",
+      project,
+    ))
+      scene.named.add(agent);
     // What a run assigns a session now, whether or not it could start yet.
     for (const a of this.all<{ task: string; agent: string; at: number }>(
       `SELECT rt.task, rt.agent, coalesce((SELECT max(e.at) FROM team_run_events e WHERE e.run = rt.run AND e.action = 'set-agent'
@@ -1280,7 +1390,7 @@ export class Organizer {
     for (const r of reviews) {
       record(r.session, r.project);
       const task = tasks.get(r.task);
-      if (!task) continue;
+      if (!task || (r.project !== project && r.state !== "active")) continue;
       push(scene.reviewed, r.session, { task: r.task, stream: task.stream });
       if (r.state === "active") push(scene.live, r.session, { task: r.task, as: "review" });
     }
@@ -1405,29 +1515,38 @@ export class Organizer {
 
   private evidence(scene: Scene, s: Known, visible?: Visibility): Evidence {
     const purpose = scene.purposes.get(s.key)?.session?.purpose || null;
-    const shown = <T extends { task: string; stream: string | null }>(rows: T[]) =>
-      visible
-        ? rows.filter((r) => !visible.anonymous.has(r.task)).map((r) => ({ ...r, stream: r.stream && this.seen(scene, r.stream) ? r.stream : null }))
-        : rows;
-    const worked = shown(scene.worked.get(s.key) ?? []);
-    return {
+    const worked = scene.worked.get(s.key) ?? [];
+    const all: Evidence = {
       name: s.named ? s.title : null,
       worked,
-      reviewed: shown(scene.reviewed.get(s.key) ?? []),
+      reviewed: scene.reviewed.get(s.key) ?? [],
       refs: references(s.title, purpose, scene.planned.get(s.key)),
       purpose,
       beside: worked.length || purpose || visible ? null : this.beside(scene, s),
     };
+    return visible ? this.asShown(scene, all, visible) : all;
   }
 
-  private digest(scene: Scene, s: Known | undefined, visible?: Visibility): string {
-    if (!s) return "";
-    if (visible) return evidenceDigest(this.evidence(scene, s, visible));
-    const kept = scene.digests.get(s.key);
-    if (kept) return kept;
-    const digest = evidenceDigest(this.evidence(scene, s));
-    scene.digests.set(s.key, digest);
-    return digest;
+  /** Evidence without what a leader isn't told: who holds a task it could review, a hidden workstream, a worktree. */
+  private asShown(scene: Scene, e: Evidence, visible: Visibility): Evidence {
+    const shown = <T extends { task: string; stream: string | null }>(rows: readonly T[]) =>
+      rows.filter((r) => !visible.anonymous.has(r.task)).map((r) => ({ ...r, stream: r.stream && !scene.streams.get(r.stream)?.hidden ? r.stream : null }));
+    return { ...e, worked: shown(e.worked), reviewed: shown(e.reviewed), beside: null };
+  }
+
+  private digest = (scene: Scene, s: Known, visible?: Visibility) => evidenceDigest(this.evidence(scene, s, visible));
+
+  /** All that is known of a session, as a place keeps it. */
+  private facts(scene: Scene, s: Known): string {
+    const facts = scene.facts.get(s.key) ?? evidenceText(this.evidence(scene, s));
+    scene.facts.set(s.key, facts);
+    return facts;
+  }
+
+  /** Whether nothing new is known of a session since it was placed, as far as the one who speaks may know. */
+  private nothingNew(scene: Scene, place: PlaceRow, s: Known, visible: Visibility | null | undefined): boolean {
+    if (!visible) return place.evidence === this.facts(scene, s);
+    return evidenceText(this.asShown(scene, readEvidence(place.evidence), visible)) === evidenceText(this.evidence(scene, s, visible));
   }
 
   /** The one workstream of the others that worked in the same linked worktree. A place that rests on the worktree itself says nothing. */
