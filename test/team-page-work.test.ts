@@ -1037,14 +1037,15 @@ test("work whose reviewer asked for changes in a review that is advice only says
       const said =
         verdict === "approved"
           ? "Codex · Mobile approved it. That is advice only here."
-          : "Codex · Mobile asked for changes. That is advice only here, and what it found is under “Updates from agents”.";
+          : "Codex · Mobile asked for changes. That is advice only here, and what it found is in the conversation.";
       const { needs: card, tasks, conversation: updates } = await drawn(data);
       for (const [where, html] of Object.entries({ card, tasks })) {
         assert.match(html, /Confirm it's done/, where);
         assert.ok(html.includes(said), `${where}: ${html}`);
       }
       if (verdict === "approved") continue;
-      assert.match(updates, /Updates from agents.*It logs the password\./);
+      // What it found is there, with the session that found it and what Agent Connector recorded.
+      assert.match(updates, /Codex · Mobile.*Changes requested.*It logs the password\./);
       // The owner lets such reviews count: one given before that stays advice, and the page says so. Nor is it said of
       // work that waits no more.
       s.world.claims.setSettings(s.world.project, { reviewTrust: "routing" });
@@ -1053,7 +1054,7 @@ test("work whose reviewer asked for changes in a review that is advice only says
         [s.label(later, "reset"), advised(later, s.task(later, "reset"))],
         [
           "Yours to confirm",
-          ["Codex · Mobile asked for changes. That was advice when it was given, and it stays advice, and what it found is under “Updates from agents”."],
+          ["Codex · Mobile asked for changes. That was advice when it was given, and it stays advice, and what it found is in the conversation."],
         ],
       );
       s.world.claims.setSettings(s.world.project, { reviewTrust: "corroborated" });

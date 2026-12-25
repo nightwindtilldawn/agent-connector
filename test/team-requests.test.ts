@@ -31,6 +31,7 @@ import {
   taskState,
   troubledTurns,
 } from "../web/src/team-view.ts";
+import { feed, ledStep, leaderOptions, NO_FILTER, recipient } from "../web/src/team-room.ts";
 import { api } from "../web/src/api.ts";
 import { claude } from "../src/agents/claude.ts";
 import { peerPlan } from "./fixtures/peer-plan.ts";
@@ -61,7 +62,7 @@ void [toPage, toEngine, runsToPage, streamsToPage];
 type Sent = { method: string; path: string; body: unknown };
 
 /** A world with the page's requests going to it: every request the page makes is recorded, and nothing goes anywhere else. */
-async function opened(name: string, opts: { team?: boolean } = {}) {
+async function opened(name: string, opts: { team?: boolean; replies?: boolean } = {}) {
   const port = await freePort();
   const world = teamWorld(mkdtempSync(join(root, `${name}-`)), {
     port,
@@ -69,6 +70,7 @@ async function opened(name: string, opts: { team?: boolean } = {}) {
     workbenchKey: WORKBENCH_KEY,
     instance: WORKBENCH_INSTANCE,
     team: opts.team,
+    replies: opts.replies,
   });
   await world.ready();
   const base = `http://127.0.0.1:${port}`;
@@ -601,12 +603,127 @@ test("a new leader doesn't take the earlier one's words away: each is shown for 
     world.say("lead", "agent", "Back to it.");
     const all = [...handed, "no leader", `leader: ${lead}`, `${lead}: Back to it.`];
     assert.deepEqual(await told(), all);
-    // Once the run ended, what its leader says later isn't the run's either, and its end isn't a lost leader.
+    // Once the run ended, its end isn't a lost leader. The session still leads the project, and the conversation goes
+    // on between runs: what it says later comes after the line that says the run ended.
     await wait();
     world.runs.stop(run.id);
     await wait();
     world.say("lead", "agent", "Another matter.");
-    assert.deepEqual(await told(), all);
+    assert.deepEqual(await told(), [...all, `${lead}: Another matter.`]);
+    const lines = (await page()).conversation.map((e) => (e.kind === "run" ? e.event : e.kind === "leader-said" ? e.text : e.kind));
+    assert.deepEqual(lines.slice(lines.indexOf("ended")), ["ended", "Another matter."]);
+    // A session that no longer leads says nothing more here.
+    world.say("docs", "agent", "Docs, long after.");
+    assert.deepEqual(await told(), [...all, `${lead}: Another matter.`]);
+  } finally {
+    await world.stop();
+  }
+});
+
+test("the conversation goes on with no run open: what is written to the leader, what it answers, and an earlier leader's words while the browser kept who led", async () => {
+  const { world, context, press } = await opened("between-runs", { replies: true });
+  const wait = () => new Promise((done) => setTimeout(done, 5));
+  const [lead, docs] = [world.keyOf("lead"), world.keyOf("docs")];
+  const read = async (asks: TeamAsks, more: Partial<TeamContext> = {}) => {
+    const load = await loadTeam(world.project, undefined, "", asks);
+    assert.ok(load.state === "ready");
+    return composeTeam(load.answers, await context(more));
+  };
+  const told = (data: TeamPageData) =>
+    data.conversation.map((e) =>
+      e.kind === "to-leader"
+        ? `to ${e.session}: ${e.text}`
+        : e.kind === "leader-said"
+          ? `${e.session}: ${e.text}`
+          : e.kind === "leader-changed"
+            ? `leader: ${e.to}`
+            : e.kind,
+    );
+  try {
+    world.claims.setSettings(world.project, { mode: "allow", team: "ask" });
+    world.say("lead", "agent", "Before I led anything.");
+    await wait();
+    // Nobody leads: the room has nobody to write to, and nothing of anyone's conversation is the team's.
+    let data = await read({});
+    assert.deepEqual([data.leader, told(data), recipient(data).blocked?.fix], [null, [], "choose-leader"]);
+    // The owner chooses a leader from the header: the existing designation, and nothing else.
+    const choose = leaderOptions(data).find((o) => o.session === lead)?.action;
+    assert.ok(choose);
+    assert.deepEqual(
+      (await press(choose)).map((r) => [r.method, r.path]),
+      [["POST", DESIGNATIONS]],
+    );
+    data = await read({});
+    assert.equal(data.leader?.session, lead);
+    assert.equal(typeof data.leader?.since, "number");
+    // The room asks for the conversation of whoever leads now. Its words from before it led stay its own.
+    const reachable = { sessions: (await context()).sessions.map((x) => ({ ...x, replies: true })) };
+    assert.deepEqual(told(await read({ talk: [lead] })), []);
+    assert.equal(recipient(await read({ talk: [lead] }, reachable)).blocked, null);
+    // The composer writes through the app's own reply route, into the leader's own conversation.
+    await wait();
+    const { id } = await api.reply(lead, "Which part of login worries you most?");
+    assert.equal((await api.replyStatus(lead, id)).state, "started");
+    world.say("lead", "agent", "The reset link.");
+    data = await read({ talk: [lead] });
+    assert.deepEqual(told(data), [`to ${lead}: Which part of login worries you most?`, `${lead}: The reset link.`]);
+    // The engine doesn't say who wrote it. The browser's own record of what was sent from here does.
+    const sent = [{ id, session: lead, text: "Which part of login worries you most?", at: Date.now() - 1000, state: "waiting" as const }];
+    assert.deepEqual(
+      feed(data, NO_FILTER, sent).map((i) => [i.kind, i.kind === "owner" ? i.sent?.state : null]),
+      [
+        ["owner", "started"],
+        ["said", null],
+      ],
+    );
+    assert.deepEqual(
+      feed(data).map((i) => i.kind),
+      ["note", "said"],
+      "without that record it is only something written to the leader",
+    );
+
+    // Another session leads. The engine lists who leads now, and not who led before: the browser kept that.
+    let led = ledStep([], { session: lead, since: data.leader!.since! }, Date.now());
+    await wait();
+    const change = leaderOptions(data).find((o) => o.session === docs)?.action;
+    assert.ok(change);
+    await press(change);
+    await wait();
+    world.say("lead", "agent", "Lead, after it was replaced.");
+    world.say("docs", "agent", "I lead now.");
+    data = await read({ talk: [docs] });
+    assert.equal(data.leader?.session, docs);
+    assert.deepEqual(told(data), [`${docs}: I lead now.`], "a browser that never saw the earlier leader shows the one that leads");
+    led = ledStep(led, { session: docs, since: data.leader!.since! }, Date.now());
+    assert.deepEqual(
+      led.map((l) => [l.session, l.until === null]),
+      [
+        [lead, false],
+        [docs, true],
+      ],
+    );
+    data = await read({ talk: [docs, lead] }, { led });
+    assert.deepEqual(told(data), [`to ${lead}: Which part of login worries you most?`, `${lead}: The reset link.`, `leader: ${docs}`, `${docs}: I lead now.`]);
+
+    // A run starts: its goal and its lines come after what was said before it, and nothing is said twice.
+    await wait();
+    world.runs.start(world.project, { goal: "Get login stable.", leader: data.leader!.designation });
+    await wait();
+    // A turn is shown by the last thing its session said, so what the owner writes next begins another.
+    world.say("docs", "owner", "Plan it, please.");
+    world.say("docs", "agent", "The run is mine to plan.");
+    data = await read({ talk: [docs, lead] }, { led });
+    assert.deepEqual(told(data), [
+      `to ${lead}: Which part of login worries you most?`,
+      `${lead}: The reset link.`,
+      `leader: ${docs}`,
+      `${docs}: I lead now.`,
+      "owner",
+      "run",
+      `to ${docs}: Plan it, please.`,
+      `${docs}: The run is mine to plan.`,
+    ]);
+    assert.equal(new Set(data.conversation.map((e) => e.id)).size, data.conversation.length);
   } finally {
     await world.stop();
   }

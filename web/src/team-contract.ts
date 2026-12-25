@@ -141,6 +141,16 @@ export interface LeaderTalk {
 }
 
 /** One read of everything the page asks for itself. The board, the sessions and the requests come from the workbench. */
+/**
+ * A session that led the project, from when until when (null: it leads now), as the page itself saw it. The engine
+ * keeps who led a run for the run's time, and who leads now. Who led between runs before now it doesn't list.
+ */
+export interface LedBefore {
+  session: string;
+  from: number;
+  until: number | null;
+}
+
 export interface TeamAnswers {
   runs: TeamRunsAnswer;
   /** For the run that is shown; null when there is none. */
@@ -158,7 +168,7 @@ export interface TeamAnswers {
   updates: TeamUpdates | null;
   /** The run's sessions that the workbench's own list doesn't have, each looked up by itself: that list holds only the newest. */
   unlisted: ListedSession[];
-  /** For each session that led the shown run: the newest part of its own conversation, or null when it can't be read. */
+  /** For each session that led the shown run, and the one that leads now: the newest part of its own conversation, or null when it can't be read. */
   talks: Record<string, LeaderTalk | null>;
 }
 
@@ -217,6 +227,8 @@ export interface ListedSession {
   working: boolean;
   /** Set for a session that works for another one: null where that one isn't known. */
   parentKey?: string | null;
+  /** Whether the workbench can write into its conversation from here. Left out where it doesn't say. */
+  replies?: boolean;
 }
 
 /** One session, as the page names it. */
@@ -232,6 +244,8 @@ export interface TeamSession {
   working: boolean;
   /** The identity level last seen for it here, or null when it was never seen. */
   trust: PlanSessionFacts["trust"];
+  /** Whether the workbench can write into its conversation from here, or null when nothing says. */
+  replies?: boolean | null;
 }
 
 /** A live designation that leads, or could lead. */
@@ -246,6 +260,8 @@ export interface TeamLeader {
   leads: boolean;
   /** Whether it can offer tasks itself now: null until the session has been seen under this designation. */
   offers: boolean | null;
+  /** When it was appointed, where the board says: its conversation from then on is the team's, between runs as well. */
+  since?: number;
 }
 
 /** A role the engine offers, by what the page needs it for. The page never names a role itself. */
@@ -336,7 +352,7 @@ export type TeamEntry =
    * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
    * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.
    */
-  | { kind: "to-leader"; id: string; at: number; text: string }
+  | { kind: "to-leader"; id: string; at: number; text: string; session?: string }
   /** The leader's own words. Agent-reported. */
   | { kind: "leader-said"; id: string; at: number; session: string; text: string }
   /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
@@ -419,6 +435,8 @@ export interface TeamPageData {
   candidates: string[] | null;
   /** Every session with a live role in this project, listed by its agent now or not. */
   holders: string[];
+  /** Each live role in this project: who holds it, what it is called, and the workstream it is for (null: the whole project). Left out by data from before the Team room. */
+  held?: Array<{ session: string; label: string; workstream: string | null }>;
   /** The other sessions the workbench knows that could be chosen to lead: the engine checks one when it is. */
   others: TeamSession[];
   sessions: TeamSession[];

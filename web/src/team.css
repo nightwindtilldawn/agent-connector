@@ -1,59 +1,130 @@
-/* The Team page's layout (web/src/TeamPage.tsx). Controls, notices, cards and badges are the shared components of
-   web/src/ui/; this file only places them. Spacing, type, radius and colour are design tokens and colour roles
-   (docs/ui-components.md), and test/team-view.test.ts holds it to that. The only literal lengths are the page's own
-   column widths and the widths at which the columns change. The page sits in the workbench's main column, whose width changes
-   with the sidebar and the inspector, so its three columns follow the column's own width, not the window's. */
+/* The Team room's layout (web/src/TeamPage.tsx, TeamRail.tsx, TeamComposer.tsx). Controls, notices, cards, badges, rows,
+   menus and dialogs are the shared components of web/src/ui/; this file only places them. Spacing, type, radius and
+   colour are design tokens and colour roles (docs/ui-components.md), and test/team-view.test.ts holds it to that. The only
+   literal lengths are the room's own column and element sizes and the widths at which its columns change.
+
+   Three columns: who is in the team, the one conversation with its composer, and the overview. The conversation is the
+   page; the other two stand beside it while the room is wide enough (pageParts in team-view.ts) and open over it otherwise. */
 .team {
   container: team / inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-stack);
+  position: relative;
+  grid-area: main;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
-  padding-bottom: var(--space-6);
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg-surface);
+  font-family: var(--font-ui);
   font-size: var(--font-size-lg);
   line-height: var(--line-height-normal);
   color: var(--color-fg-primary);
 }
-/* The workbench's own rules for headings and disclosures (workspace.css) stop at the page's edge. */
-.content .team :is(h1, h2, h3, p, ol, ul, figure, blockquote) { margin: 0; }
-.wb .team .ui-disclosure > summary { padding: 0; border-radius: var(--radius-sm); gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
-.wb .team .ui-disclosure--section > summary { font-size: var(--font-size-md); color: var(--color-fg-primary); }
-.wb .team .ui-disclosure > summary::after { content: none; }
-.wb .team .ui-disclosure > summary:hover { background: none; }
+.team--plain { display: flex; flex-direction: column; gap: var(--gap-stack); height: auto; padding: var(--space-6); overflow: visible; }
+.team :is(h1, h2, h3, p, ol, ul, figure, blockquote) { margin: 0; }
+.team .ui-disclosure > summary { padding: 0; border-radius: var(--radius-sm); gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team .ui-disclosure--section > summary { font-size: var(--font-size-md); color: var(--color-fg-primary); }
 .team h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
-.team h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.team h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .team h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .team ol, .team ul { padding: 0; list-style: none; }
 .team select { max-width: 100%; }
+/* A dialog is drawn in the top layer, outside the room's own rules for text. */
+.ui-dialog :is(.team-meta, .team-read, .team-leader) { margin: 0; }
+.ui-dialog .team-leader > h2 { display: none; }
+.ui-dialog :is(.team-leader, .team-read) { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
 
-.team-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
-.team-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+/* ---- the left column ---- */
+.team-rail {
+  display: none; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow-y: auto;
+  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-3);
+  background: var(--color-bg-sidebar); border-right: var(--border-width) solid var(--color-border-subtle);
+}
+.team-rail-head { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-1); }
+.team-rail-project { display: flex; flex-direction: column; min-width: 0; font-size: var(--font-size-lg); }
+.team-rail-project b { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-rail-label, .team-rail-title h2, .team-rail-group h3, .team-side-head h2, .team-side section > h2, .team-run > h2 {
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-fg-muted);
+}
+.team-rail-part { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-rail-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 24px; padding: 0 var(--space-1) 0 var(--space-2); }
+.team-rail-group { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+.team-rail-empty { padding: var(--space-1) var(--space-2); }
+.team-rail-foot { margin-top: auto; padding-top: var(--space-2); }
+.team-hash { display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--font-size-lg); font-weight: var(--font-weight-medium); }
+.team-rail .ui-list-row-end .ui-icon-button { visibility: hidden; }
+.team-rail .ui-list-row:is(:hover, :focus-within) .ui-list-row-end .ui-icon-button { visibility: visible; }
+@media (hover: none) { .team-rail .ui-list-row-end .ui-icon-button { visibility: visible; } }
 
-/* Why a change wasn't made, where its own control is gone: it stays in sight however far down the owner pressed. */
-.team-refused { position: sticky; top: var(--space-2); z-index: 1; display: flex; flex-direction: column; gap: var(--space-2); }
+/* ---- the conversation's column ---- */
+.team-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.team-main-head {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  min-height: 56px; padding: var(--space-2) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+.team-main-title { flex: 1; display: flex; flex-direction: column; min-width: 180px; }
+.team-main-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-main-title h1:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); border-radius: var(--radius-sm); }
+.team-main-title .team-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-main-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.team-main-icons { display: inline-flex; align-items: center; gap: var(--space-2); }
+.team-leader-menu { max-width: 240px; }
+.team-leader-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-top { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-5); }
+.team-top:not(:empty) { padding-top: var(--space-3); }
+.team-filter { display: flex; flex-direction: column; gap: var(--space-2); }
+.team-filter .team-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.team-scroll-wrap { position: relative; flex: 1; display: flex; min-height: 0; }
+.team-scroll { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
+.team .team-scroll > * { max-width: 860px; margin-inline: auto; }
+.team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
+.team-latest { position: absolute; left: 0; right: 0; bottom: var(--space-3); display: flex; justify-content: center; pointer-events: none; }
+.team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
+.team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
+.team .team-compose > * { max-width: 860px; margin-inline: auto; }
+.team-compose-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+.team-compose-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 
-.team-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-section); align-items: start; }
-.team-streams, .team-main, .team-side { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
+/* ---- the overview ---- */
+.team-side {
+  position: relative; display: none; flex-direction: column; gap: var(--space-5); min-width: 0; min-height: 0; overflow-y: auto;
+  padding: var(--space-4); background: var(--color-bg-surface); border-left: var(--border-width) solid var(--color-border-subtle);
+}
+.team-side[hidden] { display: none; }
+.team-side > .details-resize { position: absolute; top: 0; bottom: 0; left: 0; margin: 0; grid-area: auto; }
+.team-side-head { display: flex; align-items: center; gap: var(--space-2); }
+.team-side-head h2 { flex: 1; }
 .team-side > section, .team-leader, .team-run { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.team-leader, .team-run { padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-border-subtle); }
-/* The parts are written in the order they are shown (pageParts in team-view.ts), so the keyboard follows the eye: nothing
-   here moves one past another. */
-@container team (min-width: 720px) {
-  .team-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
-  .team-streams { grid-column: 1 / -1; }
-  /* Across the page's width, the filter's rows sit side by side. */
-  .team-streams .ui-choice-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
-}
-@container team (min-width: 1040px) {
-  .team-body { grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(280px, 340px); }
-  .team-streams { grid-column: auto; }
-  .team-streams .ui-choice-list { display: flex; }
-}
+.team-run, .team-progress { padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-border-subtle); }
+.team-need { min-width: 0; border-radius: var(--radius-xl); }
+.team-need:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
+.team-progress-stream > summary { justify-content: space-between; }
+.team .team-progress-tasks { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1) 0 var(--space-1) var(--space-3); }
+.team-progress-tasks > li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--font-size-sm); }
+.team-progress-tasks .team-task-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.team-main-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
-/* Where a control that jumps takes the focus (team-jump.ts), clear of the edge it is scrolled to. */
-.team-main-head h2, .team-task > summary { scroll-margin-top: var(--space-3); }
-.team-main-head h2:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
+/* ---- columns by the room's width ---- */
+.team-scrim.ui-button { position: absolute; inset: 0; z-index: 3; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: var(--color-overlay); }
+.team:is([data-rail="open"]) .team-rail, .team[data-side="open"] .team-side {
+  display: flex; position: absolute; top: 0; bottom: 0; z-index: 4; width: min(320px, 88%); box-shadow: var(--shadow-dialog);
+}
+.team[data-rail="open"] .team-rail { left: 0; }
+.team[data-side="open"] .team-side { right: 0; width: min(380px, 92%); }
+/* The page measures the room and says which columns stand beside the conversation (pageParts): a container can't
+   lay itself out by its own width, and a column that is open over the conversation is the page's to say anyway. */
+.team[data-rail="inline"] { grid-template-columns: clamp(220px, 21%, 280px) minmax(0, 1fr); }
+.team[data-rail="inline"] .team-rail { display: flex; }
+.team[data-rail="inline"][data-side="inline"] { grid-template-columns: clamp(220px, 19%, 280px) minmax(0, 1fr) auto; }
+.team[data-side="inline"] .team-side { display: flex; width: 340px; }
+.team:not([data-rail="inline"]) :is(.team-main-head, .team-top, .team-scroll, .team-compose) { padding-inline: var(--space-3); }
+.team:not([data-rail="inline"]) .team-main-tools { width: 100%; }
+.team:not([data-rail="inline"]) .team-leader-menu { max-width: 180px; }
+.team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
+
+/* ---- the feed ---- */
 .team-meta { font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
 .team-meta b { font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
 .team-who { display: inline-flex; align-items: center; gap: var(--space-1); vertical-align: bottom; }
@@ -76,20 +147,30 @@
 .team-talk { display: flex; flex-direction: column; gap: var(--space-5); }
 .team-line { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .team-line--owner { align-items: flex-end; }
+.team-line--note { padding-left: var(--space-3); border-left: var(--space-0-5) solid var(--color-border-subtle); }
 .team-bubble {
-  max-width: 82%;
+  max-width: 78%;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-2xl);
+  border-radius: var(--radius-2xl) var(--radius-2xl) var(--radius-sm) var(--radius-2xl);
   background: var(--color-bg-selected);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.team-updates { border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised); }
-.team-updates-head { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
-.team-update { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2-5) var(--space-3); border-top: var(--border-width) solid var(--color-border-subtle); }
-.team-divider { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); text-align: center; }
-.team-divider::before, .team-divider::after { content: ""; flex: 1; height: var(--border-width); background: var(--color-border-subtle); }
-.team-reply { padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-subtle); }
+.team-line--owner:is([data-state="failed"], [data-state="refused"]) .team-bubble { background: var(--color-danger-bg); }
+.team-line--owner:is([data-state="sending"], [data-state="waiting"], [data-state="taken"]) .team-bubble { opacity: 0.75; }
+.team-msg { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.team-msg-body { flex: 1; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.team-msg-name { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.team-chip { padding: 0 var(--space-1-5); border-radius: var(--radius-sm); background: var(--color-bg-inset); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-fg-secondary); white-space: nowrap; }
+.team-msg .ui-actions:empty { display: none; }
+.team .team-earlier-updates { display: flex; flex-direction: column; gap: var(--space-1); padding-left: var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team-divider { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-1) var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); text-align: center; }
+.team-divider::before, .team-divider::after { content: ""; flex: 1; min-width: var(--space-4); height: var(--border-width); background: var(--color-border-subtle); }
+.team-divider--unread { color: var(--color-accent-fg); font-weight: var(--font-weight-semibold); }
+.team-divider--unread::before, .team-divider--unread::after { background: var(--color-accent-fill); }
+
+.team-main-head h1, .team-task > summary { scroll-margin-top: var(--space-3); }
 
 .team-tasks { display: flex; flex-direction: column; gap: var(--space-2); }
 .team-task { padding: var(--space-1) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised); }
@@ -118,7 +199,7 @@
 .team-after { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
 .team-read .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); }
 /* Made-up data is marked down the page's whole side, so no part of it can be taken for the project. */
-.team[data-sample] { padding-left: var(--space-3); border-left: var(--space-1) dashed var(--color-warning-fg); }
+.team[data-sample] { border-left: var(--space-1) dashed var(--color-warning-fg); }
 .team-meter { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
 .team-run progress { width: 100%; accent-color: var(--color-accent-fill); }
 .team[data-state="limit"] .team-run progress { accent-color: var(--color-warning-fg); }

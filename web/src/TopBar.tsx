@@ -795,6 +795,8 @@ export function TopBar({
   workspaceOpen = false,
   onOpenMessages,
   messagesOpen = false,
+  onOpenTeam,
+  teamOpen = false,
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
@@ -812,6 +814,9 @@ export function TopBar({
   workspaceOpen?: boolean;
   onOpenMessages?: () => void;
   messagesOpen?: boolean;
+  /** Given while a project has Team on: the Team room is then a destination of its own. */
+  onOpenTeam?: () => void;
+  teamOpen?: boolean;
 }) {
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
@@ -864,6 +869,25 @@ export function TopBar({
           >
             <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M3 4h18v16H3zM9 4v16m3-11h6m-6 5h5" />
+            </svg>
+          </button>
+        )}
+        {onOpenTeam && (
+          <button type="button" className={`icon-button${teamOpen ? " on" : ""}`} aria-label="Team" title="Team" aria-pressed={teamOpen} onClick={onOpenTeam}>
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="9" cy="8" r="3.2" />
+              <path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" />
+              <path d="M16 5.2a3.2 3.2 0 0 1 0 5.6M18 14.4c1.8.9 3 2.8 3 5" />
             </svg>
           </button>
         )}

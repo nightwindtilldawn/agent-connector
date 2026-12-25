@@ -12,6 +12,7 @@ import { otherSessions, rolesFor } from "./roles-view.ts";
 import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
+  LedBefore,
   CriterionClaim,
   CriterionFinding,
   EarlierRun,
@@ -38,6 +39,8 @@ export interface TeamContext {
   /** What sessions ask the owner, whatever session asks, answered or not. */
   requests: ReadonlyArray<Pick<RequestView, "id" | "agent" | "sessionId" | "kind" | "toolName" | "delivery">>;
   agentName: (agent: string) => string;
+  /** Who led before now, as this browser saw it (web/src/team-room.ts, `ledStep`): their words then stay in the conversation. */
+  led?: readonly LedBefore[];
 }
 
 /** What leading a run needs, and what assigning directly and reviewing need: read from what a role or a designation grants. */
@@ -138,7 +141,7 @@ export function leaderTalk(items: readonly ConversationItem[], session: string, 
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
     if (item.role === "user") {
       close();
-      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text });
+      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text, session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
       last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text };
   }
@@ -212,6 +215,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       leads: grants(d, LEAD),
       // A leader offers tasks itself only where the owner lets a designated session offer.
       offers: settings?.offers !== "designated" || !offer ? false : offer.usable,
+      since: d.createdAt,
     };
   };
   const leading = live.filter(({ d }) => grants(d, OFFER) || grants(d, LEAD)).map(leaderOf);
@@ -343,7 +347,41 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
   }
-  const conversation = oneConversation(work, state, leads);
+  // The conversation goes on between runs. What was written to the session that leads now, and what it answered, is
+  // the team's from the time it was appointed, whether a run was open then or not. Runs before the one shown keep
+  // their goal and their start and end: what their sessions sent is in each session's own conversation.
+  const before: TeamEntry[] = [];
+  const after: TeamEntry[] = [];
+  const have = new Set(leads.map((e) => e.id));
+  const between = (entries: TeamEntry[]) => {
+    for (const e of entries) {
+      if (have.has(e.id)) continue;
+      have.add(e.id);
+      (run && e.at >= run.startedAt ? after : before).push(e);
+    }
+  };
+  // Who led before, outside a run: the engine doesn't list that, so it is what this browser saw. Inside a run the
+  // run's own record says who led, and says the change.
+  const duringRun = (at: number) => run !== null && at >= run.startedAt && (run.endedAt === null || at <= run.endedAt);
+  for (const [i, l] of (context.led ?? []).entries()) {
+    if (l.until === null) continue;
+    const talk = answers.talks[l.session];
+    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until));
+    const next = context.led?.[i + 1];
+    // The same session appointed again is no change of leader.
+    if (!duringRun(l.until) && !(next?.from === l.until && next.session === l.session))
+      between([{ kind: "leader-changed", id: `led:${l.session}:${l.from}`, at: l.until, to: next?.from === l.until ? next.session : null }]);
+  }
+  const talkNow = leader?.since === undefined ? null : answers.talks[leader.session];
+  if (leader?.since !== undefined && talkNow) between(leaderTalk(talkNow.items, leader.session, leader.since, null));
+  before.sort((a, b) => a.at - b.at);
+  after.sort((a, b) => a.at - b.at);
+  const past: TeamEntry[] = [];
+  for (const r of answers.runs.runs.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
+    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
+    if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
+  }
+  const conversation = oneConversation(oneConversation(past, before), work, state, leads, after);
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
@@ -421,6 +459,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       open: s ? s.state !== "closed" : c ? true : null,
       working: s?.working ?? false,
       trust: trustOf(key),
+      replies: s?.replies ?? null,
     };
   };
   const permissions = unanswered(context.requests)
@@ -450,6 +489,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     roles: { lead: role(LEAD), review: role(REVIEW) },
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     holders: rolesHeld(board, project),
+    held: live.map(({ d, scope }) => ({ session: d.session, label: d.label, workstream: scope })),
     others: otherSessions(context.sessions, new Set(placed.keys())).map((s) => sessionAs(s.key)),
     sessions,
     workstreams: answers.workstreams.map((w) => ({

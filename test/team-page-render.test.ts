@@ -564,16 +564,19 @@ test("the conversation says who said each thing, marks where the leader changed,
   for (const line of [
     `You ·${at} \\| Get login stable by Friday, and keep the mobile build moving\\.`,
     `Leader changed to Claude Code · Lead the login work\\. What came before stays here\\.${at}`,
-    `Leader \\| · \\| Claude Code · Lead the login work \\| ·${at} \\| Login comes first\\.`,
-    // Short, then its report; short, then the whole note word for word, as the session's own words.
-    `Codex · Auth \\| · Proposed its work as done · Login fixes \\| Reset email bug fixed\\. Ready for review\\. \\| View rubric \\| Full report \\| `,
-    `Codex · Mobile \\| · Is blocked · Mobile app \\| The photo upload screen is done except for taking a new picture\\. That needs the camera package, and installing it requires approval\\. \\| View rubric \\| Full note \\| Codex · Mobile wrote \\| The photo upload screen is done except for taking a new picture\\. \\| That needs the camera package, and installing it requires approval\\. \\| I stopped there and made no other changes\\.`,
+    // Who, in which part, when, then what it said.
+    `Claude Code · Lead the login work \\| Leader \\|${at} \\| Login comes first\\.`,
+    // Who, its part, the workstream and what Agent Connector recorded. Short, then its report; short, then the whole note word for word, as the session's own words.
+    `Codex · Auth \\| Worker \\| Login fixes \\| Ready for review \\|${at} \\| Reset email bug fixed\\. Ready for review\\. \\| View rubric \\| Full report \\| `,
+    `Codex · Mobile \\| Worker \\| Mobile app \\| Blocked \\| Needs you \\|${at} \\| The photo upload screen is done except for taking a new picture\\. That needs the camera package, and installing it requires approval\\. \\| View rubric \\| Full note \\| Codex · Mobile wrote \\| The photo upload screen is done except for taking a new picture\\. \\| That needs the camera package, and installing it requires approval\\. \\| I stopped there and made no other changes\\.`,
   ])
     assert.match(drawn, new RegExp(line));
   // A workstream's filter leaves the same conversation, with that workstream's updates and no other's.
   const mobile = written(await part("Conversation", teamSample("run"), { filter: "ws-mobile" }));
-  assert.match(mobile, /Get login stable by Friday.*Codex · Mobile \| · Is blocked · Mobile app/);
-  assert.doesNotMatch(mobile, /Proposed its work as done · Login fixes|Approved the work · Docs cleanup/);
+  assert.match(mobile, /Get login stable by Friday.*Codex · Mobile \| Worker \| Mobile app \| Blocked/);
+  assert.doesNotMatch(mobile, /Login fixes \| Ready for review|Docs cleanup \| Approved/);
+  // A reviewer's verdict names it as the reviewer.
+  assert.match(drawn, /Claude Code · Docs and reviews \| Reviewer \| Docs cleanup \| Approved \|/);
 });
 
 test("a task's rubric shows, for each criterion, what its worker says of it and what its reviewer found", async () => {
@@ -613,7 +616,7 @@ test("the leader's section says who leads, whether it is ready, and whether it a
   assert.match(written(await part("Leader", teamSample("no-leader"))), /^Leader \| Nobody leads this run \| No leader \| /);
 });
 
-test("the whole page: Pause all, the filter with each workstream's progress and what needs the owner, the leader, the conversation and the run, in each state", async () => {
+test("the whole room: who is in the team, the one conversation with its composer, and the overview with what needs the owner, progress and the run, in each state", async () => {
   const { TeamPage } = await vite.ssrLoadModule("/src/TeamPage.tsx");
   assert.equal(readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8").split(EMPTY_AT_FIRST).length, 2, "it begins with the data given here");
   const page = async (state: Parameters<typeof teamSample>[0]) => {
@@ -625,25 +628,38 @@ test("the whole page: Pause all, the filter with each workstream's progress and 
   try {
     const run = await page("run");
     for (const each of [
-      /Running \| Pause all \| /,
-      // A filter over the one conversation: each with its progress and how many items need the owner.
-      /Workstreams \| All workstreams \| 1 of 7 done[^|]* · 7 need you \| Login fixes \| 0 of 3 done[^|]* · 3 need you \| Mobile app \| [^|]*need you \| Docs cleanup \| 1 of 1 done \| Leader \| /,
-      /All workstreams \| Conversation \| Plan \| Tasks and rubrics \| You · /,
-      /Reply in the leader's conversation \| Needs you \(7\) \| /,
+      // The left column: a filter over the one conversation, each workstream with its progress and how many items need the owner.
+      /^Project \| Sample project \| Workstreams \| # \| All workstreams \| 1 of 7 done[^|]* \| 7 \| Login fixes \| 0 of 3 done[^|]* \| 3 \| Mobile app \| [^|]* \| 4 \| Docs cleanup \| 1 of 1 done \| /,
+      // Then every session in the team, with its part and what it does now. The leader stands first, for the whole project.
+      /Agents \| 4 \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| Codex · Mobile \| /,
+      // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
+      /Team chat \| Sample project · 4 agents · 1 working · Running \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You · /,
+      // The composer stays under it, and says that writing isn't approving.
+      /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Review the plan \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
-      /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Run status/,
-      /Run status \| Agent turns used \| /,
+      /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
+      // Progress for all of it and for each workstream, with its tasks on request, then the run.
+      /Progress \| Tasks done \| 1 of 7 \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns used \| /,
+      /Run status \| Agent turns used \| 14 of 30 \| .*Set limit \| Pause this run \| Stop run \| /,
     ])
       assert.match(run, each);
     // The states the plan names, each said at the top or in its place.
     const states = {
-      "no-leader": /Leader \| Nobody leads this run \| No leader \| /,
-      "leader-closed": /Leader closed \| /,
-      "subscription-only": /Billing holds some agents \| .*Subscription Only/,
-      paused: /Run paused \| Pause all \| .*This run is paused \| /,
-      "paused-all": /Everything paused \| Resume all \| .*Everything is paused \| /,
-      limit: /Turn limit reached \| .*The turn limit is reached \| /,
-      nothing: /Nothing to do \| .*Nothing to do right now \| .*Needs you \| Nothing needs you\./,
+      // Nobody to write to: the header and the composer both lead to choosing one, and the run's card says what it waits for.
+      "no-leader":
+        /Running · No leader \| .*Tasks and rubrics \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| .*Choose who leads this run \| No leader \| /,
+      "leader-closed":
+        /Running · Leader closed \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
+      "subscription-only": /Overview \| Running \| Pause all \| Billing holds some agents \| .*Subscription Only/,
+      paused: /Overview \| Run paused \| Pause all \| This run is paused \| .*Resume this run \| Stop run/,
+      "paused-all": /Overview \| Everything paused \| Resume all \| Everything is paused \| /,
+      limit: /Overview \| Turn limit reached \| Pause all \| The turn limit is reached \| /,
+      nothing: /Overview \| Nothing to do \| Pause all \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
+      // Before a run and after one the room is the same room: the leader can be written to, and a run is one press away.
+      "no-run":
+        /Team chat \| Sample project · 3 agents · 1 working · No run \| .*To the leader · Claude Code · Lead the login work \| .*A message gives the team no tasks: a run does\. \| Start a run… \| Overview \| No run \| .*Run status \| Start a run…/,
+      ended:
+        /Run ended \| .*The run ended\.[^|]* \| .*To the leader · Claude Code · Lead the login work \| .*Start another run… \| Overview \| Run ended \| Pause all \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {
