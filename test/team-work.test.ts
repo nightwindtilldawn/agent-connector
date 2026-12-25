@@ -2355,10 +2355,15 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
-    // Milestone 6 adds the folder a turn began in and when what a run was charged for left, and nothing else to a table that was there.
+    // Milestone 6 adds the folder a turn began in and when what a run was charged for left.
     const added: Record<string, [string, string]> = {
       "table turn_records": ["late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,"],
       "table team_turns": ["settled_at INTEGER,", "settled_at INTEGER, handed_at INTEGER,"],
+      // Session organization adds its setting, off, and the folder it was turned on for (migration 45).
+      "table work_project_settings": [
+        "CHECK (team IN ('off', 'ask', 'auto')))",
+        "CHECK (team IN ('off', 'ask', 'auto')), organize TEXT NOT NULL DEFAULT 'off' CHECK (organize IN ('off', 'suggest', 'auto')), organize_identity TEXT)",
+      ],
     };
     const more = added[`${o.type} ${o.name}`];
     const was = more ? o.sql.replace(...more) : o.sql;

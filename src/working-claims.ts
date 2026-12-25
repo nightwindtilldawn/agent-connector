@@ -51,6 +51,7 @@ import {
   type LeaderUntold,
   type OverseenTask,
   type ProgressReport,
+  type ProjectUpdates,
   type ProjectWorkSettings,
   type ProposalView,
   type ReportedEvidence,
@@ -64,7 +65,9 @@ import {
   type TaskInput,
   type TaskRecord,
   type TaskContext,
+  ORGANIZE_MODES,
   TEAM_MODES,
+  type OrganizeMode,
   type TeamMode,
   type TeamTaskView,
   type TeamUpdates,
@@ -75,7 +78,7 @@ import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
-import { runUpdates } from "./team-updates.ts";
+import { runUpdates, updatesOf } from "./team-updates.ts";
 import {
   type FoldersLooked,
   type ReviewerStop,
@@ -119,6 +122,7 @@ export const DEFAULT_CLAIM_LIMITS: Readonly<ClaimLimits> = Object.freeze({
   heldOffersPerLeader: 3,
   reviewLapsesAfterMs: 24 * 60 * 60_000,
   verdictsPerClass: 3,
+  workstreamsPerDay: 20,
 });
 
 /** The bounds a changed limit must stay within. */
@@ -136,6 +140,7 @@ const LIMIT_BOUNDS: Record<keyof ClaimLimits, [number, number]> = {
   heldOffersPerLeader: [1, 50],
   reviewLapsesAfterMs: [60_000, 30 * 24 * 60 * 60_000],
   verdictsPerClass: [1, 20],
+  workstreamsPerDay: [0, 500],
 };
 
 /** How long refusals with no task, and policy decisions no retained event links to, are kept. */
@@ -195,6 +200,16 @@ export interface ClaimDeps {
    * reads as connected.
    */
   connections?: (session: string) => ReadonlyArray<{ trust: TrustLevel; at: number }>;
+  /**
+   * Session organization (src/organize.ts): `answer` runs inside this module's agent write; `again` refuses a repeated
+   * call whose caller may no longer make it. Without it sessions aren't organized.
+   */
+  organization?: {
+    answer(caller: AgentCaller, project: string | null, args: Record<string, unknown>, at: number): AgentOutcome;
+    again(caller: AgentCaller, project: string | null, args: Record<string, unknown>): void;
+    /** Another folder stands at the project's path. */
+    replaced(project: string, at: number): void;
+  };
   /**
    * Team runs (src/team-runs.ts), told inside this module's transaction when the owner replaces a designation, so a
    * run it leads is handed to the new one in the same decision. Called with the designations about to end as
@@ -530,8 +545,10 @@ const noClaim = () => new ClaimError("no-claim", "This session holds no claim wi
 /** No designation, an ended one, another session's or another project's: the same answer, which says nothing of any. */
 const noDesignation = () =>
   new ClaimError("no-designation", "This session holds no live designation with that id in this project. Call list_tasks to see your designations.");
-/** Where a call is counted. */
-const chargedTo = (plans: boolean) => (plans ? "team_plan_calls" : "work_agent_writes");
+export const organizeOff = () => new ClaimError("organize-off", "Session organization is off in this project. Nothing was changed.");
+/** Where a call is counted: a plan, and a call that organizes sessions, never uses up the writes a session needs for its tasks. */
+const chargedTo = (operation: string) => (operation === "propose" ? "team_plan_calls" : operation === "organize" ? "organize_calls" : "work_agent_writes");
+const CALLED: Record<string, string> = { propose: "plans", organize: "calls that organize sessions" };
 /** Refusals that end by themselves. */
 const LATER: readonly string[] = ["session-cap", "under-review"];
 /** A session as the caller of a check read without its call: identified as well as can be, and in no folder. */
@@ -887,9 +904,7 @@ export class WorkClaims {
   // ---- the owner's settings ----
 
   settings(project: string): ProjectWorkSettings {
-    const row = this.db
-      .prepare("SELECT mode, acceptance, offers, review_separation, review_trust, team, limits FROM work_project_settings WHERE project = ?")
-      .get(project) as
+    const row = this.db.prepare("SELECT * FROM work_project_settings WHERE project = ?").get(project) as
       | {
           mode: AgentWriteMode;
           acceptance: AcceptancePolicy;
@@ -897,6 +912,7 @@ export class WorkClaims {
           review_separation: ReviewSeparation;
           review_trust: ReviewTrust;
           team: TeamMode;
+          organize?: OrganizeMode;
           limits: string;
         }
       | undefined;
@@ -909,6 +925,7 @@ export class WorkClaims {
         reviewSeparation: "session",
         reviewTrust: "corroborated",
         team: "off",
+        organize: "off",
         limits: { ...DEFAULT_CLAIM_LIMITS },
       };
     return {
@@ -919,6 +936,8 @@ export class WorkClaims {
       reviewSeparation: row.review_separation,
       reviewTrust: row.review_trust,
       team: row.team,
+      // A ledger from before migration 45 has none.
+      organize: row.organize ?? "off",
       limits: { ...DEFAULT_CLAIM_LIMITS, ...JSON.parse(row.limits) },
     };
   }
@@ -942,10 +961,22 @@ export class WorkClaims {
    * or turning the project Off, ends the project's run: storage ends it in the statement that records this decision,
    * and the run carries the decision (migration 40, src/team-runs.ts). `auto` is refused until a plan that starts
    * without the owner's approval is built.
+   *
+   * Session organization (docs/adr/0008-session-organization.md) is a part of Team, and goes off with it. It is turned
+   * on for the folder that is the project now: another one at the same path isn't what the owner turned it on for.
    */
   setSettings(
     project: unknown,
-    change: { mode?: unknown; acceptance?: unknown; offers?: unknown; reviewSeparation?: unknown; reviewTrust?: unknown; team?: unknown; limits?: unknown },
+    change: {
+      mode?: unknown;
+      acceptance?: unknown;
+      offers?: unknown;
+      reviewSeparation?: unknown;
+      reviewTrust?: unknown;
+      team?: unknown;
+      organize?: unknown;
+      limits?: unknown;
+    },
   ): ProjectWorkSettings & { decision: string } {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const at = this.clock();
@@ -969,6 +1000,13 @@ export class WorkClaims {
       if (!(TEAM_MODES as readonly unknown[]).includes(team)) throw new ClaimError("invalid", `team must be one of ${TEAM_MODES.join(", ")}.`);
       if (team === "auto" && current.team !== "auto")
         throw new ClaimError("invalid", "team can't be set to auto yet: a plan that starts without your approval isn't built. Use ask.");
+      const teamOn = team !== "off" && mode !== "off";
+      const organize = change.organize ?? (teamOn ? current.organize : "off");
+      if (!(ORGANIZE_MODES as readonly unknown[]).includes(organize)) throw new ClaimError("invalid", `organize must be one of ${ORGANIZE_MODES.join(", ")}.`);
+      if (organize !== "off" && !teamOn) throw new ClaimError("invalid", "Session organization is a part of Team. Turn Team on first.");
+      const organizedFor = organize !== "off" && current.organize === "off" ? this.identity(project) : undefined;
+      if (organizedFor === null)
+        throw new ClaimError("scope-unavailable", "Agent Connector can't verify the project's folder now, so session organization stays off. Try again.");
       const limits = { ...current.limits };
       if (change.limits !== undefined) {
         if (!change.limits || typeof change.limits !== "object" || Array.isArray(change.limits)) throw new ClaimError("invalid", "limits must be an object.");
@@ -990,6 +1028,7 @@ export class WorkClaims {
       if (reviewSeparation !== current.reviewSeparation) changes.reviewSeparation = [current.reviewSeparation, reviewSeparation];
       if (reviewTrust !== current.reviewTrust) changes.reviewTrust = [current.reviewTrust, reviewTrust];
       if (team !== current.team) changes.team = [current.team, team];
+      if (organize !== current.organize) changes.organize = [current.organize, organize];
       for (const key of Object.keys(limits) as Array<keyof ClaimLimits>)
         if (limits[key] !== current.limits[key]) changes[`limits.${key}`] = [current.limits[key], limits[key]];
       this.db
@@ -1009,8 +1048,8 @@ export class WorkClaims {
         .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, offers = excluded.offers,
-            review_separation = excluded.review_separation, review_trust = excluded.review_trust, team = excluded.team, limits = excluded.limits,
-            updated_at = excluded.updated_at`)
+            review_separation = excluded.review_separation, review_trust = excluded.review_trust, team = excluded.team,
+            limits = excluded.limits, updated_at = excluded.updated_at`)
         .run(
           project,
           mode as string,
@@ -1022,6 +1061,16 @@ export class WorkClaims {
           JSON.stringify(changed),
           at,
         );
+      // Turned on again for another folder than before: what was placed for that one ends.
+      if (organizedFor) {
+        const before = this.row<{ organize_identity: string | null }>("SELECT organize_identity FROM work_project_settings WHERE project = ?", project);
+        if (before?.organize_identity && before.organize_identity !== organizedFor) this.deps.organization?.replaced(project, at);
+      }
+      // Off with Team or agent claims by the statement above already (migration 45).
+      if (organize !== this.settings(project).organize)
+        this.db
+          .prepare("UPDATE work_project_settings SET organize = ?, organize_identity = coalesce(?, organize_identity) WHERE project = ?")
+          .run(organize as string, organizedFor ?? null, project);
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
           this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });
@@ -1441,6 +1490,80 @@ export class WorkClaims {
     );
   }
 
+  // ---- session organization (src/organize.ts, docs/adr/0008-session-organization.md) ----
+
+  /** Whether some project has its sessions organized: what a tool list can know of it (`listed`), as for Team below. A plain read. */
+  organizesAnywhere(): boolean {
+    return !!this.deps.organization && !!this.row("SELECT 1 FROM work_project_settings WHERE organize <> 'off' LIMIT 1");
+  }
+
+  /** Whether the sessions of this folder's project are organized: its project is told for certain. */
+  private organizesFrom(workspace: string | null): boolean {
+    const on = (project: string | null | undefined) => !!project && this.settings(project).organize !== "off";
+    return on(this.deps.projectOf(workspace)) && on(this.projectNow(workspace));
+  }
+
+  /** organize_sessions, one agent write: identity, access, grant, replay and record are those of a task's. */
+  organizeSessions(caller: AgentCaller, args: Record<string, unknown>): AgentOutcome {
+    const organization = this.deps.organization;
+    // As with propose_plan: the tool is offered to every session while any project is organized. Where the caller's
+    // isn't, or can't be told, the call is no task write: nothing is settled, counted or recorded for it.
+    if (!organization || !this.organizesFrom(caller.principal.workspace)) return refusal(organizeOff());
+    return this.agentWrite(caller, "organize", args, (at, project) => organization.answer(caller, project, args, at));
+  }
+
+  /** What `read` answers of the caller's own project, after settling what is due: for the organization's reads. Null: no access, or no project. */
+  inProject<T>(caller: AgentCaller, read: (project: string, at: number) => T): T | null {
+    const at = this.clock();
+    return this.tx(() => {
+      this.settleDue(at);
+      const allowed = (!caller.current || caller.current()) && this.deps.access.check(caller.principal, caller.integration).ok;
+      const project = allowed ? this.deps.projectOf(caller.principal.workspace) : null;
+      return project ? read(project, at) : null;
+    });
+  }
+
+  /**
+   * Whether the caller leads its project's Team, for the whole of it: one of its own live designations here grants
+   * overseeing at this call's trust, by the check every designated call gets. Whether a run is open doesn't matter.
+   */
+  leadsProject(caller: AgentCaller, project: string): boolean {
+    return (
+      this.settings(project).team !== "off" &&
+      this.rows<{ id: string }>(
+        "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live' AND scope = ''",
+        project,
+        sessionKey(caller.principal),
+      ).some((d) => this.usable(caller, project, d.id, "oversee"))
+    );
+  }
+
+  /** The tasks whose holder the caller isn't told: those it could review itself, now or a moment later (`view`). */
+  anonymousTo(caller: AgentCaller, project: string): Set<string> {
+    const reviews = this.rows<DesignationRow>(
+      "SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'",
+      project,
+      sessionKey(caller.principal),
+    ).filter((d) => {
+      const actions = this.granted(d);
+      return actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
+    });
+    return new Set(
+      this.state
+        .tasks()
+        .filter(
+          (t) =>
+            t.project === project && reviews.some((d) => !d.scope || this.delegation(t.id)?.scope === d.scope || this.covers(t.id, d.id, caller.integration)),
+        )
+        .map((t) => t.id),
+    );
+  }
+
+  /** The project's folder as it can be identified now, or null. The same reading a delegated part of a project is held to. */
+  projectIdentity(project: string): string | null {
+    return this.identity(project);
+  }
+
   /**
    * Whether Team is on in any project, with plans wired in: the one thing a tool list can know of Team, since tools
    * are listed before any session is known (propose_plan's `listed`). A plain read. It names no project.
@@ -1636,7 +1759,9 @@ export class WorkClaims {
     if (this.teamHost.offered && !this.teamHost.offered(caller.integration, tool)) return { why: "no-tool", how: "no" };
     const refused = refusedBy(check);
     if (!refused)
-      return this.writesNow(session, asked.reason === "plan-requested", at) >= settings.limits.writesPerMinute ? { why: "rate", how: "later" } : null;
+      return this.writesNow(session, asked.reason === "plan-requested" ? "propose" : "claim", at) >= settings.limits.writesPerMinute
+        ? { why: "rate", how: "later" }
+        : null;
     const why = refused.code;
     // A part of a project whose folder can't be read now is no word on the session: every check that needs it refuses.
     const scope = task === null ? run.leader_scope : this.delegation(task)?.scope;
@@ -1927,7 +2052,7 @@ export class WorkClaims {
    * holds, or because its identity doesn't meet the trust the tool needs (src/messaging/agent-api.ts). Like any
    * refusal it is recorded and charged, and its request id keeps the refusal, so a retry with it later gets the same
    * answer. A proposal from a project with Team off, or one that can't be told, is no task write there, refused here
-   * or in proposePlan.
+   * or in proposePlan. The same goes for organize_sessions where sessions aren't organized.
    */
   dispatchRefused(
     caller: Pick<AgentCaller, "principal" | "integration" | "request">,
@@ -1936,6 +2061,7 @@ export class WorkClaims {
     why: "access" | "identity" = "access",
   ) {
     if (operation === "propose" && !this.proposesFrom(caller.principal.workspace)) return;
+    if (operation === "organize" && !this.organizesFrom(caller.principal.workspace)) return;
     const at = this.clock();
     this.tx(() => {
       this.settleDue(at);
@@ -2684,6 +2810,7 @@ export class WorkClaims {
       this.settleDue(at);
       this.db.prepare("DELETE FROM work_agent_writes WHERE at <= ?").run(at - RATE_WINDOW_MS);
       this.db.prepare("DELETE FROM team_plan_calls WHERE at <= ?").run(at - RATE_WINDOW_MS);
+      this.db.prepare("DELETE FROM organize_calls WHERE at <= ?").run(at - RATE_WINDOW_MS);
       const cutoff = at - UNLINKED_RETENTION_MS;
       this.db.prepare("DELETE FROM team_sightings WHERE seen_at <= ?").run(cutoff);
       // A live designation is never removed. An ended one goes once it is past retention and no kept task's event
@@ -3161,6 +3288,12 @@ export class WorkClaims {
     return this.team.tasks(run);
   }
 
+  /** What a project's independent sessions sent, about the tasks no run has or had: like `runUpdates`. */
+  projectUpdates(project: string, limit: number): ProjectUpdates {
+    const { run: _run, ...updates } = updatesOf(this.db, { project }, limit, (task, revision) => this.criteriaAt(task, revision));
+    return { project, ...updates };
+  }
+
   /** What the run's sessions sent about its tasks, for the owner's page: the newest, oldest first, and how many came before. */
   runUpdates(run: string, limit: number): TeamUpdates {
     return runUpdates(this.db, run, limit, (task, revision) => this.criteriaAt(task, revision));
@@ -3379,6 +3512,8 @@ export class WorkClaims {
   suspendProject(project: string, reason = "unregistered", onlyScope?: string) {
     if (!this.db.isTransaction) throw Error("Scope suspension requires a transaction");
     const at = this.clock();
+    if (!onlyScope) this.db.prepare("UPDATE work_project_settings SET organize = 'off' WHERE project = ? AND organize <> 'off'").run(project);
+    if (!onlyScope && reason === "identity-changed") this.deps.organization?.replaced(project, at);
     for (const d of this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND scope<>'' AND state='live'", project))
       if (!onlyScope || d.scope === onlyScope) {
         this.db.prepare("INSERT INTO work_scope_endings VALUES (?,?,?)").run(d.id, reason, at);
@@ -3610,6 +3745,14 @@ export class WorkClaims {
             throw e;
           }
         }
+        if (operation === "organize" && outcome.ok) {
+          try {
+            this.deps.organization?.again(caller, project, args);
+          } catch (e) {
+            if (e instanceof ClaimError) return call.refuse(e);
+            throw e;
+          }
+        }
         if (outcome.ok && prior.task) {
           const d = this.delegation(prior.task);
           if (!d || (prior.scope_generation && prior.scope_generation !== d.generation)) return call.refuse(notInView());
@@ -3637,9 +3780,7 @@ export class WorkClaims {
         return call.refuse(new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call."));
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
       if (call.recent >= limits.writesPerMinute)
-        return call.refuse(
-          new ClaimError("rate", `Too many ${operation === "propose" ? "plans" : "task writes"} from this session in the last minute. Try again shortly.`),
-        );
+        return call.refuse(new ClaimError("rate", `Too many ${CALLED[operation] ?? "task writes"} from this session in the last minute. Try again shortly.`));
       const settled = fresh?.(at, project);
       if (settled) return call.refuse(settled);
       let outcome: AgentOutcome;
@@ -3694,9 +3835,8 @@ export class WorkClaims {
       caller.request,
     );
     const context = this.contextOfCall(session, project, operation, args);
-    const plans = operation === "propose";
-    const recent = this.writesNow(session, plans, at);
-    const charge = () => this.db.prepare(`INSERT INTO ${chargedTo(plans)}(session, at) VALUES (?, ?)`).run(session, at);
+    const recent = this.writesNow(session, operation, at);
+    const charge = () => this.db.prepare(`INSERT INTO ${chargedTo(operation)}(session, at) VALUES (?, ?)`).run(session, at);
     const remember = (outcome: AgentOutcome) => {
       if (prior) return;
       this.db
@@ -3731,8 +3871,8 @@ export class WorkClaims {
   }
 
   /** The calls of a session that count towards its limit a minute, now: its plans on their own, or its task writes. */
-  private writesNow(session: string, plans: boolean, at: number): number {
-    return this.count(`SELECT count(*) AS n FROM ${chargedTo(plans)} WHERE session = ? AND at > ?`, session, at - RATE_WINDOW_MS);
+  private writesNow(session: string, operation: string, at: number): number {
+    return this.count(`SELECT count(*) AS n FROM ${chargedTo(operation)} WHERE session = ? AND at > ?`, session, at - RATE_WINDOW_MS);
   }
 
   /**

@@ -264,6 +264,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     providerManaged: true,
     note: "Provider Managed covers plugin messages and replies. Stop affects the active session turn. Memory tasks remain blocked.",
   },
+  teamOverview: true,
   tools: [
     "whoami",
     "list_sessions",
@@ -277,6 +278,8 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     "assign_task",
     "review_task",
     "propose_plan",
+    "team_overview",
+    "organize_sessions",
     "get_guidelines",
     ...PROJECT_MEMORY_TOOLS,
   ],

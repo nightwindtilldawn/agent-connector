@@ -30,6 +30,9 @@ import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
+import { sessionProject } from "./session-projects.ts";
+import { Organizer } from "./organize.ts";
+import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -191,6 +194,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
     decided: (decision) => workClaims.planDecided(decision),
     shown: (shown) => workClaims.workstreamShown(shown),
+    organized: (workstream) => organizer.wordsOf(workstream),
     onChange: () => engine.emit("change"),
   });
   // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
@@ -226,6 +230,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamWakes.shows.register(reason, shows[reason]);
   }
   const workClaims = new WorkClaims(db, workingState, {
+    organization: {
+      answer: (caller, project, args, at) => organizer.answer(caller, project, args, at),
+      again: (caller, project, args) => organizer.again(caller, project, args),
+      replaced: (project, at) => organizer.replaced(project, at),
+    },
     scopeIdentity: (project) => nativeRoot(projects, project),
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
     access,
@@ -289,7 +298,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     queueMicrotask(() => engine.emit("change"));
   };
   // The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
-  for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool.name === "list_tasks" ? teamWakes.watching(tool) : tool);
+  // Its advice depends on what the projects have on, so that is read anew each time.
+  for (const tool of workingStateTools(workClaims, workGuidelines, {
+    takes: (caller) => organizer.takes(caller),
+    asks: (caller) => organizer.asks(caller),
+  }))
+    tools.register(
+      tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
+    );
   tools.register(guidelinesTool(workGuidelines));
   const sessionMemory = new SessionMemory(
     db,
@@ -307,12 +323,26 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // and nothing that authorizes, bills, messages or claims reads it. A project id is checked by strict resolution, and
   // a session's standing is the ledger's session hierarchy, read at each write. A checkout is verified with the same
   // strict placement and the folder identities project consent uses: a volume is qualified outside a write only.
-  const workstreams = new Workstreams(db, {
-    projects,
-    sessions: sessionStanding(db, ledgerOwners(db, agents), integrations),
-    checkouts: checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) }),
+  const standing = sessionStanding(db, ledgerOwners(db, agents), integrations);
+  const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
+  const workstreams = new Workstreams(db, { projects, sessions: standing, checkouts: verified, onChange: () => engine.emit("change") });
+  // Session organization (docs/adr/0008-session-organization.md): automatic places in those workstreams, for display.
+  // Agents reach it through two tools, inside the claims' agent write. Nothing above reads a place to decide anything.
+  const organizer = new Organizer(db, {
+    integrations,
+    state: workingState,
+    workstreams,
+    claims: () => workClaims,
+    access,
+    shownIn: (folder) => sessionProject(projects, folder),
+    registered: () => JSON.stringify(projects.registered().map((r) => r.root)),
+    onlyProject: (folder) => projects.onlyProject(folder),
+    standing,
+    checkouts: verified,
+    offered,
     onChange: () => engine.emit("change"),
   });
+  for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -326,6 +356,12 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims.sweep();
     teamRuns.reconcile();
     workGuidelines.sweep();
+    try {
+      organizer.tick();
+    } catch (error) {
+      // Where sessions are listed is never worth the rest of the pass. It is tried again at the next one.
+      logOnce("organize:tick", "[organize] couldn't look at the projects' sessions: tried again at the next housekeeping pass", error);
+    }
     // A reservation holds only while its session could still claim: each pass reads that from the integrations.
     return workClaims.sweepOffers();
   };
@@ -388,6 +424,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workGuidelines,
     sessionMemory,
     workstreams,
+    organizer,
     messaging,
     registry,
     /** The housekeeping pass: call it every GRANT_SWEEP_MS. */

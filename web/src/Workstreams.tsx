@@ -4,6 +4,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import type { WorkstreamBindingView, WorkstreamsSnapshot, WorkstreamView } from "../../src/api-types.ts";
 import { initiativeKey } from "../../src/workstream-name.ts";
+import { placedBy } from "./session-places.ts";
 import { GROUPING_LIMITS } from "../../src/browser-grouping.ts";
 import { projectName } from "./api.ts";
 import { counted } from "./words.ts";
@@ -309,6 +310,7 @@ const WHY: Record<Placement["source"], string> = {
   choice: "You chose this place.",
   match: "The engine verified its checkout for that workstream.",
   work: "Its current claim or review is there.",
+  automatic: "Session organization placed it.",
   initiative: "This session joined an exact initiative match.",
   folder: "The engine places its folder in that project.",
   records: "Its task records and live roles name only that project.",
@@ -317,7 +319,11 @@ const WHY: Record<Placement["source"], string> = {
 const explained = (view: View, place: Placement) =>
   placeName(view, place) +
   ". " +
-  (place.source === "initiative" && place.origin === "owner" ? "You approved this session’s initiative proposal." : WHY[place.source]);
+  (place.source === "initiative" && place.origin === "owner"
+    ? "You approved this session’s initiative proposal."
+    : place.automatic
+      ? placedBy(place.automatic)
+      : WHY[place.source]);
 
 /** What Automatic would come to, as far as it is known here. What only the engine can verify is said to be so. */
 function automatic(view: View, key: string) {

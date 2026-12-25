@@ -138,7 +138,17 @@ export async function engine(opts: EngineOptions = {}) {
         all.register({
           id: "test",
           name: "Test",
-          tools: opts.relayTools ?? ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
+          teamOverview: true,
+          tools: opts.relayTools ?? [
+            "list_tasks",
+            "claim_task",
+            "report_progress",
+            "release_task",
+            "review_task",
+            "propose_plan",
+            "organize_sessions",
+            "team_overview",
+          ],
           // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
           identity: opts.relayTools
             ? {

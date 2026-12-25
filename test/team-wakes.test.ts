@@ -27,7 +27,7 @@ import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { catalogDigest, Readiness, readinessOf } from "../src/messaging/readiness.ts";
 import { Grants } from "../src/messaging/grants.ts";
-import { MIGRATIONS, migrate } from "../src/migrations.ts";
+import { MIGRATIONS, migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { needsPlan } from "../src/team-plans.ts";
@@ -171,6 +171,8 @@ function setup(
     db?: Db;
     time?: { now: number };
     wakes?: boolean;
+    /** The ledger is one of an earlier version, before what this one adds. */
+    oldLedger?: boolean;
     showsPlan?: boolean;
     /** False: the run has no tasks yet. */
     tasks?: boolean;
@@ -210,7 +212,8 @@ function setup(
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
-    projectNow: (folder) => projects.onlyProject(folder),
+    // Which projects a ledger names is read from every table of this version; an older ledger has only its registered ones.
+    projectNow: (folder) => (opts.oldLedger ? projectOf(folder) : projects.onlyProject(folder)),
     sessionNow: async (p) => {
       const listed = await integrations.get(p.agent)?.sessions?.eligibility(p.sessionId);
       return listed && "ok" in listed && listed.ok ? { workspace: listed.session.workspace } : null;
@@ -356,7 +359,7 @@ const code = (fn: () => unknown) => {
 test("migration 44 exactly, after every earlier milestone's, and an upgrade keeps a run it finds", async () => {
   assert.equal(WAKES.version, 44);
   assert.deepEqual(
-    MIGRATIONS.filter((m) => m.version > TEAM_STEPS.after).map((m) => m.version),
+    MIGRATIONS.filter((m) => m.version > TEAM_STEPS.after && m.version <= WAKES.version).map((m) => m.version),
     [...TEAM_STEPS.steps.map((s) => s.version), 44],
   );
   const dir = mkdtempSync(join(root, "upgrade-"));
@@ -365,7 +368,7 @@ test("migration 44 exactly, after every earlier milestone's, and an upgrade keep
   const old = ledgerAt(file, 43);
   assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 43);
   assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'team_wakes'").get(), undefined);
-  const s0 = setup({ db: old, wakes: false });
+  const s0 = setup({ db: old, wakes: false, oldLedger: true });
   s0.claims.setSettings(s0.ids.P1, { mode: "ask", team: "ask" });
   const leader = (await s0.claims.designate(s0.ids.P1, "alpha:a1", "leader-2")).designation;
   const run = s0.runs.start(s0.ids.P1, { goal: GOAL, leader });
@@ -2651,7 +2654,7 @@ for (const { version } of TEAM_STEPS.steps) {
 
     const db = openDb(file);
     try {
-      assert.equal(Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), WAKES.version);
+      assert.equal(Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), SCHEMA_VERSION);
       assert.deepEqual(schemaOf(db), schemaOf(openDb(":memory:")), "an upgraded ledger and a new one differ: a migration below this one was changed in place");
       db.prepare("INSERT INTO turn_records(session, started_at, turn_id) VALUES ('codex:x', 5, 't-2')").run();
       assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM turn_records WHERE session = 'codex:x'").get() as { n: number }).n), 2);
@@ -2678,7 +2681,13 @@ for (const { version } of TEAM_STEPS.steps) {
 test("milestone 6's own migration only adds: its tables, triggers on a run's, the messages' and the reviews' tables that write only them, the folder of a turn, and when the message a run was charged for left", () => {
   const db = ledgerAt(join(mkdtempSync(join(root, "adds-")), "ledger.db"), WAKES.version - 1);
   const had = schemaOf(db);
-  assert.deepEqual(migrate(db), [WAKES.version]);
+  assert.deepEqual(
+    migrate(
+      db,
+      MIGRATIONS.filter((m) => m.version <= WAKES.version),
+    ),
+    [WAKES.version],
+  );
   const now = schemaOf(db);
   db.close();
   const added = now.filter((o) => !had.some((h) => h.type === o.type && h.name === o.name));

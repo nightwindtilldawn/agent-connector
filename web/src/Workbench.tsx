@@ -24,7 +24,9 @@ import { SEPARATION } from "./BoardReviews.tsx";
 import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
+import type { AutomaticPlaces } from "../../src/api-types.ts";
 import { ProjectSettings } from "./ProjectSettings.tsx";
+import { SessionOrganization } from "./SessionOrganization.tsx";
 import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
@@ -394,6 +396,9 @@ export function Workspace({
     if (inactive || currentRevision === undefined) return;
     return watchQuery(changes, api.initiatives, receiveInbox, () => receiveInbox(undefined));
   }, [changes, inactive, currentRevision]);
+  const [organized, receivePlaces] = useState<AutomaticPlaces | null>(null);
+  // An engine from before session organization has no such route, and places nothing by itself.
+  useEffect(() => watchQuery(changes, api.automaticPlaces, receivePlaces, () => undefined), [changes]);
   const initiatives = !state.problem && proposals && proposals.items.length && proposals.revision === currentRevision ? proposals : undefined;
   const waitingProposals = initiatives?.items.filter((r) => r.state === "pending").length ?? 0;
   const locked = !arranged.saves || state.busy;
@@ -481,8 +486,9 @@ export function Workspace({
     return () => clearTimeout(timer);
   }, [now, input]);
   const data = useMemo(
-    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided, shared ? initiatives : undefined),
-    [board, input, requests, layout, aliases, registered, now, guided, shared, initiatives],
+    () =>
+      workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided, shared ? initiatives : undefined, organized?.places),
+    [board, input, requests, layout, aliases, registered, now, guided, shared, initiatives, organized],
   );
   const {
     projects,
@@ -2379,6 +2385,7 @@ export function Workspace({
             <section className="projectOrganization">
               <h3>Organization</h3>
               <small>Workstream placement changes no permissions.</small>
+              {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
               {initiativeProject && state.snapshot && (
                 <InitiativeSettingsPanel
                   project={initiativeProject}

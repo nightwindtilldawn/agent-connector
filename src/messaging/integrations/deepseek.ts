@@ -31,6 +31,7 @@ export function deepseekTurnEvidence(channel: ClaudeChannel, log: SessionLog, ev
 export function deepseekIntegration(channel?: ClaudeChannel, log: SessionLog = () => undefined): AgentIntegration {
   return {
     id: "deepseek",
+    teamOverview: true,
     name: "DeepSeek Harness",
     billing: { note: "Platform balances are for display. This channel cannot enforce a spending limit or verify local inference." },
     replies: channel && channelReplies(channel),
