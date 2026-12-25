@@ -4173,6 +4173,7 @@ function pageOf(s: ReturnType<typeof setup>, run: string): TeamPageData {
   }));
   return composeTeam(
     {
+      board: s.claims.board(true),
       runs: {
         pausedAll: s.runs.pausedAll(),
         runs: s.runs.list(s.P).map((r) => ({
@@ -4197,7 +4198,6 @@ function pageOf(s: ReturnType<typeof setup>, run: string): TeamPageData {
     },
     {
       project: s.P,
-      board: s.claims.board(true),
       sessions: [LEAD, W1, W2, REV, REV2, OUT].map((key) => ({
         key,
         agent: key.split(":")[0],

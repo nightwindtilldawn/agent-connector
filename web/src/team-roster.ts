@@ -28,6 +28,12 @@ export interface RosterSession {
   agent: string;
   /** As it is named everywhere on the page: "Claude Code · Lead the login work". */
   name: string;
+  /**
+   * The same name in two parts, where two sessions are called the same: what it is called, and what tells it from the
+   * other (the start of its id). The column cuts a long label and keeps the mark in view. Left out, `name` is drawn whole.
+   */
+  label?: string;
+  mark?: string | null;
   state: Presence;
   /** It leads now. One session at most. */
   leader: boolean;

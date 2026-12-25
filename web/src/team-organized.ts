@@ -19,7 +19,12 @@ const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
  * project and those that aren't closed. A closed session in no workstream is left to the Workbench. The engine places
  * nothing in an archived workstream and lists none: one that the run still has tasks in stays as the page has it.
  */
-export function organizedInput(base: RosterInput, org: Organization, nameOf: (session: string) => string, outside: readonly OutsideTask[] = []): RosterInput {
+export function organizedInput(
+  base: RosterInput,
+  org: Organization,
+  called: (session: string) => Pick<RosterSession, "name" | "label" | "mark">,
+  outside: readonly OutsideTask[] = [],
+): RosterInput {
   const run = new Map(base.workstreams.map((w) => [w.id, w]));
   const parts = new Map(base.sessions.map((s) => [s.session, s]));
   const asked = (id: string) => outside.filter((t) => t.workstream === id).length;
@@ -83,7 +88,7 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
       {
         session: s.session,
         agent: s.agent,
-        name: own?.name ?? nameOf(s.session),
+        ...(own ? { name: own.name, label: own.label, mark: own.mark } : called(s.session)),
         state,
         leader: own?.leader ?? false,
         role: own && own.role !== "In this project" ? own.role : (s.roles[0]?.label ?? (s.tasks.length ? "In this project" : INDEPENDENT)),

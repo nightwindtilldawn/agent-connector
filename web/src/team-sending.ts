@@ -17,6 +17,24 @@ export interface Sending {
   refused: readonly Refused[];
 }
 
+/**
+ * A sender that changes nothing by data that isn't current: the leader, the run or the task a control was drawn for
+ * may be another by now. `wrote` is told when a change is sent (`began`) and again when it was answered or failed
+ * (`answered`), so the page knows that one is on its way, and what it has to read before it is current again
+ * (Currency in team-room.ts).
+ */
+export const whenCurrent =
+  (send: (action: TeamAction) => Promise<TeamResult>, current: () => boolean, wrote: (phase: "began" | "answered") => void, refusal: string) =>
+  async (action: TeamAction): Promise<TeamResult> => {
+    if (!current()) return { ok: false, message: refusal };
+    wrote("began");
+    try {
+      return await send(action);
+    } finally {
+      wrote("answered");
+    }
+  };
+
 export const IDLE: Sending = { busy: null, refused: [] };
 export const STILL_SENDING = "Another change was still being made, so this one wasn't sent. Look again, then press it again.";
 

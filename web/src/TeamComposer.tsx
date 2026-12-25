@@ -9,10 +9,10 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
-import { followed, quickPrompts, type Recipient, type SentMessage, sentNote, sentStep } from "./team-room.ts";
+import { followed, outgoing, quickPrompts, type Recipient, type SentMessage, sentNote, sentStep } from "./team-room.ts";
 import { sentStore } from "./team-sent.ts";
 import { arriveAt } from "./team-jump.ts";
-import { PressButton } from "./TeamParts.tsx";
+import { NameOf, PressButton } from "./TeamParts.tsx";
 import { Composer, Menu } from "./ui/index.ts";
 
 const kept = (): Storage | undefined => {
@@ -100,8 +100,8 @@ export function TeamComposer({
   setDraft: (text: string | undefined) => void;
   /** What else the owner can do from here, said under the field: start a run, look at the plan that waits. */
   note: ReactNode;
-  /** Does what would let a message be written: opens the leader's choice, or the session's own conversation. */
-  onFix: (fix: "choose-leader" | "open-session") => void;
+  /** Does what would let a message be written: opens the leader's choice or the session's own conversation, or reads the team again. */
+  onFix: (fix: "choose-leader" | "open-session" | "refresh") => void;
   field: RefObject<HTMLTextAreaElement | null>;
 }) {
   // Only a message this page is sending now is `sending`: one an earlier page left so is settled when it is read.
@@ -109,11 +109,12 @@ export function TeamComposer({
   const last = sent.at(-1);
   const short = to.name.split(" · ")[0];
   const submit = async () => {
-    if (!to.session || to.blocked) return;
-    const text = draft.trim();
+    // Never by data that isn't current: the leader may be another by now, and the engine delivers to whoever is named.
+    const go = outgoing(to, draft);
+    if (!go) return;
     setDraft(undefined);
     // A message that wasn't sent stays in the feed with its reason, where it can be sent again or taken back to edit.
-    await send(to.session, text);
+    await send(go.session, go.text);
   };
   return (
     <Composer
@@ -123,9 +124,10 @@ export function TeamComposer({
       value={draft}
       onChange={(v) => setDraft(v || undefined)}
       onSend={submit}
-      subject={`send:${to.session ?? ""}`}
+      subject={`send:${to.session ?? ""}:${to.held ? "held" : "now"}`}
       disabled={to.blocked !== null}
       busy={busy}
+      held={to.held !== null}
       tools={
         <>
           <Menu
@@ -144,7 +146,11 @@ export function TeamComposer({
           >
             Quick prompts
           </Menu>
-          {!to.blocked && <span className="team-compose-to">To the leader · {to.name}</span>}
+          {!to.blocked && to.session && (
+            <span className="team-compose-to">
+              <NameOf data={data} session={to.session} before="To the leader · " />
+            </span>
+          )}
         </>
       }
       status={
@@ -154,6 +160,15 @@ export function TeamComposer({
             {to.blocked.fix && (
               <PressButton size="sm" variant="quiet" subject={to.blocked.fix} onPress={() => to.blocked?.fix && onFix(to.blocked.fix)}>
                 {to.blocked.fix === "choose-leader" ? "Choose a leader" : "Open its conversation"}
+              </PressButton>
+            )}
+          </span>
+        ) : to.held ? (
+          <span className="team-compose-note" role="status">
+            {to.held.why}
+            {to.held.retry && (
+              <PressButton size="sm" variant="quiet" subject="refresh" onPress={() => onFix("refresh")}>
+                Try again
               </PressButton>
             )}
           </span>

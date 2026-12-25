@@ -1,7 +1,11 @@
 // What opens over the page: a dialog for something done now and then (a form, a longer explanation), and a menu
 // for choosing one of a few things from a button. Both are named, close with Escape, and give the focus back.
+//
+// A menu's rows act for the owner like buttons do, and the page under an open menu is read again like any other: each
+// row follows its press (`subject`, press-state.ts), so a press that began on a row while it stood for one thing
+// chooses nothing once it stands for another.
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Button, type ButtonProps, IconButton } from "./Button.tsx";
+import { Button, type ButtonProps, IconButton, usePress } from "./Button.tsx";
 import { shiftInto } from "./fit.ts";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./icons.tsx";
 
@@ -66,7 +70,17 @@ export function Dialog({
 
 export interface MenuItem<T extends string> {
   id: T;
+  /** Two lines of it are shown at most. Give the whole name as `title` where it can be longer. */
   label: string;
+  /** The end of the name that tells this item from another with the same label. It is never cut, however long the label is. */
+  tail?: string;
+  /** The item's whole name, shown on hover: for a label that may be cut. */
+  title?: string;
+  /**
+   * What choosing it does and to what, where the page can come to show another under it: a press acts only if this
+   * is the same at its release as at its start (press-state.ts). Its `id` where nothing is given.
+   */
+  subject?: string;
   /** A second line: what choosing it does, or why it can't be chosen. */
   help?: string;
   /** Drawn before the label: an agent's mark, an icon. */
@@ -78,9 +92,36 @@ export interface MenuItem<T extends string> {
   group?: string;
 }
 
+/** One row of a menu: a button that follows its press, by pointer, touch, Space or Enter, like the shared Button. */
+function MenuRow<T extends string>({ item, onChoose }: { item: MenuItem<T>; onChoose: () => void }) {
+  const pressed = usePress(item.subject ?? item.id, false, { onClick: onChoose });
+  return (
+    <button
+      type="button"
+      {...(item.checked === undefined ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": item.checked })}
+      tabIndex={-1}
+      disabled={item.disabled}
+      className="ui-menu-item"
+      title={item.title}
+      {...pressed}
+    >
+      {item.mark && <span className="ui-menu-mark">{item.mark}</span>}
+      <span className="ui-menu-text">
+        <span className="ui-menu-label">
+          <span className="ui-menu-label-text">{item.label}</span>
+          {item.tail && <span className="ui-menu-tail">{item.tail}</span>}
+        </span>
+        {item.help && <span className="ui-menu-help">{item.help}</span>}
+      </span>
+      {item.checked && <CheckIcon className="ui-menu-check" />}
+    </button>
+  );
+}
+
 /**
  * A button that opens a short list to choose from. Arrow keys move, Enter or Space chooses, Escape closes and
- * returns to the button. `up` opens it above the button, for one at the foot of the page.
+ * returns to the button. `up` opens it above the button, for one at the foot of the page. While its button is
+ * disabled nothing can be chosen: a list that was open closes.
  */
 export function Menu<T extends string>({
   label,
@@ -106,7 +147,11 @@ export function Menu<T extends string>({
    */
   footer?: (close: () => void) => ReactNode;
 } & Pick<ButtonProps, "variant" | "size" | "icon" | "disabled" | "className">) {
-  const [open, setOpen] = useState(false);
+  const [wanted, setOpen] = useState(false);
+  const off = button.disabled === true;
+  // Told while rendering, so no frame offers a choice that can't be made.
+  if (off && wanted) setOpen(false);
+  const open = wanted && !off;
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -137,11 +182,11 @@ export function Menu<T extends string>({
   useLayoutEffect(() => {
     if (open) fit();
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fit reads only refs, which are the same for the menu's life
   useEffect(() => {
     if (!open) return;
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-    // biome-ignore lint/correctness/useExhaustiveDependencies: fit reads only refs, which are the same for the menu's life
   }, [open]);
   const keys = (e: KeyboardEvent) => {
     const rows = [...(list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not(:disabled)") ?? [])];
@@ -177,24 +222,13 @@ export function Menu<T extends string>({
                   {item.group}
                 </div>
               )}
-              <button
-                type="button"
-                {...(item.checked === undefined ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": item.checked })}
-                tabIndex={-1}
-                disabled={item.disabled}
-                className="ui-menu-item"
-                onClick={() => {
+              <MenuRow
+                item={item}
+                onChoose={() => {
                   close();
                   onChoose(item.id);
                 }}
-              >
-                {item.mark && <span className="ui-menu-mark">{item.mark}</span>}
-                <span className="ui-menu-text">
-                  <span className="ui-menu-label">{item.label}</span>
-                  {item.help && <span className="ui-menu-help">{item.help}</span>}
-                </span>
-                {item.checked && <CheckIcon className="ui-menu-check" />}
-              </button>
+              />
             </div>
           ))}
           {footer && (

@@ -103,7 +103,7 @@ test("the composer's send button follows its press: a message goes to the recipi
   assert.doesNotMatch(composer, /<button\b/);
   assert.match(composer, /<IconButton\b[\s\S]*?label="Send"[\s\S]*?subject=\{subject\}[\s\S]*?\/>/);
   assert.match(composer, /\n {2}subject: string;\n/, "a composer without a subject doesn't compile");
-  assert.match(read("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}`\}/);
+  assert.match(read("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}:\$\{to\.held \? "held" : "now"\}`\}/);
   // A press that began for one leader and ends on another sends nothing; so does a held key that the change came under.
   const [lead, docs] = ["send:claude:lead", "send:claude:docs"];
   const pointer = pressStep(null, { type: "pointer" }, lead);

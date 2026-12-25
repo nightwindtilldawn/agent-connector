@@ -4,8 +4,7 @@
 import { type ReactNode, useId, useState } from "react";
 import type { RoomPlace } from "./team-room.ts";
 import { presenceName, type Roster, type RosterSession } from "./team-roster.ts";
-import { PressIcon } from "./TeamParts.tsx";
-import { PressButton } from "./TeamParts.tsx";
+import { PressButton, PressIcon, SessionName } from "./TeamParts.tsx";
 import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
 
 const DOT: Record<Roster["sessions"][number]["state"], DotTone> = { running: "success", open: "info", closed: "off", unknown: "off" };
@@ -111,7 +110,7 @@ export function TeamRail({
                 mark={<Avatar agent={s.agent} tone={DOT[s.state]} presence={presenceName(s.state)} />}
                 label={
                   <>
-                    <span>{s.name}</span>
+                    <SessionName label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
                     {s.leader && <LeaderIcon />}
                   </>
                 }

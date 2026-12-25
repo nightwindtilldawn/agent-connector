@@ -2794,7 +2794,6 @@ export function Workspace({
       <TeamRoom
         projects={projects.filter((p) => teamShown(board.projects.find((b) => b.project === p.id))).map((p) => ({ id: p.id, name: p.name }))}
         context={{
-          board,
           sessions: sessions.map((x) => ({
             key: x.key,
             agent: x.agent,

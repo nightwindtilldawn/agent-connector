@@ -17,6 +17,7 @@ import type {
   WakeReason,
 } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
+import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
 import { counted } from "./taskForms.ts";
 import type { Offered } from "./team-plan-edit.ts";
@@ -102,20 +103,31 @@ const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.
  * as in the project's designations. An unknown one shows its key.
  */
 export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | null): string {
+  const { label, mark } = sessionParts(data, key);
+  return mark === null ? label : `${label} · ${mark}`;
+}
+
+/**
+ * The same name in its two parts: what the session is called, and what tells it from another that is called the same
+ * (`mark`: the start of its id), or null. Where a name is drawn on one line that may be too short for it, the label is
+ * what gets cut and the mark stays in view: cut at its end, two such names would read the same.
+ */
+export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): NameParts {
   const known = names.get(data.sessions) ?? namesOf(data.sessions);
   names.set(data.sessions, known);
-  return known.get(key ?? "") ?? key ?? "Nobody";
+  return known.get(key ?? "") ?? { label: key ?? "Nobody", mark: null };
 }
 
 // A project can have hundreds of sessions, and a page names each: they are all named once, for as long as the list is.
-const names = new WeakMap<TeamPageData["sessions"], Map<string, string>>();
-function namesOf(sessions: TeamPageData["sessions"]): Map<string, string> {
+type NameParts = { label: string; mark: string | null };
+const names = new WeakMap<TeamPageData["sessions"], Map<string, NameParts>>();
+function namesOf(sessions: TeamPageData["sessions"]): Map<string, NameParts> {
   const alike = new Map<string, string[]>();
   for (const s of sessions) alike.set(label(s), [...(alike.get(label(s)) ?? []), s.session]);
   return new Map(
     [...alike].flatMap(([shared, keys]) => {
       const short = keys.length < 2 ? null : shortIds(keys);
-      return keys.map((key) => [key, short ? `${shared} · ${short(key)}` : shared] as const);
+      return keys.map((key) => [key, { label: shared, mark: short ? short(key) : null }] as const);
     }),
   );
 }
@@ -1695,6 +1707,25 @@ const MORE: Record<UpdateKind, string> = {
 
 /** Whether a report says more than its summary, which the update shows already. */
 const saysMore = (r: UpdateReport): boolean => "completion" in r || !!r.progress.criteria?.length || !!r.progress.next;
+
+/**
+ * Everything an update's report says, as the words a search looks through: its summary, each criterion with what the
+ * agent says of it, what comes next, what it says it ran, and the limitations it reports. The same that ReportView.tsx
+ * draws when the update is opened, so what can be opened can be found.
+ */
+export function reportWords(report: UpdateReport): string {
+  const view = "progress" in report ? progressReportView(report.progress, report.task) : completionReportView(report.completion, report.task, report.evidence);
+  if (!view) return "";
+  return [
+    view.summary,
+    ...view.criteria.flatMap((c) => [c.criterion, c.status, c.reason, c.note, ...c.evidence.flatMap((e) => [e.label, e.ref])]),
+    view.next,
+    ...view.verification.flatMap((v) => [v.what, v.result]),
+    view.limitations,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** What an update shows closed, and what opening it adds: the text and the report it came with, each null when it says nothing more. */
 export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): {

@@ -73,7 +73,12 @@
 .team-main-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .team-main-icons { display: inline-flex; align-items: center; gap: var(--space-2); }
 .team-leader-menu { max-width: 240px; }
-.team-leader-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-leader-name { display: inline-flex; min-width: 0; }
+/* A session's name on one line: the label is cut where it doesn't fit, and what tells it from another of the same
+   name stays in view (SessionName in TeamParts.tsx). */
+.team-name { display: inline-flex; min-width: 0; max-width: 100%; white-space: nowrap; }
+.team-name-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.team-name-mark { flex: none; white-space: pre; }
 .team-top { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-5); }
 .team-top:not(:empty) { padding-top: var(--space-3); }
 .team-filter { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -86,7 +91,9 @@
 .team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
 .team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
 .team .team-compose > * { max-width: 860px; margin-inline: auto; }
-.team-compose-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+.team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+/* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
+.team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .team-compose-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 
 /* ---- the overview ---- */
@@ -158,6 +165,8 @@
   overflow-wrap: anywhere;
 }
 .team-line--owner:is([data-state="failed"], [data-state="refused"]) .team-bubble { background: var(--color-danger-bg); }
+/* Not known whether it arrived: neither delivered nor failed. */
+.team-line--owner[data-state="unknown"] .team-bubble { background: var(--color-warning-bg); }
 .team-line--owner:is([data-state="sending"], [data-state="waiting"], [data-state="taken"]) .team-bubble { opacity: 0.75; }
 .team-msg { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
 .team-msg-body { flex: 1; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }

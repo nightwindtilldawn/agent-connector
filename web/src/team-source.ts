@@ -8,6 +8,7 @@
 import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
+import { projectLeaders, rolesHeld } from "./team-compose.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
@@ -64,11 +65,7 @@ export interface TeamAsks {
   updates?: number;
   /** The sessions the workbench's own list has. */
   listed?: readonly string[];
-  /** Sessions with a part in the project beside those the run names: whoever holds a role in it. */
-  also?: readonly string[];
-  /** Sessions whose own conversation is read beside those that led the run: whoever led the whole project, by the board's record. */
-  talk?: readonly string[];
-  /** Session organization is on here, or something it placed stood at the last read. */
+  /** At the last read, sessions were organized here, or something that organization placed still stood. */
   organized?: boolean;
 }
 
@@ -89,22 +86,33 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     return { state: "sample", data: teamSample(state), sample: state };
   }
   try {
-    const [runs, streams, candidates, policy, organization] = await Promise.all([
+    const places = api.organization(project, signal);
+    // It is waited for once the board has said whether the page can do without it.
+    places.catch(() => {});
+    // The board is read here, with the runs, and not taken from whoever shows the page: who leads outside a run and
+    // every role is on it, and the page sends to that leader. One read asks for both, so both began after whatever
+    // the page changed before it, and a failure of either is a failure of the read (Currency in team-room.ts).
+    const [runs, streams, candidates, policy, board] = await Promise.all([
       api.teamRuns(project, signal),
       api.teamWorkstreams(project, signal),
       optional(api.designationCandidates(project, signal), signal),
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
-      // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
-      // look gone. Elsewhere the page can do without it.
-      asks.organized ? built(api.organization(project, signal)) : optional(api.organization(project, signal), signal),
+      api.workspace(signal),
     ]);
+    // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
+    // look gone. Elsewhere the page can do without it.
+    const organizing = asks.organized || (board.projects.find((p) => p.project === project)?.organize ?? "off") !== "off";
+    const organization = await (organizing ? built(places) : optional(places, signal));
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
-    const first = new Set([...(run?.leaders ?? []).flatMap((l) => l.session ?? []), ...(asks.talk ?? [])]);
+    // Whose own conversation is read: whoever led the run, and whoever led the whole project by the board's record,
+    // since the team's conversation goes on between runs.
+    const first = new Set([...(run?.leaders ?? []).flatMap((l) => l.session ?? []), ...projectLeaders(board, project).map((l) => l.session)]);
     const earlier = [...new Set(runs.runs.filter((r) => r !== run).flatMap((r) => (r.leaders ?? []).flatMap((l) => l.session ?? [])))];
     const led = [...first, ...earlier.filter((s) => !first.has(s)).slice(0, EARLIER_TALKS_READ)];
     const { listed } = asks;
-    const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...(asks.also ?? [])])] : [];
+    // Sessions with a part in the project that the workbench's list may not have: the run's, and whoever holds a role.
+    const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...rolesHeld(board, project)])] : [];
     const [plans, wakes, all, updates, unlisted, talks, projectUpdates] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
@@ -118,6 +126,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     return {
       state: "ready",
       answers: {
+        board,
         runs,
         plans,
         wakes,

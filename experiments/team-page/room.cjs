@@ -262,6 +262,50 @@ app
         await run(`localStorage.removeItem("agent-connector.team-room"); void 0`);
       }
 
+    // ---- two sessions with one long title: what tells them apart is never the part that is cut ----
+    /** Each mark drawn there: its text, whether all of it is inside everything that could cut it, and the whole name its row gives on hover. */
+    const marksIn = (selector) =>
+      run(`[...document.querySelectorAll(${JSON.stringify(selector)})].map((el) => { const r = el.getBoundingClientRect(); let shown = r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth + 1;
+        for (let a = el.parentElement; a && shown; a = a.parentElement) { if (getComputedStyle(a).overflowX === "visible") continue; const box = a.getBoundingClientRect(); shown = r.left >= box.left - 1 && r.right <= box.right + 1; }
+        return { text: el.textContent.trim(), shown, title: el.closest("[title]")?.title ?? "" }; })`);
+    const TWINS = "Codex · Review the changes to the login screen and verify the mobile regression tests";
+    const twins = async (name, selector) => {
+      const marks = (await marksIn(selector)).filter((m) => m.title.startsWith(TWINS));
+      check(marks.length === 2, `${name}: ${marks.length} of the two sessions that read the same are drawn with a mark`);
+      for (const id of ["7f3a9c21…", "b84e0d56…"]) {
+        const mark = marks.find((m) => m.text.includes(id));
+        check(mark?.shown, `${name}: ${id}, which tells the session apart, is cut or isn't drawn`);
+        check(mark?.title === `${TWINS} · ${id}`, `${name}: the whole name of ${id} can't be read on hover (${mark?.title})`);
+      }
+    };
+    if (process.env.TEAM_PREVIEW_ROOM !== "real")
+      for (const theme of THEMES)
+        for (const at of [
+          [1440, 900],
+          [390, 800],
+        ]) {
+          await size(at);
+          await room("&team-sample=same-names", theme);
+          const name = `room-same-names-${theme}-${at[0]}x${at[1]}`;
+          await click(`document.querySelector(".team-leader-menu")`, "the leader's menu, with two sessions that read the same");
+          await wait(`document.querySelector("[role=menu]")`, "the open menu");
+          await sleep(100);
+          await twins(`${name}, the leader's menu`, "[role=menu] .ui-menu-tail");
+          await shot(`${name}-menu`);
+          await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); void 0`);
+          await wait(`!document.querySelector("[role=menu]")`, "the menu closed");
+          if (at[0] < 900) {
+            await click(labelled("Show workstreams and agents", ".team-main-head"), "Show workstreams and agents");
+            await wait(`document.querySelector(".team").dataset.rail === "open"`, "the left column open");
+            await sleep(250);
+          }
+          await run(`[...document.querySelectorAll(".team-rail .team-name-mark")].at(-1)?.scrollIntoView({ block: "center" }); void 0`);
+          await twins(`${name}, the left column`, ".team-rail .team-name-mark");
+          await fits(name);
+          await shot(`${name}-rail`);
+          await run(`localStorage.removeItem("agent-connector.team-room"); void 0`);
+        }
+
     // ---- the engine's own data: the owner's part pressed in the room ----
     await size([1440, 900]);
     await room("");
@@ -512,6 +556,221 @@ app
         `Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`,
       );
     check(unringed.length === 0, `Keyboard: no focus outline on: ${unringed.join(" | ")}`);
+
+    // ---- what the second review found, pressed as it was reproduced there ----
+    // The page's requests are watched, and some are made to go wrong as a network or an engine would make them.
+    await room("");
+    await run(`(() => { const real = window.fetch; const on = (window.r2 = { posts: [], lose: false, deaf: false, refuse: false, release: null, slow: false, designate: null, late: false, boards: [], room: false });
+      window.fetch = async (input, init) => { const url = String(input); const method = init?.method ?? "GET";
+        if (method === "POST") on.posts.push(url);
+        // A change of leader stays on its way until it is let through.
+        if (on.slow && method === "POST" && url.endsWith("/api/v1/working-state/designations")) await new Promise((go) => (on.designate = go));
+        // The room's own read asks for its runs and for the board in one go. Any other read of the board is the
+        // workbench's, for its own views: that one is answered late.
+        if (method === "GET" && url.includes("/api/v1/working-state/runs?project=")) { on.room = true; setTimeout(() => (on.room = false), 0); }
+        if (on.late && method === "GET" && url.includes("/api/v1/working-state/board") && !on.room) await new Promise((go) => on.boards.push(go));
+        // The engine takes the message, and its answer is lost on the way back.
+        if (on.lose && method === "POST" && /\\/reply$/.test(url)) { await real(input, init); throw new TypeError("Failed to fetch"); }
+        // The engine doesn't answer what the Team room reads.
+        if (on.deaf && method === "GET" && url.includes("/api/v1/working-state/runs")) throw new TypeError("Failed to fetch");
+        // The engine refuses a new workstream, after a while.
+        if (on.refuse && method === "POST" && url.endsWith("/api/v1/workbench/workstreams")) { await new Promise((go) => (on.release = go));
+          return new Response(JSON.stringify({ error: "A workstream with this name exists." }), { status: 409, headers: { "content-type": "application/json" } }); }
+        return real(input, init); }; })()`);
+    const posts = (to) => run(`window.r2.posts.filter((u) => u.includes(${JSON.stringify(to)}))`);
+    const key = async (type, keyCode) => {
+      w.webContents.sendInputEvent({ type, keyCode });
+      await sleep(120);
+    };
+    const leaderButton = `document.querySelector(".team-leader-menu")`;
+    const paint = (theme) => run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; void 0`);
+    const both = async (name) => {
+      for (const theme of THEMES) {
+        await paint(theme);
+        await shot(`${name}-${theme}-1440x900`);
+      }
+      await paint("light");
+    };
+
+    // B3. Space goes down on a session in the leader's menu. Before it comes up, another run is the project's run.
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "Round 2 begins with another leader than the one it expects");
+    await click(leaderButton, "the leader's menu");
+    await wait(item("Docs and reviews"), "the session to choose");
+    await run(`${item("Docs and reviews")}.focus(); void 0`);
+    await key("keyDown", "Space");
+    await ask({ step: "run-under-press" });
+    await wait(says("Make signing up simpler as well.", ".team-talk"), "the run that started under the press");
+    const stillOpen = await run(`Boolean(${item("Docs and reviews")})`);
+    await key("keyUp", "Space");
+    await sleep(700);
+    check((await posts("/designations")).length === 0, "A press on the leader's menu that began under one run chose a leader for the next");
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "A press that began under another run changed who leads");
+    console.log(`Room: the leader's menu ${stillOpen ? "stayed open" : "closed"} while another run started under a held key, and nothing was sent.`);
+    // A whole press over the run that is shown chooses.
+    if (!(await run(`Boolean(${item("Docs and reviews")})`))) await click(leaderButton, "the leader's menu again");
+    await wait(item("Docs and reviews"), "the session to choose, under the new run");
+    await run(`${item("Docs and reviews")}.focus(); void 0`);
+    await key("keyDown", "Space");
+    await key("keyUp", "Space");
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the leader chosen by a whole press");
+    check((await posts("/designations")).length === 1, "A whole press on the leader's menu didn't choose once");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && !${composer}.disabled`, "the composer writing to the new leader");
+
+    // A key held since before the composer had the focus sends nothing: only a new press of Enter does.
+    await type(composer, "Typed, and not sent by a key that was already down.", "the composer");
+    await run(`${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })); void 0`);
+    await sleep(400);
+    check((await posts("/reply")).length === 0 && (await run(`${composer}.value`)) !== "", "A key that was held down sent the message");
+    await type(composer, "", "the composer, cleared");
+
+    // B6. The engine takes a message and its answer is lost. The room doesn't say "Not sent", and one press on
+    // "Send again" sends nothing: it asks first.
+    await run(`window.r2.lose = true; void 0`);
+    await type(composer, "Tell me when the suite is green.", "the composer");
+    await enter();
+    await wait(`${mine("Tell me when the suite is green.")}?.dataset.state === "unknown"`, "a message whose answer was lost");
+    await run(`window.r2.lose = false; void 0`);
+    const lost = mine("Tell me when the suite is green.");
+    check(await run(`${lost}.textContent.includes("Not known whether it was delivered")`), "A message whose answer was lost doesn't say that it may have been sent");
+    check(!(await run(`${lost}.textContent.includes("Not sent")`)), "A message whose answer was lost is called not sent");
+    check((await run(`${send}.getAttribute("aria-busy")`)) !== "true", "After a lost answer, Send stays busy");
+    const toDocs = await posts("/reply");
+    check(toDocs.length === 1, `The message with the lost answer was sent ${toDocs.length} times`);
+    await toEnd();
+    const againButton = `[...${lost}.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Send again to"))`;
+    await wait(againButton, "Send again, on the message with the lost answer");
+    await run(`${againButton}.focus(); void 0`);
+    await key("keyDown", "Space");
+    await key("keyUp", "Space");
+    await wait(`[...${lost}.querySelectorAll("button")].some((b) => b.textContent.trim() === "Send it again")`, "the question before a second copy is sent");
+    await sleep(500);
+    check((await posts("/reply")).length === 1, "One press on Send again sent a second copy of a message that may have arrived");
+    check(await run(`/may already have reached|very likely arrived/.test(${lost}.textContent)`), "Send again doesn't say that the message may arrive twice");
+    await toEnd();
+    await both("real-message-unknown-asks");
+    await click(`[...${lost}.querySelectorAll("button")].find((b) => b.textContent.trim() === "Cancel")`, "Cancel");
+    await sleep(300);
+    check((await posts("/reply")).length === 1, "Cancel sent the message");
+    await toEnd();
+    await both("real-message-unknown");
+    await click(`[...${lost}.querySelectorAll("button")].find((b) => b.textContent.trim() === "It arrived: remove this")`, "It arrived: remove this");
+    await wait(`!${lost}`, "the message taken out of the feed");
+    check((await posts("/reply")).length === 1, "Removing the message sent it");
+
+    // B2. The owner changes the leader, and the engine doesn't answer the read that follows. The page still shows the
+    // former leader: Enter sends nothing to it, and nothing else is changed from here either.
+    await type(composer, "For the leader this page shows.", "the composer");
+    await run(`window.r2.deaf = true; void 0`);
+    await click(leaderButton, "the leader's menu");
+    await click(item("Lead the login work"), "another session to lead");
+    await wait(says("Team not updated"), "a read that wasn't answered, after the change");
+    check((await posts("/designations")).length === 2, "The leader wasn't changed before the read failed");
+    check(await run(`${leaderButton}.textContent.includes("Docs and reviews")`), "The page read the new leader although the engine didn't answer");
+    await wait(says("Nothing is sent until the team has been read again.", ".team-compose"), "why the composer sends nothing");
+    await enter();
+    await sleep(700);
+    check((await posts("/reply")).length === 1, "Enter sent a message to the session that led before the change");
+    check((await run(`${composer}.value`)) === "For the leader this page shows.", "The composer lost what was typed while it couldn't be sent");
+    check(!(await run(`${composer}.disabled`)), "While the page isn't current, the composer takes no text");
+    check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", "While the page isn't current, Send looks ready");
+    await press("mouseDown");
+    await press("mouseUp");
+    await sleep(500);
+    check((await posts("/reply")).length === 1, "A press on Send sent a message to the session that led before the change");
+    check(await run(`${leaderButton}.disabled`), "While the page isn't current, a leader can be chosen from it");
+    const live = await run(`[...document.querySelectorAll(".team-side button")].filter((b) => /^(Pause|Resume|Stop|Set limit)/.test(b.textContent.trim()) && !b.disabled && b.getAttribute("aria-disabled") !== "true").map((b) => b.textContent.trim())`);
+    check(live.length === 0, `While the page isn't current, the run can be changed from it: ${live.join(", ")}`);
+    await both("real-stale-held");
+    // The owner asks again and the engine answers: the page shows who leads now, and the message goes there.
+    const retry = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Try again")`;
+    await wait(retry, "Try again, at the composer");
+    await run(`window.r2.deaf = false; ${retry}.click(); void 0`);
+    await wait(`${leaderButton}.textContent.includes("Lead the login work") && !${says("Team not updated")}`, "the team read again");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to who leads now");
+    await enter();
+    await wait(`${mine("For the leader this page shows.")}?.dataset.state === "started"`, "the message, delivered to who leads now");
+    const sent = await posts("/reply");
+    check(sent.length === 2 && sent[1] !== toDocs[0], `After the team was read again the message went to the former leader (${sent.join(", ")})`);
+
+    // B5. A workstream that the engine refuses: the form stays through the save, with the name and then with why.
+    await run(`window.r2.refuse = true; void 0`);
+    await click(labelled("New workstream", ".team-rail"), "New workstream");
+    const nameField = field("Name", "dialog[open]");
+    await type(nameField, "Sign-up fixes", "the workstream's name");
+    const createButton = `[...document.querySelectorAll("dialog[open] button")].find((b) => b.textContent.trim() === "Create workstream")`;
+    await click(createButton, "Create workstream");
+    await wait(`window.r2.release`, "the save on its way");
+    await sleep(300);
+    check(await run(`Boolean(document.querySelector("dialog[open]")) && ${nameField}?.value === "Sign-up fixes"`), "While a workstream is being saved, its form or its name is gone");
+    check(await run(`${createButton}?.getAttribute("aria-busy") === "true"`), "While a workstream is being saved, the form doesn't say so");
+    await shot("real-new-stream-saving-light-1440x900");
+    await run(`window.r2.release(); window.r2.release = null; window.r2.refuse = false; void 0`);
+    await wait(`document.querySelector("dialog[open] .ui-field-message")`, "why the workstream wasn't created");
+    check(await run(`${nameField}?.value === "Sign-up fixes"`), "A workstream that wasn't created lost its name");
+    check(await run(`document.querySelector("dialog[open] .ui-field-message").textContent.includes("A workstream with this name exists.")`), "A workstream that wasn't created doesn't say why");
+    check(!(await run(`${nameField}.disabled`)), "After a failed save the name can't be changed");
+    await both("real-new-stream-failed");
+    // Tried again, it is made, and only then the form closes and the name is forgotten.
+    await click(createButton, "Create workstream, again");
+    await wait(`!document.querySelector("dialog[open]")`, "the form closed once the workstream exists");
+    await wait(says("Sign-up fixes", ".team-rail"), "the new workstream in the left column");
+    check((await posts("/api/v1/workbench/workstreams")).length === 2, "The workstream wasn't created by one refused and one accepted request");
+    await click(labelled("New workstream", ".team-rail"), "New workstream, once more");
+    await wait(nameField, "an empty form");
+    check((await run(`${nameField}.value`)) === "", "A workstream that was created left its name in the form");
+    await click(labelled("Close", "dialog[open]"), "Close");
+
+    // ---- what the third review found: two orders of events in which a message went to the leader from before ----
+    // B. A change of leader is on its way. Something else changes meanwhile and the room reads, and that read is
+    // answered from before the change. Nothing is sent until the change was answered and the room has read after it.
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "Round 3 begins with another leader than the one it expects");
+    let replied = (await posts("/reply")).length;
+    await type(composer, "Written while the leader changes.", "the composer");
+    await run(`window.r2.slow = true; void 0`);
+    await click(leaderButton, "the leader's menu");
+    await click(item("Docs and reviews"), "another session to lead, by a request that stays on its way");
+    await wait(`window.r2.designate`, "the change of leader on its way");
+    await ask({ step: "more-talk" });
+    await wait(says("Line 3 since then", ".team-talk"), "a read answered while the change is on its way");
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "The read during the change wasn't answered from before it");
+    check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", "While a change of leader is on its way, Send is ready for the leader from before");
+    check(await run(says("Reading the team again after your change…", ".team-compose")), "While a change of leader is on its way, the composer doesn't say why it waits");
+    await enter();
+    await press("mouseDown");
+    await press("mouseUp");
+    await sleep(600);
+    check((await posts("/reply")).length === replied, "While a change of leader was on its way, a message went to the leader from before");
+    check((await run(`${composer}.value`)) === "Written while the leader changes.", "The composer lost what was typed while the leader changed");
+    await shot("real-leader-changing-light-1440x900");
+    await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room read again");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader");
+    await enter();
+    await wait(`${mine("Written while the leader changes.")}?.dataset.state === "started"`, "the message, delivered to the new leader");
+    let urls = await posts("/reply");
+    check(urls.length === replied + 1 && urls.at(-1) === toDocs[0], `After the change of leader the message went to ${urls.at(-1)}`);
+
+    // A. After a run ended, who leads is on the board. The owner chooses another leader, and the workbench's own read
+    // of the board is answered late: the room shows and writes to the new leader by its own read all the same.
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button, .team-side button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run");
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button")].filter((b) => b.textContent.trim() === "Stop run").at(-1)`, "Stop run, confirmed");
+    await wait(`document.querySelector(".team").dataset.state === "ended"`, "the second run, ended");
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews") && !${leaderButton}.disabled`, "the project's leader after the run");
+    replied = (await posts("/reply")).length;
+    await run(`window.r2.late = true; void 0`);
+    await click(leaderButton, "the leader's menu, after the run");
+    await click(item("Lead the login work"), "another session to lead, after the run");
+    await wait(`window.r2.boards.length > 0`, "the workbench's read of the board, not answered yet");
+    await wait(`${leaderButton}.textContent.includes("Lead the login work")`, "the new leader, by the room's own read of the board");
+    await type(composer, "After the run, to who leads now.", "the composer");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader, after the run");
+    check(await run(`window.r2.boards.length > 0`), "The workbench's read of the board was answered before the room showed the new leader");
+    await enter();
+    await wait(`${mine("After the run, to who leads now.")}?.dataset.state === "started"`, "the message, delivered after the run");
+    urls = await posts("/reply");
+    check(urls.length === replied + 1 && urls.at(-1) === sent[1], `After the run the message went to ${urls.at(-1)}, not to the leader that was just chosen`);
+    check(urls.at(-1) !== toDocs[0], "After the run the message went to the leader from before");
+    await run(`window.r2.late = false; for (const go of window.r2.boards.splice(0)) go(); void 0`);
     w.webContents.debugger.detach();
 
     if (failures.length) {

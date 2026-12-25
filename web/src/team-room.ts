@@ -14,10 +14,12 @@ import {
   leaderOthers,
   leaderState,
   needs,
+  reportWords,
   runEvent,
   runOpen,
   sessionName,
   sessionOf,
+  sessionParts,
   streamName,
   streamRows,
   leaderChanged,
@@ -200,6 +202,7 @@ export function rosterInput(data: TeamPageData): RosterInput {
       session: s.session,
       agent: s.agent,
       name: sessionName(data, s.session),
+      ...sessionParts(data, s.session),
       state,
       leader,
       role,
@@ -216,17 +219,19 @@ export function rosterInput(data: TeamPageData): RosterInput {
 /** The left column for the page as it stands now: the adapter (web/src/team-roster.ts), fed from the page's own data. */
 export function roster(data: TeamPageData): Roster {
   const input = rosterInput(data);
-  return rosterOf(data.organization ? organizedInput(input, data.organization, (s) => sessionName(data, s), data.outside) : input);
+  return rosterOf(
+    data.organization ? organizedInput(input, data.organization, (s) => ({ name: sessionName(data, s), ...sessionParts(data, s) }), data.outside) : input,
+  );
 }
 
 // ---- what the owner wrote here ----
 
 /**
  * A message typed in the room. The engine keeps no record of who wrote into a session's conversation, so this
- * browser's own record is what lets the feed call it the owner's. `sending`: not answered yet. `failed`: the engine
- * refused it or didn't answer, and it may not have been sent. `unknown`: nothing can say what became of it any more:
- * the page went away before the engine answered, or the engine no longer knows the delivery. The others are the
- * engine's word on the delivery.
+ * browser's own record is what lets the feed call it the owner's. `sending`: not answered yet. `failed`: it was not
+ * sent, by the engine's own word: it answered the request with a refusal. `unknown`: it may have been sent, and
+ * nothing here can say: the request left and its answer never came or couldn't be read, the page went away before the
+ * engine answered, or the engine no longer knows the delivery. The others are the engine's word on the delivery.
  */
 export interface SentMessage {
   /** The delivery's id once the engine took it; a local one until then, and for one that failed. */
@@ -264,7 +269,10 @@ export type SentEvent =
   | { type: "send"; local: string; session: string; text: string; at: number }
   | { type: "accepted"; local: string; id: string }
   | { type: "status"; id: string; state: "waiting" | "taken" | "started" | "refused"; reason?: string }
+  /** The engine answered the request with a refusal: nothing was sent. */
   | { type: "failed"; local: string; reason: string }
+  /** The request left, and no answer that can be read came back: it may have been sent. A late answer still counts. */
+  | { type: "unanswered"; local: string; reason: string }
   /** The engine no longer knows the delivery, so nothing more will be said of it. */
   | { type: "lost"; id: string }
   | { type: "dismiss"; id: string };
@@ -273,14 +281,23 @@ export const LOST_SENDING =
   "The page was left before Agent Connector answered, so it isn't known here whether this was sent. Look in the session's conversation before you send it again.";
 export const LOST_DELIVERY =
   "Agent Connector no longer follows this message, so it isn't known here whether it was delivered. Look in the session's conversation before you send it again.";
+export const LOST_ANSWER =
+  "Agent Connector's answer didn't arrive, so the message may have been sent all the same. Look in the session's conversation before you send it again.";
+export const SLOW_ANSWER =
+  "Agent Connector hasn't answered yet, so it isn't known here whether this was sent. Look in the session's conversation before you send it again.";
+export const UNREAD_ANSWER =
+  "Agent Connector took the message, but its answer couldn't be read, so its delivery can't be followed from here. Look in the session's conversation.";
 
 /** The record after one thing happened to a message. Nothing is ever sent twice from here: a retry is a new message. */
 export function sentStep(sent: readonly SentMessage[], e: SentEvent): SentMessage[] {
   if (e.type === "send") return [...sent, { id: e.local, session: e.session, text: e.text, at: e.at, state: "sending" }];
   if (e.type === "dismiss") return sent.filter((m) => m.id !== e.id);
   return sent.map((m) => {
-    if (e.type === "accepted") return m.id === e.local ? { ...m, id: e.id, state: "waiting" } : m;
+    // Also one that was given up waiting for: the answer came after all, and what was said of it meanwhile goes.
+    if (e.type === "accepted") return m.id === e.local ? { id: e.id, session: m.session, text: m.text, at: m.at, state: "waiting" } : m;
     if (e.type === "failed") return m.id === e.local ? { ...m, state: "failed", reason: e.reason } : m;
+    // Only what still waits for its answer: one that was answered meanwhile keeps the answer.
+    if (e.type === "unanswered") return m.id === e.local && m.state === "sending" ? { ...m, state: "unknown", reason: e.reason } : m;
     if (e.type === "lost") return m.id === e.id && (m.state === "waiting" || m.state === "taken") ? { ...m, state: "unknown", reason: LOST_DELIVERY } : m;
     // A delivery that began never goes back to waiting: checks can answer out of order.
     if (m.id !== e.id || m.state === "started" || m.state === "refused") return m;
@@ -317,22 +334,33 @@ export const undelivered = (m: Pick<SentMessage, "state">): boolean => m.state =
 export const sentNote = (m: Pick<SentMessage, "state" | "reason">): string =>
   undelivered(m) ? `${SENT_NOTE[m.state]}${m.reason ? `: ${m.reason}` : "."}` : SENT_NOTE[m.state];
 
-const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+/**
+ * A text as it is compared: two things it takes on in transport are set aside, and nothing else. How a line's end is
+ * written (CR LF, or CR alone, for LF) is the same line. Line ends after its last character are no part of it: the
+ * composer never sends one, and a client may add one when it records the message. Every other character counts, each
+ * space, tab and blank line: an indentation can be the whole difference between two instructions.
+ */
+const wire = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+/** Whether a line of a conversation is exactly the text that was sent. */
+export const sameText = (sent: string, line: string): boolean => wire(sent) === wire(line);
 const MATCH_WITHIN = 24 * 60 * 60_000;
 
 /**
  * Which lines of the leaders' conversations are messages the owner sent from here, and which sent messages no line
  * stands for yet. A line is the owner's only where the engine itself said that the message went into that session
- * (`started`), the line is in that session's conversation with the message's text, and it isn't dated before the
- * message was written: the same words written there earlier are somebody else's. A message that was refused, that
- * wasn't sent, or that still waits stands for no line, and is shown as it is. Each record matches one line at most.
+ * (`started`), the line is in that session's conversation with exactly the message's text (`sameText`), and it isn't
+ * dated before the message was written: the same words written there earlier are somebody else's, and so is a text
+ * that differs from it by a space. A message that was refused, that wasn't sent, or that still waits stands for no
+ * line, and is shown as it is. Each record matches one line at most.
  */
 export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMessage[]): { mine: Map<string, SentMessage>; pending: SentMessage[] } {
   const mine = new Map<string, SentMessage>();
   const left = [...sent].sort((a, b) => a.at - b.at);
   for (const e of entries) {
     if (e.kind !== "to-leader") continue;
-    const at = left.findIndex((m) => m.state === "started" && m.session === e.session && same(m.text, e.text) && e.at >= m.at && e.at <= m.at + MATCH_WITHIN);
+    const at = left.findIndex(
+      (m) => m.state === "started" && m.session === e.session && sameText(m.text, e.text) && e.at >= m.at && e.at <= m.at + MATCH_WITHIN,
+    );
     if (at < 0) continue;
     mine.set(e.id, left[at]);
     left.splice(at, 1);
@@ -340,18 +368,92 @@ export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMess
   return { mine, pending: left };
 }
 
+// ---- how current the page is ----
+
+/**
+ * How current what the page shows is. The rule, in one place: the page is `current` only when
+ *
+ * 1. no change of its own is on its way (between sending one and its answer nothing is current, whatever is read
+ *    meanwhile: a read may be answered from before the change or from after it, and the page can't tell which);
+ * 2. what it shows was read by a read that began after its last change was answered (a read that began earlier may
+ *    not have the change, however late its answer comes); and
+ * 3. its last read was answered.
+ *
+ * "What it shows" is one read and nothing beside it: the run's record and the board, on which who leads outside a
+ * run and every role are written, are asked for by the same read (`loadTeam` in team-source.ts), so there is no
+ * second source that could be older than the first. `reading`: 1 or 2 doesn't hold. `stale`: 3 doesn't, so anything
+ * may have changed, a leader the owner just chose included. Only on `current` data does the page send or change
+ * anything: who leads, which run is open and how a task stands are what its controls act on.
+ */
+export type Fresh = "current" | "reading" | "stale";
+
+/**
+ * What the page knows of that. `writing`: changes sent and not answered yet. `wrote`: how often a change began or was
+ * answered. `read`: `wrote` as it was when the read whose answer is shown began.
+ */
+export interface Currency {
+  writing: number;
+  wrote: number;
+  read: number;
+  failed: boolean;
+}
+export const CURRENT: Currency = { writing: 0, wrote: 0, read: 0, failed: false };
+export type CurrencyEvent =
+  /** A change is sent (`began`), or its answer came, whatever it says (`answered`). */
+  | { type: "write"; phase: "began" | "answered" }
+  /** A read was answered. `from`: `wrote` as it was when that read began. */
+  | { type: "read"; from: number }
+  | { type: "read-failed" };
+
+export function currencyStep(c: Currency, e: CurrencyEvent): Currency {
+  if (e.type === "write") return { ...c, wrote: c.wrote + 1, writing: Math.max(0, c.writing + (e.phase === "began" ? 1 : -1)) };
+  if (e.type === "read-failed") return c.failed ? c : { ...c, failed: true };
+  return { ...c, read: Math.max(c.read, e.from), failed: false };
+}
+export const freshOf = (c: Currency): Fresh => (c.failed ? "stale" : c.writing > 0 || c.read < c.wrote ? "reading" : "current");
+
+export const STALE_WHY = "Agent Connector didn't answer, so who leads may have changed. Nothing is sent until the team has been read again.";
+export const READING_WHY = "Reading the team again after your change…";
+/** Why nothing is sent or changed just now, or null on current data. */
+export const heldWhy = (fresh: Fresh): string | null => (fresh === "stale" ? STALE_WHY : fresh === "reading" ? READING_WHY : null);
+/** What a change that was asked for on data that isn't current is answered with. Nothing is sent. */
+export const NOT_CURRENT = "The page was out of date when you pressed this, so nothing was sent. Look again, then press it again.";
+
 /**
  * What "Send again" does with a message that didn't go through: it goes to the session it was written to, named on
- * the button, and only while that session is still who the composer writes to. Once another session leads, or none
- * can be written to, nothing is sent again from here: the owner takes the text back and sends it to whoever leads.
+ * the button, and only while that session is still who the composer writes to, by data that is current. Once another
+ * session leads, or none can be written to, nothing is sent again from here: the owner takes the text back and sends
+ * it to whoever leads.
+ *
+ * `confirm`: the message may have arrived (`unknown`), so sending it again can give the session the same instruction
+ * twice. The button then asks first, in these words. Whether the same words stand in that session's conversation
+ * since is said with it: that never makes the line the owner's, and it is the best there is to go by.
  */
-export function sendAgain(data: TeamPageData, m: Pick<SentMessage, "session">): { session: string; label: string } | { session: null; why: string } {
-  const to = recipient(data);
+export type Again = { session: string; label: string; confirm: string | null } | { session: null; why: string };
+export function sendAgain(
+  data: TeamPageData,
+  m: Pick<SentMessage, "session"> & Partial<Pick<SentMessage, "state" | "text" | "at">>,
+  fresh: Fresh = "current",
+): Again {
+  const to = recipient(data, fresh);
   const was = sessionName(data, m.session);
+  if (to.held) return { session: null, why: to.held.why };
   if (to.session !== m.session)
     return { session: null, why: `It was written to ${was}, which doesn't lead now. Edit it to send it to ${to.session ? to.name : "whoever leads next"}.` };
   if (to.blocked) return { session: null, why: to.blocked.why };
-  return { session: m.session, label: `Send again to ${was}` };
+  if (m.state !== "unknown") return { session: m.session, label: `Send again to ${was}`, confirm: null };
+  const { text, at } = m;
+  const there =
+    text !== undefined &&
+    at !== undefined &&
+    data.conversation.some((e) => e.kind === "to-leader" && e.session === m.session && e.at >= at && e.at <= at + MATCH_WITHIN && sameText(text, e.text));
+  return {
+    session: m.session,
+    label: `Send again to ${was}`,
+    confirm: there
+      ? `The same words are in ${was}'s conversation since you wrote this, so it very likely arrived. Sending it again gives it the same instruction twice.`
+      : `This may already have reached ${was}. If it did, sending it again gives it the same instruction twice.`,
+  };
 }
 
 // ---- the feed ----
@@ -435,7 +537,8 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
     } else if (e.kind === "to-leader") {
       if (only !== null && e.session !== only) continue;
       const record = mine.get(e.id);
-      if (record) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: false, to: e.session ?? null, sent: record });
+      // Shown as it was sent: the record's own text, which is what the owner wrote.
+      if (record) out.push({ kind: "owner", id: e.id, at: e.at, text: record.text, goal: false, to: e.session ?? null, sent: record });
       else out.push({ kind: "note", id: e.id, at: e.at, text: e.text, to: e.session ?? null });
     } else if (e.kind === "leader-said") {
       if (only === null || e.session === only) out.push({ kind: "said", id: e.id, at: e.at, session: e.session, text: e.text });
@@ -460,7 +563,7 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
     ? out.filter((i) => {
         const said =
           i.kind === "update"
-            ? `${[i.entry, ...i.earlier].map((u) => `${updateText(u).summary} ${u.original ?? ""}`).join(" ")} ${sessionName(data, i.entry.session)} ${streamName(data, i.entry.workstream)}`
+            ? `${[i.entry, ...i.earlier].map((u) => `${updateText(u).summary} ${u.original ?? ""} ${u.report ? reportWords(u.report) : ""}`).join(" ")} ${sessionName(data, i.entry.session)} ${streamName(data, i.entry.workstream)}`
             : i.kind === "unread"
               ? ""
               : i.text;
@@ -507,14 +610,25 @@ export interface Recipient {
   name: string;
   /** Null when a message can be written; else why not, and what the owner can do about it. */
   blocked: null | { why: string; fix: "choose-leader" | "open-session" | null };
+  /**
+   * Null when a message can be sent now. Else what the page shows isn't current, so who leads isn't known for sure:
+   * the field still takes text, and nothing is sent until the team has been read again. `retry`: reading it again is
+   * the owner's to ask for, since the last read wasn't answered.
+   */
+  held: null | { why: string; retry: boolean };
 }
 
 /**
  * Who the composer writes to: the leader that stands now, of the open run or of the project. A message goes into
- * that session's own conversation, as one typed there would. It is never a run's goal and never an approval.
+ * that session's own conversation, as one typed there would. It is never a run's goal and never an approval. The
+ * engine delivers to the session it is given, and doesn't ask whether that session still leads: so the page sends
+ * only by data that is current (`fresh`).
  */
-export function recipient(data: TeamPageData): Recipient {
-  if (!data.leader) return { session: null, name: "the leader", blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" } };
+export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipient {
+  const why = heldWhy(fresh);
+  const held = why === null ? null : { why, retry: fresh === "stale" };
+  if (!data.leader)
+    return { session: null, name: "the leader", blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" }, held };
   const s = sessionOf(data, data.leader.session);
   const name = sessionName(data, data.leader.session);
   if (s?.open === false)
@@ -522,14 +636,51 @@ export function recipient(data: TeamPageData): Recipient {
       session: data.leader.session,
       name,
       blocked: { why: `${name} is closed. Agent Connector doesn't open it: open it in its own app, or choose another leader.`, fix: "choose-leader" },
+      held,
     };
   if (s?.replies === false)
     return {
       session: data.leader.session,
       name,
       blocked: { why: `Agent Connector can't write to ${name} from here. Write in its own conversation.`, fix: "open-session" },
+      held,
     };
-  return { session: data.leader.session, name, blocked: null };
+  return { session: data.leader.session, name, blocked: null, held };
+}
+
+/**
+ * What sending does now: the session and the text that go out, or null where nothing is sent. Nobody to write to, a
+ * leader that can't be written to, data that isn't current, or nothing typed: Enter and the send button both ask
+ * here, at the moment they are pressed.
+ */
+export const outgoing = (to: Recipient, draft: string): { session: string; text: string } | null =>
+  to.session !== null && to.blocked === null && to.held === null && draft.trim() !== "" ? { session: to.session, text: draft.trim() } : null;
+
+// ---- a new workstream ----
+
+/** How the form that makes a workstream stands: whether it is being saved, why the last save failed, and the name that was sent. */
+export interface Making {
+  busy: boolean;
+  why: string | null;
+  name: string;
+}
+export const NOT_MAKING: Making = { busy: false, why: null, name: "" };
+
+/**
+ * Creates a workstream from what is typed, and tells how it stands at each step. What is typed isn't this function's:
+ * whoever holds it keeps it until this answers true, so a save that fails loses nothing and says why.
+ */
+export async function makeStream(typed: string, create: (name: string) => Promise<void>, tell: (now: Making) => void): Promise<boolean> {
+  const name = typed.trim();
+  tell({ busy: true, why: null, name });
+  try {
+    await create(name);
+    tell({ busy: false, why: null, name });
+    return true;
+  } catch (error) {
+    tell({ busy: false, why: error instanceof Error && error.message ? error.message : "The workstream wasn't created.", name });
+    return false;
+  }
 }
 
 /** Texts that fill the composer. Nothing is sent until the owner sends it, and each can be edited first. */
@@ -561,7 +712,15 @@ export function quickPrompts(data: TeamPageData): Array<{ id: string; label: str
 
 export interface LeaderOption {
   session: string;
+  /** Its whole name, as everywhere on the page. `label` and `mark` are its two parts (sessionParts in team-view.ts). */
   name: string;
+  label: string;
+  mark: string | null;
+  /**
+   * What a press on it is a press on: the run that is shown, the leader that stands, and what choosing it sends. A
+   * press that began while it meant one of these and ends when it means another chooses nobody.
+   */
+  subject: string;
   /** Leads now. */
   current: boolean;
   /** What choosing it sends, or null where it can't be chosen. */
@@ -582,10 +741,16 @@ export function leaderOptions(data: TeamPageData): LeaderOption[] {
     const current = data.leader?.session === session;
     const change = leaderChange(data, session);
     const presence = s?.open === false ? "Closed" : s?.open === null || !s ? "Not listed now" : s.working ? "Working" : "Available";
-    const name = sessionName(everyone, session);
-    if (current) return { session, name, current, action: change && change.label !== null ? change.action : null, help: `Leads now · ${state.label}`, other };
-    if (change && change.label === null) return { session, name, current, action: null, help: change.why, other };
-    return { session, name, current, action: change?.action ?? null, help: other ? `${presence} · checked when chosen` : presence, other };
+    const action = change && change.label !== null ? change.action : null;
+    const named = {
+      session,
+      name: sessionName(everyone, session),
+      ...sessionParts(everyone, session),
+      subject: JSON.stringify([data.run?.id ?? null, data.leader?.designation ?? null, current ? null : action]),
+    };
+    if (current) return { ...named, current, action, help: `Leads now · ${state.label}`, other };
+    if (change && change.label === null) return { ...named, current, action: null, help: change.why, other };
+    return { ...named, current, action, help: other ? `${presence} · checked when chosen` : presence, other };
   };
   const listed = leaderChoices(data);
   const seen = new Set<string>();

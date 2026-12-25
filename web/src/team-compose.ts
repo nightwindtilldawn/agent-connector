@@ -1,9 +1,11 @@
-// The Team page's data, put together from what the engine answered (web/src/team-source.ts) and what the workbench
-// already holds: the board, the sessions, the owner's placements and the permission requests. One pure function, so
-// every join is tested without a window (test/team-requests.test.ts, test/team-page-work.test.ts). It only joins by
-// ids the engine gave. It makes nothing up: what this engine doesn't answer is null, and the page says so.
+// The Team page's data, put together from what the engine answered (web/src/team-source.ts), the board among it, and
+// what the workbench already holds: the sessions, the owner's placements and the permission requests. One pure
+// function, so every join is tested without a window (test/team-requests.test.ts, test/team-page-work.test.ts). It
+// only joins by ids the engine gave. It makes nothing up: what this engine doesn't answer is null, and the page says so.
 //
-// The board and the run's answer are read at different moments. What a task's buttons act on (its proposal and
+// The board is the read's own (`answers.board`), asked for with the runs, and never the copy the workbench holds: who
+// leads outside a run and every role is on it, and the page sends to that leader (Currency in team-room.ts). The
+// board and the run's answer are still two answers of one read. What a task's buttons act on (its proposal and
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
 import { organizes } from "./team-organized.ts";
@@ -29,10 +31,13 @@ import type {
 import { unanswered } from "./waiting.ts";
 import { needsOwner, type Task } from "./workspace.ts";
 
-/** What the workbench gives the page beside the page's own reads. */
+/**
+ * What the workbench gives the page beside the page's own reads. None of it says who leads or who holds a role: that
+ * is the board's, and the board is the read's own (`TeamAnswers.board`), never the copy the workbench holds, which is
+ * read at another moment.
+ */
 export interface TeamContext {
   project: string;
-  board: Board;
   /** The workbench's session list: the newest sessions, and no others. */
   sessions: readonly ListedSession[];
   /** The workstream each task is placed in by the owner, by task id. A task without a placement isn't in it. */
@@ -214,7 +219,8 @@ export function projectLeaders(board: Pick<Board, "designations">, project: stri
 export const rolesHeld = (board: Board, project: string): string[] => [...new Set(liveRoles(board, project).map(({ d }) => d.session))].sort();
 
 export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Date.now()): TeamPageData {
-  const { project, board } = context;
+  const { project } = context;
+  const { board } = answers;
   const settings = board.projects.find((p) => p.project === project);
   const run = answers.runs.runs.find((r) => r.state !== "ended") ?? answers.runs.runs[0] ?? null;
   const open = run !== null && run.state !== "ended";

@@ -9,6 +9,7 @@
 // it as inert text beside who said it, and decides nothing from it.
 import type {
   AgentWriteMode,
+  Board,
   BoardColumn,
   CompletionReport,
   DesignationCandidate,
@@ -144,6 +145,11 @@ export interface LeaderTalk {
 
 /** One read of everything the page asks for itself. The board, the sessions and the requests come from the workbench. */
 export interface TeamAnswers {
+  /**
+   * The board, as this read was answered it. Who leads outside a run, every role and where each task stands by the
+   * board are taken from here and from no other copy of it, so they are never older than the runs beside them.
+   */
+  board: Board;
   runs: TeamRunsAnswer;
   /** For the run that is shown; null when there is none. */
   plans: TeamPlansAnswer | null;

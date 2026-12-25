@@ -16,7 +16,7 @@ import { watchTurns } from "../src/compose.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { api } from "../web/src/api.ts";
-import { composeTeam, rolesHeld, type TeamContext } from "../web/src/team-compose.ts";
+import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import { organizedInput, organizes } from "../web/src/team-organized.ts";
 import { feed, NO_FILTER, ROOM_KEY, type RoomPrefs, roster, rosterInput } from "../web/src/team-room.ts";
 import { rosterOf } from "../web/src/team-roster.ts";
@@ -94,12 +94,10 @@ served.base = "";
 
 const pages = (w: OrganizeWorld) => {
   const read = async () => {
-    const board = (await (await fetch("/api/v1/working-state/board?context=workbench")).json()) as Board;
-    const load = await loadTeam(w.project, undefined, "", { also: rolesHeld(board, w.project) });
+    const load = await loadTeam(w.project, undefined, "", {});
     assert.equal(load.state, "ready");
     const context: TeamContext = {
       project: w.project,
-      board,
       sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
       placed: new Map(w.workstreams.snapshot().tasks.map((t) => [t.task, t.workstream])),
       requests: [],
@@ -261,9 +259,9 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     // Each is named with everyone it is about, whom a filter on that session finds it by: also who only asked for it,
     // whom a held offer is for, and who reviewed it.
     const { load, context } = await page.read();
-    const seen = context.board.tasks.find((t) => t.id === outside[0].id)!;
+    const seen = board.tasks.find((t) => t.id === outside[0].id)!;
     const ask = { ...seen, id: "asked", claim: null, proposal: null, requests: [{ session: "a:asks" }], offers: [{ state: "held", to: "a:offered" }] };
-    const more = composeTeam(load.answers, { ...context, board: { ...context.board, tasks: [...context.board.tasks, ask as never] } });
+    const more = composeTeam({ ...load.answers, board: { ...board, tasks: [...board.tasks, ask as never] } }, context);
     assert.deepEqual(more.outside?.find((t) => t.id === "asked")?.sessions, ["a:asks", "a:offered"]);
     const reviews = board.tasks.flatMap((t) => (t.proposal?.reviews ?? []).map((r) => [t.id, r.reviewer]));
     assert.ok(reviews.some(([id]) => outside.some((t) => t.id === id)));
@@ -296,7 +294,7 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     const said = (organization: Organization | null) => notices({ ...still, organization }).find((n) => n.id === "nothing")?.text ?? "";
     assert.ok(/none of them waits for you/.test(said(org)) && /nothing waits for you/.test(said(null)));
     // Under a workstream's filter: those about it, in the heading and where the overview is hidden alike.
-    const place = { stream: streams.checkout, session: null, seen: 0, led: [] };
+    const place = { stream: streams.checkout, session: null, seen: 0 };
     const about =
       needs(data, streams.checkout).length +
       outside.filter((t) => t.workstream === streams.checkout).length +
@@ -360,7 +358,7 @@ test("with organization off the room is what the run, the roles and the tasks ma
       renderToStaticMarkup(
         createElement(Conversation, { data: { ...data, moreUpdates: 7, organization }, filter: null, items: [], narrowed: true, seeTask() {} }),
       );
-    assert.deepEqual([/7 earlier updates/.test(talk(null)), /7 earlier updates/.test(talk(on))], [false, true]);
+    assert.ok(talk(null) === talk(on) && /7 earlier updates/.test(talk(on)));
     const tasks = (organization: Organization | null) =>
       renderToStaticMarkup(createElement(Tasks, { data: { ...data, organization }, filter: null, open: null, openTask() {}, inPlan: () => false }));
     assert.ok(tasks(null).includes("No run yet, so no tasks.") && !tasks(null).includes("Workbench"));
@@ -398,13 +396,13 @@ test("an independent report stands where its time puts it, and earlier ones that
     assert.equal(early.conversation[0].id, one.id);
 
     // Under a filter that nothing read so far matches, the earlier ones can still be asked for.
-    const quiet = { stream: null, session: "claude:manual", seen: 0, led: [] };
+    const quiet = { stream: null, session: "claude:manual", seen: 0 };
     const drawn = await page.drawn({ places: { [w.project]: quiet } }, (l) => ({
       ...l,
       answers: { ...l.answers, projectUpdates: { project: w.project, updates: [one], more: 7 } },
     }));
     assert.ok(
-      drawn.includes("Nothing in the conversation matches. | 7 earlier updates from agents aren't shown. | Show earlier updates"),
+      drawn.includes("7 earlier updates from agents aren't shown. | Show earlier updates | Nothing in the updates read so far matches."),
       drawn.slice(0, 3000),
     );
   }));
@@ -418,9 +416,14 @@ test("a read of organization that fails is a failed read of the page; an engine 
       return loadTeam(w.project, undefined, "", { organized: true });
     };
     assert.equal((await answering(/working-state\/organization/, 500)).state, "failed");
-    // Where nothing is organized, as the board says, the room opens all the same.
+    // The board of the same read says it too, so also the first read of all fails.
+    assert.equal((await loadTeam(w.project, undefined, "", {})).state, "failed");
+    // Where nothing is organized, as the board says, the room opens all the same, unless something placed still stood.
+    w.workClaims.setSettings(w.project, { organize: "off" });
+    assert.equal((await loadTeam(w.project, undefined, "", { organized: true })).state, "failed");
     const off = await loadTeam(w.project, undefined, "", {});
     assert.ok(off.state === "ready" && off.answers.organization === null);
+    w.workClaims.setSettings(w.project, { organize: "auto" });
     assert.equal((await answering(/updates\?project/, 500)).state, "failed");
     const without = await answering(/working-state\/organization/, 404);
     assert.ok(without.state === "ready" && without.answers.organization === null && without.answers.projectUpdates === null);
@@ -511,7 +514,7 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       ],
     },
     org,
-    (s) => s,
+    (s) => ({ name: s, label: s, mark: null }),
     [{ id: "t", title: "Paper", workstream: "w", sessions: ["a:in"] }],
   );
   // An archived workstream, which the engine doesn't list, stays while the run has tasks in it. They are counted once,
@@ -524,7 +527,7 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       sessions: [{ ...named, place: { workstream: "old" }, also: [], tasks: [task("Check", "review", "ready", "old") as never] }],
     },
     org,
-    (s) => s,
+    (s) => ({ name: s, label: s, mark: null }),
     [{ id: "t", title: "Paper", workstream: "old", sessions: ["a:in"] }],
   );
   assert.deepEqual(
