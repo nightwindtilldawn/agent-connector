@@ -200,7 +200,7 @@ test("the Team room, the Workbench and the engine have every organized session i
     assert.deepEqual(places(roster(later.data)), places(team));
     assert.ok(feed(later.data, { ...NO_FILTER, session: "grok:android" }).some((i) => i.kind === "update"));
     const between = await page.drawn();
-    for (const words of ["Documentation", "Independent · Write the user manual", "Start a run"]) assert.ok(between.includes(words), words);
+    for (const words of ["Documentation", "Independent · Write the user manual", "Start another run…"]) assert.ok(between.includes(words), words);
     // An undo shows in both.
     const { id } = org.sessions.find((s) => s.session === "claude:manual")!.place;
     await api.organize({ project: w.project, action: "undo", ids: [id as string] });

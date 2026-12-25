@@ -106,7 +106,7 @@ export function useOrganizing(changes: EventTarget) {
   const decide = (request: OrganizationRequest) =>
     act(async () => {
       const { result } = await api.organize(request);
-      say([...new Set(result.skipped.map((s) => s.reason))]);
+      say([...new Set([...result.skipped.map((s) => s.reason), ...result.notes])]);
     });
   return { busy, said, decide, act };
 }
@@ -131,7 +131,6 @@ export function OrganizationPanel({
 }) {
   const { project } = now;
   const groups = part === "placed" ? [] : waitingGroups(now);
-  const standing = now.recent.filter((c) => !c.ended);
   if (part === "waiting" ? !groups.length && !said.length : now.policy === "off" && !groups.length && !now.recent.length) return null;
   const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
   const session = (key: string) => (
@@ -195,7 +194,7 @@ export function OrganizationPanel({
               </li>
             ))}
           </ul>
-          {standing.length > 1 && (
+          {now.standing > 1 && (
             <Confirm
               label="Undo all"
               size="sm"

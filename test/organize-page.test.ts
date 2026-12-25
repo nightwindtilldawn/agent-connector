@@ -107,7 +107,7 @@ test("the Workbench and Team show every session in the same place, and both foll
     assert.deepEqual([at(OTHER).workstream, at(WORKER).workstream, at(WORKER).by, at(WORKER2).by, at(LEAD).workstream], [alpha, beta, "work", "owner", null]);
     assert.deepEqual(coverage(team), { sessions: 6, placed: 3, automatic: 1, byYou: 1 });
     const { id } = places.places.find((p) => p.session === OTHER)!;
-    assert.deepEqual(await post({ project: s.project, action: "undo", ids: [id] }), { status: 200, ok: true, result: { done: 1, skipped: [] } });
+    assert.deepEqual(await post({ project: s.project, action: "undo", ids: [id] }), { status: 200, ok: true, result: { done: 1, skipped: [], notes: [] } });
     const after = await compare();
     assert.equal(after.w.placementOf(OTHER).source, "folder");
     assert.equal((await post({ project: s.project, action: "undo", ids: "all", revision: 0 })).code, "stale");
@@ -199,6 +199,7 @@ test("the panel asks once for each workstream, names what was placed, and says n
       { id: "a", session: "claude:a", workstream: null, create: { name: "Docs", purpose: "Write" }, by: "session", why: "It says: docs", waits: "name", at: 1 },
     ],
     recent: [{ id: "p", at: 1, session: "claude:b", from: null, to: "gone", by: "records", author: null, approved: false, ended: null }],
+    standing: 1,
     moreSessions: 0,
   };
   const render = (more: Partial<Organization>) =>
@@ -208,7 +209,10 @@ test("the panel asks once for each workstream, names what was placed, and says n
   const html = render({});
   for (const words of ["Docs", "New workstream", "Create and place", "Decline", "It says: docs", "agents can't see", "Undo", "An archived workstream"])
     assert.ok(html.includes(words), words);
-  assert.equal(render({ policy: "off", waiting: [], recent: [] }), "");
+  assert.equal(render({ policy: "off", waiting: [], recent: [], standing: 0 }), "");
+  // Places older than the ones listed can still be taken back, all at once.
+  assert.ok(!html.includes("Undo all"));
+  assert.ok(render({ recent: [{ ...now.recent[0], ended: "archived" }], standing: 2 }).includes("Undo all"));
   const setting = (settings: object) => renderToStaticMarkup(createElement(OrganizeSetting, { project: "P", settings, act() {} }));
   assert.equal(setting({ team: "off", organize: "off" }), "");
   assert.equal(setting({ team: "ask" }), "");
