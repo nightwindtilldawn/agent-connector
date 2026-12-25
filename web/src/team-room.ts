@@ -149,7 +149,9 @@ export function rosterInput(data: TeamPageData): RosterInput {
   const sessions: RosterSession[] = [];
   for (const s of data.sessions) {
     const mine = live.flatMap((t) => {
-      const as = t.holder === s.session || t.agent === s.session ? "work" : t.reviewer === s.session ? "review" : null;
+      // Who does it is who holds it; the session named for it does only until someone holds it. A task that was
+      // named for one session and is held by another isn't both sessions' work.
+      const as = (t.holder ?? t.agent) === s.session ? "work" : t.reviewer === s.session ? "review" : null;
       return as ? [{ id: t.id, title: t.title, workstream: t.workstream, as, column: t.column } as const] : [];
     });
     const roles = held.filter((h) => h.session === s.session);
@@ -158,7 +160,11 @@ export function rosterInput(data: TeamPageData): RosterInput {
     if (!leader && !roles.length && !mine.length && !(placed && s.open)) continue;
     const state = presence(s);
     const doing = mine.find((t) => t.as === "work" && t.column === "in_progress") ?? mine.find((t) => t.as === "work" && t.column === "blocked");
-    const reviewing = mine.find((t) => t.as === "review" && live.find((x) => x.id === t.id)?.proposal);
+    // A proposal that has its verdict isn't being reviewed any more, though it waits until the task is confirmed.
+    const reviewing = mine.find((t) => {
+      const proposal = t.as === "review" ? live.find((x) => x.id === t.id)?.proposal : null;
+      return proposal != null && proposal.verdict === null;
+    });
     const scoped = roles.find((r) => r.workstream !== null)?.workstream ?? (leader ? (data.leader?.scope ?? null) : null);
     const primary =
       leader && data.leader?.scope === null
