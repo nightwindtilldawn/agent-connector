@@ -1,4 +1,5 @@
 // What the workbench asks of the ledger.
+import { EXTERNAL_LISTED, PLACED_LISTED } from "./session-place.ts";
 import { readText } from "./files.ts";
 import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
 import { planReports } from "./plan-reports.ts";
@@ -52,8 +53,8 @@ export function presence(
   };
 }
 
-/** Sessions that organization put in a workstream are listed beyond the limit too, however old they are: the last thousand it placed. */
-const ORGANIZED = "SELECT session FROM session_places WHERE state = 'placed' ORDER BY placed_at DESC, seq DESC LIMIT 1000";
+/** Sessions that organization put in a workstream are listed beyond the limit too, however old they are. */
+const ORGANIZED = "SELECT session FROM session_places WHERE state = 'placed' ORDER BY placed_at DESC, seq DESC LIMIT ?";
 
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
 export function listSessions(
@@ -73,7 +74,7 @@ export function listSessions(
     key === undefined
       ? db
           .prepare(ORGANIZED)
-          .all()
+          .all(PLACED_LISTED)
           .map((p) => p.session as string)
       : [],
   );
@@ -125,6 +126,7 @@ export function listSessions(
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
   const external: SessionView[] = [];
+  const reach = new Set([...organized].map((k) => k.slice(0, k.indexOf(":"))));
   let indexed: ReturnType<Db["prepare"]> | undefined;
   for (const { id, workbench } of integrations.all()) {
     if (key !== undefined && !key.startsWith(id + ":")) continue;
@@ -156,7 +158,7 @@ export function listSessions(
       });
     }
     if (!workbench?.list) continue;
-    for (const s of workbench.list(limit, key?.slice(id.length + 1))) {
+    for (const s of workbench.list(reach.has(id) ? Math.max(limit, EXTERNAL_LISTED) : limit, key?.slice(id.length + 1))) {
       if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
       external.push({
         ...s,

@@ -2207,7 +2207,8 @@ export interface OrganizedSession {
   also: Array<{ workstream: string; as: "work" | "review" | "lead" | "part" }>;
   roles: Array<{ role: string; label: string /** Null: the whole project. */; workstream: string | null }>;
   /** What it works on now, or is assigned. */
-  tasks: Array<{ id: string; title: string; workstream: string | null; as: "work" | "review"; column: BoardColumn }>;
+  /** What it holds, reviews or is named for now. `offer`: it was offered the task and hasn't answered. */
+  tasks: Array<{ id: string; title: string; workstream: string | null; as: "work" | "review" | "offer"; column: BoardColumn }>;
   /** The newest thing it reported on a task of this project. */
   progress: { at: number; text: string } | null;
   blocker: string | null;

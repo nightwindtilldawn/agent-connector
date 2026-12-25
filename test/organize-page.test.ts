@@ -210,6 +210,8 @@ test("the panel asks once for each workstream, names what was placed, and says n
   // Places older than the ones listed can still be taken back, all at once.
   assert.ok(!html.includes("Undo all"));
   assert.ok(render({ recent: [{ ...now.recent[0], ended: "archived" }], standing: 1 }).includes("Undo all"));
+  // Undone by itself, a place that was moved to goes back where it was. All at once, nothing does.
+  assert.ok(render({ recent: [{ ...now.recent[0], from: "elsewhere" }], standing: 1 }).includes("Undo all"));
   const setting = (settings: object) => renderToStaticMarkup(createElement(OrganizeSetting, { project: "P", settings, act() {} }));
   assert.equal(setting({ team: "off", organize: "off" }), "");
   assert.equal(setting({ team: "ask" }), "");
