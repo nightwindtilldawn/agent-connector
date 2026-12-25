@@ -145,6 +145,11 @@ app
     await ask({ step: "team-on" });
     await load("?view=workspace");
     await wait(`document.querySelector('.topbar [aria-label="Team"]')`, "Team in the top bar once a project has it on");
+    // The top bar's button opens the room, and says that it is open; the workspace's button leaves it.
+    await click(`document.querySelector('.topbar [aria-label="Team"]')`, "Team, in the top bar");
+    await wait(`document.querySelector(".team[data-state]") && document.querySelector('.topbar [aria-label="Team"]').getAttribute("aria-pressed") === "true"`, "the room, from the top bar");
+    await click(`document.querySelector('.topbar [aria-label="Task workspace"]')`, "Task workspace, in the top bar");
+    await wait(`!document.querySelector(".team")`, "the workspace again");
 
     // ---- made-up data: every state at every size, in both themes ----
     if (process.env.TEAM_PREVIEW_ROOM !== "real")

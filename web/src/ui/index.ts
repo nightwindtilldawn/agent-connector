@@ -1,6 +1,6 @@
 // Agent Connector's shared interface components. New pages, providers and features compose these first;
 // docs/ui-components.md says which to use when, and how to add one.
-export { Actions, Button, IconButton, Spinner, type ButtonProps, type ButtonVariant } from "./Button.tsx";
+export { Actions, Button, IconButton, Spinner, type ButtonProps, type ButtonVariant, type IconButtonProps } from "./Button.tsx";
 export { ChoiceList, Segmented, Switch } from "./choice.tsx";
 export { Composer } from "./Composer.tsx";
 export { Confirm } from "./Confirm.tsx";

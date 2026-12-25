@@ -5,7 +5,7 @@ import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { GONE, type Held, heldNow, LOST, MOVED, type Pick, pickOf } from "./team-pick.ts";
 import { unsaved } from "./team-unsaved.ts";
 import { sessionName, sessionOf } from "./team-view.ts";
-import { Button, type ButtonProps, FieldMessage, Select } from "./ui/index.ts";
+import { Button, type ButtonProps, FieldMessage, IconButton, type IconButtonProps, Select } from "./ui/index.ts";
 
 export type Shared = {
   data: TeamPageData;
@@ -84,6 +84,11 @@ export function PickSelect({
  */
 export const PressButton = ({ onPress, ...button }: Omit<ButtonProps, "onClick" | "subject"> & { subject: string; onPress: () => void }) => (
   <Button {...button} onClick={onPress} />
+);
+
+/** The same for a control shown as an icon alone. */
+export const PressIcon = ({ onPress, ...button }: Omit<IconButtonProps, "onClick" | "subject"> & { subject: string; onPress: () => void }) => (
+  <IconButton {...button} onClick={onPress} />
 );
 
 /** Why a change wasn't made, beside the control that asked for it. `place` tells the page that it is shown there. */
