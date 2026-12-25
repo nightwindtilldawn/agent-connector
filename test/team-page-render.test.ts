@@ -735,3 +735,215 @@ test("a message that wasn't delivered says where sending it again goes, and is n
     /You ·[^|]*· to Claude Code · Lead the login work \| Please go ahead \| Not delivered: The session closed\. \| It was written to Claude Code · Lead the login work, which doesn't lead now\. Edit it to send it to Claude Code · Docs and reviews\. \| Edit it$/,
   );
 });
+
+// ---- what the second review of the Team room found, as it is drawn (the rules: test/team-room-round2.test.ts) ----
+
+test("on data that isn't current the composer keeps what is typed and sends nothing, and a message isn't offered to be sent again", async () => {
+  const { TeamComposer } = await vite.ssrLoadModule("/src/TeamComposer.tsx");
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const { feed, NO_FILTER, recipient } = await vite.ssrLoadModule("/src/team-room.ts");
+  const data = teamSample("run");
+  const composer = (fresh: string) =>
+    renderToStaticMarkup(
+      createElement(TeamComposer, {
+        data,
+        to: recipient(data, fresh),
+        sent: [],
+        send: async () => true,
+        draft: "Go ahead with the merge.",
+        setDraft() {},
+        note: "It goes into the leader's own conversation.",
+        onFix() {},
+        field: { current: null },
+      }),
+    );
+  const send = (html: string) => html.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0] ?? "";
+  const field = (html: string) => html.match(/<textarea[^>]*>/)?.[0] ?? "";
+  // Current: the text can be sent.
+  const current = composer("current");
+  assert.ok(send(current) && !/aria-disabled="true"/.test(send(current)), "on current data Send is ready");
+  assert.match(written(current), /It goes into the leader's own conversation\.$/);
+  // The owner changed the leader, and the read after it wasn't answered: the page still shows the former leader.
+  const stale = composer("stale");
+  assert.match(send(stale), /aria-disabled="true"/, "Send sends nothing");
+  assert.ok(field(stale) && !/\sdisabled/.test(field(stale)), "the field still takes text: what is typed isn't lost to a read that failed");
+  assert.match(stale, />Go ahead with the merge\.<\/textarea>/);
+  assert.match(
+    written(stale),
+    /Agent Connector didn't answer, so who leads may have changed\. Nothing is sent until the team has been read again\. \| Try again$/,
+  );
+  // Between the page's own change and the read after it: the same, without a way to ask again, which is under way.
+  const reading = composer("reading");
+  assert.match(send(reading), /aria-disabled="true"/);
+  assert.match(written(reading), /Reading the team again after your change…$/);
+  assert.doesNotMatch(written(reading), /Try again/);
+
+  // A message that wasn't delivered: sending it again is offered on current data only.
+  const refused = {
+    id: "m1",
+    session: data.leader!.session,
+    text: "Please go ahead",
+    at: data.conversation.at(-1)!.at + 1000,
+    state: "refused",
+    reason: "The session closed.",
+  };
+  const talk = (fresh: string) =>
+    written(
+      renderToStaticMarkup(
+        createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, [refused]), seeTask() {}, again() {}, takeBack() {}, fresh }),
+      ),
+    );
+  assert.match(talk("current"), /\| Send again to Claude Code · Lead the login work \| Edit it$/);
+  assert.doesNotMatch(talk("stale"), /Send again/);
+  assert.match(talk("stale"), /Not delivered: The session closed\. \| Agent Connector didn't answer, so who leads may have changed\.[^|]* \| Edit it$/);
+});
+
+test("a long name shared by two sessions is drawn with what tells them apart outside the part that is cut, and with the whole name to hover", async () => {
+  const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
+  const { TeamComposer } = await vite.ssrLoadModule("/src/TeamComposer.tsx");
+  const { TeamPage, Leader } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const { recipient, roster } = await vite.ssrLoadModule("/src/team-room.ts");
+  const base = teamSample("same-names" as Parameters<typeof teamSample>[0]);
+  const title = "Codex · Review the changes to the login screen and verify the mobile regression tests";
+  const twin = "codex:7f3a9c21-sample-review";
+  const led = { ...base, leader: { ...base.leader!, session: twin } };
+  // The name in two elements: the label, which is cut where it doesn't fit, and the mark, which never is.
+  const name = (before: string, mark: string) =>
+    `<span class="team-name" title="${title} · ${mark}"><span class="team-name-label">${before}${title}</span><span class="team-name-mark"> · ${mark}</span></span>`;
+  // The left column.
+  const rail = text(
+    renderToStaticMarkup(
+      createElement(TeamRail, {
+        roster: roster(base),
+        place: { stream: null, session: null, seen: 0 },
+        onPlace() {},
+        project: { id: "p", name: "my-app" },
+        projects: [],
+        onProject() {},
+      }),
+    ),
+  );
+  for (const mark of ["7f3a9c21…", "b84e0d56…"]) assert.ok(rail.includes(name("", mark)), `the left column, ${mark}`);
+  // The composer's line that says who a message goes to.
+  const to = text(
+    renderToStaticMarkup(
+      createElement(TeamComposer, {
+        data: led,
+        to: recipient(led),
+        sent: [],
+        send: async () => true,
+        draft: "",
+        setDraft() {},
+        note: "",
+        onFix() {},
+        field: { current: null },
+      }),
+    ),
+  );
+  assert.ok(to.includes(`<span class="team-compose-to">${name("To the leader · ", "7f3a9c21…")}</span>`), "the composer's recipient");
+  // The header's leader button.
+  begun.load = { state: "sample", sample: "same-names", data: led };
+  try {
+    const none = () => {};
+    const page = text(
+      renderToStaticMarkup(
+        createElement(TeamPage, {
+          project: { id: "p", name: "my-app" },
+          context: {},
+          changes: new EventTarget(),
+          hasTask: () => true,
+          openTask: none,
+          openSession: none,
+          openMessaging: none,
+        }),
+      ),
+    );
+    assert.ok(page.includes(`<span class="team-leader-name">${name("Leader · ", "7f3a9c21…")}</span>`), "the header's leader button");
+  } finally {
+    delete begun.load;
+  }
+  // A closed select shows one line: a long choice is written out under it as well.
+  const dialog = written(
+    renderToStaticMarkup(
+      createElement(Leader, {
+        data: led,
+        send: async () => true,
+        control: () => ({ busy: false, disabled: false }),
+        outcome: () => null,
+        section: { current: null },
+      }),
+    ),
+  );
+  assert.ok(dialog.includes(`Chosen: ${title} · 7f3a9c21…`), "the leader's select says its long choice in full");
+  // The stylesheets keep the mark whole: it never shrinks and never wraps, and the label beside it is what is cut.
+  const css = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+  assert.match(css("team.css"), /\.team-name-label \{[^}]*min-width: 0;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*\}/);
+  assert.match(css("team.css"), /\.team-name-mark \{[^}]*flex: none;[^}]*\}/);
+  assert.match(css("ui/ui.css"), /\.ui-menu-label-text \{[^}]*min-width: 0;[^}]*overflow: hidden;[^}]*\}/);
+  assert.match(css("ui/ui.css"), /\.ui-menu-tail \{[^}]*flex: none;[^}]*white-space: nowrap;[^}]*\}/);
+});
+
+test("the form that makes a workstream is drawn with what was typed while it saves, after a save failed, and while nothing can be created", async () => {
+  const { NewStream } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const draw = (more: object) =>
+    renderToStaticMarkup(
+      createElement(NewStream, { project: { id: "p", name: "my-app" }, name: "Login fixes", setName() {}, busy: false, why: null, create() {}, ...more }),
+    );
+  const field = (html: string) => html.match(/<input[^>]*>/)?.[0] ?? "";
+  const create = (html: string) => html.match(/<button[^>]*>(?:<span[^>]*><\/span>)?Create workstream<\/button>/)?.[0] ?? "";
+  // While it is being saved: the form is there, with the name. The workbench takes no other change of the grouping
+  // meanwhile and withdraws the way to create one, which once took the whole form away.
+  const saving = draw({ busy: true, create: undefined });
+  assert.match(field(saving), /value="Login fixes"/);
+  assert.match(field(saving), /\sdisabled/);
+  assert.match(create(saving), /aria-busy="true"/);
+  // After the engine refused it: the name, and why.
+  const failed = draw({ why: "A workstream with this name exists." });
+  assert.match(field(failed), /value="Login fixes"/);
+  assert.match(field(failed), /aria-invalid="true"/);
+  assert.match(written(failed), /A workstream with this name exists\./);
+  assert.ok(create(failed) && !/\sdisabled|aria-busy/.test(create(failed).replace(/class="[^"]*"/, "")), "it can be tried again");
+  // Where none can be created just now, what was typed stays and the form says why it waits.
+  const waits = draw({ create: undefined });
+  assert.match(field(waits), /value="Login fixes"/);
+  assert.match(written(waits), /A workstream can't be created just now[^|]*What you typed stays here\./);
+  assert.match(create(waits).replace(/class="[^"]*"/, ""), /\sdisabled/);
+});
+
+test("a message that may have arrived says so, is never called not sent, and can be taken out of the feed once the owner saw that it arrived", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const { feed, NO_FILTER, LOST_ANSWER } = await vite.ssrLoadModule("/src/team-room.ts");
+  const data = teamSample("run");
+  const lost = {
+    id: "local:1:1",
+    session: data.leader!.session,
+    text: "Merge it when the checks pass.",
+    at: data.conversation.at(-1)!.at + 1000,
+    state: "unknown",
+    reason: LOST_ANSWER,
+  };
+  const html = renderToStaticMarkup(
+    createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, [lost]), seeTask() {}, again() {}, takeBack() {}, dismiss() {} }),
+  );
+  assert.match(html, /<li class="team-line team-line--owner" data-state="unknown">/);
+  const said = written(html);
+  assert.doesNotMatch(said, /Not sent/);
+  assert.match(
+    said,
+    /Merge it when the checks pass\. \| Not known whether it was delivered: Agent Connector's answer didn't arrive, so the message may have been sent all the same\. Look in the session's conversation before you send it again\. \| Send again to Claude Code · Lead the login work \| It arrived: remove this \| Edit it$/,
+  );
+});
+
+test("where a filter leaves nothing of the updates that were read, the earlier ones can still be asked for", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const data = { ...teamSample("run"), moreUpdates: 46 };
+  const draw = (more: object) =>
+    written(renderToStaticMarkup(createElement(Conversation, { data, filter: null, items: [], seeTask() {}, seeEarlier() {}, ...more })));
+  // An agent's filter with no update of its own among the newest ones: what it wrote may be further back.
+  assert.equal(draw({ narrowed: true }), "46 earlier updates from agents aren't shown. | Show earlier updates | Nothing in the updates read so far matches.");
+  // With nothing more to read, nothing is offered.
+  assert.equal(
+    written(renderToStaticMarkup(createElement(Conversation, { data: { ...data, moreUpdates: 0 }, filter: null, items: [], narrowed: true, seeTask() {} }))),
+    "Nothing in the conversation matches.",
+  );
+});

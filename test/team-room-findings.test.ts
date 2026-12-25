@@ -175,8 +175,10 @@ test("B2: a send that outlives the composer is recorded all the same, and a reco
   await next.check("p1");
   assert.deepEqual([next.read("p1")[1].state, next.read("p1")[1].reason], ["unknown", LOST_DELIVERY]);
   assert.deepEqual(followed(next.read("p1")), []);
-  // A send the engine refuses is the owner's to send again, and never leaves the composer busy.
-  const refusing = sentStore({ ...deps, storage: () => storage(), reply: () => Promise.reject(new Error("The session is closed.")) });
+  // A send the engine refuses is the owner's to send again, and never leaves the composer busy. A refusal is the
+  // engine's own answer, with its status, as the app's delivery rejects with it (ApiWriteError in web/src/api.ts).
+  const refusal = Object.assign(new Error("The session is closed."), { status: 409 });
+  const refusing = sentStore({ ...deps, storage: () => storage(), reply: () => Promise.reject(refusal) });
   assert.equal(await refusing.send("p1", LEAD, "Hello"), false);
   assert.deepEqual([refusing.read("p1")[0].state, refusing.read("p1")[0].reason, busy(refusing)], ["failed", "The session is closed.", false]);
 
@@ -195,13 +197,13 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   const composer = source("ui/Composer.tsx");
   assert.doesNotMatch(composer, /<button\b/, "no button of its own beside the shared ones");
   assert.match(composer, /<IconButton\b[\s\S]*?subject=\{subject\}/);
-  assert.match(source("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}`\}/);
+  assert.match(source("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}:\$\{to\.held \? "held" : "now"\}`\}/);
 
   const { sendAgain } = await import("../web/src/team-room.ts");
   const data = teamSample("run");
   const failed = { session: LEAD };
   // While the session it was written to still leads, the button says where it goes.
-  assert.deepEqual(sendAgain(data, failed), { session: LEAD, label: "Send again to Claude Code · Lead the login work" });
+  assert.deepEqual(sendAgain(data, failed), { session: LEAD, label: "Send again to Claude Code · Lead the login work", confirm: null });
   // Another session leads now: nothing is sent to the former leader, and nothing to the new one unseen.
   const changed = { ...data, leader: { ...data.leader!, session: DOCS } };
   const after = sendAgain(changed, failed);
@@ -218,7 +220,7 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   // The page sends again through the same rule, at the moment of the press.
   assert.match(
     source("TeamPage.tsx"),
-    /const go = sendAgain\(data, m\);\s+if \(go\.session === null\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\.session, m\.text\);/,
+    /const go = sendAgain\(data, m, freshOf\(currencyNow\.current\)\);\s+if \(go\.session === null\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\.session, m\.text\);/,
   );
 });
 

@@ -454,6 +454,18 @@ const steps = {
     await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
     world.changed();
   },
+  /** Another run becomes the project's run, under the session that leads now, while the owner holds a key down in the room. */
+  "run-under-press": async () => {
+    const { designations } = await world.call("lead", "list_tasks");
+    for (const { id } of designations) {
+      try {
+        world.runs.start(world.project, { goal: "Make signing up simpler as well.", leader: id });
+        world.changed();
+        return;
+      } catch {}
+    }
+    throw Error("No designation of the leading session can lead a run.");
+  },
   "close-leader": () => world.close("docs"),
   "open-leader": () => world.open("docs"),
   "after-run": () => {

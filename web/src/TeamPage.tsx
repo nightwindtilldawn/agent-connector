@@ -15,11 +15,21 @@ import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
 import {
   brief,
+  CURRENT,
+  type Currency,
+  type CurrencyEvent,
+  currencyStep,
   feed,
   feedEnd,
   type FeedItem,
+  type Fresh,
+  freshOf,
   leaderOptions,
+  type Making,
+  makeStream,
   NO_FILTER,
+  NOT_CURRENT,
+  NOT_MAKING,
   partIn,
   placeOf,
   readRoom,
@@ -37,7 +47,7 @@ import {
   withPlace,
   writeRoom,
 } from "./team-room.ts";
-import { IDLE, oneAtATime, type Sending } from "./team-sending.ts";
+import { IDLE, oneAtATime, type Sending, whenCurrent } from "./team-sending.ts";
 import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
 import {
   aboutTask,
@@ -123,7 +133,7 @@ import {
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
-import { PickSelect, PressButton, PressIcon, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
+import { NameOf, PickSelect, PressButton, PressIcon, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
 import {
@@ -190,6 +200,11 @@ const browser = (): Storage | undefined => {
     return undefined;
   }
 };
+
+/** How long one read of the team is waited for. One that takes longer counts as not answered, and the page says so. */
+const READ_PATIENCE = 30_000;
+/** How often the team is read again by itself while the last read wasn't answered: nothing is sent or changed until one is. */
+const STALE_RETRY = 5_000;
 
 const STATE: Record<PageState, string> = {
   "no-run": "No run",
@@ -303,7 +318,32 @@ export function TeamPage({
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [sending, setSending] = useState<Sending>(IDLE);
-  const [sender] = useState(() => oneAtATime(act, setSending));
+  // How current what is shown is (team-room.ts): what this page changed, and what it has read since. Kept in a ref
+  // too, for what happens between two drawings: a press, and the start of a read.
+  const [currency, setCurrency] = useState<Currency>(CURRENT);
+  const currencyNow = useRef<Currency>(CURRENT);
+  const tell = useCallback((e: CurrencyEvent) => {
+    currencyNow.current = currencyStep(currencyNow.current, e);
+    setCurrency(currencyNow.current);
+  }, []);
+  // A page that shows an earlier answer because the last read failed is stale, whoever says so.
+  const fresh = freshOf({ ...currency, failed: currency.failed || (load?.state === "ready" && load.stale === true) });
+  const [sender] = useState(() =>
+    oneAtATime(
+      // By data that isn't current nothing is changed: the leader, the run or the task it was pressed for may be another by now.
+      whenCurrent(
+        act,
+        () => freshOf(currencyNow.current) === "current",
+        () => tell({ type: "write" }),
+        NOT_CURRENT,
+      ),
+      setSending,
+    ),
+  );
+  // The form that makes a workstream. What is typed is kept while the page is away, and a save outlasts the dialog:
+  // whether it worked is said also when the dialog was closed meanwhile.
+  const [streamDraft = "", setStreamDraft, streamSaved] = useUnsaved<string>(`new-stream:${sampleState() === null ? project.id : "sample"}`);
+  const [making, setMaking] = useState<Making>(NOT_MAKING);
   // Where the reasons of changes that weren't made are shown now. One whose control is gone is said at the top instead.
   const [placed, setPlaced] = useState<readonly string[]>([]);
   const [refresh] = useState(() => new EventTarget());
@@ -378,16 +418,32 @@ export function TeamPage({
     changes.addEventListener("change", again);
     const stop = watchQuery(
       refresh,
-      (signal) => loadTeam(project.id, signal, undefined, asks.current),
+      async (signal) => {
+        // What this page had changed when the read began: only a read begun after a change is known to show it.
+        const from = currencyNow.current.wrote;
+        return { next: await loadTeam(project.id, AbortSignal.any([signal, AbortSignal.timeout(READ_PATIENCE)]), undefined, asks.current), from };
+      },
       // A read that fails keeps what the page last showed, the owner's unsaved text included, and says so.
-      (next) => show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next)),
-      () => show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" })),
+      ({ next, from }) => {
+        tell(next.state === "failed" ? { type: "read-failed" } : { type: "read", from });
+        show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next));
+      },
+      () => {
+        tell({ type: "read-failed" });
+        show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" }));
+      },
     );
     return () => {
       changes.removeEventListener("change", again);
       stop();
     };
-  }, [changes, project.id, refresh]);
+  }, [changes, project.id, refresh, tell]);
+  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself.
+  useEffect(() => {
+    if (fresh !== "stale") return;
+    const timer = setInterval(() => refresh.dispatchEvent(new Event("change")), STALE_RETRY);
+    return () => clearInterval(timer);
+  }, [fresh, refresh]);
 
   /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
@@ -440,7 +496,9 @@ export function TeamPage({
   const shared: Shared = {
     data,
     send,
-    control: (id) => ({ busy: sending.busy === id, disabled: sending.busy !== null && sending.busy !== id }),
+    // One change at a time, and none by data that isn't current: after a change of the page's own, and after a read
+    // that wasn't answered, every control waits until the team has been read again.
+    control: (id) => ({ busy: sending.busy === id, disabled: fresh !== "current" || (sending.busy !== null && sending.busy !== id) }),
     outcome: (id) =>
       sending.refused
         .filter((r) => r.id === id)
@@ -481,7 +539,15 @@ export function TeamPage({
     setJump({ to: "who-leads" });
   };
   const inPlan = (task: string) => !sample && hasTask(task);
-  const to = recipient(data);
+  const createStream = async () => {
+    const [create, typed] = [createWorkstream, streamDraft];
+    if (!create || making.busy || !typed.trim()) return;
+    // What was typed stays where it is until the workstream exists: a save that fails loses nothing, and says why.
+    if (!(await makeStream(typed, create, setMaking))) return;
+    streamSaved(typed);
+    setSheet((now) => (now === "new-stream" ? null : now));
+  };
+  const to = recipient(data, fresh);
   const options = leaderOptions(data);
   const items = feed(data, { stream: shown, session: only, text: search ?? "" }, mail.sent, seenAtOpen);
   const end = feedEnd(items);
@@ -585,7 +651,10 @@ export function TeamPage({
               disabled={shared.control("choose-leader").disabled}
               items={options.map((o, i) => ({
                 id: o.session,
-                label: o.name,
+                label: o.label,
+                tail: o.mark === null ? undefined : `· ${o.mark}`,
+                title: o.name,
+                subject: o.subject,
                 help: o.help,
                 mark: <Avatar size="sm" agent={agentOf(o.session)} />,
                 checked: o.current,
@@ -611,7 +680,9 @@ export function TeamPage({
                 </PressButton>
               )}
             >
-              <span className="team-leader-name">{data.leader ? `Leader · ${sessionName(data, data.leader.session)}` : "Choose a leader"}</span>
+              <span className="team-leader-name">
+                {data.leader ? <NameOf data={data} session={data.leader.session} before="Leader · " /> : "Choose a leader"}
+              </span>
             </Menu>
             <span className="team-main-icons">
               <PressIcon
@@ -661,7 +732,25 @@ export function TeamPage({
           )}
           {load.state === "ready" && load.stale && (
             <Notice tone="danger" title="Team not updated" actions={again}>
-              Agent Connector didn't answer, so this may be out of date.
+              Agent Connector didn't answer, so this may be out of date. Nothing is sent or changed from here until the team has been read again.
+            </Notice>
+          )}
+          {making.why !== null && sheet !== "new-stream" && (
+            <Notice
+              tone="danger"
+              title={`The workstream “${making.name}” wasn't created`}
+              actions={
+                <>
+                  <PressButton size="sm" variant="primary" subject="new-stream" onPress={() => setSheet("new-stream")}>
+                    Open the form
+                  </PressButton>
+                  <PressButton size="sm" subject="new-stream-ok" onPress={() => setMaking((now) => ({ ...now, why: null }))}>
+                    OK
+                  </PressButton>
+                </>
+              }
+            >
+              {making.why} What you typed is still in the form.
             </Notice>
           )}
           {tab === "talk" && (search !== null || filteredBy !== null) && (
@@ -706,14 +795,17 @@ export function TeamPage({
               seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)}
               seeNeed={seeNeed}
               seePlan={seePlan}
+              fresh={fresh}
               again={(m) => {
-                // Only to the session it was written to, and only while that is who the composer writes to: the
-                // button named it, and a leader chosen since is never sent an earlier leader's message from here.
-                const go = sendAgain(data, m);
+                // Only to the session it was written to, and only while that is who the composer writes to by data
+                // that is current: the button named it, and a leader chosen since is never sent an earlier leader's
+                // message from here.
+                const go = sendAgain(data, m, freshOf(currencyNow.current));
                 if (go.session === null) return;
                 mail.dismiss(m.id);
                 mail.send(go.session, m.text);
               }}
+              dismiss={(m) => mail.dismiss(m.id)}
               takeBack={(m) => {
                 mail.dismiss(m.id);
                 setDraft(draft.trim() ? `${draft.trimEnd()}\n${m.text}` : m.text);
@@ -739,7 +831,9 @@ export function TeamPage({
             setDraft={setDraft}
             note={note}
             field={field}
-            onFix={(fix) => (fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session))}
+            onFix={(fix) =>
+              fix === "refresh" ? refresh.dispatchEvent(new Event("change")) : fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session)
+            }
           />
         </footer>
       </main>
@@ -819,35 +913,55 @@ export function TeamPage({
         <WhatLeadersRead {...shared} />
       </Dialog>
       <Dialog open={sheet === "new-stream"} title="New workstream" onClose={() => setSheet(null)}>
-        {createWorkstream && <NewStream project={project.name} create={createWorkstream} done={() => setSheet(null)} />}
+        {/* Drawn whenever the dialog is open, also while the grouping is being saved and takes no other change: the
+            form holds what was typed and why a save failed, and neither is lost to the save itself. */}
+        <NewStream
+          project={project}
+          name={streamDraft}
+          setName={(next) => {
+            setStreamDraft(next || undefined);
+            if (making.why !== null) setMaking((now) => ({ ...now, why: null }));
+          }}
+          busy={making.busy}
+          why={making.why}
+          create={createWorkstream && !sample ? createStream : undefined}
+        />
       </Dialog>
     </div>
   );
 }
 
-/** A workstream for the project: a name. It groups tasks and sessions, and can stay empty. */
-function NewStream({ project, create, done }: { project: string; create: (name: string) => Promise<void>; done: () => void }) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [why, setWhy] = useState<string | null>(null);
-  const make = async () => {
-    setBusy(true);
-    setWhy(null);
-    try {
-      await create(name.trim());
-      done();
-    } catch (error) {
-      setWhy(error instanceof Error && error.message ? error.message : "The workstream wasn't created.");
-    } finally {
-      setBusy(false);
-    }
-  };
+/**
+ * A workstream for the project: a name. It groups tasks and sessions, and can stay empty. What is typed and why a save
+ * failed are the page's to keep (`name`, `why`): this form is taken away with its dialog, and a failed save loses neither.
+ * `create` is left out while the grouping can't take a change; what was typed stays.
+ */
+export function NewStream({
+  project,
+  name,
+  setName,
+  busy,
+  why,
+  create,
+}: {
+  project: { id: string; name: string };
+  name: string;
+  setName: (name: string) => void;
+  busy: boolean;
+  why: string | null;
+  create: (() => void) | undefined;
+}) {
   return (
     <div className="ui-stack">
-      <p className="team-meta">It groups tasks and sessions of {project}, and can stay empty. A leader can plan into it once it exists.</p>
+      <p className="team-meta">It groups tasks and sessions of {project.name}, and can stay empty. A leader can plan into it once it exists.</p>
       <TextField label="Name" autoFocus maxLength={80} disabled={busy} value={name} onChange={(e) => setName(e.target.value)} error={why ?? undefined} />
+      {!create && !busy && (
+        <FieldMessage tone="info">
+          A workstream can't be created just now: the project's grouping is being read or saved. What you typed stays here.
+        </FieldMessage>
+      )}
       <Actions align="end">
-        <PressButton variant="primary" busy={busy} disabled={!name.trim()} subject={name} onPress={make}>
+        <PressButton variant="primary" busy={busy} disabled={!name.trim() || !create} subject={JSON.stringify([project.id, name])} onPress={() => create?.()}>
           Create workstream
         </PressButton>
       </Actions>
@@ -1125,6 +1239,8 @@ export function Conversation({
   seePlan,
   again,
   takeBack,
+  dismiss,
+  fresh = "current",
 }: {
   data: TeamPageData;
   filter: Filter;
@@ -1141,30 +1257,45 @@ export function Conversation({
   /** Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer. */
   again?: (message: SentMessage) => void;
   takeBack?: (message: SentMessage) => void;
+  /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
+  dismiss?: (message: SentMessage) => void;
+  /** How current the page's data is: a message is sent again only by current data. */
+  fresh?: Fresh;
 }) {
-  if (!items.length)
-    return (
+  // More of the run's updates than were read: said, with the way to read them, also where a filter leaves nothing of
+  // what was read. What matches may be among the earlier ones.
+  const earlier = !!data.moreUpdates && (
+    <li className="team-divider">
+      <span>{data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}</span>
+      <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
+        Show earlier updates
+      </PressButton>
+    </li>
+  );
+  if (!items.length) {
+    const nothing = (
       <EmptyState>
         {narrowed
-          ? "Nothing in the conversation matches."
+          ? earlier
+            ? "Nothing in the updates read so far matches."
+            : "Nothing in the conversation matches."
           : data.leader
             ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
             : "No conversation yet. Choose a leader, then write to it or start a run."}
       </EmptyState>
     );
+    if (!narrowed || !earlier) return nothing;
+    return (
+      <ol className="team-talk" aria-label="Team conversation">
+        {earlier}
+        <li>{nothing}</li>
+      </ol>
+    );
+  }
   const when = (at: number) => <time dateTime={new Date(at).toISOString()}>{clock(at)}</time>;
   return (
     <ol className="team-talk" aria-label="Team conversation">
-      {!!data.moreUpdates && (
-        <li className="team-divider">
-          <span>
-            {data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}
-          </span>
-          <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
-            Show earlier updates
-          </PressButton>
-        </li>
-      )}
+      {earlier}
       {items.map((i) => {
         if (i.kind === "unread")
           return (
@@ -1188,7 +1319,7 @@ export function Conversation({
         if (i.kind === "owner") {
           const failed = i.sent ? undelivered(i.sent) : false;
           // Where sending it again would go, said on the button; or why it isn't offered.
-          const resend = i.sent && failed ? sendAgain(data, i.sent) : null;
+          const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
           return (
             <li key={i.id} className="team-line team-line--owner" data-state={i.sent?.state}>
               <div className="team-meta">
@@ -1205,9 +1336,27 @@ export function Conversation({
               {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
               {i.sent && failed && (again || takeBack) && (
                 <Actions align="end">
-                  {again && resend && resend.session !== null && (
-                    <PressButton size="sm" subject={`again:${i.sent.id}:${resend.session}`} onPress={() => i.sent && again(i.sent)}>
-                      {resend.label}
+                  {again &&
+                    resend &&
+                    resend.session !== null &&
+                    (resend.confirm === null ? (
+                      <PressButton size="sm" subject={`again:${i.sent.id}:${resend.session}`} onPress={() => i.sent && again(i.sent)}>
+                        {resend.label}
+                      </PressButton>
+                    ) : (
+                      // It may have arrived: a second copy of an instruction is asked about before it is sent.
+                      <Confirm
+                        size="sm"
+                        label={resend.label}
+                        confirmLabel="Send it again"
+                        question={resend.confirm}
+                        subject={`again:${i.sent.id}:${resend.session}`}
+                        onConfirm={() => i.sent && again(i.sent)}
+                      />
+                    ))}
+                  {dismiss && i.sent.state === "unknown" && (
+                    <PressButton size="sm" variant="quiet" subject={`dismiss:${i.sent.id}`} onPress={() => i.sent && dismiss(i.sent)}>
+                      It arrived: remove this
                     </PressButton>
                   )}
                   {takeBack && (
@@ -2213,7 +2362,7 @@ export function StartRun({
           variant="primary"
           {...control("start")}
           disabled={control("start").disabled || !goal.trim() || !valid || !leader || why !== null}
-          subject={JSON.stringify([goal, leader?.designation, wanted])}
+          subject={JSON.stringify([data.project, data.run?.id ?? null, goal, leader?.designation, wanted])}
           onPress={async () => {
             if (
               leader &&

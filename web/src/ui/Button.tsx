@@ -28,7 +28,7 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 const cls = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(" ");
 
 /** The handlers of a button that follows its press (`subject`), around the button's own; none for one that doesn't. */
-function usePress(subject: string | undefined, busy: boolean, own: ButtonHTMLAttributes<HTMLButtonElement>): ButtonHTMLAttributes<HTMLButtonElement> {
+export function usePress(subject: string | undefined, busy: boolean, own: ButtonHTMLAttributes<HTMLButtonElement>): ButtonHTMLAttributes<HTMLButtonElement> {
   const press = useRef<Press | null>(null);
   if (subject === undefined) return {};
   const step = (event: PressEvent) => {

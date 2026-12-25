@@ -4,7 +4,7 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { GONE, type Held, heldNow, LOST, MOVED, type Pick, pickOf } from "./team-pick.ts";
 import { unsaved } from "./team-unsaved.ts";
-import { sessionName, sessionOf } from "./team-view.ts";
+import { sessionName, sessionOf, sessionParts } from "./team-view.ts";
 import { Button, type ButtonProps, FieldMessage, IconButton, type IconButtonProps, Select } from "./ui/index.ts";
 
 export type Shared = {
@@ -57,12 +57,17 @@ export function PickSelect({
       {name(o)}
     </option>
   );
+  // A closed select shows one line and cuts a long name at its end, where two sessions of one title differ. So a long
+  // choice is also written out under it, whole.
+  const chosen = !gone && pick.value ? name(pick.value) : "";
+  const whole = chosen.length > LONG_NAME ? `Chosen: ${chosen}` : undefined;
   return (
     <Select
       label={label}
       value={gone ? LOST : pick.value}
       error={gone ? GONE : undefined}
-      help={pick.dropped === "moved" ? MOVED : undefined}
+      help={pick.dropped === "moved" ? (whole ? `${MOVED} ${whole}` : MOVED) : whole}
+      title={chosen || undefined}
       disabled={disabled}
       onChange={(e) => pick.choose(e.target.value)}
     >
@@ -77,6 +82,31 @@ export function PickSelect({
     </Select>
   );
 }
+
+/** From this many characters on, a name may not fit the line of a closed select at the widths the room has. */
+const LONG_NAME = 36;
+
+/**
+ * A session's name on one line that may be too short for it. Its label is cut where it doesn't fit; what tells it
+ * from another session of the same name (the start of its id) stays in view, and the whole name is its tooltip.
+ * `before` stands before the label and is cut with it ("Leader · ").
+ */
+export function SessionName({ label, mark, before = "" }: { label: string; mark: string | null | undefined; before?: string }) {
+  return (
+    <span className="team-name" title={mark ? `${label} · ${mark}` : label}>
+      <span className="team-name-label">
+        {before}
+        {label}
+      </span>
+      {mark && <span className="team-name-mark"> · {mark}</span>}
+    </span>
+  );
+}
+
+/** The same for a session the page's data names. */
+export const NameOf = ({ data, session, before }: { data: { sessions: TeamPageData["sessions"] }; session: string; before?: string }) => (
+  <SessionName {...sessionParts(data, session)} before={before} />
+);
 
 /**
  * Every button of the Team page. The page is read again whenever something changes, so what a button does can change

@@ -451,8 +451,9 @@ test("a message written here is the owner's in the feed: on its way before the c
   let items = feed(data, NO_FILTER, [sent({ state: "waiting" })]);
   const pending = items.at(-1)!;
   assert.ok(pending.kind === "owner" && !pending.goal && pending.id === "sent:m1" && pending.sent?.state === "waiting" && pending.to === LEAD);
-  // The engine says it went in, and the conversation has it: that line is the owner's, once.
-  const arrived = withLines([{ kind: "to-leader", id: "w1", at: end + 150, text: "How  is login?\n", session: LEAD }]);
+  // The engine says it went in, and the conversation has it: that line is the owner's, once. A line's end written
+  // another way, and one after the last word, are the same text; nothing else is (test/team-room-round2.test.ts, B1).
+  const arrived = withLines([{ kind: "to-leader", id: "w1", at: end + 150, text: "How is login?\r\n", session: LEAD }]);
   items = feed(arrived, NO_FILTER, [sent()]);
   assert.deepEqual(
     items.filter((i) => i.kind === "owner" && !i.goal).map((i) => [i.id, i.kind === "owner" && i.sent?.state]),
@@ -490,13 +491,14 @@ test("a message written here is the owner's in the feed: on its way before the c
     [
       not({ session: DOCS }),
       not({ text: "How is signup?" }),
+      not({ text: "How  is login?" }),
       not({ at: end + 100 + 25 * 3_600_000 }),
       not({ at: end + 100 - 60_000 }),
       not({ at: end + 99 }),
       not({ at: end - 10 * 60_000 }),
       not({ at: end + 100 }),
     ],
-    [true, true, true, true, true, true, false],
+    [true, true, true, true, true, true, true, false],
   );
   // One that failed was never sent, so no line is it; it stays in the feed as not sent.
   assert.ok(not({}, { state: "failed" }));
@@ -598,13 +600,14 @@ test("a sent message's record: each step the engine reports, kept for the projec
 
 test("the composer writes to whoever leads now, and says why it can't and what to do about it", () => {
   const ready = recipient(teamSample("run"));
-  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", blocked: null });
+  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", blocked: null, held: null });
   // It doesn't need a run: the leader can be written to before one and after one.
   for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) assert.deepEqual(recipient(teamSample(state)), ready, state);
   assert.deepEqual(recipient(teamSample("no-leader")), {
     session: null,
     name: "the leader",
     blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" },
+    held: null,
   });
   const closed = recipient(teamSample("leader-closed"));
   assert.deepEqual([closed.session, closed.blocked?.fix], [LEAD, "choose-leader"]);

@@ -17,6 +17,7 @@ export const SAMPLE_STATES = [
   "limit",
   "nothing",
   "ended",
+  "same-names",
 ] as const;
 export type SampleState = (typeof SAMPLE_STATES)[number];
 export const isSampleState = (value: string | null): value is SampleState => (SAMPLE_STATES as readonly string[]).includes(value ?? "");
@@ -29,6 +30,9 @@ const AUTH = "codex:sample-auth";
 const MOBILE = "codex:sample-mobile";
 const DOCS = "claude:sample-docs";
 const OLD_LEADER = "codex:sample-old-lead";
+/** Two sessions of one agent that were given the same long title: only the start of their ids tells them apart. */
+const TWINS = ["codex:7f3a9c21-sample-review", "codex:b84e0d56-sample-review"];
+const TWIN_TITLE = "Review the changes to the login screen and verify the mobile regression tests";
 
 const session = (key: string, agentName: string, title: string, extra: Partial<TeamSession> = {}): TeamSession => ({
   session: key,
@@ -577,6 +581,12 @@ function inState(state: SampleState): TeamPageData {
         ...data,
         run: run({ turnsUsed: 30 }),
         moreUpdates: 46,
+      };
+    case "same-names":
+      return {
+        ...data,
+        sessions: [...data.sessions, ...TWINS.map((key) => session(key, "Codex", TWIN_TITLE))],
+        candidates: [...(data.candidates ?? []), ...TWINS],
       };
     case "nothing":
       return quiet(data);

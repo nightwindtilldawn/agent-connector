@@ -17,6 +17,7 @@ import type {
   WakeReason,
 } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
+import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
 import { counted } from "./taskForms.ts";
 import type { Offered } from "./team-plan-edit.ts";
@@ -102,10 +103,20 @@ const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.
  * as in the project's designations. An unknown one shows its key.
  */
 export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | null): string {
+  const { label, mark } = sessionParts(data, key);
+  return mark === null ? label : `${label} · ${mark}`;
+}
+
+/**
+ * The same name in its two parts: what the session is called, and what tells it from another that is called the same
+ * (`mark`: the start of its id), or null. Where a name is drawn on one line that may be too short for it, the label is
+ * what gets cut and the mark stays in view: cut at its end, two such names would read the same.
+ */
+export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): { label: string; mark: string | null } {
   const s = sessionOf(data, key);
-  if (!s) return key ?? "Nobody";
+  if (!s) return { label: key ?? "Nobody", mark: null };
   const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
-  return alike.length < 2 ? label(s) : `${label(s)} · ${shortIds(alike)(s.session)}`;
+  return { label: label(s), mark: alike.length < 2 ? null : shortIds(alike)(s.session) };
 }
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
@@ -1676,6 +1687,25 @@ const MORE: Record<UpdateKind, string> = {
 
 /** Whether a report says more than its summary, which the update shows already. */
 const saysMore = (r: UpdateReport): boolean => "completion" in r || !!r.progress.criteria?.length || !!r.progress.next;
+
+/**
+ * Everything an update's report says, as the words a search looks through: its summary, each criterion with what the
+ * agent says of it, what comes next, what it says it ran, and the limitations it reports. The same that ReportView.tsx
+ * draws when the update is opened, so what can be opened can be found.
+ */
+export function reportWords(report: UpdateReport): string {
+  const view = "progress" in report ? progressReportView(report.progress, report.task) : completionReportView(report.completion, report.task, report.evidence);
+  if (!view) return "";
+  return [
+    view.summary,
+    ...view.criteria.flatMap((c) => [c.criterion, c.status, c.reason, c.note, ...c.evidence.flatMap((e) => [e.label, e.ref])]),
+    view.next,
+    ...view.verification.flatMap((v) => [v.what, v.result]),
+    view.limitations,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** What an update shows closed, and what opening it adds: the text and the report it came with, each null when it says nothing more. */
 export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): {

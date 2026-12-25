@@ -21,6 +21,15 @@ export type PressEvent =
   /** The browser's click. `detail` counts a pointer's clicks: 0 for a key, and for a program such as a screen reader. */
   | { type: "click"; detail: number };
 
+/**
+ * Whether a key going down in a composer's field sends what is written. Enter does, alone. Not with Shift, which adds
+ * a line; not while an input method composes a word, whose Enter is its own; and not a key that was down already
+ * (`repeat`): it went down somewhere else, on the button that put the text there or moved the focus here, and was
+ * never a press on this field.
+ */
+export const enterSends = (key: { key: string; shiftKey: boolean; repeat: boolean; composing: boolean }): boolean =>
+  key.key === "Enter" && !key.shiftKey && !key.composing && !key.repeat;
+
 /** The press after `event` on a button that now means `subject`, and whether the button does its work. */
 export function pressStep(press: Press | null, event: PressEvent, subject: string): { press: Press | null; acts: boolean } {
   switch (event.type) {

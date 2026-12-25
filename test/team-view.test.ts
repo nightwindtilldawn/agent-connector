@@ -146,7 +146,8 @@ test("every sample is a whole page of data in the contract's shape", () => {
       assert.ok(sessions.has(w.recipient), `${state}: wake ${w.id}'s recipient`);
       for (const c of w.causes) assert.ok(c.task === null || tasks.has(c.task), `${state}: wake ${w.id}'s task`);
     }
-    for (const e of data.conversation) if ("session" in e && e.session) assert.ok(sessions.has(e.session), `${state}: entry ${e.id}'s session`);
+    // Every line that names a session names one the sample has: none is let through for naming nothing.
+    for (const e of data.conversation) if ("session" in e) assert.ok(e.session && sessions.has(e.session), `${state}: entry ${e.id}'s session`);
     // Two calls never share an object: a page can't change another page's sample.
     assert.notEqual(teamSample(state).tasks, data.tasks);
   }
@@ -168,6 +169,7 @@ test("each state the page must show is told apart, with what the owner is told a
       ["limit", "limit"],
       ["nothing", "nothing"],
       ["ended", "ended"],
+      ["same-names", "running"],
     ],
   );
   assert.deepEqual(titles("run"), [], "a run that is fine says nothing at the top");

@@ -3,18 +3,35 @@
 // composer never sends again. So the record and the browser's copy of it are changed here, by whoever is still
 // listening or by nobody, and the composer only reads it (web/src/TeamComposer.tsx). The rules are in
 // web/src/team-room.ts; this module adds the one thing they can't have: what is in flight in this page.
-import { followed, readSent, type SentEvent, type SentMessage, sentStep, settled, writeSent } from "./team-room.ts";
+import { followed, LOST_ANSWER, readSent, type SentEvent, type SentMessage, sentStep, settled, SLOW_ANSWER, UNREAD_ANSWER, writeSent } from "./team-room.ts";
 
 type Kept = Pick<Storage, "getItem" | "setItem">;
 
 export interface SentStoreDeps {
   /** The browser's storage, or undefined where it has none. */
   storage: () => Kept | undefined;
-  /** The app's own delivery (api.reply) and its word on one (api.replyStatus). A status that isn't known is refused with `status: 404`. */
+  /**
+   * The app's own delivery (api.reply) and its word on one (api.replyStatus). A request the engine answered with a
+   * refusal rejects with that answer's `status` (400 to 499): only then is it known that nothing was sent. A status
+   * that isn't known is refused with `status: 404`.
+   */
   reply: (session: string, text: string) => Promise<{ id: string }>;
   status: (session: string, id: string) => Promise<{ state: "waiting" | "taken" | "started" | "refused"; reason?: string }>;
   now?: () => number;
+  /** How long a send's answer is waited for before the message is said to be of unknown outcome, and the composer is free again. */
+  patience?: number;
+  /** Calls `then` after `ms`, and answers what calls that off. The browser's timer where nothing is given. */
+  after?: (ms: number, then: () => void) => () => void;
 }
+
+/** How long the engine is given to answer a send. It answers at once: it queues the message and says so. */
+export const SEND_PATIENCE = 20_000;
+
+/** Whether a failed request was answered by the engine with a refusal: the one failure after which nothing was sent for sure. */
+const refused = (error: unknown): error is { status: number; message?: unknown } => {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status >= 400 && status < 500;
+};
 
 export interface SentStore {
   /** One project's record, the same list until something changes it. */
@@ -34,6 +51,12 @@ export function sentStore(deps: SentStoreDeps): SentStore {
   const checking = new Set<string>();
   const listeners = new Set<() => void>();
   const now = deps.now ?? Date.now;
+  const after =
+    deps.after ??
+    ((ms: number, then: () => void) => {
+      const timer = setTimeout(then, ms);
+      return () => clearTimeout(timer);
+    });
   let made = 0;
   const read = (project: string): readonly SentMessage[] => {
     let have = records.get(project);
@@ -60,18 +83,24 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       const local = `local:${now()}:${++made}`;
       inFlight.add(local);
       apply(project, { type: "send", local, session, text, at: now() });
+      // An answer that doesn't come is no reason to hold the composer for ever. The request stays out: if its answer
+      // comes after all, the message gets it.
+      const enough = after(deps.patience ?? SEND_PATIENCE, () => apply(project, { type: "unanswered", local, reason: SLOW_ANSWER }));
       try {
-        const { id } = await deps.reply(session, text);
-        apply(project, { type: "accepted", local, id });
+        const id = (await deps.reply(session, text))?.id;
+        // Taken, by the engine's own answer. Without the delivery's id nothing more can be asked about it.
+        if (typeof id === "string" && id) apply(project, { type: "accepted", local, id });
+        else apply(project, { type: "unanswered", local, reason: UNREAD_ANSWER });
         return true;
       } catch (error) {
-        apply(project, {
-          type: "failed",
-          local,
-          reason: error instanceof Error && error.message ? error.message : "Agent Connector didn't answer. It may not have been sent.",
-        });
+        // Only the engine's own refusal says that nothing was sent. A request that failed any other way may have
+        // reached it: the connection can break after the engine took the message, and before its answer was read.
+        if (refused(error))
+          apply(project, { type: "failed", local, reason: typeof error.message === "string" && error.message ? error.message : "Agent Connector refused it." });
+        else apply(project, { type: "unanswered", local, reason: LOST_ANSWER });
         return false;
       } finally {
+        enough();
         inFlight.delete(local);
       }
     },
