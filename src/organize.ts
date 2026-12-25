@@ -674,6 +674,9 @@ export class Organizer {
   private forLeader(scene: Scene, s: Known, row: OrganizedSession, due: boolean, ownRun: ReadonlySet<string>) {
     const seen = (id: string | null) => (id && this.seen(scene, id) ? id : null);
     const at = seen(row.place.workstream);
+    // That its work now is what places it isn't said: the task can be one whose holder this leader isn't told of.
+    const stands = scene.places.get(row.session);
+    const by = row.place.by === "work" ? (stands?.workstream === at ? stands.ground : "records") : row.place.by;
     // A blocker of its own run's task is read in list_tasks, which answers the wake-up it raised (ADR 0007).
     const blocked = row.tasks.some((t) => t.column === "blocked" && ownRun.has(t.id));
     const wait = this.waitsFor(scene, s);
@@ -687,7 +690,7 @@ export class Organizer {
       can: row.can,
       ...(s.named && s.title ? { name: s.title } : { folder: s.cwd ? basename(s.cwd) : null, cites: references(s.title, scene.planned.get(s.key)) }),
       ...(row.purpose && { purpose: row.purpose, purposeBy: row.purposeBy }),
-      place: at ? { workstream: at, by: row.place.by } : row.place.by === "owner" || row.place.workstream ? { workstream: null, organized: true } : null,
+      place: at ? { workstream: at, by } : row.place.by === "owner" || row.place.workstream ? { workstream: null, organized: true } : null,
       ...(wait && { waiting: waitsFor ?? true }),
       also: row.also.filter((a) => seen(a.workstream)),
       roles: row.roles.map((r) => ({ ...r, ...(r.workstream && !seen(r.workstream) && { workstream: null, part: true }) })),
@@ -1095,8 +1098,10 @@ export class Organizer {
     const same =
       was && ("workstream" in to ? was.workstream === to.workstream : was.create_name !== null && initiativeKey(was.create_name) === initiativeKey(to.name));
     // An agent's word takes the place of the engine's suggestion of the same, and of another agent's: it stands when the
-    // records change, or when that one no longer leads. A session's own word gives way to no leader's.
-    const stays = ENGINE[g.ground] || (was?.ground === "session" && g.ground === "lead") || was?.author === JSON.stringify(g.author);
+    // records change, or when that one no longer leads. A session's own word gives way to no leader's. Said again in
+    // other words it is another request: the owner approves the words that were shown.
+    const again = was?.author === JSON.stringify(g.author) && was.why === g.why && ("workstream" in to || was.create_purpose === to.purpose);
+    const stays = ENGINE[g.ground] || (was?.ground === "session" && g.ground === "lead") || again;
     if (same && stays) {
       if (was.waits !== waits) {
         this.run("UPDATE session_places SET waits = ? WHERE id = ?", waits, was.id);
@@ -1805,7 +1810,7 @@ export class Organizer {
           }),
         progress: said.get(s.key) ?? null,
         blocker: blockers.get(s.key) ?? null,
-        pendingReviews: live.filter((w) => w.as === "review").length,
+        pendingReviews: live.filter((w) => w.as === "review" && !hidden.has(w.task)).length,
       };
     });
   }
