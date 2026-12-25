@@ -11,6 +11,7 @@ import { desktopProbe } from "../../antigravity-probe.ts";
 export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegration {
   return {
     id: "antigravity",
+    teamOverview: true,
     name: "Antigravity Desktop",
     billing: { note: "Quota readings do not verify the active session’s AI credit overage setting or identify its charges." },
     replies: channel && {

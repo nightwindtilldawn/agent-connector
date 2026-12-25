@@ -229,6 +229,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       },
     },
     billing: codexQueueBilling,
+    teamOverview: true,
     tools: [
       "whoami",
       "list_sessions",
@@ -242,6 +243,8 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "assign_task",
       "review_task",
       "propose_plan",
+      "team_overview",
+      "organize_sessions",
       "get_guidelines",
       ...PROJECT_MEMORY_TOOLS,
     ],

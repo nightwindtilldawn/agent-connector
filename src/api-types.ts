@@ -492,6 +492,14 @@ export type OfferPolicy = (typeof OFFER_POLICIES)[number];
 export const TEAM_MODES = ["off", "ask", "auto"] as const;
 export type TeamMode = (typeof TEAM_MODES)[number];
 
+/**
+ * Whether Agent Connector organizes a project's sessions into workstreams (docs/adr/0008-session-organization.md).
+ * Off (the default) proposes and places nothing. Suggest: each place waits for the owner. Auto: what meets the rules
+ * is done at once and can be undone. Display only: no decision about access, work or money reads a place.
+ */
+export const ORGANIZE_MODES = ["off", "suggest", "auto"] as const;
+export type OrganizeMode = (typeof ORGANIZE_MODES)[number];
+
 /** Per-project defaults, each changeable by the owner. The per-task cap is fixed at one holder in this increment. */
 export interface ClaimLimits {
   claimsPerSession: number;
@@ -512,6 +520,8 @@ export interface ClaimLimits {
   reviewLapsesAfterMs: number;
   /** Verdicts one proposal takes in each class: those that count, and separately those that only advise. */
   verdictsPerClass: number;
+  /** Workstreams that organization may create in a project within 24 hours. The next one waits for the owner. */
+  workstreamsPerDay: number;
 }
 
 export interface ProjectWorkSettings {
@@ -523,6 +533,8 @@ export interface ProjectWorkSettings {
   reviewTrust: ReviewTrust;
   /** Team for this project. Off unless the owner turned it on. */
   team: TeamMode;
+  /** Session organization for this project. Off unless the owner turned it on. It needs Team. */
+  organize: OrganizeMode;
   limits: ClaimLimits;
 }
 
@@ -2138,4 +2150,116 @@ export interface TurnRecord {
   /** The checkout's branch and commit when the turn ended, when they could be read. */
   branch: string | null;
   commit: string | null;
+}
+
+// Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top
+// session the Workbench shows in it, for the owner's Team page and Workbench. It reads the same whatever `policy` is.
+export const ORGANIZATION_SCHEMA = "organization/1";
+/** What an automatic place rests on: the tasks it held or is assigned, its own word, the leader's, a cited PR, its worktree. */
+export const PLACE_GROUNDS = ["records", "session", "leader", "reference", "worktree"] as const;
+export type PlaceGround = (typeof PLACE_GROUNDS)[number];
+/** Why a suggestion waits for the owner. */
+export const PLACE_WAITS = ["suggest", "same-evidence", "returned", "name", "limit", "trust"] as const;
+export type PlaceWait = (typeof PLACE_WAITS)[number];
+/** What a session's client lets it do here, by the tools it declares. Not a permission. */
+export type SessionAbility = "claim" | "review" | "plan" | "organize";
+
+export interface OrganizedWorkstream {
+  id: string;
+  name: string;
+  /** One line. "" when nobody gave one. */
+  purpose: string;
+  hiddenFromAgents: boolean;
+  /** Who made it: the owner, by hand or by approving a plan, or session organization. */
+  madeBy: "owner" | "organization";
+  tasks: { total: number; done: number; blocked: number; review: number };
+}
+export interface SessionPlace {
+  /** Null: in no workstream (the project's general group, or Unassigned). */
+  workstream: string | null;
+  /** `owner`: by hand. `checkout`: a bound checkout. `work`: what it works on now. Otherwise an automatic place's ground. */
+  by: "owner" | "checkout" | "work" | PlaceGround | null;
+  /** One sentence for the owner. Null for what needs none. */
+  why: string | null;
+  at: number | null;
+  /** The automatic place that can be undone. Null for every other kind. */
+  id: string | null;
+}
+export interface OrganizedSession {
+  session: string;
+  agent: string;
+  title: string | null;
+  model: string | null;
+  state: SessionView["state"];
+  /** Whether it takes messages now. */
+  reachable: boolean;
+  updatedAt: number | null;
+  /** Sessions that work for it, at any depth. They are shown with it. */
+  children: number;
+  can: SessionAbility[];
+  purpose: string | null;
+  /** Whose words the purpose is. */
+  purposeBy: "session" | "leader" | null;
+  place: SessionPlace;
+  /** Workstreams it takes part in beside its place. */
+  also: Array<{ workstream: string; as: "worker" | "reviewer" | "leader" | "participant" }>;
+  roles: Array<{ role: string; label: string /** Null: the whole project. */; workstream: string | null }>;
+  /** What it works on now, or is assigned. */
+  tasks: Array<{ id: string; title: string; workstream: string | null; as: "worker" | "reviewer"; column: BoardColumn }>;
+  /** The newest thing it reported on a task of this project. */
+  progress: { at: number; text: string } | null;
+  blocker: string | null;
+  /** Reviews it has taken and not decided. */
+  pendingReviews: number;
+}
+export interface WaitingPlace {
+  id: string;
+  session: string;
+  /** An existing workstream, or `create`. */
+  workstream: string | null;
+  create: { name: string; purpose: string } | null;
+  by: PlaceGround;
+  why: string;
+  waits: PlaceWait;
+  at: number;
+}
+export interface PlaceChange {
+  id: string;
+  at: number;
+  session: string;
+  from: string | null;
+  to: string;
+  by: PlaceGround;
+  /** The session whose word it was. Null: the engine, from its records. */
+  author: string | null;
+  approved: boolean;
+  /** How it ended since, if it did. */
+  ended: "moved" | "undone" | "owner" | "checkout" | "archived" | "folder" | null;
+}
+/** GET /api/v1/working-state/organization?project= */
+export interface Organization {
+  schema: typeof ORGANIZATION_SCHEMA;
+  project: string;
+  policy: OrganizeMode;
+  /** Goes up with every change organization makes. `undo` of "all" names the one that was shown. */
+  revision: number;
+  at: number;
+  /** The session that leads the project's Team, if one does. */
+  leader: string | null;
+  workstreams: OrganizedWorkstream[];
+  sessions: OrganizedSession[];
+  waiting: WaitingPlace[];
+  recent: PlaceChange[];
+  /** Sessions of the project beyond those listed. */
+  moreSessions: number;
+}
+/** POST /api/v1/working-state/organization */
+export type OrganizationRequest =
+  | { project: string; action: "approve" | "decline"; ids: string[] }
+  | { project: string; action: "undo"; ids: string[] }
+  | { project: string; action: "undo"; ids: "all"; revision: number };
+export interface OrganizationResult {
+  done: number;
+  /** What wasn't done, and why, in words for the owner. */
+  skipped: Array<{ id: string; reason: string }>;
 }

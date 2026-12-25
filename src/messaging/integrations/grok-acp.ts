@@ -1038,6 +1038,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const integration: AgentIntegration = {
     id: AGENT,
     name: "Managed Grok",
+    teamOverview: true,
     ...(relay ? { identity: relay.identity, tools: peers ? peerTools : GROK_MANAGED_TOOLS } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),

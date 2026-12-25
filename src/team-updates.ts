@@ -47,10 +47,23 @@ export function latestWords(db: Db, task: string, revision: number, criteria: nu
 }
 
 /** The newest `limit` updates of a run's tasks, oldest first, and how many came before them. */
-export function runUpdates(db: Db, run: string, limit: number, criteriaAt: (task: string, revision: number) => string[] | null): TeamUpdates {
+export const runUpdates = (db: Db, run: string, limit: number, criteriaAt: (task: string, revision: number) => string[] | null): TeamUpdates =>
+  updatesOf(db, { run }, limit, criteriaAt);
+
+/** The same for all of a project's tasks, in a run or not: what its independent sessions sent is read the same way. */
+export function updatesOf(
+  db: Db,
+  of: { run: string } | { project: string },
+  limit: number,
+  criteriaAt: (task: string, revision: number) => string[] | null,
+): TeamUpdates {
+  const [tasks, id] =
+    "run" in of
+      ? ["SELECT task FROM team_run_tasks WHERE run = :id", of.run]
+      : ["SELECT id AS task FROM work_tasks WHERE json_extract(body, '$.project') = :id", of.project];
   const rows = db
     .prepare(
-      `WITH tasks AS (SELECT task FROM team_run_tasks WHERE run = :run),
+      `WITH tasks AS (${tasks}),
             written AS (${noteEvents("SELECT task FROM tasks")}),
             sent AS (
               SELECT 0 AS place, n.claim || ':' || n.seq AS id, n.at, c.session, c.task, w.event, n.progress AS did,
@@ -66,7 +79,7 @@ export function runUpdates(db: Db, run: string, limit: number, criteriaAt: (task
                 FROM work_reviews r WHERE r.task IN tasks AND r.review IS NOT NULL)
        SELECT *, count(*) OVER () AS total FROM sent ORDER BY event DESC LIMIT :limit`,
     )
-    .all({ run, limit }) as Array<{
+    .all({ id, limit }) as Array<{
     place: number;
     id: string;
     at: number;
@@ -114,5 +127,5 @@ export function runUpdates(db: Db, run: string, limit: number, criteriaAt: (task
       },
     };
   });
-  return { run, updates, more: rows.length ? Number(rows[0].total) - rows.length : 0 };
+  return { run: "run" in of ? of.run : "", updates, more: rows.length ? Number(rows[0].total) - rows.length : 0 };
 }

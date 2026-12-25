@@ -1,0 +1,49 @@
+// Where a top session is shown, and by what (docs/adr/0008-session-organization.md, "The owner's word"). The Workbench
+// (web/src/workspace.ts) and the engine's organization (src/organize.ts) both ask this one function, so Team never shows
+// a session elsewhere than the Workbench does. Pure, for display only: it reads nothing and authorizes nothing.
+import type { SessionTarget } from "./api-types.ts";
+
+export interface PlaceFacts {
+  /** The owner's own choice, if there is one now. */
+  choice?: SessionTarget | null;
+  /** The workstream its checkout was verified for. */
+  match?: string;
+  /** The workstream of each task it works on now, null for a task in none. */
+  work: readonly (string | null)[];
+  /** Where a project's tasks in no workstream are shown, for a page that has such a place. */
+  unplaced?: string;
+  /** Its automatic place, where that holds now. */
+  automatic?: string;
+  /** The project its folder is shown in. */
+  home?: string | null;
+  /** The projects its records name. */
+  recorded: readonly string[];
+}
+/** A workstream ("" for a chosen Unassigned), else a project's general group, else Unassigned. */
+export interface PlaceShown {
+  source: "choice" | "match" | "work" | "automatic" | "folder" | "records" | "none";
+  stream?: string;
+  project?: string;
+}
+
+const only = <T>(values: readonly T[]) => (new Set(values).size === 1 ? values[0] : undefined);
+
+/**
+ * The owner's choice, else the engine's verified match, else the one workstream of its current claims and reviews, else
+ * its automatic place, else a project's general group: the project its folder is in, or the one its records name.
+ * Current work in several workstreams names none, and work in no workstream doesn't come before an automatic place.
+ */
+export function placeOf(f: PlaceFacts): PlaceShown {
+  if (f.choice)
+    return f.choice.kind === "general"
+      ? { source: "choice", project: f.choice.project }
+      : { source: "choice", stream: f.choice.kind === "workstream" ? f.choice.workstream : "" };
+  if (f.match) return { source: "match", stream: f.match };
+  const stream = only(f.work);
+  if (stream) return { source: "work", stream };
+  if (f.automatic) return { source: "automatic", stream: f.automatic };
+  if (stream === null && f.unplaced) return { source: "work", stream: f.unplaced };
+  if (f.home) return { source: "folder", project: f.home };
+  const project = only(f.recorded);
+  return project ? { source: "records", project } : { source: "none" };
+}

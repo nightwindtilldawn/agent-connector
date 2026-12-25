@@ -18,7 +18,7 @@ import { dshPatchPath, dshPluginView } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
-import { conversationView, listSessions, summary } from "./queries.ts";
+import { conversationView, listSessions, presence, summary } from "./queries.ts";
 import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
@@ -53,6 +53,7 @@ import type { TeamPlans } from "./team-plans.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
+import type { Organizer } from "./organize.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import { WorkstreamError, type Workstreams } from "./workstreams.ts";
@@ -188,6 +189,8 @@ export interface ServerOptions {
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
   workstreams?: Workstreams;
+  /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
+  organizer?: Organizer;
   /** Absent by default. Production must never opt into rehearsal services. */
   initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
@@ -240,6 +243,7 @@ export function startServer({
   teamPlans,
   workGuidelines,
   workstreams,
+  organizer,
   initiativeIntake,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
@@ -290,6 +294,7 @@ export function startServer({
   const withProjects = (sessions: SessionView[]): SessionView[] => shownIn?.of(sessions) ?? sessions;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
+  if (organizer) organizer.presence = (s) => presence(integrations, s, live, requests.waitingSessions(), reachable);
   const streams = new Set<ServerResponse>();
   const availableLaunchers = () => {
     const active = nativeReleases?.active();
@@ -694,6 +699,7 @@ export function startServer({
                   reviewSeparation: body?.reviewSeparation,
                   reviewTrust: body?.reviewTrust,
                   team: body?.team,
+                  organize: body?.organize,
                   limits: body?.limits,
                 });
               }
@@ -724,10 +730,34 @@ export function startServer({
               })),
             });
           }
+          // A project's sessions and where each is shown (src/organize.ts), whether or not they are in a run; and the owner's
+          // word on what waits or was placed. Placing by hand stays with the workstreams.
+          if (organizer && path === "/api/v1/working-state/organization" && method === "GET") {
+            const project = url.searchParams.get("project");
+            if (!project) return json(res, 400, { error: "Name a project." });
+            return json(
+              res,
+              200,
+              organizer.view(project, (key) => desktopOwner || !desktopSession(key)),
+            );
+          }
+          if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
+            try {
+              const result = organizer.decide(await readBody(req));
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
           // What the run's sessions sent about its tasks (src/team-updates.ts): the newest first `limit` of them, and how many came before.
           if (teamRuns && workClaims && path === "/api/v1/working-state/runs/updates" && method === "GET") {
             const limit = Number(url.searchParams.get("limit") ?? TEAM_UPDATES_SHOWN);
             if (!Number.isSafeInteger(limit) || limit < 1) return json(res, 400, { error: "The limit is a whole number from 1." });
+            // The same for all of a project's tasks, in a run or not.
+            const project = url.searchParams.get("project");
+            if (project) return json(res, 200, workClaims.projectUpdates(project, limit));
             return json(res, 200, workClaims.runUpdates(url.searchParams.get("run") ?? "", limit));
           }
           // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.

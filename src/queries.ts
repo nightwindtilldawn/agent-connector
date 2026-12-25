@@ -35,6 +35,23 @@ function totals(row: any): TokenTotals {
 
 const openIfReachable = (state: SessionView["state"], reachable: boolean) => (state === "closed" && reachable ? "idle" : state);
 
+/** Whether a session of the ledger runs, waits or is closed now, and takes messages: as `listSessions` shows it. */
+export function presence(
+  integrations: Integrations,
+  s: { key: string; agent: string; id: string; file: string | null; updatedAt: number | null; client: string | null },
+  claude: Map<string, ClaudeProcess>,
+  waiting: Set<string>,
+  reachable: Set<string>,
+): { state: SessionView["state"]; reachable: boolean } {
+  const integration = integrations.get(s.agent);
+  const observed = integration?.workbench?.state?.(s.id, s.file, s.updatedAt as number, claude, s.client as never);
+  const state = observed ?? (s.updatedAt && Date.now() - s.updatedAt < RECENT_MS ? "running" : "closed");
+  return {
+    state: waiting.has(s.key) ? "waiting" : openIfReachable(state, reachable.has(s.key)),
+    reachable: reachable.has(s.key) || (integration?.replies?.canQueue?.() ?? false),
+  };
+}
+
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
 export function listSessions(
   db: Db,
