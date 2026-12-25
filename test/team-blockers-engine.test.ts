@@ -746,6 +746,81 @@ for (const first of ["the leader's answer", "the leader's wake-up"] as const)
       assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
     }));
 
+// Codex round 21: whether a message was its run's leader's answer was asked when the engine heard that its client had
+// started on it. The owner replacing the leader in between changed the answer, one way or the other. It is fixed when
+// the message is written.
+for (const heard of ["before the leader is replaced", "after the leader is replaced", "by a restart after the leader is replaced"] as const) {
+  test(`a leader's answer its worker's client started on is its answer, heard of ${heard}: what comes back is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      const id = await queued(s, () => s.say(LEAD, WORKER));
+      s.starts(id);
+      if (heard.startsWith("before")) s.messenger.follow();
+      await leads(s, run, OTHER);
+      if (heard.startsWith("after")) s.messenger.follow();
+      if (heard.startsWith("by a restart")) await s.restart();
+      await blocked(s, claim, A);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual(listed(s, run), owners);
+      // The leader that came after it doesn't settle what is the owner's.
+      await s.say(OTHER, WORKER);
+      await s.restart();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+      assert.deepEqual(
+        s.db
+          .prepare("SELECT how, ref FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id")
+          .all()
+          .map((f) => ({ ...f })),
+        [{ how: "m", ref: `message:${id}` }],
+      );
+    }));
+  test(`a message from a session that didn't lead the run when it wrote it is no leader's answer, heard of ${heard.replace("replaced", "appointed").replace("the leader", "its sender")}`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      const id = await queued(s, () => s.say(OTHER, WORKER));
+      s.starts(id);
+      if (heard.startsWith("before")) s.messenger.follow();
+      await leads(s, run, OTHER);
+      if (heard.startsWith("after")) s.messenger.follow();
+      if (heard.startsWith("by a restart")) await s.restart();
+      await blocked(s, claim, A);
+      assert.deepEqual(
+        [Number(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE kind IN ('answer', 'escalated')").get()!.n), asked(s, run)],
+        [0, []],
+      );
+      // It is still its leader's, and the answer of the one that leads now counts.
+      await s.say(OTHER, WORKER);
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    }));
+}
+
+test("a leader's message written while the blocker was the owner's is no answer, also when the owner's answer is heard of first", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.turn(LEAD, s.read);
+    await s.say(LEAD, WORKER);
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    const late = await queued(s, () => s.say(LEAD, WORKER));
+    await s.say("owner", WORKER);
+    assert.deepEqual(listed(s, run), [["one", null, null]]);
+    fate(s, late, "observed");
+    for (let i = 0; i < 2; i++) await s.tick();
+    assert.deepEqual(
+      s.db
+        .prepare("SELECT how FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id")
+        .all()
+        .map((f) => f.how),
+      ["m", "o"],
+    );
+  }));
+
 test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
   within(async (s) => {
     const { claim } = await held(s, false);
@@ -1232,17 +1307,18 @@ test("in generated histories every open blocker is on its way to the leader, wai
         return last?.created_at === Date.now() && last.state === "queued" ? last.id : null;
       };
       /** Messages with their recipients' clients: none is an answer until its client started on it. */
-      const pending = new Map<string, { key: string; owner: boolean; from: string; reports: number }>();
+      const pending = new Map<string, { key: string; owner: boolean; leaders: boolean; reports: number }>();
       /**
-       * Its client started on it. It answers what its worker reported last before it was written, as things stand
-       * now: the owner's whatever that is, a leader's only from the session that leads now and for what isn't the owner's.
+       * Its client started on it. It answers what its worker reported last before it was written: the owner's
+       * whatever that is, a leader's if its sender led the run and the blocker was the leader's to answer when it
+       * was written. Who leads now, and whose the blocker is now, makes no difference.
        */
       const arrive = (id: string) => {
         const p = pending.get(id);
         if (!p) return;
         pending.delete(id);
         const w = current.get(p.key);
-        if (w && w.report <= p.reports && (p.owner || (p.from === leader && !isOwners(w.entry) && !circular(p.key, w))))
+        if (w && w.report <= p.reports && (p.owner || p.leaders))
           w.entry.facts.push({ what: "answer", id, stands: true, owner: p.owner, key: w.key, report: w.report });
       };
       /** What the journal has heard since: a turn of the recipient took the message, and a pass or its own report asked. */
@@ -1260,7 +1336,8 @@ test("in generated histories every open blocker is on its way to the leader, wai
         if (id === null) return;
         if (!s.replied.has(id)) {
           fates.push(id);
-          pending.set(id, { key, owner, from: leader, reports });
+          const w = current.get(key);
+          pending.set(id, { key, owner, leaders: !owner && w !== undefined && !isOwners(w.entry) && !circular(key, w), reports });
           return;
         }
         // A reply from the app that its client started on at once: it has its fate.
