@@ -203,7 +203,7 @@ test("the panel asks once for each workstream, names what was placed, and says n
       createElement(OrganizationPanel, { now: { ...now, ...more }, busy: false, said: [], decide: async () => {}, nameOf: (k: string) => k, open() {} }),
     ).replaceAll("&#x27;", "'");
   const html = render({});
-  for (const words of ["Docs", "New workstream", "Create and place", "Decline", "It says: docs", "agents can't see", "Undo", "an archived workstream"])
+  for (const words of ["Docs", "New workstream", "Create and place", "Decline", "It says: docs", "agents can't see", "Undo", "An archived workstream"])
     assert.ok(html.includes(words), words);
   assert.equal(render({ policy: "off", waiting: [], recent: [] }), "");
   const setting = (settings: object) => renderToStaticMarkup(createElement(OrganizeSetting, { project: "P", settings, act() {} }));
