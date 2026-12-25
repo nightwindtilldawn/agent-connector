@@ -81,7 +81,7 @@ Everything in it that a session or a user wrote is marked as such: information, 
 
 The first three are strong, the last two weak. None needs `list_tasks`. No provider is named anywhere in this: a tool is there when the integration declares it, and what a session's source may show is the integration's own declaration.
 
-**Records.** A task counts from when the session claimed it, or from when the run assigned it, whether or not it could start yet. Once another session is assigned instead, an assignment that was never claimed no longer counts. A place that rested on nothing else ends in Auto, and the session is where it was before. One the owner approved stays. Of the last three such tasks in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
+**Records.** A task counts from when the session claimed it, or from when the run assigned it, whether or not it could start yet. Once another session is assigned instead, an assignment that was never claimed no longer counts. A place that was made from nothing else ends in Auto, and the session is where it was before, in a workstream that is opened again if the move had cleared it away. One the owner approved stays. Of the last three such tasks in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
 
 **The session itself.** `organize_sessions` without a session means "this one". The tool's guidance asks for one call, once the session knows what it is for, and another when that changes. `list_tasks` reminds a session at most three times, and only while no evidence places it.
 
@@ -110,7 +110,7 @@ Every answer and every place records the session's evidence: its name, the tasks
 Against going back and forth:
 
 - **The same evidence never moves a session twice.** Two answers that disagree on the same evidence leave it where it is, and the second waits for the owner.
-- **A session returns to a workstream it was moved out of only by records,** that is, by a task it held there since, also after the owner took every place back. Anyone's word for it waits.
+- **A session returns to a workstream it was moved out of only by records,** that is, by a task that wasn't there when it left: one it began since, or one the owner put there. That holds after the owner took every place back too. Anyone's word for it waits.
 - A weak ground never moves a session that has a strong one.
 - **A leader's merge counts as new evidence:** that two workstreams are one is news about them, whatever is known of each session.
 
@@ -129,7 +129,7 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **One that only waits is offered too.** What waits for the owner has a name and no id yet. It is among the candidates, in the leader's overview and in the reminder, marked `suggested`, and an agent joins it by asking for exactly its name. Without this, two sessions in Suggest would each ask for their own version of the same workstream, and approving both would make a duplicate. One that waits because its name is held (3) is offered to nobody.
 
-**What waited is done in Auto only if it could be asked for now:** the session that asked still has access, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner.
+**What waited is done in Auto only if it could be asked for now:** the session that asked still has access, the workstream isn't hidden from agents, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner. What the engine suggested itself is worked out anew from the records.
 
 **Automatic workstreams are visible to agents,** so that others find and join them and a plan can name them. Suggest creates nothing before the owner approves, and what is approved is visible too. A workstream the owner hid stays hidden, and is named to nobody but the owner.
 

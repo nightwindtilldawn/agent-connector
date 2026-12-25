@@ -130,7 +130,8 @@ export function OrganizationPanel({
   decide: (request: OrganizationRequest) => Promise<unknown>;
 }) {
   const { project } = now;
-  // Those that can be taken back one by one below. An older place can stand beyond them.
+  // Those that can be taken back one by one below. An older place can stand beyond them, and one that came from
+  // elsewhere goes back there, which "Undo all" doesn't do.
   const undoable = now.recent.filter((c) => !c.ended).length;
   const groups = part === "placed" ? [] : waitingGroups(now);
   if (part === "waiting" ? !groups.length && !said.length : now.policy === "off" && !groups.length && !now.recent.length) return null;
@@ -196,7 +197,7 @@ export function OrganizationPanel({
               </li>
             ))}
           </ul>
-          {(now.standing > 1 || now.standing > undoable) && (
+          {(now.standing > 1 || now.standing > undoable || now.recent.some((c) => !c.ended && c.from)) && (
             <Confirm
               label="Undo all"
               size="sm"

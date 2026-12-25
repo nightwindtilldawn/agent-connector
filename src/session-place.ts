@@ -33,6 +33,11 @@ const only = <T>(values: readonly T[]) => (new Set(values).size === 1 ? values[0
  * its automatic place, else a project's general group: the project its folder is in, or the one its records name.
  * Current work in several workstreams names none, and work in no workstream doesn't come before an automatic place.
  */
+/** How many sessions with an automatic place are listed, the last placed first, beyond the newest of all. */
+export const PLACED_LISTED = 1000;
+/** How many sessions of an integration that keeps its own list are looked at, the newest first. */
+export const EXTERNAL_LISTED = 500;
+
 export function placeOf(f: PlaceFacts): PlaceShown {
   if (f.choice)
     return f.choice.kind === "general"
