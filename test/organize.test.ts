@@ -1111,6 +1111,27 @@ run("a session's own request stays its own when its leader asks for the same, wh
     [[mine.id, "limit"]],
   );
   assert.ok(w.view().revision > revision);
+  // Said again in other words, the owner is asked about those, and not under the request they saw before.
+  await w.says(OTHER, w.make("Launch", "The launch"));
+  assert.equal(w.view().waiting[0].id, mine.id);
+  await w.says(OTHER, w.make("Launch", "The launch party"));
+  const [now] = w.view().waiting;
+  assert.deepEqual([now.create?.purpose, now.by, now.id === mine.id], ["The launch party", "session", false]);
+});
+
+run("a reviewing leader isn't told that a place comes from work a session has now", async (w) => {
+  const a = w.owner("Alpha");
+  for (const session of [OTHER, WORKER]) await w.says(session, { purpose: "Printing", workstream: { existing: a } });
+  await w.workClaims.designate(w.project, LEAD, REVIEWS);
+  const [made] = w.workingState.create([{ id: "sole", title: "Sole", objective: "Sole", project: w.project, acceptance: ["It works"], evidence: [] }]);
+  w.moves(made.id, a);
+  const { request } = await w.call(OTHER, "claim_task", { task: made.id });
+  if (request) await w.workClaims.decideRequest(request, true);
+  assert.equal(w.of(OTHER).place.by, "work");
+  const rows = new Map((await w.overview()).sessions.map((x: { session: string }) => [x.session, x])) as Map<string, Record<string, unknown>>;
+  const same = (key: string) => [rows.get(key)?.place, rows.get(key)?.tasks, rows.get(key)?.pendingReviews];
+  assert.deepEqual(same(OTHER), [{ workstream: a, by: "session" }, [], 0]);
+  assert.deepEqual(same(OTHER), same(WORKER));
 });
 
 run("a session with a part here that the owner put in another project's workstream isn't counted as in one here", async (w) => {
