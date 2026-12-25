@@ -14,7 +14,10 @@ import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
 import {
+  type Again,
+  againAs,
   brief,
+  changeRoom,
   feed,
   feedEnd,
   type FeedItem,
@@ -25,10 +28,13 @@ import {
   partIn,
   placeOf,
   readRoom,
+  readTo,
   recipient,
+  ROOM_KEY,
   type RoomPlace,
   type RoomPrefs,
   roster,
+  seenElsewhere,
   type SentMessage,
   sendAgain,
   sentNote,
@@ -37,7 +43,6 @@ import {
   unreadCount,
   updateStatus,
   withPlace,
-  writeRoom,
 } from "./team-room.ts";
 import { loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
 import { room } from "./team-window.ts";
@@ -92,6 +97,7 @@ import {
   partName,
   planBy,
   planTarget,
+  pressOn,
   reviewSilent,
   runMeter,
   runOpen,
@@ -125,7 +131,21 @@ import {
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
-import { NameOf, PickSelect, PressButton, PressIcon, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
+import {
+  confirmSends,
+  NameOf,
+  PickSelect,
+  PressButton,
+  PressIcon,
+  pressSends,
+  quoted,
+  RefusedHere,
+  Said,
+  type Shared,
+  usePick,
+  useUnsaved,
+  Who,
+} from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
 import {
@@ -292,14 +312,22 @@ export function TeamPage({
   slots,
 }: Props) {
   const [load, show] = useState<TeamLoad>();
-  // What this browser keeps of the room: the filter, what was read, and the overview's width. The project chosen is the host's.
+  // What this browser keeps of the room: the filter, what was read, and the overview's width. The project chosen is
+  // the host's. What is shown is this window's own. The browser's copy is every window's: a change is made here, and
+  // the same change alone is put into what the browser holds at that moment (`changeRoom`), never this window's whole
+  // copy from when it opened. `change` says one thing, and says it the same over either.
   const [prefs, setPrefs] = useState(() => readRoom(browser()));
   const keep = useCallback((change: (now: RoomPrefs) => RoomPrefs) => {
-    setPrefs((now) => {
-      const next = change(now);
-      if (next !== now) writeRoom(browser(), { ...next, project: readRoom(browser()).project ?? next.project });
-      return next;
-    });
+    setPrefs(change);
+    changeRoom(browser(), change);
+  }, []);
+  // How far the owner read in another window is read here too. Its filter and its columns stay its own.
+  useEffect(() => {
+    const kept = (e: StorageEvent) => {
+      if (e.key === null || e.key === ROOM_KEY) setPrefs((mine) => seenElsewhere(mine, readRoom(browser())));
+    };
+    window.addEventListener("storage", kept);
+    return () => window.removeEventListener("storage", kept);
   }, []);
   const place = placeOf(prefs, project.id);
   // The mark of what is new stays where it was when the room opened, while the owner reads on.
@@ -520,6 +548,17 @@ export function TeamPage({
     setSheet("who-leads");
     setJump({ to: "who-leads" });
   };
+  // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
+  // what opens behind it can't be reached. Whatever leaves the room from inside one, or opens something that isn't
+  // drawn over it, closes the dialog first. What was typed in it is the window's (web/src/team-unsaved.ts), and is
+  // there when it is opened again.
+  const leaving =
+    <A extends unknown[]>(go: (...to: A) => void) =>
+    (...to: A) => {
+      setSheet(null);
+      go(...to);
+    };
+  const pauseAll: TeamAction = { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } };
   const inPlan = (task: string) => !sample && hasTask(task);
   const createStream = async () => {
     const [create, typed] = [createWorkstream, streamDraft];
@@ -682,7 +721,12 @@ export function TeamPage({
                 icon={<PanelIcon />}
                 aria-expanded={sideShown}
                 subject={sideShown ? "side-hide" : "side-show"}
-                onPress={() => (sideInline ? keep((now) => ({ ...now, side: !now.side })) : setDrawer(drawer === "side" ? null : "side"))}
+                onPress={() => {
+                  // As this window shows it: the browser's copy may say otherwise by another window.
+                  const side = !prefs.side;
+                  if (sideInline) keep((now) => ({ ...now, side }));
+                  else setDrawer(drawer === "side" ? null : "side");
+                }}
               />
               {!sideShown && waiting.length > 0 && <Badge tone="warning">{waiting.length}</Badge>}
             </span>
@@ -765,7 +809,7 @@ export function TeamPage({
             stamp={`${items.length}:${items.at(-1)?.id}`}
             unread={unreadCount(items, Math.max(place.seen, seenAtOpen))}
             onEnd={() => {
-              if (end > place.seen) keep((now) => withPlace(now, project.id, { seen: end }));
+              if (end > place.seen) keep((now) => readTo(now, project.id, end));
             }}
           >
             <Conversation
@@ -778,14 +822,15 @@ export function TeamPage({
               seeNeed={seeNeed}
               seePlan={seePlan}
               fresh={fresh}
-              again={(m) => {
-                // Only to the session it was written to, and only while that is who the composer writes to by data
-                // that is current: the button named it, and a leader chosen since is never sent an earlier leader's
-                // message from here.
-                const go = sendAgain(data, m, room.fresh());
-                if (go.session === null) return;
+              again={(m, drawn) => {
+                // What the button named when it was pressed, and nothing made anew now: the session it was written
+                // to, as leader of this project in the run that was shown. What stands now, by data that is current,
+                // only refuses: a leader chosen since is never sent an earlier leader's message from here, and a
+                // message isn't sent in another run than the one the owner pressed it in.
+                const go = againAs(drawn, sendAgain(data, m, room.fresh()), m);
+                if (!go) return;
                 mail.dismiss(m.id);
-                mail.send({ session: go.session, text: m.text, leading: go.leading });
+                mail.send(go);
               }}
               dismiss={(m) => mail.dismiss(m.id)}
               takeBack={(m) => {
@@ -839,8 +884,7 @@ export function TeamPage({
             variant={data.pausedAll ? "primary" : "secondary"}
             aria-pressed={data.pausedAll}
             {...shared.control("pause-all")}
-            subject={data.pausedAll ? "resume-all" : "pause-all"}
-            onPress={() => send("pause-all", { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } })}
+            {...pressSends(shared, "pause-all", pauseAll)}
           >
             {data.pausedAll ? "Resume all" : "Pause all"}
           </PressButton>
@@ -887,10 +931,10 @@ export function TeamPage({
 
       <Dialog open={sheet === "start"} title={data.run ? "Start another run" : "Start a run"} onClose={() => setSheet(null)}>
         <p className="team-meta">A run gives the team a goal. Its leader proposes a plan, and nothing is assigned until you approve it.</p>
-        <StartRun {...shared} openMessaging={openMessaging} done={() => setSheet(null)} />
+        <StartRun {...shared} openMessaging={leaving(openMessaging)} done={() => setSheet(null)} />
       </Dialog>
       <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
-        <Leader {...shared} section={leading} openSession={sample ? undefined : openSession} />
+        <Leader {...shared} section={leading} openSession={sample ? undefined : leaving(openSession)} />
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>
         <WhatLeadersRead {...shared} />
@@ -1025,14 +1069,18 @@ export function Leader({
   // A choice made over one run and its leader is never applied to what came instead. Without one nobody is picked for
   // the owner: a run or a project that nobody leads waits for them to choose.
   const stands = data.leader?.session ?? "";
+  // The choice and the key that was typed are the window's, like everything entered in a dialog of the room: the
+  // dialog closes when the owner opens the leader's conversation from it, and has them when it is opened again.
   const pick = usePick(
     `${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`,
     stands,
     data.candidates && [...choices, ...others.map((o) => o.session)],
+    `leader:${data.project}`,
   );
   const change = pick.value ? leaderChange(data, pick.value) : null;
   // One that no list has: its key, checked by the engine like any other.
-  const [typed, type] = useState("");
+  const [typed = "", setTyped] = useUnsaved<string>(`leader-key:${data.project}`);
+  const type = (key: string) => setTyped(key || undefined);
   const entered = SESSION_KEY.test(typed.trim()) ? typed.trim() : "";
   const byKey = entered ? leaderChange(data, entered) : null;
   const why = [change, byKey].find((c) => c?.label === null);
@@ -1066,7 +1114,7 @@ export function Leader({
             variant={["reappoint", "none", "planless"].includes(leader.state) ? "primary" : "secondary"}
             {...control("choose-leader")}
             disabled={control("choose-leader").disabled || !change || change.label === null}
-            subject={JSON.stringify(change)}
+            subject={pressOn(data, change)}
             onPress={() => change && change.label !== null && send("choose-leader", change.action)}
           >
             {change?.label ?? "Make leader"}
@@ -1089,7 +1137,7 @@ export function Leader({
             <PressButton
               {...control("choose-leader:key")}
               disabled={control("choose-leader:key").disabled || !byKey || byKey.label === null}
-              subject={JSON.stringify(byKey)}
+              subject={pressOn(data, byKey)}
               onPress={async () => {
                 if (byKey && byKey.label !== null && (await send("choose-leader:key", byKey.action))) type("");
               }}
@@ -1131,7 +1179,7 @@ function WhatLeadersRead(shared: Shared) {
   );
 }
 
-function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
+function StreamNote({ data, stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
   // Only what the owner touches here: the rest shows, and stays, as it is stored, whoever changes it meanwhile.
   const [draft = {}, setDraft, saved] = useUnsaved<StreamDraft>(`stream:${stream.id}`);
   const change = describeChange(stream, draft);
@@ -1164,7 +1212,7 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
             aria-label={`Save what leaders read of ${stream.name}`}
             {...control(id)}
             disabled={control(id).disabled || !change}
-            subject={JSON.stringify(change)}
+            subject={pressOn(data, change)}
             onPress={async () => {
               if (change && (await send(id, { to: "plans", change }))) saved(draft);
             }}
@@ -1237,8 +1285,11 @@ export function Conversation({
   /** Goes to what waits for the owner about a task. */
   seeNeed?: (task: string) => void;
   seePlan?: () => void;
-  /** Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer. */
-  again?: (message: SentMessage) => void;
+  /**
+   * Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer.
+   * `drawn`: what the button that was pressed said it does (`sendAgain`): what is sent is that, or nothing.
+   */
+  again?: (message: SentMessage, drawn: Again) => void;
   takeBack?: (message: SentMessage) => void;
   /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
   dismiss?: (message: SentMessage) => void;
@@ -1303,6 +1354,12 @@ export function Conversation({
           const failed = i.sent ? undelivered(i.sent) : false;
           // Where sending it again would go, said on the button; or why it isn't offered.
           const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
+          // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
+          // in the project and the run that are shown. Either acts only while that is what it was when it began.
+          const resendOn =
+            i.sent && resend && resend.session !== null
+              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, leading: resend.leading }])
+              : "";
           return (
             <li key={i.id} className="team-line team-line--owner" data-state={i.sent?.state}>
               <div className="team-meta">
@@ -1323,7 +1380,7 @@ export function Conversation({
                     resend &&
                     resend.session !== null &&
                     (resend.confirm === null ? (
-                      <PressButton size="sm" subject={`again:${i.sent.id}:${resend.session}`} onPress={() => i.sent && again(i.sent)}>
+                      <PressButton size="sm" subject={resendOn} onPress={() => i.sent && again(i.sent, resend)}>
                         {resend.label}
                       </PressButton>
                     ) : (
@@ -1333,17 +1390,17 @@ export function Conversation({
                         label={resend.label}
                         confirmLabel="Send it again"
                         question={resend.confirm}
-                        subject={`again:${i.sent.id}:${resend.session}`}
-                        onConfirm={() => i.sent && again(i.sent)}
+                        subject={resendOn}
+                        onConfirm={() => i.sent && again(i.sent, resend)}
                       />
                     ))}
                   {dismiss && i.sent.state === "unknown" && (
-                    <PressButton size="sm" variant="quiet" subject={`dismiss:${i.sent.id}`} onPress={() => i.sent && dismiss(i.sent)}>
+                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["dismiss", i.sent.id])} onPress={() => i.sent && dismiss(i.sent)}>
                       It arrived: remove this
                     </PressButton>
                   )}
                   {takeBack && (
-                    <PressButton size="sm" variant="quiet" subject={`back:${i.sent.id}`} onPress={() => i.sent && takeBack(i.sent)}>
+                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", i.sent.id, i.sent.text])} onPress={() => i.sent && takeBack(i.sent)}>
                       Edit it
                     </PressButton>
                   )}
@@ -1443,6 +1500,7 @@ function TaskActs({
   at,
   lead,
   first,
+  data,
   send,
   control,
   outcome,
@@ -1461,9 +1519,8 @@ function TaskActs({
               question={a.question}
               danger={a.danger}
               size="sm"
-              subject={a.subject}
               disabled={control(id(a)).disabled}
-              onConfirm={() => send(id(a), a.action)}
+              {...confirmSends({ data, send }, id(a), a.action, a.subject)}
             />
           ) : (
             <PressButton
@@ -1471,8 +1528,7 @@ function TaskActs({
               size="sm"
               variant={lead && i === 0 ? "primary" : "secondary"}
               {...control(id(a))}
-              subject={JSON.stringify(a.action)}
-              onPress={() => send(id(a), a.action)}
+              {...pressSends({ data, send }, id(a), a.action, a.subject)}
             >
               {a.label}
             </PressButton>
@@ -1729,8 +1785,7 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
           aria-label={`Save the ${label.toLowerCase()} of ${task.title}`}
           {...control(id)}
           disabled={control(id).disabled || pick.dropped === "gone" || pick.value === (now ?? "")}
-          subject={JSON.stringify(change(pick.value || null))}
-          onPress={() => send(id, { to: "runs", change: change(pick.value || null) })}
+          {...pressSends({ data, send }, id, { to: "runs", change: change(pick.value || null) })}
         >
           Save
         </PressButton>
@@ -1784,7 +1839,7 @@ export function NeedCard({
     seeLeader: () => void;
     openSession?: (session: string) => void;
   }) {
-  const { data, send, control, outcome } = shared;
+  const { data, control, outcome } = shared;
   const stream = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
   // The data is its own run's: which one that is, where it isn't the one shown.
   const where = "earlier" in need && need.earlier && data.run ? `${fromRun(data.run)} · ${stream}` : stream;
@@ -1811,8 +1866,7 @@ export function NeedCard({
             <PressButton
               variant="primary"
               {...control(need.id)}
-              subject={hidden}
-              onPress={() => send(need.id, { to: "plans", change: { action: "describe-workstream", workstream: hidden, hideFromAgents: false } })}
+              {...pressSends(shared, need.id, { to: "plans", change: { action: "describe-workstream", workstream: hidden, hideFromAgents: false } })}
             >
               Show {partName(data, hidden)} to agents
             </PressButton>
@@ -1855,7 +1909,7 @@ export function NeedCard({
         {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
         <Actions>
           {again && again.label !== null && (
-            <PressButton variant="primary" {...control(need.id)} subject={JSON.stringify(again.action)} onPress={() => send(need.id, again.action)}>
+            <PressButton variant="primary" {...control(need.id)} {...pressSends(shared, need.id, again.action)}>
               {again.label}
             </PressButton>
           )}
@@ -1994,8 +2048,7 @@ export function NeedCard({
             size="sm"
             variant="primary"
             {...control(need.id)}
-            subject={`${w.id}:${earlier ? "earlier" : "now"}`}
-            onPress={() => send(need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } })}
+            {...pressSends(shared, need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } }, earlier ? "earlier" : "now")}
           >
             {earlier ? "Dismiss it" : "Dismiss, and wake it again if needed"}
           </PressButton>
@@ -2176,6 +2229,7 @@ export function RunStatus({
   const absent = absentParts(data);
   const wanted = Number(limit.value);
   const least = Math.max(1, run?.turnsUsed ?? 1);
+  const change = (of: Extract<TeamAction, { to: "runs" }>["change"]): TeamAction => ({ to: "runs", change: of });
   return (
     <section className="team-run" aria-label="Run status">
       <h2>Run status</h2>
@@ -2205,11 +2259,11 @@ export function RunStatus({
             <PressButton
               {...control("limit")}
               disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
-              subject={`${run.id}:${wanted}`}
+              subject={pressOn(data, change({ action: "limit", run: run.id, turnLimit: wanted }))}
               onPress={() => {
                 // As the engine will hold it, so that the new limit is known for the one that was set here.
                 limit.choose(String(wanted));
-                send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } });
+                send("limit", change({ action: "limit", run: run.id, turnLimit: wanted }));
               }}
             >
               Set limit
@@ -2219,19 +2273,17 @@ export function RunStatus({
           <Actions>
             <PressButton
               {...control("run")}
-              subject={`${run.id}:${run.state}`}
-              onPress={() => send("run", { to: "runs", change: { action: run.state === "paused" ? "resume" : "pause", run: run.id } })}
+              {...pressSends(shared, "run", change({ action: run.state === "paused" ? "resume" : "pause", run: run.id }))}
               variant={run.state === "paused" ? "primary" : "secondary"}
             >
               {run.state === "paused" ? "Resume this run" : "Pause this run"}
             </PressButton>
             <Confirm
               label="Stop run"
-              subject={run.id}
               danger
               question={STOP_QUESTION}
               disabled={control("run:stop").disabled}
-              onConfirm={() => send("run:stop", { to: "runs", change: { action: "stop", run: run.id } })}
+              {...confirmSends(shared, "run:stop", change({ action: "stop", run: run.id }))}
             />
           </Actions>
           {outcome("run")}
@@ -2300,10 +2352,12 @@ export function StartRun({
 }) {
   const off = messagingOff(data);
   const { leaders, why, without } = startLeaders(data);
+  // Everything the owner entered here is the window's, and none of it this form's: the goal, the limit and the leader
+  // are still there when the dialog around the form was closed, by them or to open something else, and opened again.
   const [goal = "", setGoal, savedGoal] = useUnsaved<string>(`goal:${data.project}`);
-  const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
+  const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${data.project}`);
   const keys = [...new Set(leaders.map(leaderKey))];
-  const pick = usePick(data.project, "", keys);
+  const pick = usePick(data.project, "", keys, `start-leader:${data.project}`);
   // The first one shown is a choice as well: it isn't swapped for another behind the owner's back.
   if (!pick.value && !pick.dropped && keys.length) pick.choose(keys[0]);
   const leader = leaders.find((l) => leaderKey(l) === pick.value);
@@ -2311,6 +2365,9 @@ export function StartRun({
   const wanted = Number(limit);
   const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
+  const start: TeamAction | null = leader
+    ? { to: "runs", change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted } }
+    : null;
   return (
     <div className="ui-stack">
       <TextArea
@@ -2345,16 +2402,14 @@ export function StartRun({
           variant="primary"
           {...control("start")}
           disabled={control("start").disabled || !goal.trim() || !valid || !leader || why !== null}
-          subject={JSON.stringify([data.project, data.run?.id ?? null, goal, leader?.designation, wanted])}
+          // Also the run that is shown though it has ended: one started and ended meanwhile is another state to start from.
+          subject={pressOn(data, start, data.run?.id ?? null)}
           onPress={async () => {
-            if (
-              leader &&
-              (await send("start", {
-                to: "runs",
-                change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted },
-              }))
-            ) {
+            if (start && (await send("start", start))) {
+              // The run has what was entered: the next one starts from an empty form.
               savedGoal(goal);
+              setLimit(undefined);
+              pick.forget();
               done?.();
             }
           }}

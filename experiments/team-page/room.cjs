@@ -811,6 +811,160 @@ app
       last.text === "Written before I looked elsewhere." && typeof last.leading?.project === "string" && last.leading.run === null && Object.keys(last).length === 2,
       `The message didn't say as what its session is written to: ${JSON.stringify(last)}`,
     );
+
+    // ---- what the fifth review found ----
+    // B1. Space goes down on Send in a run. The run ends in another window, under the same leader, and the room reads
+    // again. The key comes up: nothing is sent, because the message was written in the run.
+    const space = async (on, what) => {
+      await wait(on, what);
+      await run(`${on}.focus(); void 0`);
+      await key("keyDown", "Space");
+    };
+    const body = async () => JSON.parse((await run(`window.r2.bodies.at(-1)`)) ?? "{}");
+    const ready = `${send}.getAttribute("aria-disabled") !== "true" && ${send}.getAttribute("aria-busy") !== "true"`;
+    check(await run(`${leaderButton}.textContent.includes("Docs and reviews")`), "Round 5 begins with another leader than the one it expects");
+    await ask({ step: "run-begins" });
+    await wait(`document.querySelector(".team").dataset.state !== "ended" && ${says("Tidy the help pages.", ".team-talk")}`, "a run under the leader that stands");
+    replied = (await posts("/reply")).length;
+    await type(composer, "Continue the current plan.", "the composer");
+    await wait(ready, "Send, ready in the run");
+    await space(send, "Send");
+    await ask({ step: "run-ends" });
+    await wait(`document.querySelector(".team").dataset.state === "ended" && ${ready}`, "the run ended under the press, and the room read again");
+    check(await run(`${leaderButton}.textContent.includes("Docs and reviews")`), "The leader changed with the run");
+    await key("keyUp", "Space");
+    await sleep(700);
+    check((await posts("/reply")).length === replied, "A press on Send that began in a run sent the message after the run had ended");
+    check((await run(`${composer}.value`)) === "Continue the current plan.", "The composer lost what was typed when a run ended under a press on Send");
+    // A whole press on what is shown now sends it, as leader of the project outside a run.
+    if ((await run(`${composer}.value`)) !== "") {
+      await space(send, "Send, after the run");
+      await key("keyUp", "Space");
+    }
+    await wait(`${mine("Continue the current plan.")}?.dataset.state === "started"`, "the message, sent by a whole press after the run");
+    check((await posts("/reply")).length === replied + 1 && (await body()).leading?.run === null, `After the run the message didn't go out once, outside a run: ${JSON.stringify(await body())}`);
+
+    // The other way: the press begins with no run open, and one begins under it.
+    replied = (await posts("/reply")).length;
+    await type(composer, "And then the tablet layout.", "the composer");
+    await wait(ready, "Send, ready outside a run");
+    await space(send, "Send");
+    await ask({ step: "run-begins" });
+    await wait(`document.querySelector(".team").dataset.state !== "ended" && ${ready}`, "a run that began under the press, and the room read again");
+    await key("keyUp", "Space");
+    await sleep(700);
+    check((await posts("/reply")).length === replied, "A press on Send that began outside a run sent the message into the run that began under it");
+    if ((await run(`${composer}.value`)) !== "") {
+      await space(send, "Send, in the run");
+      await key("keyUp", "Space");
+    }
+    await wait(`${mine("And then the tablet layout.")}?.dataset.state === "started"`, "the message, sent by a whole press in the run");
+    check(
+      (await posts("/reply")).length === replied + 1 && typeof (await body()).leading?.run === "string",
+      `In the run the message didn't go out once, as leader of that run: ${JSON.stringify(await body())}`,
+    );
+
+    // A message that may have arrived asks before it is sent again. The question is open when the run ends: it
+    // closes and says so, and nothing is sent again.
+    await run(`window.r2.lose = true; void 0`);
+    await type(composer, "Tell me when it is merged.", "the composer");
+    await enter();
+    await wait(`${mine("Tell me when it is merged.")}?.dataset.state === "unknown"`, "a message whose answer was lost, in the run");
+    await run(`window.r2.lose = false; void 0`);
+    replied = (await posts("/reply")).length;
+    const asked = mine("Tell me when it is merged.");
+    const asks = (text) => `[...(${asked}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim()${text === "Send again to" ? `.startsWith("Send again to")` : ` === ${JSON.stringify(text)}`})`;
+    await toEnd();
+    await space(asks("Send again to"), "Send again, in the run");
+    await key("keyUp", "Space");
+    await wait(asks("Send it again"), "the question before a second copy is sent");
+    await ask({ step: "run-ends" });
+    await wait(`document.querySelector(".team").dataset.state === "ended" && !${says("Reading the team again…", ".team-compose")}`, "the run ended under the open question");
+    await sleep(700);
+    check(!(await run(`Boolean(${asks("Send it again")})`)), "The question about sending a message again stayed open when its run ended, to be confirmed outside it");
+    check(await run(`${asked}.textContent.includes("What you were asked about changed meanwhile")`), "A question that closed because the run ended doesn't say so");
+    check((await posts("/reply")).length === replied, "A message was sent again while its question closed");
+    await toEnd();
+    await both("real-send-again-run-ended");
+    if (await run(`Boolean(${asks("Cancel")})`)) await click(asks("Cancel"), "Cancel");
+    await click(asks("It arrived: remove this"), "It arrived: remove this");
+    await wait(`!${asked}`, "the message taken out of the feed");
+
+    // B3. Another window of this browser has a message that the engine refused: the browser's record is every
+    // window's. This window shows it, and what this window records afterwards leaves it where it is. The other
+    // window is a frame of the same origin, whose write the browser tells this window of as it does a window's.
+    const project = await run(`(() => { const frame = document.createElement("iframe"); frame.hidden = true; document.body.append(frame);
+      const kept = frame.contentWindow.localStorage; const all = JSON.parse(kept.getItem("agent-connector.team-sent")); const project = Object.keys(all).find((p) => all[p].length);
+      all[project] = [...all[project], { id: "local:other:1", session: all[project].at(-1).session, text: "Written in another window.", at: Date.now(), state: "failed", reason: "The session is closed." }];
+      kept.setItem("agent-connector.team-sent", JSON.stringify(all)); frame.remove(); return project; })()`);
+    await sleep(700);
+    await toEnd();
+    check(await run(`${mine("Written in another window.")}?.dataset.state === "failed"`), "A message that another window couldn't send isn't shown in this window");
+    await type(composer, "Written in this window.", "the composer");
+    await enter();
+    await wait(`${mine("Written in this window.")}?.dataset.state === "started"`, "this window's message, delivered");
+    const record = await run(`JSON.parse(localStorage.getItem("agent-connector.team-sent"))[${JSON.stringify(project)}].map((m) => m.text + ": " + m.state)`);
+    check(
+      record.includes("Written in another window.: failed") && record.includes("Written in this window.: started"),
+      `This window's delivery update erased the message that another window couldn't send. The browser has: ${record.slice(-3).join("; ")}`,
+    );
+    await toEnd();
+    await shot("real-other-window-message-light-1440x900");
+    // Taken out here ("Edit it" puts its words into the composer): gone from the browser's record, and nothing else is.
+    if (await run(`Boolean(${mine("Written in another window.")})`)) {
+      await click(`[...${mine("Written in another window.")}.querySelectorAll("button")].find((b) => b.textContent.trim() === "Edit it")`, "Edit it");
+      await wait(`!${mine("Written in another window.")}`, "the other window's message, taken back");
+      const after = await run(`JSON.parse(localStorage.getItem("agent-connector.team-sent"))[${JSON.stringify(project)}].map((m) => m.text)`);
+      check(!after.includes("Written in another window.") && after.includes("Written in this window."), `Taking one message back changed more than that message: ${after.slice(-3).join("; ")}`);
+      await type(composer, "", "the composer, cleared");
+    }
+
+    // B2. Agent messaging is off. In "Start a run" the owner enters a goal, a limit and a leader, and presses "Open
+    // Messaging settings". The dialog closes first: Settings is open on Messaging and takes the keyboard. Back in the
+    // room, the form has what was entered.
+    await ask({ step: "messaging-off" });
+    const startButton = `[...document.querySelectorAll(".team-side button")].find((b) => /^Start (a|another) run…$/.test(b.textContent.trim()))`;
+    const settings = `document.querySelector(".modal.settings")`;
+    const inDialog = (text) => `[...document.querySelectorAll("dialog[open] button")].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`;
+    await click(startButton, "Start another run…");
+    await wait(inDialog("Open Messaging settings"), "the Start a run dialog, saying that messaging is off");
+    const [goalField, limitField, leaderField] = [field("Goal", "dialog[open]"), field("Turn limit", "dialog[open]"), field("Leader", "dialog[open]")];
+    await type(goalField, "Move the help pages to the new site.", "the goal");
+    await type(limitField, "7", "the turn limit");
+    const leaders = await run(`[...${leaderField}.options].map((o) => o.value)`);
+    await type(leaderField, leaders.at(-1), "the leader");
+    await both("real-start-run-messaging-off");
+    await space(inDialog("Open Messaging settings"), "Open Messaging settings");
+    await key("keyUp", "Space");
+    await wait(settings, "Settings");
+    await sleep(400);
+    check(!(await run(`Boolean(document.querySelector("dialog[open]"))`)), "Open Messaging settings left the Start a run dialog open, over Settings");
+    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-selected") === "true"`), "Settings didn't open on Messaging");
+    check(await run(`Boolean(document.activeElement?.closest(".settings"))`), "Settings opened from Start a run didn't take the keyboard");
+    check(
+      await run(`(() => { const tab = document.querySelector("#settings-tab-messaging"); document.body.focus(); tab?.focus(); return document.activeElement === tab; })()`),
+      "The Messaging tab of Settings can't take the focus: something modal is still over it",
+    );
+    await shot("real-start-run-to-settings-light-1440x900");
+    // Escape closes Settings, and nothing else is left to close.
+    for (let i = 0; i < 3 && (await run(`Boolean(${settings})`)); i++) {
+      await key("keyDown", "Escape");
+      await key("keyUp", "Escape");
+      await sleep(300);
+    }
+    check(!(await run(`Boolean(${settings})`)), "Settings didn't close");
+    check(!(await run(`Boolean(document.querySelector("dialog[open]"))`)), "After Settings closed, a dialog is still open");
+    await click(startButton, "Start another run…, again");
+    await wait(goalField, "the form, opened again");
+    const entered = await run(`[${goalField}.value, ${limitField}.value, ${leaderField}.value]`);
+    check(
+      entered[0] === "Move the help pages to the new site." && entered[1] === "7" && entered[2] === leaders.at(-1),
+      `Start a run lost what was entered when its dialog closed for Settings: ${JSON.stringify(entered)}`,
+    );
+    await both("real-start-run-draft-kept");
+    await click(labelled("Close", "dialog[open]"), "Close");
+    await wait(`!document.querySelector("dialog[open]")`, "the dialog closed");
+    await ask({ step: "messaging-on" });
     w.webContents.debugger.detach();
 
     if (failures.length) {

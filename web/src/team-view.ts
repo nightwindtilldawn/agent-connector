@@ -126,6 +126,16 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 /** Whether the shown run is one that hasn't ended. */
 export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !== null && data.run.state !== "ended";
 
+/**
+ * What a control that writes is a press on (`subject`, web/src/ui/press-state.ts): the project, the run that is open
+ * or none, and the request itself, whole, as it would be sent now. A press, a question that is open and a menu's row
+ * act only while this is what it was when they began, so what is sent is what the owner pressed for, in the project
+ * and the run they pressed it in: a run that ended, began or was replaced meanwhile sends nothing. `shown`: what else
+ * they were shown with it and answer for (the work a confirmation is about, the leader that stood).
+ */
+export const pressOn = (data: Pick<TeamPageData, "project" | "run">, request: unknown, shown: unknown = null): string =>
+  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown]);
+
 // ---- the leader ----
 
 /** How a leader's tasks get to their sessions: `offers` is what the engine says of its offer action now. */

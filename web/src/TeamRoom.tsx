@@ -6,7 +6,7 @@
 import { type ComponentProps, useRef, useState } from "react";
 import { TeamPage } from "./TeamPage.tsx";
 import { sampleState } from "./team-source.ts";
-import { readRoom, roomProject, writeRoom } from "./team-room.ts";
+import { changeRoom, readRoom, roomProject } from "./team-room.ts";
 import { EmptyState } from "./ui/index.ts";
 import "./team.css";
 
@@ -18,9 +18,9 @@ const browser = (): Storage | undefined => {
   }
 };
 
-/** Remembers the project the room opens on next. */
+/** Remembers the project the room opens on next: that alone, in what the browser holds now of every window's room. */
 export function rememberTeamProject(project: string): void {
-  writeRoom(browser(), { ...readRoom(browser()), project });
+  changeRoom(browser(), (stored) => ({ ...stored, project }));
 }
 
 type Page = ComponentProps<typeof TeamPage>;

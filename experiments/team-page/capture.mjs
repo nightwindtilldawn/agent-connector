@@ -466,6 +466,24 @@ const steps = {
     }
     throw Error("No designation of the leading session can lead a run.");
   },
+  /** A run begins in another window, under the session that leads the project now, while the owner holds a key down in the room. */
+  "run-begins": async () => {
+    const { designations } = await world.call("docs", "list_tasks");
+    for (const { id } of designations) {
+      try {
+        world.runs.start(world.project, { goal: "Tidy the help pages.", leader: id });
+        world.changed();
+        return;
+      } catch {}
+    }
+    throw Error("No designation of the leading session can lead a run.");
+  },
+  /** The open run ends in another window. Its leader goes on leading the project. */
+  "run-ends": () => {
+    world.runs.stop(world.runs.list(world.project).find((r) => r.state !== "ended").id);
+    world.changed();
+  },
+  "messaging-on": () => world.messaging(true),
   "close-leader": () => world.close("docs"),
   "open-leader": () => world.open("docs"),
   "after-run": () => {

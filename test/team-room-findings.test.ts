@@ -180,7 +180,9 @@ test("B2: a send that outlives the composer is recorded all the same, and a reco
   // A send the engine refuses is the owner's to send again, and never leaves the composer busy. A refusal is the
   // engine's own answer, with its status, as the app's delivery rejects with it (ApiWriteError in web/src/api.ts).
   const refusal = Object.assign(new Error("The session is closed."), { status: 409 });
-  const refusing = sentStore({ ...deps, storage: () => storage(), reply: () => Promise.reject(refusal) });
+  // One storage, as a browser has one: the record is read from it again at every step (the fifth review, B3).
+  const empty = storage();
+  const refusing = sentStore({ ...deps, storage: () => empty, reply: () => Promise.reject(refusal) });
   assert.equal(await refusing.send("p1", written(LEAD, "Hello")), false);
   assert.deepEqual([refusing.read("p1")[0].state, refusing.read("p1")[0].reason, busy(refusing)], ["failed", "The session is closed.", false]);
 
@@ -199,7 +201,8 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   const composer = source("ui/Composer.tsx");
   assert.doesNotMatch(composer, /<button\b/, "no button of its own beside the shared ones");
   assert.match(composer, /<IconButton\b[\s\S]*?subject=\{subject\}/);
-  assert.match(source("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}:\$\{to\.held \? "held" : "now"\}`\}/);
+  // Since the fifth review the subject is the message as it would leave, whole: also the project and the run.
+  assert.match(source("TeamComposer.tsx"), /subject=\{sendOn\(to, draft\)\}/);
 
   const { sendAgain } = await import("../web/src/team-room.ts");
   const data = teamSample("run");
@@ -225,14 +228,15 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   assert.ok(none.session === null && /doesn't lead now\. Edit it to send it to whoever leads next\.$/.test(none.why));
   const closed = sendAgain(teamSample("leader-closed"), failed);
   assert.ok(closed.session === null && /is closed/.test(closed.why));
-  // The page sends again through the same rule, at the moment of the press, by how current the window says it is, and
-  // with as what the session is written to now.
+  // The page sends again through the same rule, asked at the moment of the press by how current the window says it
+  // is. Since the fifth review that only ever refuses: what is sent is what the button that was pressed had drawn
+  // (`againAs`), as what its session was written to then, and never something made anew at the release.
   assert.match(
     source("TeamPage.tsx"),
-    /const go = sendAgain\(data, m, room\.fresh\(\)\);\s+if \(go\.session === null\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(\{ session: go\.session, text: m\.text, leading: go\.leading \}\);/,
+    /const go = againAs\(drawn, sendAgain\(data, m, room\.fresh\(\)\), m\);\s+if \(!go\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\);/,
   );
-  // And the composer asks who it writes to at the moment of the press too.
-  assert.match(source("TeamComposer.tsx"), /const go = outgoing\(toNow\(\), draft\);/);
+  // And the composer asks who it writes to at the moment of the press too, to refuse and for nothing else.
+  assert.match(source("TeamComposer.tsx"), /const go = outgoingAs\(to, toNow\(\), draft\);/);
   assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => recipient\(data, fresh === "stale" \? fresh : room\.fresh\(\)\)\}/);
 });
 

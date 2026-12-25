@@ -97,7 +97,9 @@ async function windowOn(name: string) {
 
   // The window's: they are made once, and outlast every drawing of the room.
   const room = roomWindow((action: TeamAction) => act(action, ""));
-  const sent = sentStore({ storage: memory, reply: api.reply, status: api.replyStatus, outdated: room.outdated });
+  // One storage, as a browser has one: the record is read from it again at every step (the fifth review, B3).
+  const browser = memory();
+  const sent = sentStore({ storage: () => browser, reply: api.reply, status: api.replyStatus, outdated: room.outdated });
   let readAgain = 0;
 
   /** One drawing of the room for a project, from when it is put on the page until `leave`. */
