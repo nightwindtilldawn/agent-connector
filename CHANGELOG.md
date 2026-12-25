@@ -229,7 +229,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   A reply on its way counts for nothing until its delivery says that it arrived: it wakes nobody and uses no turn.
   That it arrived is the channel's word that the client started on it: one that waits or was only taken is still on its
   way. The id its channel gave it is kept in the ledger, so an engine that starts later asks the same channel, and what
-  nobody can tell didn't arrive. A reply that stands never fails afterwards.
+  nobody can tell didn't arrive. A reply that stands never fails afterwards. A session's own report reads the channel's
+  word first, so a blocker that comes back after the client started on the answer is the owner's without waiting for a pass.
 - **Team: what came before what no longer depends on the computer's clock.** With the clock set back, a plan from
   before a request counted as new progress on it again and again. A leader that only read its tasks was woken six times
   for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.

@@ -189,6 +189,7 @@ A new action, `oversee`, needs corroborated identity. A leader without this view
     | The channel doesn't know the id | `failed` |
     | No id is in the ledger, and no engine is handing it over | `failed` |
     | The Team rules no longer hold for the task | Left as recorded |
+    | Its session reports on a blocker, or gives its claim back | The channel's word is read first, as above. So a blocker that comes back after the client started on the reply came back after an answer, also when no pass has run since |
 
     What nobody can tell didn't arrive. That is the safe side: a worker that did get the reply goes on by itself and its next report ends the blocker, and a worker woken for an answer it doesn't have uses a turn for nothing.
 
