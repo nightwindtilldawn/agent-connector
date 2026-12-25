@@ -454,7 +454,7 @@ export function TeamPage({
   const organization = data.organization ?? null;
   const asked = organization && { ...organization, waiting: organization.waiting.filter((p) => shown === null || p.workstream === shown) };
   const questions = asked ? waitingGroups(asked).length : 0;
-  const settings = context.board.projects.find((p) => p.project === project.id);
+  const settings = sample ? undefined : context.board.projects.find((p) => p.project === project.id);
   const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
   const shared: Shared = {
     data,

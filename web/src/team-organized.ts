@@ -3,7 +3,7 @@
 // of its own. Plain data, no React, tested from Node.
 import type { Organization, OrganizedSession, ProjectUpdates, TeamUpdate, TeamUpdates } from "../../src/api-types.ts";
 import { waitingGroups } from "./session-places.ts";
-import type { Presence, RosterInput, RosterSession, RosterWorkstream } from "./team-roster.ts";
+import { type Presence, presenceName, type RosterInput, type RosterSession, type RosterWorkstream } from "./team-roster.ts";
 
 /** Whether organization has a say in this project: it is on, or something it placed still stands. */
 export const organizes = (org: Organization | null | undefined): org is Organization =>
@@ -63,7 +63,8 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
         state,
         leader: own?.leader ?? false,
         role: own && own.role !== "In this project" ? own.role : (s.roles[0]?.label ?? (s.tasks.length ? "In this project" : INDEPENDENT)),
-        activity: own?.tasks.length ? own.activity : (does ?? own?.activity ?? ""),
+        // The run's word where it has one. "Available" says less than what the session itself reported.
+        activity: own && own.activity !== presenceName(own.state) ? own.activity : (does ?? own?.activity ?? ""),
         place: { workstream: s.place.workstream },
         whole: own?.whole ?? s.roles.some((r) => r.workstream === null),
         also: s.also.filter((a) => a.workstream !== s.place.workstream && workstreams.some((w) => w.id === a.workstream)),
