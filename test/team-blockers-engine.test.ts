@@ -550,6 +550,60 @@ for (const [route, send] of [
       assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
     }));
 
+// Codex round 18, blocking 3: the reply's record is written when it is handed over, and kept that place and time when
+// its client started on it. So what the leader was told meanwhile counted against the allowance the answer began anew,
+// and the worker was asked again as if the answer had been there since the handoff.
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  test(`the owner's answer through ${route} happens when its client starts on it: what the leader was told before that came before it`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      const tellings = () =>
+        s.db
+          .prepare("SELECT id FROM team_blockers_tellings ORDER BY id")
+          .all()
+          .map((t) => Number(t.id));
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      const id = await send(s);
+      // The leader sees B while the owner's answer is with the worker's client.
+      await s.turn(LEAD, s.read);
+      assert.equal(tellings().length, 2);
+      s.pass(75_000);
+      const at = Date.now();
+      fate(s, id, "observed");
+      const answer = s.db.prepare("SELECT id, at, state FROM team_blockers_facts WHERE kind = 'answer' AND how = 'o'").get()!;
+      assert.deepEqual([answer.state, Number(answer.at), Number(answer.id) > tellings().at(-1)!], ["stands", at, true]);
+      assert.deepEqual(asked(s, run), ["work-open"]);
+      // So the allowance begins after B: C is the leader's to hear of, and D is not the owner's yet, also after a restart.
+      await s.restart();
+      await blocked(s, claim, C);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, D);
+      assert.deepEqual([listed(s, run), s.db.prepare("SELECT count(*) AS n FROM team_blockers_owners").get()!.n], [[["one", null, null]], 0]);
+      await s.say(LEAD, WORKER);
+      assert.deepEqual(asked(s, run), ["work-open"]);
+    }));
+
+test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
+  within(async (s) => {
+    const { claim } = await held(s, false);
+    await blocked(s, claim, A);
+    const id = await queued(s, () => s.say("owner", WORKER));
+    const change = (set: string) => () => s.db.prepare(`UPDATE team_blockers_facts SET ${set} WHERE kind = 'answer'`).run();
+    // On its way it can't be moved by itself, nor back, nor to a place that is taken.
+    assert.throws(change("id = id + 100"), /never changes/);
+    assert.throws(change("at = at + 1"), /never changes/);
+    assert.throws(change("state = 'stands', id = id, at = at"), /never changes/);
+    assert.throws(change("state = 'stands', at = at - 1, id = (SELECT max(id) + 1 FROM team_blockers_facts)"), /never changes/);
+    fate(s, id, "observed");
+    assert.throws(change("id = id + 100"), /never changes/);
+    assert.throws(change("at = at + 1"), /never changes/);
+  }));
+
 test("a blocker is answered once the client started on one of the messages, whichever of the others fails, and in whatever order", () =>
   within(async (s) => {
     const { run, claim } = await held(s, false);

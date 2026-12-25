@@ -184,11 +184,12 @@ export class TeamOwed {
   /**
    * Whether the session moved the run's work on after that place in the ledger: one of PROGRESS on one of its tasks, a
    * report on one, or a plan for it. By the ledger's own order: by its time, one thing it did could count again and
-   * again once the clock was set back. A verdict counts where the project counts it: one that is only advice moves nothing.
+   * again once the clock was set back. A verdict counts where the run's rule counts it (`countsByRule`): one that is only
+   * advice moves nothing, also one that was advice when it was given and that the owner lets count since.
    */
   private worked(run: string, session: string, after: LedgerPlace): boolean {
-    const done = this.rows<{ project: string; trust: string | null; verdict: number }>(
-      `SELECT r.project, v.trust, v.id IS NOT NULL AS verdict FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+    const done = this.rows<{ project: string; trust: string | null; review: string | null }>(
+      `SELECT r.project, v.trust, v.id AS review FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
          JOIN team_runs r ON r.id = t.run LEFT JOIN work_reviews v ON v.id = e.review
         WHERE e.seq > ? AND json_extract(e.actor, '$.session') = ? AND json_array(e.action, e.outcome) IN (SELECT value FROM json_each(?))`,
       run,
@@ -197,7 +198,7 @@ export class TeamOwed {
       JSON.stringify(PROGRESS.map((p) => JSON.stringify(p))),
     );
     return (
-      done.some((d) => !d.verdict || this.host.reviews.counts(d.trust, this.host.settings(d.project))) ||
+      done.some((d) => d.review === null || this.host.reviews.countsByRule({ id: d.review, trust: d.trust }, this.host.settings(d.project))) ||
       this.reported(run, session, after.event) ||
       this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND revision > ? LIMIT 1", run, session, after.plan) !== undefined
     );

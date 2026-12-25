@@ -117,6 +117,33 @@ test("a verdict that doesn't count is no progress either", () =>
     assert.deepEqual(listed(s, run)[1], ["two", "stalled", "work-open"]);
   }));
 
+// Codex round 18, blocking 2: the owner let such reviews count before the turn ended, and the verdict that was advice
+// when it was given counted as work done in that turn.
+test("a verdict that was advice when it was given is no progress either, also when the owner lets such verdicts count before its turn ends", () =>
+  within(async (s) => {
+    s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", reviewTrust: "corroborated" });
+    s.trust.set(REVIEWER, "routing");
+    const plan = [task("one"), task("two", { agent: REVIEWER, reviewer: REVIEWER2 })];
+    const { run, ids } = await s.planned(plan);
+    await s.quiet();
+    await s.turn(REVIEWER, () => s.accept(ids.two!, REVIEWER));
+    await s.turn(WORKER, async () => s.complete(ids.one!, await s.accept(ids.one!)));
+    let given = 0;
+    const ran = await s.play({
+      async [REVIEWER](session) {
+        const { tasks } = await s.read(session);
+        const open = tasks.find((t: any) => t.review && !t.review.myVerdict);
+        if (!open || given++) return;
+        const said = await s.approve(await s.take(open.review.proposal.id));
+        assert.equal(said.counts, false);
+        s.workClaims.setSettings(s.project, { reviewTrust: "routing" });
+      },
+    });
+    assert.deepEqual([given, ran.filter((r) => r === REVIEWER).length], [1, 1], "the verdict bought no further turn");
+    assert.deepEqual(listed(s, run)[1], ["two", "stalled", "work-open"]);
+    assert.equal(s.workingState.task(ids.one!)!.status, "open", "and it completes nothing");
+  }));
+
 test("a reviewer whose role is taken away before its wake-up goes is sent nothing, and the owner is shown the task", () =>
   within(async (s) => {
     const { run, ids } = await s.planned([task("one")]);

@@ -3047,7 +3047,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE INDEX team_blockers_facts_blocker ON team_blockers_facts(blocker, kind);
         CREATE INDEX team_blockers_facts_claim ON team_blockers_facts(claim);
         CREATE INDEX team_blockers_facts_follow ON team_blockers_facts(at) WHERE follow = 1;
-        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at, ground ON team_blockers_facts
+        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF task, revision, blocker, claim, report, note, kind, how, ref, ground ON team_blockers_facts
+          BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
+        -- Nor do its place in the order of what happened and its time, with one exception. The owner's reply is written
+        -- when it is handed over, and it happens when its client starts on it: in the statement that makes it stand it
+        -- takes the place after everything recorded so far, and that time. What the leader was told while the reply
+        -- was on its way came before it, as it does for a message, whose answer is written when its client starts on it.
+        CREATE TRIGGER team_blockers_facts_placed BEFORE UPDATE OF id, at ON team_blockers_facts
+          WHEN NOT (OLD.state = 'sent' AND NEW.state = 'stands' AND NEW.at >= OLD.at AND NEW.id > (SELECT max(id) FROM team_blockers_facts))
           BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
         CREATE TRIGGER team_blockers_facts_final BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'failed' AND NEW.state <> 'failed'
           BEGIN SELECT RAISE(ABORT, 'What never arrived stays so.'); END;
@@ -3142,6 +3149,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- 'sent' until its channel says the same of it (WorkClaims.replying).
         CREATE TRIGGER team_blockers_facts_arrived BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'stands' AND NEW.state <> 'stands'
           BEGIN SELECT RAISE(ABORT, 'What arrived stays so.'); END;
+
+        -- A verdict on a run's task, with the level the project's reviews counted from when it was given: written in the
+        -- statement that records the verdict, and never changed. Whether a verdict counted then is read from this alone.
+        -- The record of the owner's changes of the setting isn't kept for ever, so it can't be worked out afterwards, and
+        -- a verdict with no row here counts for no run's rule (the owner's decision of 25 December 2026).
+        CREATE TABLE team_review_levels (review TEXT PRIMARY KEY, level TEXT NOT NULL CHECK (level IN ('corroborated', 'routing'))) WITHOUT ROWID;
+        CREATE TRIGGER team_review_levels_given AFTER UPDATE OF verdict_seq ON work_reviews
+          WHEN NEW.verdict_seq IS NOT NULL AND OLD.verdict_seq IS NULL AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
+          INSERT OR IGNORE INTO team_review_levels(review, level)
+            SELECT NEW.id, s.review_trust FROM work_project_settings s WHERE s.project = NEW.project;
+        END;
+        CREATE TRIGGER team_review_levels_fixed BEFORE UPDATE ON team_review_levels
+          BEGIN SELECT RAISE(ABORT, 'The level a verdict was given at never changes.'); END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.
         CREATE TRIGGER team_wakes_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN

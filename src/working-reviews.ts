@@ -357,24 +357,13 @@ export class WorkReviews {
    * Whether a verdict counts for a run's rule, which completes a task without the owner: under the project's setting
    * now, and under the one that stood when the verdict was given. A verdict below what the owner let count then is
    * advice, and stays advice when the owner lets such verdicts count later: only a verdict given after that counts.
+   * The level that stood then was written with the verdict (`team_review_levels`, migration 44), and is read from
+   * there alone: a verdict with no such record counts for no rule.
    */
-  countsByRule(v: Pick<ReviewRow, "id" | "trust" | "project">, settings: ProjectWorkSettings): boolean {
+  countsByRule(v: Pick<ReviewRow, "id" | "trust">, settings: ProjectWorkSettings): boolean {
     if (!this.counts(v.trust, settings)) return false;
-    return meetsTrust(v.trust as TrustLevel, this.trustAt(v.project, this.verdictEvent(v.id) ?? 0, settings.reviewTrust));
-  }
-
-  /**
-   * The project's review trust setting as it stood at an event of the ledger: what the owner's last change of it
-   * before that event set, or where there was none, what the first change after it found, or what it is now.
-   */
-  private trustAt(project: string, event: number, now: ProjectWorkSettings["reviewTrust"]): ProjectWorkSettings["reviewTrust"] {
-    const changes = this.rows<{ seq: number; was: ProjectWorkSettings["reviewTrust"]; set: ProjectWorkSettings["reviewTrust"] }>(
-      `SELECT e.seq AS seq, json_extract(d.changes, '$.reviewTrust[0]') AS was, json_extract(d.changes, '$.reviewTrust[1]') AS "set"
-         FROM work_policy_decisions d JOIN work_events e ON e.decision = d.id AND e.action = 'policy'
-        WHERE d.project = ? AND json_extract(d.changes, '$.reviewTrust') IS NOT NULL ORDER BY e.seq`,
-      project,
-    );
-    return changes.findLast((c) => Number(c.seq) < event)?.set ?? changes[0]?.was ?? now;
+    const then = this.row<{ level: ProjectWorkSettings["reviewTrust"] }>("SELECT level FROM team_review_levels WHERE review = ?", v.id);
+    return then !== undefined && meetsTrust(v.trust as TrustLevel, then.level);
   }
 
   /**

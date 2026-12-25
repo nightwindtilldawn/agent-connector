@@ -2675,7 +2675,7 @@ for (const { version } of TEAM_STEPS.steps) {
   });
 }
 
-test("milestone 6's own migration only adds: its tables, triggers on a run's and the messages' tables that write only them, the folder of a turn, and when the message a run was charged for left", () => {
+test("milestone 6's own migration only adds: its tables, triggers on a run's, the messages' and the reviews' tables that write only them, the folder of a turn, and when the message a run was charged for left", () => {
   const db = ledgerAt(join(mkdtempSync(join(root, "adds-")), "ledger.db"), WAKES.version - 1);
   const had = schemaOf(db);
   assert.deepEqual(migrate(db), [WAKES.version]);
@@ -2694,11 +2694,12 @@ test("milestone 6's own migration only adds: its tables, triggers on a run's and
     ["team_turns", "turn_records"],
     "the one column on each of two tables of an earlier version",
   );
-  assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls|blockers)/.test(o.name)));
-  const elsewhere = added.filter((o) => o.type === "trigger" && !/^team_(wake|stalls|blockers)/.test(o.tbl_name));
+  // Also the level a verdict was given at (`team_review_levels`): the migration that is still open took it in.
+  assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls|blockers|review_levels)/.test(o.name)));
+  const elsewhere = added.filter((o) => o.type === "trigger" && !/^team_(wake|stalls|blockers|review_levels)/.test(o.tbl_name));
   for (const o of elsewhere)
     for (const [, table] of String(o.sql).matchAll(/\b(?:UPDATE(?! OF)|INSERT INTO|DELETE FROM)\s+(\w+)/g))
-      assert.match(table!, /^team_(wake|stalls|blockers)/, o.name);
+      assert.match(table!, /^team_(wake|stalls|blockers|review_levels)/, o.name);
   assert.deepEqual(elsewhere.map((o) => [o.name, o.tbl_name]).sort(), [
     ["team_blockers_answered_at_once", "agent_messages"],
     ["team_blockers_answered_later", "agent_messages"],
@@ -2706,6 +2707,7 @@ test("milestone 6's own migration only adds: its tables, triggers on a run's and
     ["team_blockers_message_gone", "agent_messages"],
     ["team_blockers_owner_answered_at_once", "agent_messages"],
     ["team_blockers_owner_answered_later", "agent_messages"],
+    ["team_review_levels_given", "work_reviews"],
     ["team_wakes_leader_changed", "team_runs"],
     ["team_wakes_run_ended", "team_runs"],
     ["team_wakes_run_started", "team_runs"],

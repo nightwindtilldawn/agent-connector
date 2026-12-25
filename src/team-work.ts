@@ -1521,7 +1521,7 @@ export class TeamWork {
     const t = teamTask(this.db, v.task);
     if (!t) return false;
     const settings = this.host.settings(t.project);
-    if (!this.host.reviews.counts(v.trust, settings)) return false;
+    if (!this.host.reviews.countsByRule(v, settings)) return false;
     const current = t.approved && Number(v.revision) === t.revision;
     if (v.state === "approved") return current;
     this.record(t, this.disagreements(t.task, settings), at);

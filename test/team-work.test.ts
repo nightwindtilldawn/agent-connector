@@ -917,6 +917,22 @@ test("a verdict that doesn't count completes nothing, marks nothing and raises n
     await s.claims.teamSettled();
   }
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a), s.causesFor("changes-requested")], ["open", [], []]);
+  // Codex round 18, blocking 1: the record of the owner's changes of the setting isn't kept for ever. What a verdict
+  // counted for when it was given is written with the verdict, so nothing changes when that record is gone.
+  assert.deepEqual(
+    s.db
+      .prepare("SELECT level FROM team_review_levels")
+      .all()
+      .map((r) => r.level),
+    ["corroborated", "corroborated", "corroborated"],
+  );
+  s.db.exec("DELETE FROM work_events WHERE action = 'policy'; DELETE FROM work_policy_decisions");
+  for (let i = 0; i < 2; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a), s.causesFor("changes-requested")], ["open", [], []]);
+  assert.throws(() => s.db.prepare("UPDATE team_review_levels SET level = 'routing'").run(), /never changes/);
   const after = s.view(run, ids.a);
   assert.deepEqual([after.listed?.reason, after.can.includes("confirm"), after.can.includes("name-reviewer")], ["advisory-review", true, true]);
   // A verdict given from then on counts, and the task completes by it.

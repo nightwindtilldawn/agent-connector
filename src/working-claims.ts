@@ -3054,7 +3054,7 @@ export class WorkClaims {
       return; // Unreadable now: asked again at the next pass.
     }
     if (state === "waiting" || state === "taken") return;
-    if (state === "started") replyArrived(this.db, ref);
+    if (state === "started") replyArrived(this.db, ref, this.clock());
     else replyFailed(this.db, ref);
   }
 

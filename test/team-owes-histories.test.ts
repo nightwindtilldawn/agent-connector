@@ -72,20 +72,31 @@ function done(s: Setup, asked: Asked): { ok: boolean; code?: string } {
 
 /**
  * Whether the last word on a task's waiting proposal is a request for changes, from the ledger's own events: given by
- * the reviewer it names now, since it was named, at an identity the project counts. The worker's tool can't say this:
- * it takes a new proposal in place of an approved one as well.
+ * the reviewer it names now, since it was named, at an identity the project counts and counted when the verdict was
+ * given. The worker's tool can't say this: it takes a new proposal in place of an approved one as well.
  */
 function sentBack(s: Setup, id: string): boolean {
-  const last = s.db
+  // What the setting was at each event, from the ledger's record of the owner's changes of it: the engine's own
+  // record of that (team_review_levels) is what is under test.
+  const changes = s.db
     .prepare(
-      `SELECT v.state FROM work_events e JOIN work_reviews v ON v.id = e.review JOIN work_proposals p ON p.id = v.proposal
+      `SELECT e.seq, json_extract(d.changes, '$.reviewTrust[0]') AS was, json_extract(d.changes, '$.reviewTrust[1]') AS now
+         FROM work_policy_decisions d JOIN work_events e ON e.decision = d.id AND e.action = 'policy'
+        WHERE json_extract(d.changes, '$.reviewTrust') IS NOT NULL ORDER BY e.seq`,
+    )
+    .all() as Array<{ seq: number; was: string; now: string }>;
+  const now = s.workClaims.settings(s.project).reviewTrust;
+  const levelAt = (seq: number) => changes.findLast((c) => Number(c.seq) < seq)?.now ?? changes[0]?.was ?? now;
+  const verdicts = s.db
+    .prepare(
+      `SELECT v.state, v.trust, e.seq FROM work_events e JOIN work_reviews v ON v.id = e.review JOIN work_proposals p ON p.id = v.proposal
          JOIN team_run_tasks t ON t.task = p.task
         WHERE e.action = 'review-verdict' AND e.outcome <> 'refused' AND p.task = ? AND p.state = 'pending'
           AND (t.reviewer IS NULL OR v.session = t.reviewer) AND e.seq > coalesce(t.review_cutoff, 0)
-          AND (? = 'routing' OR v.trust <> 'routing')
-        ORDER BY e.seq DESC LIMIT 1`,
+        ORDER BY e.seq DESC`,
     )
-    .get(id, s.workClaims.settings(s.project).reviewTrust) as { state: string } | undefined;
+    .all(id) as Array<{ state: string; trust: string; seq: number }>;
+  const last = verdicts.find((v) => v.trust !== "routing" || (now === "routing" && levelAt(Number(v.seq)) === "routing"));
   return last?.state === "changes-requested";
 }
 
