@@ -226,6 +226,8 @@ export interface ClaimDeps {
     offered?: (agent: string, tool: string) => unknown;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
+    /** The journal asks what became of the messages that are on their way to one session, as its own pass does for all. */
+    heard?: (to: { agent: string; sessionId: string }) => unknown;
     failed?: (error: unknown) => void;
   };
   /**
@@ -3017,6 +3019,14 @@ export class WorkClaims {
    */
   private hearReplies(caller: AgentCaller) {
     try {
+      // A message counts as an answer once its client started on it, and the journal learns that at its pass. So a
+      // session that waits on a blocker in a team run has the journal asked about its own messages first. Nobody else
+      // has: with Team off, or for a session that waits for nothing, a call reads nothing more than it did.
+      const { agent, sessionId } = caller.principal;
+      const waits = this.db
+        .prepare("SELECT 1 FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.session = ? AND b.state = 'current' LIMIT 1")
+        .get(sessionKey(caller.principal));
+      if (waits) this.deps.teamWork?.heard?.({ agent, sessionId });
       const to = `reply:${sessionKey(caller.principal)}:`;
       for (const { ref, receipt } of unsettledReplies(this.db)) if (ref.startsWith(to)) this.followReply(ref, receipt);
     } catch (error) {

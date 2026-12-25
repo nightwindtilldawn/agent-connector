@@ -126,7 +126,11 @@ test("a reply whose file never becomes whole: the channel removes it in time, an
     stage.plugin.halfWrites(id);
     await stage.passes();
     assert.deepEqual([stage.fact(), stage.counted()], [["sent"], was]);
-    stage.channel.tidy(Date.now() + 6 * 60_000);
+    // By the channel's own two looks at it, five minutes apart on the time it is given: no file time is read.
+    const at = Date.now();
+    stage.channel.tidy(at);
+    assert.ok(existsSync(stage.plugin.file(id)));
+    stage.channel.tidy(at + 5 * 60_000);
     assert.ok(!existsSync(stage.plugin.file(id)));
     await stage.passes();
     assert.deepEqual([stage.fact(), stage.counted()], [["failed"], was]);

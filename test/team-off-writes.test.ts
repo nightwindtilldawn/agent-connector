@@ -41,9 +41,11 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       [1, 1, 1, 1, true],
     );
 
-    // And two answers of the owner's that are on their way: a message its client hasn't taken, and a reply.
-    const { id: message } = await s.writes(WORKER);
+    // An answer of the owner's that its client started on, and two that are on their way: a message its client
+    // hasn't taken, and a reply.
+    await s.writes(WORKER, "Take the key from the vault.");
     s.during.queued = true;
+    const { id: message } = await s.writes(WORKER);
     const { id: reply } = await s.say("owner", WORKER);
     s.during.queued = false;
     // And three replies that are still on their way: their channel hasn't answered the engine.

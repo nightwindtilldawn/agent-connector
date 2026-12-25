@@ -354,6 +354,30 @@ export class WorkReviews {
   }
 
   /**
+   * Whether a verdict counts for a run's rule, which completes a task without the owner: under the project's setting
+   * now, and under the one that stood when the verdict was given. A verdict below what the owner let count then is
+   * advice, and stays advice when the owner lets such verdicts count later: only a verdict given after that counts.
+   */
+  countsByRule(v: Pick<ReviewRow, "id" | "trust" | "project">, settings: ProjectWorkSettings): boolean {
+    if (!this.counts(v.trust, settings)) return false;
+    return meetsTrust(v.trust as TrustLevel, this.trustAt(v.project, this.verdictEvent(v.id) ?? 0, settings.reviewTrust));
+  }
+
+  /**
+   * The project's review trust setting as it stood at an event of the ledger: what the owner's last change of it
+   * before that event set, or where there was none, what the first change after it found, or what it is now.
+   */
+  private trustAt(project: string, event: number, now: ProjectWorkSettings["reviewTrust"]): ProjectWorkSettings["reviewTrust"] {
+    const changes = this.rows<{ seq: number; was: ProjectWorkSettings["reviewTrust"]; set: ProjectWorkSettings["reviewTrust"] }>(
+      `SELECT e.seq AS seq, json_extract(d.changes, '$.reviewTrust[0]') AS was, json_extract(d.changes, '$.reviewTrust[1]') AS "set"
+         FROM work_policy_decisions d JOIN work_events e ON e.decision = d.id AND e.action = 'policy'
+        WHERE d.project = ? AND json_extract(d.changes, '$.reviewTrust') IS NOT NULL ORDER BY e.seq`,
+      project,
+    );
+    return changes.findLast((c) => Number(c.seq) < event)?.set ?? changes[0]?.was ?? now;
+  }
+
+  /**
    * How separate a session is from every session that ever held a claim on a task, as far as the engine can show
    * now. The hierarchy is read from the ledger at this moment, never cached.
    */
@@ -424,12 +448,13 @@ export class WorkReviews {
 
   /**
    * The verdict a completion by the rule stands or falls on: the latest that stands, counts under the project's trust
-   * setting and is the named reviewer's where the task names one. No other verdict starts, moves or ends anything.
+   * setting, counted under it when it was given (`countsByRule`), and is the named reviewer's where the task names
+   * one. No other verdict starts, moves or ends anything.
    */
   deciding(p: { id: string; task: string }, settings: ProjectWorkSettings): ReviewRow | undefined {
     const named = this.host.named?.(p.task)?.reviewer ?? null;
     return this.standing(p.id)
-      .filter((v) => this.counts(v.trust, settings) && (named === null || v.session === named))
+      .filter((v) => this.countsByRule(v, settings) && (named === null || v.session === named))
       .at(-1);
   }
 

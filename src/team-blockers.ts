@@ -230,10 +230,9 @@ function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: numbe
   const already = escalated(db, t.task, event.revision);
   const counted = !told.includes(Number(before?.id)) && told.length >= BLOCKERS_TOLD;
   const owners = already || back || counted;
-  // Made only because those answers stood, it holds while one of them does (team_blockers_owners): an answer can turn
-  // out never to have arrived. The count can't be taken back. A report with a reason of its own records it also while
-  // another escalation holds: that one can fall with its own ground, and must not take this one with it.
-  if (back || counted)
+  // `ground` records which answers didn't settle it, where that is why. What is the owner's already stays so until the
+  // owner's answer arrives, and an answer that arrived stays one: so one record is enough, and nothing is taken back.
+  if (owners && !already)
     db.prepare(
       "INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at, ground) VALUES (?, ?, ?, ?, ?, 'escalated', ?, ?, ?)",
     ).run(t.task, event.revision, claim.id, event.seq, note.seq, `event:${event.seq}`, event.at, counted ? null : JSON.stringify(answers));

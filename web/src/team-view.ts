@@ -540,7 +540,7 @@ const LISTED: Record<string, { label: string; says: string }> = {
   },
   "advisory-review": {
     label: "Yours to confirm",
-    says: "Its reviewer's verdict is advice only here, by this project's review trust.",
+    says: "Its reviewer's verdict is advice only here: it is below the level this project's reviews count from, or it was when it was given.",
   },
 };
 /**
@@ -1546,11 +1546,13 @@ export function advised(data: TeamPageData, task: TeamTask): string[] {
   const work = workOf(data, task);
   if (work?.proposal?.state !== "pending") return [];
   const said = work.reviews
-    .filter((r) => r.countsForOwner === false)
+    .filter((r) => r.countsForOwner === false || r.beforeSetting)
     .map((r) => {
       const who = sessionName(data, r.reviewer);
-      if (r.verdict === "approved") return `${who} approved it. That is advice only here.`;
-      return `${who} asked for changes. That is advice only here${runOpen(data) ? ", and what it found is under “Updates from agents”" : ""}.`;
+      // One given before the owner let such reviews count is never raised afterwards: only a later one counts.
+      const advice = r.beforeSetting ? "That was advice when it was given, and it stays advice" : "That is advice only here";
+      if (r.verdict === "approved") return `${who} approved it. ${advice}.`;
+      return `${who} asked for changes. ${advice}${runOpen(data) ? ", and what it found is under “Updates from agents”" : ""}.`;
     });
   return [...new Set(said)];
 }

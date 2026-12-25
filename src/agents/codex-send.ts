@@ -158,7 +158,7 @@ export const clientIdOf = (messageId: string) => `agent-connector:${messageId}`;
 
 /** Words sent to Codex threads, and where they stand. */
 export class CodexOutbox {
-  private sent = new Map<string, { thread: string; text: string; at: number; file?: string; state: ReplyStatus["state"]; reason?: string }>();
+  private sent = new Map<string, { thread: string; clientId: string; file?: string; state: ReplyStatus["state"]; reason?: string }>();
 
   private readonly enqueue: typeof codexEnqueue;
 
@@ -169,46 +169,23 @@ export class CodexOutbox {
   async send(thread: string, text: string, file?: string, command?: string[], wake?: (url: string) => void): Promise<{ id: string } | { error: string }> {
     const words = text.trim();
     if (!words) return { error: "Nothing to send." };
-    const at = Date.now();
     const result = await this.enqueue(thread, words, command, wake, { mayWake: true });
     if ("error" in result) return result;
     const id = randomUUID();
-    this.sent.set(id, { thread, text: words, at, file, state: "taken", reason: result.woke ? "Woke the thread in the Codex app" : undefined });
+    const reason = result.woke ? "Woke the thread in the Codex app" : undefined;
+    this.sent.set(id, { thread, clientId: result.messageId, file, state: "taken", reason });
     while (this.sent.size > 100) this.sent.delete(this.sent.keys().next().value!);
     return { id };
   }
 
-  /** Queued until the thread's log shows it as the user's message. */
+  /**
+   * Queued until the thread's log shows this very submission as the user's message: by the id Codex was given for it
+   * and records with it. Another message with the same words, or with these words in it, is not this one.
+   */
   status(thread: string, id: string): ReplyStatus | undefined {
     const s = this.sent.get(id);
     if (!s || s.thread !== thread) return undefined;
-    if (s.state === "taken" && s.file && inLog(s.file, s.text, s.at)) s.state = "started";
+    if (s.state === "taken" && s.file && logHasClientId(s.file, s.clientId, undefined, thread)) s.state = "started";
     return { id, state: s.state, ...(s.reason && s.state !== "started" ? { reason: s.reason } : {}) };
   }
-}
-
-/** Whether the thread's session log has `text` as a user message written after `since`. */
-function inLog(file: string, text: string, since: number): boolean {
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, "r");
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, 512 * 1024);
-    const buf = Buffer.alloc(length);
-    readSync(fd, buf, 0, length, size - length);
-    const needle = JSON.stringify(text).slice(1, -1);
-    for (const line of buf.toString("utf8").split("\n").reverse()) {
-      if (!line.includes(needle)) continue;
-      try {
-        const r = JSON.parse(line);
-        if (Date.parse(r?.timestamp) < since - 1000) continue;
-        const p = r?.payload ?? {};
-        if ((r.type === "response_item" && p.type === "message" && p.role === "user") || (r.type === "event_msg" && p.type === "user_message")) return true;
-      } catch {} // a line cut mid-write
-    }
-  } catch {
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-  return false;
 }

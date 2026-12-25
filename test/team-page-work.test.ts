@@ -1045,10 +1045,17 @@ test("work whose reviewer asked for changes in a review that is advice only says
       }
       if (verdict === "approved") continue;
       assert.match(updates, /Updates from agents.*It logs the password\./);
-      // Once it counts, the task's own state says it. Nor is it said of work that waits no more.
+      // The owner lets such reviews count: one given before that stays advice, and the page says so. Nor is it said of
+      // work that waits no more.
       s.world.claims.setSettings(s.world.project, { reviewTrust: "routing" });
-      const counted = await s.page();
-      assert.deepEqual([s.label(counted, "reset"), advised(counted, s.task(counted, "reset"))], ["Changes requested", []]);
+      const later = await s.page();
+      assert.deepEqual(
+        [s.label(later, "reset"), advised(later, s.task(later, "reset"))],
+        [
+          "Yours to confirm",
+          ["Codex · Mobile asked for changes. That was advice when it was given, and it stays advice, and what it found is under “Updates from agents”."],
+        ],
+      );
       s.world.claims.setSettings(s.world.project, { reviewTrust: "corroborated" });
       await s.press(await s.page(), "reset", "decline");
       const declined = await s.page();
@@ -1085,7 +1092,11 @@ test("with Team on, the review settings say that a review they count completes a
       const on = says({ acceptance });
       assert.doesNotMatch(on, /only you confirm, you can|used when done needs/, acceptance);
       assert.match(on, /Outside a team run, only you confirm/, acceptance);
-      assert.match(on, /In a team run, an approving review that counts completes a task by itself, also one given before you change this/, acceptance);
+      assert.match(
+        on,
+        /In a team run, an approving review that counts completes a task by itself, unless something about the task needs you\. Only reviews given after you choose a level count from it there: one given before stays advice\./,
+        acceptance,
+      );
     }
     // With Team off they say what they always did.
     const off = says({ team: "off" });
@@ -1093,7 +1104,16 @@ test("with Team on, the review settings say that a review they count completes a
     assert.match(off, /\(used when done needs an approving review\)/);
     assert.doesNotMatch(off, /team run/);
 
+    // The owner lets such reviews count. The one given before that completes nothing; the same reviewer's next does.
     s.world.claims.setSettings(project, { reviewTrust: "routing" });
+    await s.world.housekeeping();
+    const before = await s.page();
+    assert.deepEqual(
+      [s.label(before, "reset"), advised(before, s.task(before, "reset"))],
+      ["Yours to confirm", ["Codex · Mobile approved it. That was advice when it was given, and it stays advice."]],
+    );
+    const again = await s.world.call("mobile", "review_task", { designation, proposal: before.taskStates![s.id("reset")].proposal!.id });
+    await s.world.call("mobile", "review_task", { review: again.review, verdict: "approved", findings: [], summary: "Looked again." });
     await s.world.housekeeping();
     assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
   } finally {

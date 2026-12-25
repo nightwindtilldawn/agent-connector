@@ -908,30 +908,65 @@ test("a verdict that doesn't count completes nothing, marks nothing and raises n
   assert.equal(s.ws.task(ids.a)!.status, "open");
   const v = s.view(run, ids.a);
   assert.deepEqual([v.listed?.reason, v.can.includes("confirm"), v.can.includes("name-reviewer")], ["advisory-review", true, true]);
-  // The project opts in: the same verdicts count from then on, and the next pass reads them all. The approval counts,
-  // and so do the two in a row before it: the owner settles those, and the task completes.
+  // The project opts in. What was given before that stays advice for the run's rule: the approval completes nothing,
+  // the two change requests in a row mark nothing, and the owner is still shown the task. (The owner's decision of
+  // 25 December 2026: a review counts only once the setting lets it, and none from before is raised afterwards.)
   s.claims.setSettings(s.P, { reviewTrust: "routing" });
-  s.claims.sweep();
+  for (let i = 0; i < 2; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a), s.causesFor("changes-requested")], ["open", [], []]);
+  const after = s.view(run, ids.a);
+  assert.deepEqual([after.listed?.reason, after.can.includes("confirm"), after.can.includes("name-reviewer")], ["advisory-review", true, true]);
+  // A verdict given from then on counts, and the task completes by it.
+  assert.equal((await s.review(REV, proposal)).counts, true);
   await s.claims.teamSettled();
-  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["disagreement"]]);
-  s.clear(run, ids.a);
-  await s.claims.teamSettled();
-  assert.equal(s.ws.task(ids.a)!.status, "done");
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["done", []]);
   s.db.close();
+});
 
-  // One change request, answered and approved: nothing for the owner to settle.
-  const one = setup();
-  one.trust.set(REV, "routing");
-  const b = await one.begin([task("a")]);
-  const held = await one.accept(W1, b.ids.a);
-  await one.review(REV, await one.propose(W1, b.ids.a, held), "changes-requested");
-  await one.review(REV, await one.propose(W1, b.ids.a, held));
-  assert.equal(one.ws.task(b.ids.a)!.status, "open");
-  one.claims.setSettings(one.P, { reviewTrust: "routing" });
-  one.claims.sweep();
-  await one.claims.teamSettled();
-  assert.deepEqual([one.ws.task(b.ids.a)!.status, one.marks(b.ids.a)], ["done", []]);
-  one.db.close();
+test("a verdict counts for the run's rule by the setting that stood when it was given, and by the one that stands now", async () => {
+  // Given while the project let such verdicts count: it counts, stops counting when the owner raises the level, and
+  // counts again when the owner lowers it, because it counted when it was given.
+  const s = setup();
+  s.trust.set(REV, "routing");
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })], { reviewTrust: "routing" });
+  s.unread.add(W1);
+  const claim = await s.accept(W1, ids.a);
+  const proposal = await s.propose(W1, ids.a, claim);
+  assert.equal((await s.review(REV, proposal)).counts, true);
+  await s.claims.teamSettled();
+  // Its worker's log isn't read to its end yet, so the task waits with its approval.
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  const settle = async () => {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  };
+  s.claims.setSettings(s.P, { reviewTrust: "corroborated" });
+  s.unread.delete(W1);
+  await settle();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).listed?.reason], ["open", "advisory-review"]);
+  s.claims.setSettings(s.P, { reviewTrust: "routing" });
+  await settle();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+
+  // Given below the level, raised and lowered again: it was advice when it was given, and stays so.
+  const b = await s.accept(W2, ids.b);
+  s.claims.setSettings(s.P, { reviewTrust: "corroborated" });
+  const second = await s.propose(W2, ids.b, b);
+  assert.equal((await s.review(REV, second)).counts, false);
+  s.claims.setSettings(s.P, { reviewTrust: "routing" });
+  s.claims.setSettings(s.P, { reviewTrust: "corroborated" });
+  s.claims.setSettings(s.P, { reviewTrust: "routing" });
+  await settle();
+  assert.deepEqual([s.ws.task(ids.b)!.status, s.view(run, ids.b).listed?.reason], ["open", "advisory-review"]);
+  // A corroborated reviewer's verdict counts under either setting, whenever it was given.
+  s.trust.delete(REV);
+  await s.review(REV, second);
+  await settle();
+  assert.equal(s.ws.task(ids.b)!.status, "done");
+  s.db.close();
 });
 
 // ---- completion by the project's rule ----

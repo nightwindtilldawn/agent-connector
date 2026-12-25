@@ -62,7 +62,7 @@ export function ReviewSettings({
           value={settings?.reviewTrust ?? "corroborated"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { reviewTrust: e.target.value as ReviewTrust }))}
-          title={`Which verdicts count toward a review this project requires${afterReview || team ? "" : " (used when done needs an approving review)"}. ${team ? "In a team run, an approving review that counts completes a task by itself, also one given before you change this, unless something about the task needs you. " : ""}A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
+          title={`Which verdicts count toward a review this project requires${afterReview || team ? "" : " (used when done needs an approving review)"}. ${team ? "In a team run, an approving review that counts completes a task by itself, unless something about the task needs you. Only reviews given after you choose a level count from it there: one given before stays advice. " : ""}A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
         >
           <option value="corroborated">Sessions with corroborated identity</option>
           <option value="routing">Any session, routing-level identity too</option>

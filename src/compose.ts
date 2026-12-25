@@ -268,6 +268,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         const replies = integrations.get(agent)?.replies;
         return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
       },
+      heard: (to) => messenger.follow(Date.now(), to),
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),

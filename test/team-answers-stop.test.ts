@@ -1,6 +1,7 @@
-// The owner's answer to a blocker counts when its delivery is known, however that becomes known (docs/adr/0007, "A
-// blocked worker waits for somebody else"). The engine can stop after a session's client has the answer and before
-// anything records that. The next engine learns from the client that it arrived, and the answer counts then, once.
+// An answer to a blocker counts once the session's client has started on it, however that becomes known (docs/adr/0007,
+// "A blocked worker waits for somebody else"). The engine can stop after a session's client has the answer and before
+// anything records that. With the client and not started, it is no answer yet. The next engine learns from the client
+// that it started, and the answer counts then, once.
 import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -59,15 +60,19 @@ for (const [who, send, how] of [
   ["the owner's message, sent again,", sendsAgain, ["o stands message", "o stands message"]],
   ["the leader's message", (s: Setup) => s.say(LEAD, WORKER), ["m stands message"]],
 ] as const)
-  test(`${who} that arrived right before the engine stopped answers the blocker after the restart, once`, () =>
+  test(`${who} that its client had when the engine stopped answers the blocker once the client starts on it, after the restart, once`, () =>
     within(async (s) => {
       const { run } = await blocked(s);
       stopsAfterHandoff(s);
       await send(s).catch(() => {});
       assert.equal(s.waiting.filter((w) => w.to === WORKER).length, how.length, "its client has it");
       await restarted(s);
+      assert.deepEqual(answers(s), [], "with its client and not started: no answer yet");
+      // Its client starts on it, and the next pass hears so.
+      await s.turn(WORKER, s.read);
+      await restarted(s);
       assert.deepEqual(answers(s), how);
-      // Nothing counts it a second time: another pass, the client taking it, another restart.
+      // Nothing counts it a second time: another pass, another turn, another restart.
       await s.turn(WORKER, s.read);
       await restarted(s);
       assert.deepEqual(answers(s), how);
@@ -90,16 +95,22 @@ test("the owner's reply that its channel didn't take, or refused later, answers 
     assert.deepEqual(answers(s), ["o failed reply", "o failed reply"]);
   }));
 
-test("the owner's message that never arrived answers nothing, and takes only itself away", () =>
+test("the owner's message of which nobody can tell whether it arrived answers nothing, and neither does one that failed", () =>
   within(async (s) => {
     await blocked(s);
-    await s.writes(WORKER);
     s.answers.set(WORKER, "uncertain");
-    await s.writes(WORKER, "And this.");
-    assert.deepEqual(answers(s), ["o stands message", "o stands message"]);
-    const last = s.db.prepare("SELECT id FROM agent_messages ORDER BY rowid DESC LIMIT 1").get() as { id: string };
-    s.db.prepare("UPDATE agent_messages SET state = 'failed' WHERE id = ?").run(last.id);
-    assert.deepEqual(answers(s), ["o stands message", "o failed message"]);
+    const unsure = await s.writes(WORKER, "And this.");
+    s.answers.delete(WORKER);
+    assert.deepEqual([unsure.state, answers(s)], ["uncertain", []]);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual(answers(s), []);
+    // Its client refuses it after all: it never was an answer, and there is nothing to take away.
+    s.db.prepare("UPDATE agent_messages SET state = 'failed' WHERE id = ?").run(unsure.id!);
+    assert.deepEqual(answers(s), []);
+    // One whose client starts on it is an answer, and stays one whatever is written of its message afterwards.
+    await s.writes(WORKER);
+    assert.deepEqual(answers(s), ["o stands message"]);
+    assert.throws(() => s.db.prepare("UPDATE team_blockers_facts SET state = 'failed' WHERE kind = 'answer'").run(), /What arrived stays so/);
   }));
 
 // The owner's reply is recorded before it is handed over. Until its delivery says what became of it, anything can come

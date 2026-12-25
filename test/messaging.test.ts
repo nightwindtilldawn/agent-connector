@@ -945,7 +945,12 @@ test("a closed Codex conversation stays visible and accepts a user reply while a
     const reply = await integration.replies!.send(T1, "hello");
     assert.ok("id" in reply);
     assert.deepEqual(integration.replies!.status(T1, reply.id), { id: reply.id, state: "taken", reason: "Woke the thread in the Codex app" });
-    writeFileSync(live, JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "user_message", message: "hello" } }));
+    // Its words in the thread's log are not this reply: only the submission Codex was given, by its id, is.
+    const words = JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "user_message", message: "hello" } });
+    writeFileSync(live, `${words}\n`);
+    assert.equal(integration.replies!.status(T1, reply.id)?.state, "taken");
+    const item = { type: "item_completed", thread_id: T1, item: { type: "UserMessage", client_id: "receipt" } };
+    writeFileSync(live, `${words}\n${JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: item })}\n`);
     assert.equal(integration.replies!.status(T1, reply.id)?.state, "started");
     assert.equal(integration.delivery!.observe(T1, { id: "some-other-id", sentAt: Date.now() }), "unknown");
     const reviewerFile = live + ".reviewer";

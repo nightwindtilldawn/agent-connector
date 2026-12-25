@@ -14,8 +14,11 @@ export const CHECK_IN_LIFETIME_MS = 20_000;
 export const PROMPT_LIFETIME_MS = 60 * 60 * 1000;
 /** Settled prompt files are removed after this long. */
 const KEEP_SETTLED_MS = 10 * 60 * 1000;
-/** A prompt file that can't be read is being written, for a moment. One that stays so this long never will be whole. */
-const KEEP_UNREADABLE_MS = 5 * 60 * 1000;
+/**
+ * A prompt file that was read and isn't whole is being written, for a moment. One that this engine has seen so, with
+ * the same contents, for this long never will be whole. A file that couldn't be read at all says nothing of that.
+ */
+const KEEP_MALFORMED_MS = 5 * 60 * 1000;
 
 export type ReplyState = "waiting" | "taken" | "started" | "refused";
 
@@ -51,6 +54,9 @@ export class ClaudeChannel {
   readonly dir: string;
 
   private readonly promptLifetime: number;
+
+  /** Prompt files `tidy` read and found not whole: what was in them, and since when by the time `tidy` was given. */
+  private readonly malformed = new Map<string, { text: string; since: number }>();
 
   constructor(dir: string, promptLifetime = PROMPT_LIFETIME_MS) {
     this.dir = dir;
@@ -213,6 +219,13 @@ export class ClaudeChannel {
     if (typeof readPrompt(path)?.text === "string") throw new Error("Channel cleanup needs a retry.");
   }
 
+  /** Removes a prompt file that never became whole, if it still holds what was seen in it all along. */
+  private drop(path: string, text: string) {
+    try {
+      if (readFileSync(path, "utf8") === text) rmSync(path, { force: true });
+    } catch {} // in use: next tidy
+  }
+
   /** Removes settled prompt files and check-ins of sessions long gone. */
   tidy(now = Date.now()) {
     const remove = (path: string, age: number) => {
@@ -220,25 +233,38 @@ export class ClaudeChannel {
         if (now - statSync(path).mtimeMs > age) rmSync(path, { force: true });
       } catch {} // gone already, or in use: next tidy
     };
+    const broken = new Set<string>();
     try {
       for (const session of readdirSync(join(this.dir, "prompts"))) {
         const folder = join(this.dir, "prompts", session);
         for (const name of readdirSync(folder)) {
           if (!name.endsWith(".json")) continue;
           const path = join(folder, name);
+          let text: string;
           try {
-            const v = JSON.parse(readFileSync(path, "utf8"));
+            text = readFileSync(path, "utf8");
+          } catch {
+            // Gone already, or another program holds it: next tidy. It may be a whole prompt that nobody has taken,
+            // so that it couldn't be read is never a reason to remove it, however old it is.
+            continue;
+          }
+          try {
+            const v = JSON.parse(text);
             const settled = v.startedAt !== undefined || v.refused !== undefined;
             if (settled) remove(path, KEEP_SETTLED_MS);
             else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
           } catch {
             // Being written: next tidy. A write that never finished is no receipt and tells nobody anything: once it
             // is gone, whoever asks about the prompt hears that nothing is known of it, and settles it that way.
-            remove(path, KEEP_UNREADABLE_MS);
+            broken.add(path);
+            const seen = this.malformed.get(path);
+            if (seen?.text !== text || now < seen.since) this.malformed.set(path, { text, since: now });
+            else if (now - seen.since >= KEEP_MALFORMED_MS) this.drop(path, text);
           }
         }
       }
     } catch {} // no replies/ folder yet
+    for (const path of this.malformed.keys()) if (!broken.has(path)) this.malformed.delete(path);
     try {
       for (const session of readdirSync(join(this.dir, "stops"))) {
         const folder = join(this.dir, "stops", session);

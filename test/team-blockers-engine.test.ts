@@ -493,13 +493,15 @@ test("a message of the leader's that is held for the owner's approval is no answ
     assert.deepEqual(asked(s, run), ["work-open"]);
   }));
 
-test("an answer that turns out never to have arrived is none", () =>
+test("a message its client never started on was no answer", () =>
   within(async (s) => {
     const { run, claim } = await held(s, false);
     await blocked(s, claim, A);
     await s.quiet();
+    s.during.queued = true;
     await s.say(LEAD, WORKER);
-    assert.deepEqual(asked(s, run), ["work-open"]);
+    s.during.queued = false;
+    assert.deepEqual(asked(s, run), [], "with the worker's client, and not started: no answer yet");
     const { id } = s.messenger.journal.inFlight().find((m) => m.to.sessionId === WORKER.slice("test:".length))!;
     s.messenger.journal.setState(id, "failed");
     assert.deepEqual(asked(s, run), []);
@@ -517,16 +519,16 @@ const fate = (s: Setup, id: string, state: "failed" | "observed") => {
 const lastTo = (s: Setup, session = WORKER) =>
   (s.db.prepare("SELECT id FROM agent_messages WHERE to_session = ? ORDER BY rowid DESC LIMIT 1").get(session.slice("test:".length)) as { id: string }).id;
 
-/** The owner's reply from the app, which its client hasn't picked up: it is no answer until the client started on it. */
-const queuedReply = async (s: Setup) => {
+/** What the owner or the leader sends, which the worker's client hasn't picked up: it is no answer until the client started on it. */
+const queued = async (s: Setup, send: () => Promise<{ id?: string | null }>) => {
   s.during.queued = true;
-  const { id } = await s.say("owner", WORKER);
+  const { id } = await send();
   s.during.queued = false;
   return id as string;
 };
-for (const [route, send, atOnce] of [
-  ["the app's reply box", queuedReply, false],
-  ["messaging", async (s: Setup) => (await s.writes(WORKER)).id!, true],
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
 ] as const)
   test(`what the owner sends through ${route} is the owner's answer, and leaves the blocker the owner's if it never arrived`, () =>
     within(async (s) => {
@@ -538,8 +540,8 @@ for (const [route, send, atOnce] of [
       const owners = [["one", "worker-blocked", "answered"]];
       assert.deepEqual(listed(s, run), owners);
       const id = await send(s);
-      // A message counts from when it reached its session; a reply only once its client started on it.
-      assert.deepEqual([asked(s, run), listed(s, run)], atOnce ? [["work-open"], [["one", null, null]]] : [[], owners]);
+      // Either counts only once its client started on it.
+      assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
       fate(s, id, "failed");
       assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
       await s.say(LEAD, WORKER);
@@ -548,27 +550,32 @@ for (const [route, send, atOnce] of [
       assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
     }));
 
-test("a blocker is answered while any answer to it stands, whichever of them fails, and in whatever order", () =>
+test("a blocker is answered once the client started on one of the messages, whichever of the others fails, and in whatever order", () =>
   within(async (s) => {
     const { run, claim } = await held(s, false);
     await blocked(s, claim, A);
     await s.quiet();
     const ids: string[] = [];
     for (let i = 0; i < 2; i++) {
-      await s.say(LEAD, WORKER);
+      await queued(s, () => s.say(LEAD, WORKER));
       ids.push(lastTo(s));
     }
-    fate(s, ids[1]!, "observed");
     fate(s, ids[0]!, "failed");
+    assert.deepEqual(asked(s, run), [], "neither has started");
+    fate(s, ids[1]!, "observed");
     assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
     await blocked(s, claim, A);
-    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]], "the one that stands settled nothing");
-    // Two messages: a reply from the app that stands can't fail any more.
-    const both = [(await s.writes(WORKER)).id!, (await s.writes(WORKER)).id!];
+    const owners = [["one", "worker-blocked", "answered"]];
+    assert.deepEqual(listed(s, run), owners, "the one that started settled nothing");
+    // Two of the owner's messages with the client: it is the owner's until one of them has started.
+    const both = [await queued(s, () => s.writes(WORKER)), await queued(s, () => s.writes(WORKER))];
     fate(s, both[1]!, "failed");
-    assert.deepEqual(asked(s, run), ["work-open"]);
-    fate(s, both[0]!, "failed");
-    assert.deepEqual([asked(s, run), listed(s, run)], [[], [["one", "worker-blocked", "answered"]]], "none stands");
+    assert.deepEqual([asked(s, run), listed(s, run)], [[], owners], "none has started");
+    fate(s, both[0]!, "observed");
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    // What started is an answer for good, whatever is written of its message afterwards.
+    s.messenger.journal.setState(both[0]!, "failed");
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
   }));
 
 test("a wake-up that definitely failed told the leader nothing: it uses up none of what it is told", () =>
@@ -964,21 +971,44 @@ test("in generated histories every open blocker is on its way to the leader, wai
       /** A message to a task's holder, by one of the routes there are. Null when it didn't go: a session may write to another only so often. */
       const says = async (from: string, key: string): Promise<string | null> => {
         if (from === "owner" && next() < 0.6) return (await s.say("owner", holders[key]!)).id!;
+        // A message is with its recipient's client first. When that starts on it, or refuses it, is its fate.
+        s.during.queued = true;
         if (from === "owner") await s.writes(holders[key]!);
         else await s.say(from, holders[key]!).catch(() => {});
+        s.during.queued = false;
         const last = s.db
           .prepare("SELECT id, state, created_at FROM agent_messages WHERE from_principal NOT LIKE '%system%' ORDER BY rowid DESC LIMIT 1")
           .get() as { id: string; state: string; created_at: number } | undefined;
         return last?.created_at === Date.now() && last.state === "queued" ? last.id : null;
       };
+      /** Messages with their recipients' clients: none is an answer until its client started on it. */
+      const pending = new Map<string, { key: string; owner: boolean; from: string; reports: number }>();
+      /**
+       * Its client started on it. It answers what its worker reported last before it was written, as things stand
+       * now: the owner's whatever that is, a leader's only from the session that leads now and for what isn't the owner's.
+       */
+      const arrive = (id: string) => {
+        const p = pending.get(id);
+        if (!p) return;
+        pending.delete(id);
+        const w = current.get(p.key);
+        if (w && w.report <= p.reports && (p.owner || (p.from === leader && !isOwners(w.entry) && !circular(p.key, w))))
+          w.entry.facts.push({ what: "answer", id, stands: true, owner: p.owner, key: w.key, report: w.report });
+      };
+      /** What the journal has heard since: a turn of the recipient took the message, and a pass or its own report asked. */
+      const arrivals = () => {
+        for (const id of [...pending.keys()]) if (s.messenger.journal.get(id)?.state === "observed") arrive(id);
+      };
       const answers = (key: string, id: string | null, owner: boolean) => {
         if (id === null) return;
+        if (!s.replied.has(id)) {
+          fates.push(id);
+          pending.set(id, { key, owner, from: leader, reports });
+          return;
+        }
+        // A reply from the app that its client started on at once: it has its fate.
         const w = current.get(key);
-        // A reply from the app has its fate when it stands: only a message's can change afterwards.
-        if (!s.replied.has(id)) fates.push(id);
-        // The owner's counts for whatever its worker reported last, a leader's only for what isn't the owner's.
-        if (w && (owner || (!isOwners(w.entry) && !circular(key, w))))
-          w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
+        if (w) w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
       };
 
       for (let step = 0; step < 24 && s.teamRuns.run(run)!.state !== "ended"; step++) {
@@ -989,6 +1019,8 @@ test("in generated histories every open blocker is on its way to the leader, wai
             const on = next() < 0.45 ? pick([...keys, "last"].filter((k) => k !== key)) : null;
             const text = pick(words);
             await blocked(s, claims[key]!, pick([text, text.toUpperCase()]), on ? { blockedOn: ids[on]! } : {}, holders[key]);
+            // The report first hears what became of the messages on their way to its session.
+            arrivals();
             const revision = revisionOf(key);
             const id = `${key}@${revision}`;
             const entry: Entry = entries.get(id) ?? { facts: [], anew: new Map() };
@@ -1003,6 +1035,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
           "go on": async () => {
             if (done(key)) return;
             await s.call(holders[key]!, "report_progress", { claim: claims[key]!, progress: "in_progress" });
+            arrivals();
             current.delete(key);
           },
           note: () => !done(key) && s.call(holders[key]!, "report_progress", { claim: claims[key]!, note: `Step ${step}.` }),
@@ -1024,7 +1057,8 @@ test("in generated histories every open blocker is on its way to the leader, wai
             if (journal !== undefined && journal !== "queued" && journal !== "uncertain") return;
             const failed = next() < 0.6;
             fate(s, id, failed ? "failed" : "observed");
-            if (failed) fails(id);
+            if (failed) pending.delete(id);
+            else arrive(id);
             saw(failed ? "an answer that failed" : "an answer that arrived");
           },
           "a wake-up failed": async () => {
@@ -1076,6 +1110,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
         acted.push(`${name} ${key}`);
         await acts[name]!();
         await s.workClaims.teamSettled();
+        arrivals();
         // An approved revision ends what was reported at an earlier one.
         for (const k of keys) {
           const w = open.get(k);
@@ -1101,6 +1136,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
             over.set(to, Date.now());
           }
           await s.timers();
+          arrivals();
         } else {
           s.workClaims.sweep();
           await s.workClaims.teamSettled();

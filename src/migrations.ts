@@ -2821,6 +2821,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // ends it.
       /** A message its recipient has, or may have. A reply that waits to be fetched, or for its turn to end, has reached nobody yet. */
       const REACHED = "('queued', 'observed', 'uncertain', 'retrieved')";
+      /** A message its recipient's client has started on, or fetched: only that is known to have arrived. */
+      const STARTED = "('observed', 'retrieved')";
       db.exec(`
         CREATE TABLE team_wakes (
           id TEXT PRIMARY KEY, run TEXT NOT NULL,
@@ -3036,7 +3038,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- the owner's reply while it is on its way: its channel is asked what became of it
           receipt TEXT, -- the id its channel gave that reply, written once: an engine that starts later asks the channel by it
           at INTEGER NOT NULL,
-          ground TEXT CHECK (ground IS NULL OR (kind = 'escalated' AND json_type(ground) = 'array')), -- an escalation made only because these answers (their ids) didn't settle the blocker: it holds while one of them stands
+          ground TEXT CHECK (ground IS NULL OR (kind = 'escalated' AND json_type(ground) = 'array')), -- an escalation made because these answers (their ids) didn't settle the blocker: a record of why
           CHECK ((blocker IS NULL) = (kind = 'escalated')),
           CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
         );
@@ -3055,10 +3057,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE VIEW team_blockers_waiting AS SELECT b.* FROM team_blockers b WHERE b.state = 'current'
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts f WHERE f.blocker = b.id AND f.kind IN ('answer', 'act') AND f.state = 'stands' AND f.report = b.seq);
         -- The tasks, each at its revision, whose blockers are the owner's now: no answer of the owner's since stands.
-        -- An escalation rests on what it was made for, and falls with it: one made because an answer didn't settle the
-        -- blocker counts only while such an answer stands, so an answer that never arrived after all takes it away.
+        -- Its ground says why one was made, where that was an answer that didn't settle the blocker. It is a record: an
+        -- answer that stands stays so, so an escalation ends only by the owner's answer or another approved revision.
         CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
-          AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
 
         -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
@@ -3095,15 +3096,16 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_blockers_message_gone AFTER DELETE ON agent_messages BEGIN
           DELETE FROM team_blockers_written WHERE message = OLD.id;
         END;
-        -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
-        -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
-        -- in the statement that records the message, so it is an answer of the session that leads the run at that
-        -- moment, whoever leads it later, and only while the blocker isn't the owner's.
+        -- Another session's message answers what its recipient waits for once the recipient's client has started on
+        -- it, or the recipient fetched it. One that is held, accepted, with the client but not started, or of which
+        -- nobody can tell whether it arrived is no answer yet, and one that fails never was. It is written in the
+        -- statement that records the start, so it is an answer of the session that leads the run at that moment,
+        -- whoever leads it later, and only while the blocker isn't the owner's then.
         ${["INSERT", "UPDATE OF state"]
           .map(
             (on, i) => `
         CREATE TRIGGER team_blockers_answered_${i ? "later" : "at_once"} AFTER ${on} ON agent_messages
-          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""} AND json_extract(NEW.from_principal, '$.kind') <> 'user'
+          WHEN NEW.state IN ${STARTED} ${i ? `AND OLD.state NOT IN ${STARTED}` : ""} AND json_extract(NEW.from_principal, '$.kind') <> 'user'
             AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
             SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'm', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
@@ -3117,15 +3119,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           )
           .join("")}
         -- The owner's message answers it in the same way, whoever leads the run and whosever the blocker is: in the
-        -- statement that records that it reached its session, whichever part of the engine learns that. So it counts
+        -- statement that records that its client started on it, whichever part of the engine learns that. So it counts
         -- once, also when the engine stopped between the handoff and its record and learns of it after a restart, and
         -- also for one that was held first or sent again. A reply the owner wrote in the app isn't in the journal:
-        -- that is recorded where it is handed over (WorkClaims.replying).
+        -- that is recorded where it is handed over (WorkClaims.replying), and counts by the same rule.
         ${["INSERT", "UPDATE OF state"]
           .map(
             (on, i) => `
         CREATE TRIGGER team_blockers_owner_answered_${i ? "later" : "at_once"} AFTER ${on} ON agent_messages
-          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""} AND json_extract(NEW.from_principal, '$.kind') = 'user'
+          WHEN NEW.state IN ${STARTED} ${i ? `AND OLD.state NOT IN ${STARTED}` : ""} AND json_extract(NEW.from_principal, '$.kind') = 'user'
             AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
             SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
@@ -3135,52 +3137,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;`,
           )
           .join("")}
-        -- It never arrived after all. That takes away this answer, and no other, while the Team rules hold for its task:
-        -- after that nobody asks.
-        CREATE TRIGGER team_blockers_unanswered AFTER UPDATE OF state ON agent_messages WHEN NEW.state IN ('failed', 'denied', 'expired') BEGIN
-          UPDATE team_blockers_facts SET state = 'failed'
-           WHERE ref = 'message:' || NEW.id AND state = 'stands' AND task IN (SELECT task FROM team_ruled_tasks);
-        END;
-        -- An owner's answer that stood let a leader's message in as an answer to what was the owner's. When it turns
-        -- out never to have arrived, by whatever route, the blocker is the owner's again, and so each leader's answer
-        -- recorded after it falls with it: one that an escalation whose ground holds came before, with no owner's
-        -- answer in between that still stands. A leader's answer to a blocker that wasn't the owner's stays.
-        CREATE TRIGGER team_blockers_answer_fell AFTER UPDATE OF state ON team_blockers_facts
-          WHEN NEW.state = 'failed' AND OLD.state = 'stands' AND NEW.kind = 'answer' AND NEW.how IN ('o', 'd') BEGIN
-          UPDATE team_blockers_facts SET state = 'failed'
-           WHERE kind = 'answer' AND how = 'm' AND state = 'stands' AND task = NEW.task AND revision = NEW.revision AND id > NEW.id
-             AND task IN (SELECT task FROM team_ruled_tasks)
-             AND EXISTS (SELECT 1 FROM team_blockers_facts e WHERE e.kind = 'escalated' AND e.state = 'stands' AND e.task = NEW.task AND e.revision = NEW.revision
-               AND e.id < team_blockers_facts.id
-               AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
-               AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd')
-                 AND o.state = 'stands' AND o.id > e.id AND o.id < team_blockers_facts.id));
-          -- While it stood, it also began the leader's allowance anew: a blocker reported after it was the leader's
-          -- to hear of, whatever the leader had been told of before. Without it, the first report since that came
-          -- after the leader had been told of two others was the owner's, and it is now, by the count as it stands
-          -- (2 is BLOCKERS_TOLD of src/team-blockers.ts, as it was when this was written). An owner's answer to that
-          -- report or a later one that stands has settled it since. What is counted: the tellings before that report
-          -- since the last owner's answer that still stands.
-          INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at)
-            SELECT b.task, b.revision, b.claim, b.seq, b.note, 'escalated', 'fell:' || NEW.id || ':' || b.id, b.at FROM team_blockers b
-             WHERE b.task = NEW.task AND b.revision = NEW.revision AND b.seq > NEW.report AND b.task IN (SELECT task FROM team_ruled_tasks)
-               AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer' AND o.how IN ('o', 'd')
-                 AND o.state = 'stands' AND o.report >= b.seq)
-               AND NOT EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = b.id AND t.report < b.seq AND t.id > (
-                 SELECT coalesce(max(o.id), 0) FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer'
-                    AND o.how IN ('o', 'd') AND o.state = 'stands'))
-               AND (SELECT count(DISTINCT t.blocker) FROM team_blockers_tellings t WHERE t.task = b.task AND t.revision = b.revision AND t.blocker <> b.id
-                 AND t.report < b.seq AND t.id > (
-                   SELECT coalesce(max(o.id), 0) FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer'
-                      AND o.how IN ('o', 'd') AND o.state = 'stands')) >= 2
-             ORDER BY b.seq LIMIT 1;
-          -- And a leader's answer to that report or a later one was let in only because the count had begun anew.
-          UPDATE team_blockers_facts SET state = 'failed'
-           WHERE kind = 'answer' AND how = 'm' AND state = 'stands' AND task = NEW.task AND revision = NEW.revision AND id > NEW.id
-             AND task IN (SELECT task FROM team_ruled_tasks)
-             AND report >= (SELECT min(e.report) FROM team_blockers_facts e WHERE e.kind = 'escalated' AND e.task = NEW.task AND e.revision = NEW.revision
-               AND e.ref LIKE 'fell:' || NEW.id || ':%');
-        END;
+        -- An answer by message is recorded once its client started on it, so nothing that counts is ever taken away
+        -- again: a message that fails, is denied or expires was never an answer. The owner's reply from the app is
+        -- 'sent' until its channel says the same of it (WorkClaims.replying).
+        CREATE TRIGGER team_blockers_facts_arrived BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'stands' AND NEW.state <> 'stands'
+          BEGIN SELECT RAISE(ABORT, 'What arrived stays so.'); END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.
         CREATE TRIGGER team_wakes_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN

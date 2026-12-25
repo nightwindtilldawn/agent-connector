@@ -1642,18 +1642,23 @@ export class Messenger extends EventEmitter {
   /**
    * One pass of the follower: settles in-flight messages by evidence and expires held messages past their time.
    * After a restart, a message still `accepted` (its dispatch never recorded) is looked for, never redispatched.
+   * `to`: only what is on its way to this session is asked about, and nothing is expired: for a caller whose next step
+   * depends on what its own client has started on, between two passes.
    */
-  follow(now = Date.now()): number {
+  follow(now = Date.now(), to?: { agent: string; sessionId: string }): number {
     let settled = 0;
-    for (const m of this.journal.heldExpired(now)) {
-      this.expire(m, now);
-      settled++;
-    }
-    for (const m of this.journal.inFlight()) if (this.followOne(m)) settled++;
+    const its = (m: { to: { agent: string; sessionId: string } }) => !to || (m.to.agent === to.agent && m.to.sessionId === to.sessionId);
+    if (!to)
+      for (const m of this.journal.heldExpired(now)) {
+        this.expire(m, now);
+        settled++;
+      }
+    for (const m of this.journal.inFlight()) if (its(m) && this.followOne(m)) settled++;
     // Evidence of an uncertain message can still appear (a Codex thread that ran later): upgrade it, never resend.
     // So can its client's definite refusal: then it never arrived, and whatever counted on it learns that. The limiters
     // aren't told: for them a refusal never comes after `uncertain`, and what they hold for it stays held.
     for (const m of this.journal.uncertainSince(now - UNCERTAIN_WATCH_MS)) {
+      if (!its(m)) continue;
       const delivery = this.integrations.get(m.to.agent)?.delivery;
       try {
         const seen = delivery?.observe(m.to.sessionId, { id: m.id, receipt: m.receipt ?? undefined, sentAt: m.acceptedAt ?? m.createdAt });

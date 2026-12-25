@@ -110,6 +110,16 @@ export async function engine(opts: EngineOptions = {}) {
   /** Sessions of which no folder is known, neither by their client nor by their log. */
   const unplaced = new Set<string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
+  /**
+   * A message's client starts on it at once, and the journal has heard so, unless the test leaves it waiting to be
+   * picked up (`during.queued`): then it is with the client, and a turn that takes it or `s.seen` starts it.
+   */
+  const started = <T extends { id?: string | null; state?: string }>(sent: T): T => {
+    if (during.queued || !sent.id || sent.state !== "queued") return sent;
+    taken.add(sent.id);
+    s.messenger.follow();
+    return { ...sent, state: s.messenger.journal.get(sent.id)?.state ?? sent.state };
+  };
   const during: { proof?: () => unknown; handoff?: (session: string) => void; reply?: () => Promise<"taken" | "closed">; queued?: boolean } = {};
   /** What a session's client answers a delivery with, where it doesn't queue it, and what it shows of a message later. */
   const answers = new Map<string, "uncertain">();
@@ -272,7 +282,7 @@ export async function engine(opts: EngineOptions = {}) {
     async say(from: string | "owner", to: string, text = "Go on.") {
       if (from !== "owner") {
         s.projects.approvePair(from, to);
-        return s.call(from, "send_message", { to, text });
+        return started(await s.call(from, "send_message", { to, text }));
       }
       mock.timers.tick(1000);
       const reply = await s.integrations.get("test")!.replies!.send(idOf(to), text);
@@ -280,10 +290,16 @@ export async function engine(opts: EngineOptions = {}) {
       return reply;
     },
     replied,
+    /** The client of a message that was left waiting (`during.queued`) starts on it. The journal hears of it at its next pass, or when its session reports. */
+    starts(message: string) {
+      taken.add(message);
+    },
     /** The owner's message to a session through messaging. */
     async writes(to: string, text = "Go on.") {
       mock.timers.tick(1000);
-      return s.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: `u${++calls}`, to: { agent: "test", sessionId: idOf(to) }, text });
+      return started(
+        await s.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: `u${++calls}`, to: { agent: "test", sessionId: idOf(to) }, text }),
+      );
     },
     /** The housekeeping pass, then a pass over the wake-ups once the leader's gathering time is over. */
     async tick() {

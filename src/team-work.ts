@@ -1530,10 +1530,13 @@ export class TeamWork {
     return false;
   }
 
-  /** Every verdict on a task that counts under the project's trust setting, in the order the ledger recorded them. */
+  /**
+   * Every verdict on a task that counts for the run's rule: under the project's trust setting now and when it was
+   * given. In the order the ledger recorded them.
+   */
   private counting(task: string, settings: ProjectWorkSettings): ReviewRow[] {
     return (this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND verdict_seq IS NOT NULL").all(task) as unknown as ReviewRow[])
-      .filter((r) => this.host.reviews.counts(r.trust, settings))
+      .filter((r) => this.host.reviews.countsByRule(r, settings))
       .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
       .sort((a, b) => a.seq - b.seq)
       .map(({ r }) => r);
@@ -2352,10 +2355,10 @@ export class TeamWork {
     return (this.db.prepare("SELECT session FROM work_claims WHERE id = ?").get(claim) as { session: string }).session;
   }
 
-  /** How many verdicts on a task's proposals asked for changes, at a trust that counts under these settings. */
+  /** How many verdicts on a task's proposals asked for changes and count for the run's rule under these settings. */
   private sentBack(task: string, settings: ProjectWorkSettings): number {
-    const rows = this.db.prepare("SELECT trust FROM work_reviews WHERE task = ? AND state = 'changes-requested'").all(task) as Array<{ trust: string | null }>;
-    return rows.filter((r) => this.host.reviews.counts(r.trust, settings)).length;
+    const rows = this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND state = 'changes-requested'").all(task) as unknown as ReviewRow[];
+    return rows.filter((r) => this.host.reviews.countsByRule(r, settings)).length;
   }
 
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
@@ -2407,7 +2410,7 @@ export class TeamWork {
       // Which of them the run's rule read is its history, and stays so after the run (`standing` is what decides now).
       const cutoff = row.review_cutoff === null ? null : Number(row.review_cutoff);
       const standing = new Set(this.host.reviews.since(verdicts, cutoff).map((v) => v.id));
-      const counts = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings) && standing.has(v.id);
+      const counts = (v: ReviewRow) => !!settings && this.host.reviews.countsByRule(v, settings) && standing.has(v.id);
       const needsOwner = reasonsOf(row.needs_owner);
       const live = claim?.state === "active";
       // As the confirmation itself would answer now: what it needs, and that the task has room for the evidence.
@@ -2420,10 +2423,12 @@ export class TeamWork {
           : null;
       // What the owner's own confirmation reads (confirmationNeeds): any reviewer's, also from before another was named.
       const trusted = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings);
-      // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it
-      // can do. One from before another reviewer was named says nothing of the one who is asked now.
+      // A named reviewer whose verdict doesn't count for the rule completes nothing: the owner is shown the task with
+      // what it can do. That is one below the project's review trust, and also one that was below it when it was given
+      // and that the owner's own confirmation reads now. One from before another reviewer was named says nothing of
+      // the one who is asked now.
       const given = verdicts.filter((v) => standing.has(v.id));
-      const advisory = !!pending && given.length > 0 && !given.some(trusted);
+      const advisory = !!pending && given.length > 0 && !given.some(counts);
       const edited = !!t && !t.approved;
       // Something here is a session's to do, and it can't: nobody but the owner can move it on.
       const owed = running ? this.host.owes(run, row.task) : [];
@@ -2566,6 +2571,7 @@ export class TeamWork {
             verdict: v.state,
             counts: counts(v),
             countsForOwner: trusted(v),
+            beforeSetting: trusted(v) && !!settings && !this.host.reviews.countsByRule(v, settings),
             at: Number(v.verdict_at ?? 0),
           })),
           sentBack: settings ? this.sentBack(row.task, settings) : 0,

@@ -1856,9 +1856,11 @@ export interface TeamTaskView {
   /**
    * The verdicts on its waiting proposal, and which decision each counts for. `counts`: completion by the project's
    * rule, which reads the reviewer the task names now. `countsForOwner`: the owner's own confirmation where that needs
-   * a review, which reads any reviewer's, also one named before.
+   * a review, which reads any reviewer's, also one named before. `beforeSetting`: it was given below the level the
+   * project's reviews counted from then. The owner has let such verdicts count since, and it is still advice for the
+   * rule: only a verdict given after that counts for it.
    */
-  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; at: number }>;
+  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; beforeSetting: boolean; at: number }>;
   /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
