@@ -8,6 +8,22 @@ export const writeTransaction = <T>(db: Db, run: () => T): T => within(db, "BEGI
 /** Everything `run` reads is one consistent view of the ledger, and no write lock is taken. */
 export const readTransaction = <T>(db: Db, run: () => T): T => within(db, "BEGIN", run);
 
+// What a ledger's owner of that knowledge must take in before a write on it is decided (ADR 0007, "Asked first"): one
+// per ledger, set by the module that knows what is on its way (src/working-claims.ts). Kept here, so a module that
+// begins a write of its own needs no wiring to it.
+const asks = new WeakMap<Db, () => void>();
+
+/** Sets what `askFirst` asks for this ledger. The function never throws, and does nothing while it runs already. */
+export const askBefore = (db: Db, ask: () => void): void => void asks.set(db, ask);
+
+/**
+ * Called right before a module begins a write transaction of its own in which a run's tasks may be advanced. Inside a
+ * transaction already open it does nothing: whoever began that one asked.
+ */
+export const askFirst = (db: Db): void => {
+  if (!db.isTransaction) asks.get(db)?.();
+};
+
 function within<T>(db: Db, begin: string, run: () => T): T {
   db.exec(begin);
   try {

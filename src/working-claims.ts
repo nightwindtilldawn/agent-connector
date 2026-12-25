@@ -17,6 +17,7 @@
 // hasn't ended and the project's team setting is on: src/team-work.ts decides it, inside these same transactions.
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
+import { askBefore } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { RevocationObserver } from "./messaging/access.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./messaging/principal.ts";
@@ -829,6 +830,12 @@ export class WorkClaims {
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
+    // Whoever begins a write in which a run's tasks may be advanced asks first: this module, the owner's edit of a
+    // task, the owner's acts on a run and on a plan (src/transaction.ts).
+    askBefore(this.db, () => {
+      if (this.heard) this.heard = false;
+      else this.hearTeam();
+    });
     this.state.transaction(() => this.recordRoles());
   }
 
@@ -3164,6 +3171,8 @@ export class WorkClaims {
     }
   }
   private hearing = false;
+  /** `tx` just asked: the ledger's transaction it begins next doesn't ask again. */
+  private heard = false;
   /** Before a message to a session is written (the messenger's `writing`): what it is recorded as goes by the ledger at that moment. */
   teamWriting(): void {
     this.hearTeam();
@@ -3582,7 +3591,9 @@ export class WorkClaims {
    * after. Not so for that try's own transaction: what it holds back waits for the next pass, or the next decision.
    */
   private tx<T>(fn: () => T, { asks = true } = {}): T {
+    // Before `changed` is reset: what is heard can be a change of its own. The ledger's transaction asks too, and finds it done.
     this.hearTeam();
+    this.heard = true;
     this.changed = false;
     let failure: unknown;
     let failed = false;
