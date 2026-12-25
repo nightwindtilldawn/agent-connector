@@ -2,6 +2,7 @@
 // the project is, for the left column. It works out no place of its own. Plain data, no React, tested from Node.
 import type { Organization, OrganizedSession } from "../../src/api-types.ts";
 import { waitingGroups } from "./session-places.ts";
+import type { OutsideTask } from "./team-contract.ts";
 import { type Presence, presenceName, type RosterInput, type RosterSession, type RosterWorkstream } from "./team-roster.ts";
 
 /** Whether organization has a say in this project: it is on, or something it placed still stands. */
@@ -17,25 +18,30 @@ const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
  * is in a workstream is listed, also one that no run, role or task names; of the rest, those with a part in the
  * project and those that aren't closed. A closed session in no workstream is left to the Workbench.
  */
-export function organizedInput(base: RosterInput, org: Organization, nameOf: (session: string) => string): RosterInput {
+export function organizedInput(base: RosterInput, org: Organization, nameOf: (session: string) => string, outside: readonly OutsideTask[] = []): RosterInput {
   const run = new Map(base.workstreams.map((w) => [w.id, w]));
   const parts = new Map(base.sessions.map((s) => [s.session, s]));
   const inside = (id: string) => org.sessions.filter((s) => s.place.workstream === id).length;
   const workstreams = org.workstreams.map((w): RosterWorkstream => {
     const own = run.get(w.id);
-    // A run's own count stays: the note then says how far the run is there. Otherwise the board's, or who is in it.
-    const { total, done, blocked } = w.tasks;
-    const note = own?.tasks.total
-      ? own.note
-      : [total ? `${done} of ${total} done` : null, blocked ? `${blocked} blocked` : null, count(inside(w.id), "session")].filter(Boolean).join(" · ");
+    // All its tasks, a run's and the others, as the Workbench counts them. How far the run is, the overview says.
+    const { total, done, blocked, review } = w.tasks;
+    const note = [
+      total ? `${done} of ${total} done` : null,
+      blocked ? `${blocked} blocked` : null,
+      review ? `${review} in review` : null,
+      count(inside(w.id), "session"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return {
       id: w.id,
       name: w.name,
       purpose: w.purpose,
       hiddenFromAgents: w.hiddenFromAgents,
-      tasks: own?.tasks.total ? own.tasks : w.tasks,
+      tasks: w.tasks,
       note,
-      needs: (own?.needs ?? 0) + Number(org.waiting.some((p) => p.workstream === w.id)),
+      needs: (own?.needs ?? 0) + Number(org.waiting.some((p) => p.workstream === w.id)) + outside.filter((t) => t.workstream === w.id).length,
     };
   });
   const listed = new Set(org.sessions.map((s) => s.session));
@@ -90,9 +96,18 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
   const rest = base.sessions
     .filter((s) => !listed.has(s.session))
     .map((s) => ({ ...s, place: { workstream: null }, activity: presenceName(s.state), also: alsoIn(null, [], s) }));
+  // All together: what the rows below it have, and the run's tasks in no workstream.
+  const sum = (count: (tasks: RosterWorkstream["tasks"]) => number) =>
+    workstreams.reduce((n, w) => n + count(w.tasks) - (run.get(w.id) ? count((run.get(w.id) as RosterWorkstream).tasks) : 0), 0);
+  const [total, done] = [base.all.total + sum((t) => t.total), base.all.done + sum((t) => t.done)];
   return {
     workstreams,
-    all: { ...base.all, needs: base.all.needs + waitingGroups(org).length },
+    all: {
+      note: total ? `${done} of ${total} done` : base.all.note,
+      total,
+      done,
+      needs: base.all.needs + waitingGroups(org).length + outside.length,
+    },
     sessions: [...sessions, ...rest],
   };
 }

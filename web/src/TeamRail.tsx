@@ -26,7 +26,7 @@ export function TeamRail({
   headed = false,
 }: {
   roster: Roster;
-  /** Sessions are organized here: the workstream they are in is named also where everybody is in one. */
+  /** Sessions are organized here: the workstream they are in is named also where everybody is in one, and long groups begin short. */
   headed?: boolean;
   place: RoomPlace;
   onPlace: (next: Pick<RoomPlace, "stream" | "session">) => void;
@@ -48,6 +48,8 @@ export function TeamRail({
   // A project can have hundreds of past sessions: a group begins with the first of them, and the rest is a press away.
   const [whole, showWhole] = useState<ReadonlySet<string>>(new Set());
   const streamName = (id: string) => roster.workstreams.find((w) => w.id === id)?.name ?? id;
+  // Without organization the column has the few sessions with a part, all of them shown.
+  const rest = (g: Roster["groups"][number]) => (headed && !whole.has(g.id) ? Math.max(0, g.sessions.length - GROUP_SHOWN) : 0);
   const does = (s: RosterSession) => [s.role, s.activity, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ");
   return (
     <aside className="team-rail" aria-label="Team organization">
@@ -103,7 +105,7 @@ export function TeamRail({
         {roster.groups.map((g) => (
           <div key={g.id} className="team-rail-group">
             {(roster.groups.length > 1 || (headed && roster.workstreams.some((w) => w.id === g.id))) && <h3>{g.name}</h3>}
-            {g.sessions.slice(0, whole.has(g.id) ? undefined : GROUP_SHOWN).map((s) => (
+            {g.sessions.slice(0, g.sessions.length - rest(g)).map((s) => (
               <ListRow
                 key={s.session}
                 mark={<Avatar agent={s.agent} tone={DOT[s.state]} presence={presenceName(s.state)} />}
@@ -130,9 +132,9 @@ export function TeamRail({
                 }
               />
             ))}
-            {g.sessions.length > GROUP_SHOWN && !whole.has(g.id) && (
+            {rest(g) > 0 && (
               <PressButton size="sm" variant="quiet" subject={g.id} onPress={() => showWhole(new Set([...whole, g.id]))}>
-                {`Show ${g.sessions.length - GROUP_SHOWN} more`}
+                {`Show ${rest(g)} more`}
               </PressButton>
             )}
           </div>

@@ -23,7 +23,7 @@ import { rosterOf } from "../web/src/team-roster.ts";
 import { waitingGroups } from "../web/src/session-places.ts";
 import { loadTeam, type TeamLoad } from "../web/src/team-source.ts";
 import { needs, pageState } from "../web/src/team-view.ts";
-import { workspace } from "../web/src/workspace.ts";
+import { needsOwner, type Task, workspace } from "../web/src/workspace.ts";
 import { CAST, organizeWorld, type OrganizeWorld } from "./organize-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -133,7 +133,10 @@ const pages = (w: OrganizeWorld) => {
       assert.equal(workbench.placementOf(s.session).stream || null, at, `${s.session} in the Workbench`);
       // It has a row there too, or is named with the reviews of a workstream it only reviews in.
       if (at)
-        assert.ok(workbench.members(at).some((m) => m.key === s.session) || s.tasks.every((t) => t.as === "review"), `${s.session} is listed in the Workbench`);
+        assert.ok(
+          workbench.members(at).some((m) => m.key === s.session) || (s.tasks.length > 0 && s.tasks.every((t) => t.as === "review")),
+          `${s.session} is listed in the Workbench`,
+        );
       const row = inTeam.get(s.session);
       if (row) assert.equal(row.place.workstream, at, `${s.session} in the Team room`);
       else assert.ok(at === null && s.state === "closed", `${s.session} isn't in the Team room: only a closed one of no workstream is left out`);
@@ -168,6 +171,15 @@ test("the Team room, the Workbench and the engine have every session in the same
       [],
     );
     assert.equal(new Set(belong.map((k) => k.split(":")[0])).size, 5);
+    // A workstream's tasks are all of them, as on the board: the run's and those of independent sessions.
+    const board = (await (await fetch("/api/v1/working-state/board?context=workbench")).json()) as Board;
+    const placed = new Map(w.workstreams.snapshot().tasks.map((t) => [t.task, t.workstream]));
+    for (const x of team.workstreams) {
+      const its = board.tasks.filter((t) => placed.get(t.id) === x.id && t.column !== "cancelled");
+      assert.deepEqual([x.tasks.total, x.tasks.done], [its.length, its.filter((t) => t.column === "done").length], x.name);
+    }
+    assert.equal(team.all.total, board.tasks.filter((t) => placed.get(t.id) && t.column !== "cancelled").length);
+    assert.ok(team.all.total > data.tasks.length);
     assert.deepEqual(
       team.workstreams.map((x) => x.name),
       ["Checkout", "Mobile app", "Documentation", "Search speed", "Launch notes"],
@@ -234,22 +246,37 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     const { org, data, inTeam } = await page.agree();
     const drawn = await page.drawn();
     for (const words of ["Documentation | New workstream", "Create and place", "Session organization: Suggest"]) assert.ok(drawn.includes(words), words);
-    // The count is that of the cards, those of the run and those of organization, also where the overview is hidden.
-    const cards = needs(data, null).length + waitingGroups(org).length;
+    // The count is what the run asks, what independent sessions' work asks, and organization's cards, also where the
+    // overview is hidden. The Workbench asks for the same decisions.
+    const outside = data.outside ?? [];
+    const run = new Set(data.tasks.map((t) => t.id));
+    const board = (await (await fetch("/api/v1/working-state/board?context=workbench")).json()) as Board;
+    assert.deepEqual(
+      outside.map((t) => t.id).sort(),
+      board.tasks
+        .filter((t) => !run.has(t.id) && t.column !== "done" && needsOwner(t as Task))
+        .map((t) => t.id)
+        .sort(),
+    );
+    assert.ok(outside.length > 0 && outside.every((t) => t.session && drawn.includes(`${t.title} | Open`)));
+    const cards = needs(data, null).length + outside.length + waitingGroups(org).length;
     assert.ok(waitingGroups(org).length === 5 && cards > 5);
     assert.ok(drawn.includes(`Needs you (${cards})`), drawn.match(/Needs you[^|]*/)?.[0]);
     assert.ok((await page.markup({ side: false })).includes(`aria-label="Show the overview: ${cards} need you"`));
     // Under a workstream's filter: those about it, in the heading and where the overview is hidden alike.
     const place = { stream: streams.checkout, session: null, seen: 0, led: [] };
     const about =
-      needs(data, streams.checkout).length + waitingGroups({ ...org, waiting: org.waiting.filter((p) => p.workstream === streams.checkout) }).length;
+      needs(data, streams.checkout).length +
+      outside.filter((t) => t.workstream === streams.checkout).length +
+      waitingGroups({ ...org, waiting: org.waiting.filter((p) => p.workstream === streams.checkout) }).length;
     assert.ok(about > 0 && about < cards);
     assert.ok((await page.drawn({ places: { [w.project]: place } })).includes(`Needs you (${about})`));
     assert.ok((await page.markup({ side: false, places: { [w.project]: place } })).includes(`aria-label="Show the overview: ${about} need you"`));
     // Under one session's: what is asked about it, and nobody else's.
     const asked = org.waiting.find((p) => inTeam.has(p.session))!;
     const own = await page.drawn({ places: { [w.project]: { ...place, stream: null, session: asked.session } } });
-    assert.ok(own.includes(`Needs you (${needs(data, null).length + 1})`), own.match(/Needs you[^|]*/)?.[0]);
+    const its = outside.filter((t) => t.session === asked.session).length;
+    assert.ok(own.includes(`Needs you (${needs(data, null).length + its + 1})`), own.match(/Needs you[^|]*/)?.[0]);
     // Each of the five cards has a Decline of its own: four of them are gone.
     assert.equal(drawn.split("Decline").length - own.split("Decline").length, 4);
     await api.organize({ project: w.project, action: "approve", ids: org.waiting.map((p) => p.id) });
@@ -264,7 +291,7 @@ test("what waits for the owner is asked in the Team room, once for each workstre
   }));
 
 test("with organization off the room is what the run, the roles and the tasks make it, and only whether it is on is read", () =>
-  served("off", async (_, page) => {
+  served("off", async (w, page) => {
     const asked: string[] = [];
     const through = globalThis.fetch;
     globalThis.fetch = (input, init) => {
@@ -279,6 +306,26 @@ test("with organization off the room is what the run, the roles and the tasks ma
     assert.deepEqual(roster(data), rosterOf(rosterInput(data)));
     const drawn = await page.drawn();
     assert.ok(drawn.includes("Session organization: Off") && !drawn.includes("Independent"));
+    assert.deepEqual(data.outside, []);
+    assert.ok(drawn.includes("No run yet, so there are no tasks to follow."));
+    // The column shows everybody it has, and a filter that finds nothing says only that.
+    const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
+    const one = rosterInput(data).sessions[0];
+    const many = rosterOf({
+      ...rosterInput(data),
+      sessions: Array.from({ length: 9 }, (_, i) => ({ ...one, session: `a:${i}`, name: `Nine ${i}`, leader: false })),
+    });
+    const place = { stream: null, session: null, seen: 0, led: [] };
+    const rail = (headed: boolean) =>
+      renderToStaticMarkup(
+        createElement(TeamRail, { roster: many, place, onPlace() {}, project: { id: "p", name: "p" }, projects: [], onProject() {}, headed }),
+      );
+    assert.deepEqual([/Show 1 more/.test(rail(false)), rail(false).includes("Nine 8"), /Show 1 more/.test(rail(true))], [false, true, true]);
+    const quiet = await page.drawn({ places: { [w.project]: { ...place, session: data.sessions[0].session } } }, (l) => ({
+      ...l,
+      answers: { ...l.answers, updates: { ...(l.answers.updates ?? { run: l.answers.runs.runs[0]?.id ?? "" }), updates: [], more: 7 } as never },
+    }));
+    assert.ok(!quiet.includes("Nothing in the conversation matches. | 7 earlier"));
     // A place that stands is shown also after it was turned off.
     const off = { policy: "off", standing: 0 } as Organization;
     assert.deepEqual(
@@ -369,7 +416,7 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
   const org = {
     policy: "auto",
     waiting: [],
-    workstreams: [stream("w"), stream("v")],
+    workstreams: [{ ...stream("w"), tasks: { total: 3, done: 1, blocked: 0, review: 0 } }, stream("v")],
     sessions: [
       session("a:past", {}),
       session("a:open", { state: "idle" }),
@@ -426,6 +473,18 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
     },
     org,
     (s) => s,
+    [{ id: "t", title: "Paper", workstream: "w", session: "a:in" }],
+  );
+  // All workstreams together have what their rows have, also where no run has a task: tasks, and what waits for the owner.
+  assert.deepEqual(
+    [input.all, input.workstreams.map((x) => [x.note, x.needs])],
+    [
+      { note: "1 of 3 done", total: 3, done: 1, needs: 1 },
+      [
+        ["1 of 3 done · 5 sessions", 1],
+        ["0 sessions", 0],
+      ],
+    ],
   );
   assert.deepEqual(
     input.sessions.map((s) => [s.session, s.role, s.activity, s.also.map((a) => `${a.as} ${a.workstream}`).join()]),
@@ -444,5 +503,5 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       ["a:elsewhere", "Worker", "Available", "work w"],
     ],
   );
-  assert.equal(input.workstreams[0].note, "5 sessions");
+  assert.equal(input.workstreams[0].note, "1 of 3 done · 5 sessions");
 });

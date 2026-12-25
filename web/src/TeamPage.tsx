@@ -454,7 +454,8 @@ export function TeamPage({
     ...organization,
     waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
   };
-  const owed = waiting.length + (asked ? waitingGroups(asked).length : 0);
+  const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.session === only));
+  const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
   const settings = sample ? undefined : context.board.projects.find((p) => p.project === project.id);
   const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
   const shared: Shared = {
@@ -823,6 +824,23 @@ export function TeamPage({
                   />
                 </div>
               ))}
+              {outside.length > 0 && (
+                <Card title="Outside a run" status={<Badge tone="warning">Your decision</Badge>}>
+                  <CardHelp>Sessions that work on their own wait for you with these. You decide each one in Plan.</CardHelp>
+                  <ul className="team-progress-tasks">
+                    {outside.map((t) => (
+                      <li key={t.id} className="team-need" data-task={t.id}>
+                        <span className="team-task-title" title={[t.title, t.session && sessionName(data, t.session)].filter(Boolean).join("\n")}>
+                          {t.title}
+                        </span>
+                        <PressButton size="sm" aria-label={`Open “${t.title}” in Plan`} subject={t.id} onPress={() => openTask(t.id)}>
+                          Open
+                        </PressButton>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
               {asked && <OrganizationPanel now={asked} part="waiting" {...organizing} {...places} />}
             </div>
           )}
@@ -912,12 +930,16 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
       <h2>Progress</h2>
       {all.total === 0 ? (
         <p className="team-meta">
-          {data.run ? "No tasks yet. They are created when you approve the leader's plan." : "No run yet, so there are no tasks to follow."}
+          {data.run
+            ? "No tasks yet. They are created when you approve the leader's plan."
+            : data.organization
+              ? "No run yet. Tasks outside a run are followed in Plan."
+              : "No run yet, so there are no tasks to follow."}
         </p>
       ) : (
         <>
           <div className="team-meter">
-            <span>Tasks done</span>
+            <span>{data.organization ? "The run's tasks done" : "Tasks done"}</span>
             <span>
               {all.done} of {all.total}
             </span>
@@ -1161,7 +1183,8 @@ export function Conversation({
   again?: (message: SentMessage) => void;
   takeBack?: (message: SentMessage) => void;
 }) {
-  // What a filter looks for can be among what isn't read yet, so this is offered also where nothing matches.
+  // Where independent sessions report too, what a filter looks for is often among what isn't read yet: this is offered
+  // there also where nothing matches.
   const earlier = !!data.moreUpdates && (
     <>
       <span>{data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}</span>
@@ -1180,7 +1203,7 @@ export function Conversation({
               ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
               : "No conversation yet. Choose a leader, then write to it or start a run."}
         </EmptyState>
-        {earlier && <div className="team-divider">{earlier}</div>}
+        {data.organization && earlier && <div className="team-divider">{earlier}</div>}
       </>
     );
   const when = (at: number) => <time dateTime={new Date(at).toISOString()}>{clock(at)}</time>;

@@ -403,6 +403,15 @@ export interface TeamLoop {
   cut: boolean;
 }
 
+/** A task of no run that waits for the owner: a claim, an offer, a disagreement or finished work to confirm. */
+export interface OutsideTask {
+  id: string;
+  title: string;
+  workstream: string | null;
+  /** Who holds it, or proposed what waits. */
+  session: string | null;
+}
+
 /**
  * A run of the project that ended with something in it that still waits for the owner: a change found after a task was
  * done, work that was proposed, a session that is blocked. The next run changes nothing about it.
@@ -459,6 +468,8 @@ export interface TeamPageData {
   conversation: TeamEntry[];
   /** Where the project's sessions are organized, only where organization has a say (web/src/team-organized.ts). */
   organization?: Organization | null;
+  /** The project's tasks that no run has and that wait for the owner, where its sessions are organized. The Workbench decides them. */
+  outside?: OutsideTask[];
   /** How many updates came before the ones in the conversation. Null from an engine that doesn't answer them. */
   moreUpdates: number | null;
   loops: TeamLoop[];

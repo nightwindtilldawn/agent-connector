@@ -32,11 +32,11 @@ The first of these that says something decides, in the Workbench and in Team ali
 
 ## In the Team room
 
-With organization on, the Team room lists every workstream of the project and every session that is in one, also a session that never had a run, a role or a task. Such a session is marked "Independent", with what it is for. Each session has one row, under the workstream it is shown in everywhere else. The other workstreams it works in or reviews are named on that row. A closed session in no workstream is left to the Workbench.
+With organization on, the Team room lists every workstream of the project and every session that is in one, also a session that never had a run, a role or a task. Such a session is marked "Independent", with what it is for. Each session has one row, under the workstream it is shown in everywhere else. The other workstreams it works in or reviews are named on that row. A closed session in no workstream is left to the Workbench. A workstream's count is of all its tasks, as in the Workbench. How far the run is stands under Progress.
 
 What independent sessions report about their tasks joins the conversation. The workstream filter covers it too. Reports of another run stay with that run.
 
-What waits for you is in the overview under "Needs you", one card for each workstream. "Session organization" at the top of the left column opens the setting and the places made lately, each with its undo.
+What waits for you is in the overview under "Needs you": suggested places, one card for each workstream, and "Outside a run", the tasks of independent sessions that need your decision. These are the Workbench's own, and each opens there. "Session organization" at the top of the left column opens the setting and the places made lately, each with its undo.
 
 With organization off, and no place of its own standing, the room is what the run, the roles and the tasks make it.
 

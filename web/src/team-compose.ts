@@ -28,6 +28,7 @@ import type {
   TeamTask,
 } from "./team-contract.ts";
 import { unanswered } from "./waiting.ts";
+import { needsOwner, ownerOf, type Task } from "./workspace.ts";
 
 /** What the workbench gives the page beside the page's own reads. */
 export interface TeamContext {
@@ -414,6 +415,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   };
   const organized = organizes(answers.organization) ? answers.organization : null;
   const listed = new Map((organized?.sessions ?? []).map((s) => [s.session, s]));
+  // Independent sessions' work is part of this room, so what it asks of the owner is said here too, by the Workbench's rule.
+  const ofRuns = new Set(answers.runs.runs.flatMap((r) => r.tasks.map((t) => t.task)));
+  const outside = organized
+    ? board.tasks
+        .filter((t) => t.project === project && t.column !== "done" && t.column !== "cancelled" && !ofRuns.has(t.id) && needsOwner(t as Task))
+        .map((t) => ({ id: t.id, title: t.title, workstream: streamOf(t.id), session: ownerOf(t as Task) ?? null }))
+    : [];
   const named = new Set<string>([...(answers.candidates?.map((c) => c.session) ?? []), ...listed.keys()]);
   for (const { d } of live) named.add(d.session);
   if (leader) named.add(leader.session);
@@ -515,6 +523,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     earlier,
     conversation,
     organization: organized,
+    outside,
     moreUpdates: run && !sent ? null : (sent?.more ?? 0) + (answers.projectUpdates?.more ?? 0),
     loops,
     moreLoops: cutLoops === true || cutLoops?.includes(project) === true,
