@@ -395,6 +395,15 @@ test("an independent report stands where its time puts it, and earlier ones that
     const early = composeTeam({ ...answers, projectUpdates: { project: w.project, updates: [{ ...one, at: 5 }], more: 0 } }, context);
     assert.equal(early.conversation[0].id, one.id);
 
+    // Tasks the owner put in no workstream: what is said and asked about each counts to where the session doing it is.
+    const nowhere = composeTeam(answers, { ...context, placed: new Map() });
+    const home = (session?: string | null) => (answers.organization as Organization).sessions.find((s) => s.session === session)?.place.workstream ?? null;
+    const holder = (task: string) => answers.board.tasks.find((t) => t.id === task)?.claim?.holder;
+    const told = nowhere.conversation.filter((e) => e.kind === "update" && answers.projectUpdates?.updates.some((u) => u.id === e.id));
+    assert.ok(told.some((e) => e.kind === "update" && e.workstream !== null));
+    for (const e of told) if (e.kind === "update" && holder(e.task ?? "")) assert.equal(e.workstream, home(holder(e.task ?? "")), `${e.session} on ${e.task}`);
+    for (const t of nowhere.outside ?? []) if (holder(t.id)) assert.equal(t.workstream, home(holder(t.id)), t.title);
+
     // Under a filter that nothing read so far matches, the earlier ones can still be asked for.
     const quiet = { stream: null, session: "claude:manual", seen: 0 };
     const drawn = await page.drawn({ places: { [w.project]: quiet } }, (l) => ({

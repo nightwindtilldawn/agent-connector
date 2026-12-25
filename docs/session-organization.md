@@ -34,7 +34,7 @@ The first of these that says something decides, in the Workbench and in Team ali
 
 With organization on, the Team room lists every workstream of the project and every session that is in one, also a session that never had a run, a role or a task. Such a session is marked "Independent", with what it is for. Each session has one row, under the workstream it is shown in everywhere else. The other workstreams it works in or reviews are named on that row. A closed session in no workstream is left to the Workbench. A workstream's count is of all its tasks, as in the Workbench. How far the run is stands under Progress.
 
-What independent sessions report about their tasks joins the conversation. The workstream filter covers it too. Reports of another run stay with that run.
+What independent sessions report about their tasks joins the conversation. The workstream filter covers it too: a task you put in no workstream counts to where the session doing it is. Reports of another run stay with that run.
 
 What waits for you is in the overview under "Needs you": suggested places, one card for each workstream, and "Outside a run", the tasks of independent sessions that need your decision. These are the Workbench's own, and each opens there. "Session organization" at the top of the left column opens the setting and the places made lately, each with its undo.
 
@@ -119,7 +119,9 @@ Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/wo
 
 `test/team-organized.test.ts` serves the same project and checks that the Team room, the Workbench and the engine have every session in the same place, before and after an approval and an undo.
 
-What the agents say is written in the test. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
+`npm run build:web`, then `npm run team:rehearsal`, uses organization and Team together as the owner would, in the real page in a hidden window: sessions organize themselves, an independent one does a task, a run is planned under one leader and finished under another, and a place is corrected and one undone. It checks eight points and names each that fails. `-- --shots <folder>` keeps pictures of the page.
+
+What the agents say is written in these tests. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
 
 ## Not covered
 

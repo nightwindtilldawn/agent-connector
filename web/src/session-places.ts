@@ -81,7 +81,7 @@ const ENDED: Record<NonNullable<PlaceChange["ended"]>, string> = {
   moved: "moved on since",
   undone: "undone",
   reassigned: "its task went to another session",
-  owner: "you placed it since",
+  owner: "until you placed it yourself",
   checkout: "its checkout places it since",
   archived: "the workstream was archived",
   folder: "the project's folder was replaced",
