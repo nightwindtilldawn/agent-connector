@@ -75,7 +75,7 @@ Everything in it that a session or a user wrote is marked as such: information, 
 |---|---|---|
 | `records` | The tasks it held here, and the open ones its run assigns it now | Every provider |
 | `session` | The session's own line of purpose, with a workstream | Clients that have the tool |
-| `leader` | The leader's classification | Every session the overview shows |
+| `lead` | The leader's classification | Every session the overview shows |
 | `reference` | A pull request or issue number in its title, purpose or evidence, which the tasks of exactly one workstream also cite | Every provider |
 | `worktree` | It worked in a linked Git worktree where every other placed session is in one workstream | Every provider with a folder |
 
@@ -127,6 +127,8 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 5. **Identity at routing trust:** it can join an existing workstream. Creating one waits.
 6. Otherwise it is created, attributed to the session that asked.
 
+**One that only waits is offered too.** What waits for the owner has a name and no id yet. It is among the candidates, in the leader's overview and in the reminder, marked `suggested`, and an agent joins it by asking for exactly its name. Without this, two sessions in Suggest would each ask for their own version of the same workstream, and approving both would make a duplicate. One that waits because its name is held (3) is offered to nobody.
+
 **Automatic workstreams are visible to agents,** so that others find and join them and a plan can name them. Suggest creates nothing before the owner approves, and what is approved is visible too. A workstream the owner hid stays hidden, and is named to nobody but the owner.
 
 **What this gives away.** An agent that asks for exactly the name of a workstream it can't see is told `waiting`. So it is for a limit, a waiting plan, an earlier undo or Suggest. An agent can therefore suspect that a name is taken, and learns nothing else. The owner's direction accepts this by making automatic workstreams visible.
@@ -137,9 +139,9 @@ An automatic workstream that a move leaves empty, under the same conditions, is 
 
 ### With Team's plans
 
-- **A plan sees automatic workstreams,** since they aren't hidden. The leader can name one as `existing`. Purposes an agent wrote are marked as its words there.
+- **A plan sees automatic workstreams,** since they aren't hidden. The leader can name one as `existing`. The names and purposes an agent wrote are marked as its words there (`organized`), until the owner changes them.
 - **A waiting plan keeps its name.** While it waits, automation doesn't create a workstream with that key.
-- **The reverse:** a plan that asks to create a name that is active under the same key is refused by exact spelling today. The card gains a note that names the existing workstream, so the owner can choose it in the plan's editor. Approval itself is unchanged: it creates or uses what the plan's text says and what the card showed.
+- **The reverse:** a plan that asks to create a name that is active under the same key is refused by exact spelling today. A name that differs only by case or spaces isn't refused. For that one the card has a note (`workstream-alike`) that names the existing workstream, so the owner can choose it in the plan's editor. Approval itself is unchanged: it creates or uses what the plan's text says and what the card showed.
 
 ## Existing sessions (M3, M6)
 

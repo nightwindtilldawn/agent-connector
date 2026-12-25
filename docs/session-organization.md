@@ -46,7 +46,7 @@ A session is moved again when something new is known of it: another purpose, nam
 
 ## New workstreams
 
-An agent that asks for a new workstream is first shown the ones that look related, with what they share. It then picks one, or says that its work is different. The same name but for case and spaces is never made twice.
+An agent that asks for a new workstream is first shown the ones that look related, with what they share. It then picks one, or says that its work is different. The same name but for case and spaces is never made twice. A workstream that still waits for you is offered to the next session too, by its name, so that both wait for one.
 
 A request waits for you when the name belongs to a workstream agents can't see or to a plan that waits, when the day's limit is reached (`workstreamsPerDay`, 20 unless changed), or when the agent's identity isn't certain enough.
 
@@ -87,6 +87,22 @@ Both are offered only while some project has organization on, and only to integr
 An integration's sessions appear in the leader's list when it declares `teamOverview`, and it gets the tools it names in `tools` (`src/messaging/integration.ts`). Nothing in the shared code names a provider.
 
 Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/working-state/runs/updates?project=`. Shapes are in `src/api-types.ts`.
+
+## Looking at it
+
+`npm run build:web`, then `npm run organize:demo` with a free port in `AGENT_CONNECTOR_PORT`. It serves a made-up project with 22 sessions of five providers in a temporary folder and prints a link to open. Add `-- --suggest` to decide yourself. Nothing in it is live.
+
+`test/organize-rehearsal.test.ts` measures the same project (`test/organize-world.ts`):
+
+| | Auto | Suggest, after one approval of all |
+|---|---|---|
+| Sessions that belong in a workstream | 18 of 22 | 18 of 22 |
+| In the right one | 18 | 17, and the last is suggested next |
+| In a wrong one | 0 at the end, 1 on the way | 0 |
+| Double workstreams | 0 at the end, 2 on the way | 0 |
+| What the owner had to do | nothing | one approval for each of 5 workstreams, then 1 more |
+
+What the agents say is written in the test. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
 
 ## Not covered
 

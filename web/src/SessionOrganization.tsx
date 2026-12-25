@@ -122,7 +122,7 @@ export function OrganizationPanel({
   const groups = waitingGroups(now);
   const standing = now.recent.filter((c) => !c.ended);
   if (now.policy === "off" && !groups.length && !now.recent.length) return null;
-  const name = (id: string) => now.workstreams.find((w) => w.id === id)?.name ?? "an archived workstream";
+  const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
   const session = (key: string) => (
     <Button variant="quiet" size="sm" onClick={() => open(key)}>
       {nameOf(key)}
@@ -171,7 +171,7 @@ export function OrganizationPanel({
               <li key={c.id}>
                 {session(c.session)}
                 <small>
-                  {c.from ? `${name(c.from)} → ${name(c.to)}` : name(c.to)}
+                  {c.from ? `${name(c.from)} → ${name(c.to, true)}` : name(c.to)}
                   {c.approved && " · you approved it"}
                   {c.ended ? ` · ${endedAs(c)}` : ` · ${placedBy({ by: c.by, why: "" })}`}
                 </small>
