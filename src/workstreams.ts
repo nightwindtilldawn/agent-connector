@@ -139,7 +139,6 @@ import {
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { Integrations } from "./messaging/integration.ts";
-import type { Principal } from "./messaging/principal.ts";
 import type { Projects } from "./messaging/projects.ts";
 import type { OwnerLookup } from "./session-hierarchy.ts";
 // One constant only: how long a project id and a task id may be. No decision is imported.
@@ -1165,7 +1164,7 @@ export class Workstreams {
    */
   organizeWithin(
     at: number,
-    actor: Principal,
+    actor: Parameters<AuditLog["record"]>[0],
   ): { create(project: string, name: string): string; archive(workstream: string): void; restore(workstream: string): void } {
     if (!this.db.isTransaction) throw new Error("organizeWithin is called inside the caller's write transaction.");
     const act = (action: "create" | "archive" | "restore", fields: Record<string, unknown>) => {
@@ -1180,6 +1179,29 @@ export class Workstreams {
       archive: (workstream) => void act("archive", { workstream }),
       restore: (workstream) => void act("restore", { workstream }),
     };
+  }
+
+  /** Goes up with every change of the organization: a cheap way to know that nothing changed. */
+  revision(): number {
+    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+  }
+
+  /** Whether the owner ever placed a task or a session in a workstream, or bound a checkout to it. */
+  ownerUsed(workstream: string): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_task_placements WHERE workstream = ?1 UNION ALL SELECT 1 FROM workstream_session_choices WHERE workstream = ?1
+        UNION ALL SELECT 1 FROM workstream_bindings WHERE workstream = ?1 LIMIT 1`,
+      workstream,
+    );
+  }
+
+  /** Whether any workstream of a project has this name's key, or had it: hidden, archived and renamed ones too. */
+  nameUsed(project: string, key: string): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? LIMIT 1`,
+      project,
+      key,
+    );
   }
 
   /**

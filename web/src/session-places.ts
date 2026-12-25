@@ -27,7 +27,7 @@ export function organizeEffects(next: OrganizeMode, mode: AgentWriteMode): strin
 const GROUND: Record<PlaceGround, string> = {
   records: "Placed by its tasks.",
   session: "Placed by its own word.",
-  leader: "Placed by the Team leader.",
+  lead: "Placed by the Team leader.",
   reference: "Placed by the pull request it cites.",
   worktree: "Placed by its Git worktree.",
 };

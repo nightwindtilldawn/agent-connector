@@ -69,7 +69,7 @@ export function referencePlace(refs: readonly string[], cited: ReadonlyMap<strin
   return { stream, refs: refs.filter((r) => cited.get(r)?.has(stream)) };
 }
 
-export const STRONG: Record<PlaceGround, boolean> = { records: true, session: true, leader: true, reference: false, worktree: false };
+export const STRONG: Record<PlaceGround, boolean> = { records: true, session: true, lead: true, reference: false, worktree: false };
 
 // ---- related workstreams ----
 

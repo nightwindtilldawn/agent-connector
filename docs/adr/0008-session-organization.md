@@ -38,6 +38,10 @@ One owner route answers it, whatever `organize` is set to: `GET /api/v1/working-
 - **Sessions:** every top session of the project that the Workbench shows, from every provider, open or closed. For each: provider, model where known, purpose and who said it, primary place with the reason, other workstreams it takes part in, roles, current tasks, latest progress, blocker, reviews it owes, whether it is open and can be reached, and what its client lets it do here (claim, review, organize).
 - **What waits for the owner,** and **what changed lately**, for Team's conversation.
 
+Without a project, the same route answers every automatic place that stands. The Workbench groups its sessions with that.
+
+`POST` to it is the owner's word: `approve` or `decline` what waits, and `undo` places, by the ids shown. What can't be done any more is left out and said. `GET /api/v1/working-state/runs/updates` takes `?project=` in place of `?run=` for the updates of all of a project's tasks.
+
 A session's project is where the Workbench shows it (`src/session-projects.ts`), so a session whose worktree was removed is still there. That is for the owner's eyes only: what an agent sees is decided more strictly (next section). A desktop-only source is answered to the desktop app only, as in the session list.
 
 The shapes are in `src/api-types.ts`. The Team UI is being redesigned in its own branch by the Team session. This ADR gives it data and one panel, and doesn't redesign it.
@@ -97,7 +101,7 @@ An owner's approval of a suggestion makes an automatic place like any other: it 
 
 A session has at most one place and one waiting suggestion. A suggestion waits until the owner answers it, a newer one replaces it, or it can't be done any more.
 
-The answer tells the agent the outcome for each session: `placed`, `unchanged`, `waiting` or `kept`, and nothing else. `waiting` doesn't say why.
+The answer tells the agent the outcome for each session: `placed`, `unchanged`, `waiting` or `kept`. `waiting` doesn't say why. Two more outcomes ask for something: `choose`, when a workstream has to be picked first (next section), and `noted`, when a purpose came without a workstream. Both answer with the workstreams agents can see.
 
 ### Reassessment goes by evidence, not by the clock
 
@@ -108,6 +112,7 @@ Against going back and forth:
 - **The same evidence never moves a session twice.** Two answers that disagree on the same evidence leave it where it is, and the second waits for the owner.
 - **A session returns to a workstream it was moved out of only by records,** that is, by a task it held there since. Anyone's word for it waits.
 - A weak ground never moves a session that has a strong one.
+- **A leader's merge counts as new evidence:** that two workstreams are one is news about them, whatever is known of each session.
 
 For the leader, the digest is made only from what the overview shows it.
 
@@ -128,7 +133,7 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **Duplicates that exist already.** The leader can say `merge: { from, into }`. Agent Connector does it only when `from` was made by organization and the owner has put nothing in it: no task, choice, checkout, role, plan, new name or new purpose. Each session in it is then moved by the rules above, as if the leader had named it: one the owner placed, or that declined or left `into`, stays, and in Suggest each move waits. `from` is archived only once nothing is left in it. In any other case nothing happens, and the answer says `kept`.
 
-An automatic workstream that a move leaves empty, under the same conditions, is archived too.
+An automatic workstream that a move leaves empty, under the same conditions, is archived too. Its name isn't lost by that: when an agent asks for it again, the workstream is restored instead of the owner being asked. One the owner archived stays archived, and its name waits for the owner.
 
 ### With Team's plans
 
@@ -189,7 +194,8 @@ The writes go through `WorkClaims.agentWrite`: identity, access, grant, replay a
 | The engine stops in a write | Nothing of it was written |
 | An answer is lost | The same request gets the same answer, and nothing is written twice |
 | Two sessions name the same new workstream | The first makes it, the second joins it |
-| A session is unknown, a sub-agent, or in another project | `kept`. Nothing is guessed |
+| A session the leader names is unknown, a sub-agent, or in another project | `kept`. Nothing is guessed |
+| The calling session itself isn't listed yet | Refused, and it is told to try once more later |
 | A folder or a log can't be read now | That ground says nothing until it can |
 
 ## Order of work

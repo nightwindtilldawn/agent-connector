@@ -3236,7 +3236,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TABLE session_places (
           seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL, session TEXT NOT NULL,
           workstream TEXT, create_name TEXT, create_purpose TEXT, -- a workstream that exists, or one that waits to be made
-          ground TEXT NOT NULL CHECK (ground IN ('records', 'session', 'leader', 'reference', 'worktree')),
+          ground TEXT NOT NULL CHECK (ground IN ('records', 'session', 'lead', 'reference', 'worktree')),
           author TEXT NOT NULL CHECK (json_valid(author)), -- the session whose word it is, or the engine
           why TEXT NOT NULL, evidence TEXT NOT NULL, -- a digest: the same evidence never moves a session twice
           waits TEXT CHECK (waits IS NULL OR waits IN ('suggest', 'same-evidence', 'returned', 'name', 'limit', 'trust')),
@@ -3276,6 +3276,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;
         CREATE TRIGGER session_places_archived AFTER UPDATE OF state ON workstreams
           WHEN NEW.state = 'archived' AND OLD.state <> 'archived'
+            AND EXISTS (SELECT 1 FROM session_places p WHERE p.workstream = NEW.id AND p.state <> 'ended')
           BEGIN${end("workstream = NEW.id", "archived", "coalesce(NEW.archived_at, unixepoch() * 1000)")}
         END;
         -- Organization is a part of Team: it goes off in the statement that turns Team or agent claims off.
@@ -3287,10 +3288,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'Session organization is a part of Team, which is off in this project.'); END;
         CREATE TRIGGER work_project_settings_organize_off AFTER UPDATE OF organize ON work_project_settings
           WHEN NEW.organize = 'off' AND OLD.organize <> 'off'
+            AND EXISTS (SELECT 1 FROM session_places p WHERE p.project = NEW.project AND p.state = 'waiting')
           BEGIN${end("project = NEW.project AND state = 'waiting'", "off", "unixepoch() * 1000")}
         END;
         CREATE TABLE session_purposes (
-          session TEXT NOT NULL, by TEXT NOT NULL CHECK (by IN ('session', 'leader')), project TEXT NOT NULL,
+          session TEXT NOT NULL, by TEXT NOT NULL CHECK (by IN ('session', 'lead')), project TEXT NOT NULL,
           purpose TEXT NOT NULL CHECK (length(purpose) <= 200 AND instr(purpose, char(10)) = 0 AND instr(purpose, char(13)) = 0),
           also TEXT NOT NULL DEFAULT '[]' CHECK (json_type(also) = 'array'), -- workstreams it says it also takes part in
           evidence TEXT NOT NULL, author TEXT NOT NULL, at INTEGER NOT NULL,

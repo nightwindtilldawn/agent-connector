@@ -1,5 +1,6 @@
 // What the owner's page makes of session organization: the Workbench and Team show a session in the same place, the
 // owner's routes, and the panel where the owner decides. The engine is the composed one, on a port of its own.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { after, test } from "node:test";

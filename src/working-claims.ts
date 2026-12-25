@@ -895,9 +895,7 @@ export class WorkClaims {
   // ---- the owner's settings ----
 
   settings(project: string): ProjectWorkSettings {
-    const row = this.db
-      .prepare("SELECT mode, acceptance, offers, review_separation, review_trust, team, organize, limits FROM work_project_settings WHERE project = ?")
-      .get(project) as
+    const row = this.db.prepare("SELECT * FROM work_project_settings WHERE project = ?").get(project) as
       | {
           mode: AgentWriteMode;
           acceptance: AcceptancePolicy;
@@ -905,7 +903,7 @@ export class WorkClaims {
           review_separation: ReviewSeparation;
           review_trust: ReviewTrust;
           team: TeamMode;
-          organize: OrganizeMode;
+          organize?: OrganizeMode;
           limits: string;
         }
       | undefined;
@@ -929,7 +927,8 @@ export class WorkClaims {
       reviewSeparation: row.review_separation,
       reviewTrust: row.review_trust,
       team: row.team,
-      organize: row.organize,
+      // A ledger from before migration 45 has none.
+      organize: row.organize ?? "off",
       limits: { ...DEFAULT_CLAIM_LIMITS, ...JSON.parse(row.limits) },
     };
   }
@@ -1037,12 +1036,11 @@ export class WorkClaims {
       } else if (offers === "owner" && current.offers !== "owner")
         this.offers.endWhere("project = ? AND maker = 'designated'", [project], "owner-only", { kind: "owner" }, at, decision);
       this.db
-        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, organize, organize_identity,
-            limits, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, offers = excluded.offers,
-            review_separation = excluded.review_separation, review_trust = excluded.review_trust, team = excluded.team, organize = excluded.organize,
-            organize_identity = coalesce(excluded.organize_identity, organize_identity), limits = excluded.limits, updated_at = excluded.updated_at`)
+            review_separation = excluded.review_separation, review_trust = excluded.review_trust, team = excluded.team,
+            limits = excluded.limits, updated_at = excluded.updated_at`)
         .run(
           project,
           mode as string,
@@ -1051,11 +1049,14 @@ export class WorkClaims {
           reviewSeparation as string,
           reviewTrust as string,
           team as string,
-          organize as string,
-          organizedFor ?? null,
           JSON.stringify(changed),
           at,
         );
+      // Off with Team or agent claims by the statement above already (migration 45).
+      if (organize !== this.settings(project).organize)
+        this.db
+          .prepare("UPDATE work_project_settings SET organize = ?, organize_identity = coalesce(?, organize_identity) WHERE project = ?")
+          .run(organize as string, organizedFor ?? null, project);
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
           this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });

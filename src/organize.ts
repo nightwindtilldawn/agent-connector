@@ -147,11 +147,11 @@ interface Scene {
   matches: Map<string, string>;
   places: Map<string, PlaceRow>;
   waiting: Map<string, PlaceRow>;
-  purposes: Map<string, { session?: Purpose; leader?: Purpose }>;
+  purposes: Map<string, { session?: Purpose; lead?: Purpose }>;
   worked: Map<string, TaskWork[]>;
   reviewed: Map<string, Array<{ task: string; stream: string | null }>>;
   /** The tasks each works on now. */
-  live: Map<string, Array<{ task: string; as: "worker" | "reviewer" }>>;
+  live: Map<string, Array<{ task: string; as: "work" | "review" }>>;
   assigned: Map<string, string[]>;
   recorded: Map<string, Set<string>>;
   cited: Map<string, Set<string>>;
@@ -163,7 +163,7 @@ interface Scene {
 export interface OrganizeDeps {
   integrations: Integrations;
   state: WorkingState;
-  workstreams: Pick<Workstreams, "now" | "organizeWithin" | "createRefusal">;
+  workstreams: Pick<Workstreams, "now" | "organizeWithin" | "createRefusal" | "revision" | "ownerUsed" | "nameUsed">;
   claims: () => Pick<WorkClaims, "settings" | "leadsProject" | "anonymousTo" | "projectIdentity" | "inProject">;
   access: { check(principal: AgentSessionPrincipal, integration: string): { ok: boolean } };
   /** The project the Workbench shows a folder in (src/session-projects.ts). */
@@ -403,7 +403,7 @@ export class Organizer {
           "Agent Connector doesn't list this session as a top session of this project now. A session that works for another is shown with it. Otherwise try once more later.",
         );
       }
-      const by = key === me ? "session" : "leader";
+      const by = key === me ? "session" : "lead";
       this.noted(scene, key, by, e, author, visible);
       if (this.pinned(scene, key)) return { ...base, outcome: "kept" };
       if (!e.to) return { ...base, outcome: "noted" };
@@ -570,12 +570,13 @@ export class Organizer {
   tick(): boolean {
     const on = this.all<{ project: string }>("SELECT project FROM work_project_settings WHERE organize <> 'off' ORDER BY project");
     if (!on.length) return false;
-    const stamp = JSON.stringify(
+    const stamp = JSON.stringify([
+      this.deps.workstreams.revision(),
       this.one(`SELECT (SELECT max(seq) FROM work_events) AS events, (SELECT max(seq) FROM team_run_events) AS runs,
-        (SELECT revision FROM workstream_revision) AS streams, (SELECT revision FROM organize_revision) AS places,
+        (SELECT revision FROM organize_revision) AS places,
         (SELECT count(*) || ':' || count(title) || ':' || coalesce(sum(title_rank), 0) FROM sessions) AS sessions,
         (SELECT max(id) FROM plan_reports) AS plans, (SELECT count(*) FROM work_project_settings WHERE organize = 'auto') AS auto`),
-    );
+    ]);
     const now = this.clock();
     let wrote = 0;
     for (const { project } of on) {
@@ -753,14 +754,7 @@ export class Organizer {
   /** Whether a name can't be given without the owner: agents can't see what has or had it, or a waiting plan asks for it. */
   private nameHeld(scene: Scene, key: string): boolean {
     if ([...scene.streams.values()].some((s) => initiativeKey(s.name) === key)) return true;
-    if (
-      this.one(
-        "SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? LIMIT 1",
-        scene.project,
-        key,
-      )
-    )
-      return true;
+    if (this.deps.workstreams.nameUsed(scene.project, key)) return true;
     return this.all<{ name: string | null }>(
       `SELECT json_extract(p.proposal, '$.workstream.create.name') AS name FROM team_plans p JOIN team_runs r ON r.id = p.run
         WHERE r.project = ? AND r.state <> 'ended' AND p.state = 'proposed'`,
@@ -772,7 +766,7 @@ export class Organizer {
   private merge(scene: Scene, { from, into }: { from: string; into: string }, author: Author, actor: Principal): "merged" | "waiting" | "kept" {
     const [a, b] = [this.seen(scene, from), this.seen(scene, into)];
     if (!a || !b || a === b || !this.untouched(from)) return "kept";
-    const g: Ground = { ground: "leader", author, why: `The leader says it is the same as "${a.name}".`, merging: true };
+    const g: Ground = { ground: "lead", author, why: `The leader says it is the same as "${a.name}".`, merging: true };
     for (const w of [...scene.waiting.values()].filter((w) => w.workstream === from)) this.settle(scene, w.session, into, g, actor);
     for (const p of [...scene.places.values()].filter((p) => p.workstream === from)) this.settle(scene, p.session, into, g, actor);
     this.clear(scene, from, actor);
@@ -867,12 +861,10 @@ export class Organizer {
 
   /** Whether organization made a workstream and the owner has put nothing in it since: no task, session, checkout, role, plan or word. */
   private untouched(stream: string, cleared = false): boolean {
+    if (this.deps.workstreams.ownerUsed(stream)) return false;
     return !!this.one(
       `SELECT 1 FROM organized_workstreams o JOIN workstreams w ON w.id = o.workstream LEFT JOIN team_workstream_notes n ON n.workstream = w.id
         WHERE o.workstream = ? AND o.cleared = ? AND w.state = ? AND w.name = o.name AND coalesce(n.purpose, '') = o.purpose AND coalesce(n.hidden, 0) = 0
-          AND NOT EXISTS (SELECT 1 FROM workstream_task_placements t WHERE t.workstream = w.id)
-          AND NOT EXISTS (SELECT 1 FROM workstream_session_choices c WHERE c.workstream = w.id)
-          AND NOT EXISTS (SELECT 1 FROM workstream_bindings b WHERE b.workstream = w.id)
           AND NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.scope = w.id)
           AND NOT EXISTS (SELECT 1 FROM work_task_scopes s WHERE s.scope = w.id)
           AND NOT EXISTS (SELECT 1 FROM team_plans p WHERE p.workstream = w.id OR json_extract(p.proposal, '$.workstream.existing') = w.id)`,
@@ -901,7 +893,7 @@ export class Organizer {
   }
 
   /** Keeps what was said of a session, with what was known then: it is asked again only once that changed. */
-  private noted(scene: Scene, key: string, by: "session" | "leader", e: Asked, author: Author, visible: Visibility | null) {
+  private noted(scene: Scene, key: string, by: "session" | "lead", e: Asked, author: Author, visible: Visibility | null) {
     const was = scene.purposes.get(key) ?? {};
     const purpose = e.purpose ?? was[by]?.purpose ?? "";
     const also = by === "session" ? [...new Set(e.also)].filter((id) => this.seen(scene, id)) : [];
@@ -909,7 +901,7 @@ export class Organizer {
     scene.purposes.set(key, { ...was, [by]: next });
     scene.digests.delete(key);
     const known = scene.sessions.get(key) as Known;
-    next.evidence = by === "leader" && visible ? this.digest(scene, known, visible) : this.digest(scene, known);
+    next.evidence = by === "lead" && visible ? this.digest(scene, known, visible) : this.digest(scene, known);
     this.run(
       `INSERT INTO session_purposes(session, by, project, purpose, also, evidence, author, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session, by) DO UPDATE SET project = excluded.project, purpose = excluded.purpose, also = excluded.also,
@@ -1002,7 +994,7 @@ export class Organizer {
     const place = scene.places.get(s.key);
     if (place && (place.ground === "records" || place.ground === "session")) return false;
     if (!place && recordsPlace(scene.worked.get(s.key) ?? [], null)) return false;
-    return scene.purposes.get(s.key)?.leader?.evidence !== this.digest(scene, s, visible);
+    return scene.purposes.get(s.key)?.lead?.evidence !== this.digest(scene, s, visible);
   }
 
   // ---- reading the project ----
@@ -1064,7 +1056,7 @@ export class Organizer {
     };
     for (const p of this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state <> 'ended'", project))
       (p.state === "placed" ? scene.places : scene.waiting).set(p.session, { ...p });
-    for (const p of this.all<Purpose & { session: string; by: "session" | "leader" }>("SELECT * FROM session_purposes WHERE project = ?", project))
+    for (const p of this.all<Purpose & { session: string; by: "session" | "lead" }>("SELECT * FROM session_purposes WHERE project = ?", project))
       scene.purposes.set(p.session, { ...scene.purposes.get(p.session), [p.by]: p });
     const record = (session: string, of: string) => scene.recorded.set(session, (scene.recorded.get(session) ?? new Set()).add(of));
     for (const c of claims) {
@@ -1072,7 +1064,7 @@ export class Organizer {
       const task = tasks.get(c.task);
       if (!task) continue;
       push(scene.worked, c.session, { task: c.task, stream: task.stream, at: c.acquired_at });
-      if (c.state === "active") push(scene.live, c.session, { task: c.task, as: "worker" });
+      if (c.state === "active") push(scene.live, c.session, { task: c.task, as: "work" });
     }
     // What a run assigns a session now, whether or not it could start yet.
     for (const a of this.all<{ task: string; agent: string; at: number }>(
@@ -1092,7 +1084,7 @@ export class Organizer {
       const task = tasks.get(r.task);
       if (!task) continue;
       push(scene.reviewed, r.session, { task: r.task, stream: task.stream });
-      if (r.state === "active") push(scene.live, r.session, { task: r.task, as: "reviewer" });
+      if (r.state === "active") push(scene.live, r.session, { task: r.task, as: "review" });
     }
     for (const d of this.all<{ session: string; project: string }>("SELECT session, project FROM work_designations WHERE state = 'live'"))
       record(d.session, d.project);
@@ -1357,21 +1349,18 @@ export class Organizer {
       const automatic = at.source === "automatic" ? scene.places.get(s.key) : undefined;
       const primary = at.stream && scene.streams.has(at.stream) ? at.stream : null;
       const words = scene.purposes.get(s.key) ?? {};
-      const by = words.session?.purpose ? "session" : words.leader?.purpose ? "leader" : null;
+      const by = words.session?.purpose ? "session" : words.lead?.purpose ? "lead" : null;
       const also = new Map<string, OrganizedSession["also"][number]["as"]>();
       const part = (stream: string | null, as: OrganizedSession["also"][number]["as"]) => {
         if (stream && stream !== primary && scene.streams.get(stream)?.active && !also.has(stream)) also.set(stream, as);
       };
-      if (led?.session === s.key) part(led.workstream, "leader");
-      for (const r of roles.get(s.key) ?? []) part(r.workstream, r.leads ? "leader" : "participant");
-      for (const r of scene.reviewed.get(s.key) ?? []) if (!hidden.has(r.task)) part(r.stream, "reviewer");
-      for (const w of scene.worked.get(s.key) ?? []) if (!hidden.has(w.task)) part(w.stream, "worker");
-      for (const id of JSON.parse(words.session?.also ?? "[]") as string[]) part(id, "participant");
+      if (led?.session === s.key) part(led.workstream, "lead");
+      for (const r of roles.get(s.key) ?? []) part(r.workstream, r.leads ? "lead" : "part");
+      for (const r of scene.reviewed.get(s.key) ?? []) if (!hidden.has(r.task)) part(r.stream, "review");
+      for (const w of scene.worked.get(s.key) ?? []) if (!hidden.has(w.task)) part(w.stream, "work");
+      for (const id of JSON.parse(words.session?.also ?? "[]") as string[]) part(id, "part");
       const live = scene.live.get(s.key) ?? [];
-      const now = [
-        ...live,
-        ...(scene.assigned.get(s.key) ?? []).filter((t) => !live.some((w) => w.task === t)).map((task) => ({ task, as: "worker" as const })),
-      ];
+      const now = [...live, ...(scene.assigned.get(s.key) ?? []).filter((t) => !live.some((w) => w.task === t)).map((task) => ({ task, as: "work" as const }))];
       return {
         session: s.key,
         agent: s.agent,
@@ -1408,7 +1397,7 @@ export class Organizer {
           }),
         progress: said.get(s.key) ?? null,
         blocker: blockers.get(s.key) ?? null,
-        pendingReviews: live.filter((w) => w.as === "reviewer").length,
+        pendingReviews: live.filter((w) => w.as === "review").length,
       };
     });
   }

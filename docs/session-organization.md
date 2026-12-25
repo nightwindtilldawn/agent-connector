@@ -1,0 +1,93 @@
+# Session organization
+
+**Status: built on a branch, off by default. Not merged and not deployed.** The decision and its reasons are in [ADR 0008](adr/0008-session-organization.md). This page says what the code does.
+
+Session organization keeps a project's sessions in the right workstreams, so you don't sort them by hand. Agents say what a session is for. Agent Connector decides what happens with that, and steps back wherever you placed something yourself.
+
+It is for display only. It wakes no session, makes no model call, reads no conversation, and changes no task, claim, role or permission.
+
+## Turning it on
+
+Project details, Edit policies, **Session organization**. It is offered once Team is on for the project.
+
+| Value | What happens |
+|---|---|
+| Off | The default. Nothing is asked, suggested or placed. |
+| Suggest | Each place and each new workstream waits for you. |
+| Auto | What meets the rules is done at once, and you can undo it. |
+
+**What you allow by turning it on:** the session that leads the project's Team can list the project's sessions: name, agent, purpose, workstream, tasks, last report and blocker. It never sees a conversation, or a workstream you hid from agents.
+
+Turning Team or agent claims off turns it off too. Places stay until you undo them. If another folder is put at the project's path, it turns off and its places end.
+
+## Where a session is shown
+
+The first of these that says something decides, in the Workbench and in Team alike (`src/session-place.ts`):
+
+1. where you placed it
+2. the bound checkout it works in
+3. the one workstream of the tasks it works on or reviews now
+4. its automatic place
+5. its folder's project
+
+## What an automatic place rests on
+
+| Ground | What it means |
+|---|---|
+| Its tasks | Of the last three tasks it held or is assigned, the workstream with most of them. One errand elsewhere moves nothing. |
+| Its own word | It said what it is for, with `organize_sessions`. |
+| The leader's word | The Team leader classified it. |
+| A pull request | It cites one that the work of exactly one workstream cites too. |
+| Its worktree | The other sessions in the same linked Git worktree are all in one workstream. |
+
+The last two are weak: they place a session that has nothing better, and never move one that has. Tasks, pull requests and worktrees need no tool, so they work for every provider.
+
+A session is moved again when something new is known of it: another purpose, name, task or reference. There is no waiting time. The same facts never move it twice, and it returns to a workstream it left only by working there.
+
+## New workstreams
+
+An agent that asks for a new workstream is first shown the ones that look related, with what they share. It then picks one, or says that its work is different. The same name but for case and spaces is never made twice.
+
+A request waits for you when the name belongs to a workstream agents can't see or to a plan that waits, when the day's limit is reached (`workstreamsPerDay`, 20 unless changed), or when the agent's identity isn't certain enough.
+
+A workstream that organization made is archived when a move leaves it empty and you have put nothing in it. When the leader finds that two are the same work, it can merge one that organization made into the other.
+
+## What you decide
+
+Project details, **Organization**:
+
+- **What waits**, one question for each workstream, however many sessions it is about. *Place* or *Create and place* takes them all. *Decline* lasts: that session isn't suggested there again.
+- **Placed automatically**, the latest changes, each with *Undo*. After a move, the session goes back to where it was.
+- **Undo all** ends every automatic place in the project. Nothing you placed changes.
+
+Placing a session yourself ends its automatic place, and nothing automatic goes over it until you choose Automatic again.
+
+## The agents' tools
+
+Both are offered only while some project has organization on, and only to integrations that declare them.
+
+- **`organize_sessions`**: a session says what it is for and names a workstream. The Team leader can say it of up to 40 sessions in a call, and merge workstreams. Outcomes: `placed`, `unchanged`, `waiting`, `kept`, `noted`, `choose`.
+- **`team_overview`**: the leader's list of the project's sessions, 40 at a time, those that need a word first.
+
+`list_tasks` reminds a session that nothing places, at most three times, and tells the leader how many sessions need its word, as often. It does so in turns they are in anyway.
+
+**What the leader isn't shown:** a title that was cut from a first prompt, since that is conversation text (it gets the folder's name and the pull requests cited instead); sessions of a desktop-only source; sessions whose folder can't be verified to be in this project; who holds a task the leader could review; and the text of a blocker in its own run, which is in `list_tasks`. It is told how many sessions are left out.
+
+## For developers
+
+| Part | Where |
+|---|---|
+| Rules, writes, the leader's list | `src/organize.ts` |
+| What evidence says, as pure functions | `src/organize-evidence.ts` |
+| Where a session is shown | `src/session-place.ts` |
+| The two tools | `src/organize-tools.ts` |
+| Storage | migration 45 |
+| The panel, the setting and their words | `web/src/SessionOrganization.tsx`, `web/src/session-places.ts` |
+
+An integration's sessions appear in the leader's list when it declares `teamOverview`, and it gets the tools it names in `tools` (`src/messaging/integration.ts`). Nothing in the shared code names a provider.
+
+Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/working-state/runs/updates?project=`. Shapes are in `src/api-types.ts`.
+
+## Not covered
+
+One Team run can be open in a project, and a plan names one workstream. Organization covers every workstream at once and doesn't depend on a run, but it doesn't lift that limit.

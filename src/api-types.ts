@@ -2158,7 +2158,7 @@ export interface TurnRecord {
 // session the Workbench shows in it, for the owner's Team page and Workbench. It reads the same whatever `policy` is.
 export const ORGANIZATION_SCHEMA = "organization/1";
 /** What an automatic place rests on: the tasks it held or is assigned, its own word, the leader's, a cited PR, its worktree. */
-export const PLACE_GROUNDS = ["records", "session", "leader", "reference", "worktree"] as const;
+export const PLACE_GROUNDS = ["records", "session", "lead", "reference", "worktree"] as const;
 export type PlaceGround = (typeof PLACE_GROUNDS)[number];
 /** Why a suggestion waits for the owner. */
 export const PLACE_WAITS = ["suggest", "same-evidence", "returned", "name", "limit", "trust"] as const;
@@ -2201,13 +2201,13 @@ export interface OrganizedSession {
   can: SessionAbility[];
   purpose: string | null;
   /** Whose words the purpose is. */
-  purposeBy: "session" | "leader" | null;
+  purposeBy: "session" | "lead" | null;
   place: SessionPlace;
   /** Workstreams it takes part in beside its place. */
-  also: Array<{ workstream: string; as: "worker" | "reviewer" | "leader" | "participant" }>;
+  also: Array<{ workstream: string; as: "work" | "review" | "lead" | "part" }>;
   roles: Array<{ role: string; label: string /** Null: the whole project. */; workstream: string | null }>;
   /** What it works on now, or is assigned. */
-  tasks: Array<{ id: string; title: string; workstream: string | null; as: "worker" | "reviewer"; column: BoardColumn }>;
+  tasks: Array<{ id: string; title: string; workstream: string | null; as: "work" | "review"; column: BoardColumn }>;
   /** The newest thing it reported on a task of this project. */
   progress: { at: number; text: string } | null;
   blocker: string | null;

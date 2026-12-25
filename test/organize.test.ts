@@ -143,11 +143,11 @@ run("records: tasks place a session that says nothing; one errand moves nothing,
   await w.leaves(WORKER, await w.works(WORKER, b));
   w.pass_();
   assert.equal(w.at(WORKER), "Alpha");
-  assert.deepEqual(w.of(WORKER).also, [{ workstream: b, as: "worker" }]);
+  assert.deepEqual(w.of(WORKER).also, [{ workstream: b, as: "work" }]);
   await w.leaves(WORKER, await w.works(WORKER, b));
   w.pass_();
   assert.equal(w.at(WORKER), "Beta");
-  assert.deepEqual(w.of(WORKER).also, [{ workstream: a, as: "worker" }]);
+  assert.deepEqual(w.of(WORKER).also, [{ workstream: a, as: "work" }]);
   // Looked at again, nothing is written.
   w.pass(11 * 60_000);
   assert.equal(w.pass_(), false);
@@ -170,7 +170,7 @@ run("a run's assignment places a session before it can start, and ends when anot
   // The leader of the run takes part in its workstream.
   assert.deepEqual(
     w.of(LEAD).also.map((x) => x.as),
-    ["leader"],
+    ["lead"],
   );
 });
 
@@ -335,7 +335,7 @@ run("the leader sees the project's sessions, in runs or not, and says where they
     answer.results.map((r: { outcome: string }) => r.outcome),
     ["placed", "placed", "placed", "kept", "kept", "kept", "choose"],
   );
-  assert.deepEqual([w.at("test:named"), w.at(OTHER), w.of(OTHER).place.by, w.of(OTHER).purposeBy], ["Printing", "Printing", "leader", "leader"]);
+  assert.deepEqual([w.at("test:named"), w.at(OTHER), w.of(OTHER).place.by, w.of(OTHER).purposeBy], ["Printing", "Printing", "lead", "lead"]);
   // Said once, it isn't asked again until something changes.
   assert.equal((await w.overview()).sessions.find((x: { session: string }) => x.session === OTHER).needsWord, undefined);
   w.db.prepare("UPDATE sessions SET title = 'Plan the party' WHERE key = 'test:named'").run();
