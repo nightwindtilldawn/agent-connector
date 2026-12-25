@@ -1098,8 +1098,11 @@ export class Organizer {
     // records change, or when that one no longer leads. A session's own word gives way to no leader's.
     const stays = ENGINE[g.ground] || (was?.ground === "session" && g.ground === "lead") || was?.author === JSON.stringify(g.author);
     if (same && stays) {
-      if (was.waits !== waits) this.run("UPDATE session_places SET waits = ? WHERE id = ?", waits, was.id);
-      was.waits = waits;
+      if (was.waits !== waits) {
+        this.run("UPDATE session_places SET waits = ? WHERE id = ?", waits, was.id);
+        was.waits = waits;
+        this.bump();
+      }
       return "waiting";
     }
     if (was) this.end(scene, was, "replaced");
