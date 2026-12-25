@@ -18,18 +18,22 @@ import { startServer } from "../src/server.ts";
 import { api } from "../web/src/api.ts";
 import { composeTeam, rolesHeld, type TeamContext } from "../web/src/team-compose.ts";
 import { organizedInput, organizes } from "../web/src/team-organized.ts";
-import { feed, NO_FILTER, roster, rosterInput } from "../web/src/team-room.ts";
+import { feed, NO_FILTER, ROOM_KEY, type RoomPrefs, roster, rosterInput } from "../web/src/team-room.ts";
 import { rosterOf } from "../web/src/team-roster.ts";
 import { waitingGroups } from "../web/src/session-places.ts";
-import { loadTeam } from "../web/src/team-source.ts";
+import { loadTeam, type TeamLoad } from "../web/src/team-source.ts";
 import { needs, pageState } from "../web/src/team-view.ts";
 import { workspace } from "../web/src/workspace.ts";
 import { CAST, organizeWorld, type OrganizeWorld } from "./organize-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const real = globalThis.fetch;
-const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+type Ready = Extract<TeamLoad, { state: "ready" }>;
+/** What this browser kept of the room. */
+const kept: { room: string | null } = { room: null };
+const storage = { getItem: (key: string) => (key === ROOM_KEY ? kept.room : null), setItem() {}, removeItem() {} };
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
 const begun: { load?: object } = {};
 const EMPTY_AT_FIRST = "useState<TeamLoad>()";
 const vite = await createServer({
@@ -47,7 +51,7 @@ const vite = await createServer({
 Object.assign(globalThis, { teamPageBegun: begun });
 after(async () => {
   globalThis.fetch = real;
-  if (kept) Object.defineProperty(globalThis, "localStorage", kept);
+  if (before) Object.defineProperty(globalThis, "localStorage", before);
   await vite.close();
 });
 
@@ -133,23 +137,21 @@ const pages = (w: OrganizeWorld) => {
     }
     return { data, load, org, team, inTeam, at: (key: string) => org.sessions.find((s) => s.session === key)?.place.workstream ?? null };
   };
-  return {
-    read,
-    agree,
-    /** The room as it is drawn, as text. */
-    async drawn() {
-      const { TeamPage } = await vite.ssrLoadModule("/src/TeamPage.tsx");
-      const { load, context } = await read();
-      begun.load = load;
-      const none = () => {};
-      const props = { project: { id: w.project, name: "shop" }, context, changes: new EventTarget(), hasTask: () => true };
-      return renderToStaticMarkup(createElement(TeamPage, { ...props, openTask: none, openSession: none, openMessaging: none }))
-        .replaceAll(/<[^>]*>/g, " | ")
-        .replaceAll("&#x27;", "'")
-        .replaceAll("&quot;", '"')
-        .replaceAll(/[\s|]*\|[\s|]*/g, " | ");
-    },
+  /** The room as it is drawn. `room`: what this browser kept of it. */
+  const markup = async (room: Partial<RoomPrefs> = {}, change: (load: Ready) => Ready = (load) => load) => {
+    const { TeamPage } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+    const { load, context } = await read();
+    begun.load = change(load);
+    kept.room = JSON.stringify(room);
+    const none = () => {};
+    const props = { project: { id: w.project, name: "shop" }, context, changes: new EventTarget(), hasTask: () => true };
+    return renderToStaticMarkup(createElement(TeamPage, { ...props, openTask: none, openSession: none, openMessaging: none }))
+      .replaceAll("&#x27;", "'")
+      .replaceAll("&quot;", '"');
   };
+  /** The same as text. */
+  const drawn = async (...as: Parameters<typeof markup>) => (await markup(...as)).replaceAll(/<[^>]*>/g, " | ").replaceAll(/[\s|]*\|[\s|]*/g, " | ");
+  return { read, agree, markup, drawn };
 };
 
 test("the Team room, the Workbench and the engine have every session in the same place: during a run, after it, and after an undo", () =>
@@ -233,6 +235,14 @@ test("what waits for the owner is asked in the Team room, once for each workstre
     const cards = needs(data, null).length + waitingGroups(org).length;
     assert.ok(waitingGroups(org).length === 5 && cards > 5);
     assert.ok(drawn.includes(`Needs you (${cards})`), drawn.match(/Needs you[^|]*/)?.[0]);
+    assert.ok((await page.markup({ side: false })).includes(`aria-label="Show the overview: ${cards} need you"`));
+    // Under a workstream's filter: those about it, in the heading and where the overview is hidden alike.
+    const place = { stream: streams.checkout, session: null, seen: 0, led: [] };
+    const about =
+      needs(data, streams.checkout).length + waitingGroups({ ...org, waiting: org.waiting.filter((p) => p.workstream === streams.checkout) }).length;
+    assert.ok(about > 0 && about < cards);
+    assert.ok((await page.drawn({ places: { [w.project]: place } })).includes(`Needs you (${about})`));
+    assert.ok((await page.markup({ side: false, places: { [w.project]: place } })).includes(`aria-label="Show the overview: ${about} need you"`));
     await api.organize({ project: w.project, action: "approve", ids: org.waiting.map((p) => p.id) });
     const { team } = await page.agree();
     assert.deepEqual(
@@ -291,6 +301,31 @@ test("an independent report stands where its time puts it, and earlier ones that
     // One from before the run stands before its goal.
     const early = composeTeam({ ...answers, projectUpdates: { project: w.project, updates: [{ ...one, at: 5 }], more: 0 } }, context);
     assert.equal(early.conversation[0].id, one.id);
+
+    // Under a filter that nothing read so far matches, the earlier ones can still be asked for.
+    const quiet = { stream: null, session: "claude:manual", seen: 0, led: [] };
+    const drawn = await page.drawn({ places: { [w.project]: quiet } }, (l) => ({
+      ...l,
+      answers: { ...l.answers, projectUpdates: { project: w.project, updates: [one], more: 7 } },
+    }));
+    assert.ok(
+      drawn.includes("Nothing in the conversation matches. | 7 earlier updates from agents aren't shown. | Show earlier updates"),
+      drawn.slice(0, 3000),
+    );
+  }));
+
+test("a read of organization that fails is a failed read of the page; an engine without it is shown as before", () =>
+  served("auto", async (w) => {
+    const through = globalThis.fetch;
+    const answering = (path: RegExp, status: number) => {
+      globalThis.fetch = (input, init) =>
+        path.test(String(input)) ? Promise.resolve(new Response(JSON.stringify({ error: "No" }), { status })) : through(input, init);
+      return loadTeam(w.project, undefined, "");
+    };
+    assert.equal((await answering(/working-state\/organization/, 500)).state, "failed");
+    assert.equal((await answering(/updates\?project/, 500)).state, "failed");
+    const without = await answering(/working-state\/organization/, 404);
+    assert.ok(without.state === "ready" && without.answers.organization === null && without.answers.projectUpdates === null);
   }));
 
 test("the left column leaves closed sessions of no workstream to the Workbench, and keeps whoever has a part, with all of it", () => {
@@ -331,6 +366,8 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       session("a:next", { ...at("w"), state: "idle", tasks: [task("Later", "work", "waiting")] }),
       session("a:now", { ...at("w"), state: "idle", tasks: [task("Later", "work", "ready"), task("Now", "work", "in_progress")] }),
       session("a:reviewer", { ...at("w"), state: "idle" }),
+      session("a:asked", { state: "idle", also: [{ workstream: "v", as: "part" }], tasks: [task("Maybe", "offer", "ready", "v")] }),
+      session("a:before", { ...at("w"), state: "idle", purpose: "Print paper" }),
     ],
   } as unknown as Organization;
   const part = {
@@ -355,6 +392,15 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       sessions: [
         { ...part, also: [], tasks: [] },
         { ...named, also: [], tasks: [task("Check", "review", "ready", "v") as never] },
+        {
+          ...named,
+          session: "a:before",
+          role: "Worker",
+          activity: "Working on “Taken”",
+          place: { workstream: "w" },
+          also: [],
+          tasks: [task("Taken", "work", "in_progress") as never],
+        },
       ],
     },
     org,
@@ -369,8 +415,11 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
       ["a:next", "In this project", "Has “Later” to do", ""],
       ["a:now", "In this project", "Working on “Now”", ""],
       ["a:reviewer", "Reviewer", "Available", "review v"],
+      ["a:asked", "In this project", "Offered “Maybe”", "part v"],
+      // The run named it for a task that another session took up since: that one works on it.
+      ["a:before", "Worker", "Print paper", ""],
       ["a:gone", "Reviewer", "Not known", ""],
     ],
   );
-  assert.equal(input.workstreams[0].note, "4 sessions");
+  assert.equal(input.workstreams[0].note, "5 sessions");
 });

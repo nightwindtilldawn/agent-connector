@@ -89,8 +89,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       api.teamWorkstreams(project, signal),
       optional(api.designationCandidates(project, signal), signal),
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
-      // The page can do without it: it then shows who the run, the roles and the tasks name, as with organization off.
-      optional(api.organization(project, signal), signal),
+      // An engine without it shows who the run, the roles and the tasks name. One that fails to answer is a failed read:
+      // sessions and questions that are there mustn't look gone.
+      built(api.organization(project, signal)),
     ]);
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
@@ -105,7 +106,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       run ? built(api.teamUpdates(run.id, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
       Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
-      organizes(organization) ? optional(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal), signal) : null,
+      organizes(organization) ? built(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
     ]);
     return {
       state: "ready",

@@ -46,7 +46,9 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
     const works = (...columns: string[]) => s.tasks.find((t) => t.as === "work" && columns.includes(t.column))?.title;
     const [doing, blocked, next] = [works("in_progress"), works("blocked"), works("ready", "waiting")];
     const reviewing = s.tasks.find((t) => t.as === "review")?.title;
+    const offered = s.tasks.find((t) => t.as === "offer")?.title;
     // What it does, in the engine's or its own words: a blocker, a task, a review, what it is to do, or what it is for.
+    // The engine knows who holds and who reviews each task now, so the page's own guess from the run isn't asked.
     const does = s.blocker
       ? `Blocked: ${s.blocker}`
       : doing
@@ -57,7 +59,9 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
             ? `Reviewing “${reviewing}”`
             : next
               ? `Has “${next}” to do`
-              : (s.purpose ?? undefined);
+              : offered
+                ? `Offered “${offered}”`
+                : s.purpose;
     // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
     const also = new Map(s.also.map((a) => [a.workstream, a.as]));
     for (const a of own?.also ?? []) if (!also.has(a.workstream)) also.set(a.workstream, a.as);
@@ -70,14 +74,13 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
         state,
         leader: own?.leader ?? false,
         role: own && own.role !== "In this project" ? own.role : (s.roles[0]?.label ?? (s.tasks.length ? "In this project" : INDEPENDENT)),
-        // The run's word where it has one. "Available" says less than what the session itself reported.
-        activity: own && own.activity !== presenceName(own.state) ? own.activity : (does ?? own?.activity ?? ""),
+        activity: does ?? (own ? presenceName(own.state) : ""),
         place: { workstream: s.place.workstream },
         whole: own?.whole ?? s.roles.some((r) => r.workstream === null),
         also: [...also].flatMap(([workstream, as]) =>
           workstream !== s.place.workstream && workstreams.some((w) => w.id === workstream) ? [{ workstream, as }] : [],
         ),
-        tasks: own?.tasks.length ? own.tasks : s.tasks,
+        tasks: own?.tasks.length ? own.tasks : s.tasks.flatMap(({ as, ...t }) => (as === "offer" ? [] : [{ ...t, as }])),
       },
     ];
   });

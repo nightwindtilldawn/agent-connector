@@ -1153,29 +1153,32 @@ export function Conversation({
   again?: (message: SentMessage) => void;
   takeBack?: (message: SentMessage) => void;
 }) {
+  // What a filter looks for can be among what isn't read yet, so this is offered also where nothing matches.
+  const earlier = !!data.moreUpdates && (
+    <>
+      <span>{data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}</span>
+      <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
+        Show earlier updates
+      </PressButton>
+    </>
+  );
   if (!items.length)
     return (
-      <EmptyState>
-        {narrowed
-          ? "Nothing in the conversation matches."
-          : data.leader
-            ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
-            : "No conversation yet. Choose a leader, then write to it or start a run."}
-      </EmptyState>
+      <>
+        <EmptyState>
+          {narrowed
+            ? "Nothing in the conversation matches."
+            : data.leader
+              ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
+              : "No conversation yet. Choose a leader, then write to it or start a run."}
+        </EmptyState>
+        {earlier && <div className="team-divider">{earlier}</div>}
+      </>
     );
   const when = (at: number) => <time dateTime={new Date(at).toISOString()}>{clock(at)}</time>;
   return (
     <ol className="team-talk" aria-label="Team conversation">
-      {!!data.moreUpdates && (
-        <li className="team-divider">
-          <span>
-            {data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}
-          </span>
-          <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
-            Show earlier updates
-          </PressButton>
-        </li>
-      )}
+      {earlier && <li className="team-divider">{earlier}</li>}
       {items.map((i) => {
         if (i.kind === "unread")
           return (
