@@ -3036,6 +3036,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- the owner's reply while it is on its way: its channel is asked what became of it
           receipt TEXT, -- the id its channel gave that reply, written once: an engine that starts later asks the channel by it
           at INTEGER NOT NULL,
+          ground TEXT CHECK (ground IS NULL OR (kind = 'escalated' AND json_type(ground) = 'array')), -- an escalation made only because these answers (their ids) didn't settle the blocker: it holds while one of them stands
           CHECK ((blocker IS NULL) = (kind = 'escalated')),
           CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
         );
@@ -3044,7 +3045,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE INDEX team_blockers_facts_blocker ON team_blockers_facts(blocker, kind);
         CREATE INDEX team_blockers_facts_claim ON team_blockers_facts(claim);
         CREATE INDEX team_blockers_facts_follow ON team_blockers_facts(at) WHERE follow = 1;
-        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at ON team_blockers_facts
+        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at, ground ON team_blockers_facts
           BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
         CREATE TRIGGER team_blockers_facts_final BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'failed' AND NEW.state <> 'failed'
           BEGIN SELECT RAISE(ABORT, 'What never arrived stays so.'); END;
@@ -3054,7 +3055,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE VIEW team_blockers_waiting AS SELECT b.* FROM team_blockers b WHERE b.state = 'current'
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts f WHERE f.blocker = b.id AND f.kind IN ('answer', 'act') AND f.state = 'stands' AND f.report = b.seq);
         -- The tasks, each at its revision, whose blockers are the owner's now: no answer of the owner's since stands.
+        -- An escalation rests on what it was made for, and falls with it: one made because an answer didn't settle the
+        -- blocker counts only while such an answer stands, so an answer that never arrived after all takes it away.
         CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
+          AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
 
         -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
