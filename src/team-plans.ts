@@ -34,6 +34,7 @@ import {
   WORKSTREAM_NAME_LIMIT,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { askFirst } from "./transaction.ts";
 import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
 import { hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -1224,6 +1225,7 @@ export class TeamPlans {
   /** One immediate transaction, or the caller's own when it is already in one. The pages are told after a commit. */
   private tx<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn();
+    askFirst(this.db);
     this.changed = false;
     this.db.exec("BEGIN IMMEDIATE");
     let out: T;

@@ -28,6 +28,7 @@ import {
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { askFirst } from "./transaction.ts";
 import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
@@ -981,6 +982,7 @@ export class TeamRuns {
   /** One immediate transaction, or the caller's own when it is already in one. The pages are told after a commit. */
   private tx<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn();
+    askFirst(this.db);
     this.changed = false;
     this.db.exec("BEGIN IMMEDIATE");
     let out: T;

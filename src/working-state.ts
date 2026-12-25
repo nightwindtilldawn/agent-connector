@@ -5,6 +5,7 @@
 // records. Agents' claims, notes and proposals are kept apart from them (src/working-claims.ts,
 // docs/working-state-claiming.md), and an owner edit applies its effects on claims in the edit's own transaction.
 import type { Db } from "./db.ts";
+import { askFirst } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { Principal } from "./messaging/principal.ts";
 import {
@@ -363,6 +364,7 @@ export class WorkingState {
 
   /** One write transaction. Claims use it too, so a claim's effects and an owner's edit never interleave. */
   transaction<T>(fn: () => T): T {
+    askFirst(this.db);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
