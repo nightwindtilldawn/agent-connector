@@ -235,6 +235,12 @@ export interface MessagingDeps {
   /** Defaults to Stage 7's guards and limiters; a test or a later stage may add its own. */
   guards?: readonly Guard[];
   limiters?: (db: Db, exchanges: Exchanges) => Limiter[];
+  /**
+   * Called right before the transaction that writes a message to a session, after every check that reads nothing of
+   * the ledger: whoever records something with the message as it is written can bring what that goes by up to date
+   * first. It decides nothing here, and what it throws is dropped.
+   */
+  writing?: (to: { agent: string; sessionId: string }) => void;
 }
 
 const endpoint = (p: Principal) => (p.kind === "agent-session" ? { agent: p.agent, sessionId: p.sessionId } : { kind: p.kind });
@@ -293,6 +299,7 @@ export class Messenger extends EventEmitter {
   private readonly db: Db;
   private readonly integrations: Integrations;
   private readonly deps: GuardDeps;
+  private readonly writing: MessagingDeps["writing"];
   private readonly policy: () => MessagingPolicy;
   private readonly guards: readonly Guard[];
   private readonly limiters: Limiter[];
@@ -316,6 +323,7 @@ export class Messenger extends EventEmitter {
     this.guards = deps.guards ?? STAGE7_GUARDS;
     this.limiters = (deps.limiters ?? ((d, x) => [exchangeBudget(x), sessionRate(d)]))(db, this.exchanges);
     this.deps = { projects: deps.projects, access: deps.access, exchanges: this.exchanges, journal: this.journal };
+    this.writing = deps.writing;
   }
 
   private currentPolicy(): MessagingPolicy {
@@ -696,6 +704,12 @@ export class Messenger extends EventEmitter {
     ) {
       const fresh = await this.eligibility(req.from);
       if (fresh?.ok && fresh.session.agent === req.from.agent && fresh.session.sessionId === req.from.sessionId) listedWorkspace = fresh.session.workspace;
+    }
+
+    try {
+      this.writing?.({ agent: to.agent, sessionId: to.sessionId });
+    } catch {
+      // Not the message's concern.
     }
 
     // 2–5. The transaction.
