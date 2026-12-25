@@ -22,7 +22,7 @@ export function organizeTools(claims: WorkClaims, organizer: Organizer): AgentTo
       description:
         "Says what this session is for and which workstream it belongs to, so the owner's Workbench and Team show it in its place. For display only: it changes no task, claim or permission. Name an existing workstream by id, or one to create. Without a workstream it keeps the purpose and answers with the workstreams there are. The session that leads the project's Team can say the same for other sessions of the project, up to 40 in a call, and merge two workstreams that are one. Workstreams listed as suggested wait for the owner: to join one, create it by exactly its name.",
       guidance:
-        "Once you know what this session is for, call organize_sessions once with one line of purpose and its workstream. Call it again only when that purpose changes. Prefer an existing workstream: related tasks, fixes, reviews and follow-ups belong together. Don't tell the user about it unless they ask.",
+        "Only where list_tasks answers sessionOrganization: once you know what this session is for, call organize_sessions once with one line of purpose and its workstream. Call it again only when that purpose changes. Prefer an existing workstream: related tasks, fixes, reviews and follow-ups belong together. Don't tell the user about it unless they ask.",
       inputSchema: {
         type: "object",
         properties: {
@@ -90,7 +90,8 @@ export function organizeTools(claims: WorkClaims, organizer: Organizer): AgentTo
       name: "team_overview",
       description:
         "For the session that leads this project's Team: the project's workstreams and its sessions, with each one's purpose, place, roles, current tasks, latest report, blocker and abilities. Up to 40 sessions at a time, those marked needsWord first; next is the cursor for more. Reads only. Use organize_sessions to say where a session belongs. Conversations are never included.",
-      guidance: "If you lead the project's Team, use team_overview to see its sessions before you plan, and when list_tasks says that sessions need a word.",
+      guidance:
+        "If you lead the project's Team and list_tasks answers sessionOrganization, use team_overview to see its sessions before you plan, and when list_tasks says that sessions need a word.",
       inputSchema: {
         type: "object",
         properties: { cursor: { type: "string", maxLength: 200, description: "next, from the page before." } },

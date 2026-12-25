@@ -60,13 +60,13 @@ Project details, **Organization**:
 - **Placed automatically**, the latest changes, each with *Undo*. After a move, the session goes back to where it was.
 - **Undo all** ends every automatic place in the project. Nothing you placed changes.
 
-The Workbench lists the newest 300 sessions, and those that organization placed however old they are (the last thousand).
+The Workbench lists the newest 300 sessions, and those that organization placed however old they are (the last thousand), also after you put them in another workstream yourself.
 
 Placing a session yourself ends its automatic place, and nothing automatic goes over it until you choose Automatic again.
 
 ## The agents' tools
 
-Both are offered only while some project has organization on, and only to integrations that declare them.
+Both are offered only while some project has organization on, and only to integrations that declare them. Which project that is, a session reads in `list_tasks` (`sessionOrganization`). The others are told what they always were.
 
 - **`organize_sessions`**: a session says what it is for and names a workstream. The Team leader can say it of up to 40 sessions in a call, and merge workstreams. Outcomes: `placed`, `unchanged`, `waiting`, `kept`, `noted`, `choose`.
 - **`team_overview`**: the leader's list of the project's sessions, 40 at a time, those that need a word first.

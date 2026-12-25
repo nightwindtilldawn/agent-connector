@@ -45,7 +45,7 @@ import {
   STRONG,
   type TaskWork,
 } from "./organize-evidence.ts";
-import { EXTERNAL_LISTED, PLACED_LISTED, placeOf, type PlaceShown } from "./session-place.ts";
+import { EXTERNAL_LISTED, listedBy, PLACED_LISTED, placeOf, type PlaceShown } from "./session-place.ts";
 import { type AgentCaller, type AgentOutcome, ClaimError, organizeOff, type WorkClaims } from "./working-claims.ts";
 import { agentText, storedProgressReport } from "./working-reports.ts";
 import type { TaskRecord, WorkingState } from "./working-state.ts";
@@ -252,14 +252,16 @@ export class Organizer {
   view(project: string, visible: (session: string) => boolean = () => true): Organization {
     return this.reading(() => {
       const scene = this.scene(project);
-      const shown = [...scene.sessions.values()].filter((s) => visible(s.key) && this.shownHere(scene, s));
+      const roles = this.roles(scene);
+      // Whoever has a part here now is in the answer wherever the owner has put them, and whatever else there is to list.
+      const part = (s: Known) => [scene.live, scene.assigned, scene.offered, roles].some((held) => held.has(s.key));
+      const shown = [...scene.sessions.values()].filter((s) => visible(s.key) && (this.shownHere(scene, s) || part(s)));
       shown.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.key < b.key ? -1 : 1));
       // Where there are more than can be listed, those in a workstream come before the rest, however old they are.
       const placed = shown.filter((s) => this.shown(scene, s).stream);
-      const first = placed.slice(0, PLACED_LISTED);
+      const first = [...new Set([...shown.filter(part), ...placed])].slice(0, PLACED_LISTED);
       const listed = new Set([...new Set([...first, ...shown])].slice(0, Math.max(first.length, ORGANIZE_LIMITS.listed)).map((s) => s.key));
       const streams = this.streamsOf(scene);
-      const roles = this.roles(scene);
       return {
         schema: ORGANIZATION_SCHEMA,
         project,
@@ -307,6 +309,21 @@ export class Organizer {
         ).filter((p) => visible(p.session)),
         waiting: [...waiting].map(([project, count]) => ({ project, count })),
       };
+    });
+  }
+
+  /** The sessions the Workbench lists however old they are: those organization placed, also where the owner put them in another workstream since. */
+  listed(): string[] {
+    return this.reading(() => {
+      const placed = this.all<{ session: string; stands: number }>(
+        `SELECT session, max(state = 'placed') AS stands FROM session_places WHERE placed_at IS NOT NULL GROUP BY session ORDER BY max(placed_at) DESC, session`,
+      );
+      if (!placed.length) return [];
+      const chosen = new Set(this.deps.workstreams.now().sessions.flatMap((c) => (c.applies && c.target.kind === "workstream" ? [c.session] : [])));
+      return placed
+        .filter((p) => p.stands || chosen.has(p.session))
+        .slice(0, PLACED_LISTED)
+        .map((p) => p.session);
     });
   }
 
@@ -414,7 +431,11 @@ export class Organizer {
   }
 
   private putBack(scene: Scene, was: PlaceRow & { workstream: string }) {
-    this.insert(scene, was.session, was.workstream, { ground: was.ground, why: was.why, author: authorOf(was) }, null, !!was.approved);
+    const row = this.insert(scene, was.session, was.workstream, { ground: was.ground, why: was.why, author: authorOf(was) }, null, !!was.approved);
+    // One from records still rests on the tasks it was made from, wherever those are now (`rests`).
+    if (was.ground !== "records") return;
+    this.run("UPDATE session_places SET evidence = ? WHERE id = ?", was.evidence, row.id);
+    row.evidence = was.evidence;
   }
 
   /** Whether a session can go back to where a move took it from, which is opened again for that. Otherwise why not, for the owner. */
@@ -677,6 +698,12 @@ export class Organizer {
     };
   }
 
+  /** Whether this caller can say where sessions of its project belong: they are organized, and it has the tool for it. */
+  takes(caller: AgentCaller): boolean {
+    const on = this.deps.claims().inProject(caller, (p) => this.deps.claims().settings(p).organize !== "off" && this.same(p) && this.within(caller, p));
+    return !!on && !!this.deps.offered(caller.integration, "organize_sessions");
+  }
+
   /** For list_tasks: a word to a session that nothing places, or to a leader some sessions wait for. Null: nothing to say. */
   asks(caller: AgentCaller): Record<string, unknown> | null {
     const project = this.deps.claims().inProject(caller, (p) => (this.identified(p) && this.within(caller, p) ? p : null));
@@ -792,8 +819,9 @@ export class Organizer {
   }
 
   /**
-   * Whether an agent's word that waited could be said now, and so be done without the owner: its session has access, the
-   * workstream isn't hidden from it, and, if it speaks of another session, it leads this project and is shown that one.
+   * Whether an agent's word that waited could be said now, and so be done without the owner: its session has access and is
+   * verified to be in this project, the workstream isn't hidden from it, and, if it speaks of another session, it leads
+   * this project and is shown that one.
    * Then what a leader may see. Null: the owner decides.
    */
   private stillAsked(scene: Scene, w: PlaceRow, about: Known, leaders: Map<string, Visibility | null>): Visibility | undefined | null {
@@ -801,7 +829,7 @@ export class Organizer {
     if (author.kind !== "session") return undefined;
     if (w.workstream && !this.seen(scene, w.workstream)) return null;
     const s = scene.sessions.get(author.session);
-    if (!s || !this.deps.access.check(principalOf(s), author.integration).ok) return null;
+    if (!s?.cwd || this.deps.onlyProject(s.cwd) !== scene.project || !this.deps.access.check(principalOf(s), author.integration).ok) return null;
     if (w.ground !== "lead") return undefined;
     const caller: AgentCaller = { principal: { ...principalOf(s), trust: author.trust }, integration: author.integration, request: "" };
     const who = JSON.stringify([author.session, author.integration, author.trust]);
@@ -1047,7 +1075,7 @@ export class Organizer {
   ): "merged" | "waiting" | "kept" {
     const [a, b] = [this.seen(scene, from), this.seen(scene, into)];
     if (!a || !b || a === b || !this.untouched(from)) return "kept";
-    const g: Ground = { ground: "lead", author, why: `The leader says it is the same as "${a.name}".`, merging: true };
+    const g: Ground = { ground: "lead", author, why: `The leader says it is the same as "${a.name}".`, merging: true, visible };
     for (const row of [...scene.waiting.values(), ...scene.places.values()].filter((p) => p.workstream === from)) {
       const s = scene.sessions.get(row.session);
       if (s && this.belongs(scene, s) && visible.shows(s)) this.settle(scene, s.key, into, g, actor);
@@ -1061,7 +1089,8 @@ export class Organizer {
     const was = scene.waiting.get(key);
     const same =
       was && ("workstream" in to ? was.workstream === to.workstream : was.create_name !== null && initiativeKey(was.create_name) === initiativeKey(to.name));
-    if (same && was.waits === waits) return "waiting";
+    // An agent's own word takes the place of the engine's suggestion of the same: it stands when the records change.
+    if (same && was.waits === waits && (!ENGINE[was.ground] || ENGINE[g.ground])) return "waiting";
     if (was) this.end(scene, was, "replaced");
     const row = this.row(scene, key, "workstream" in to ? { stream: to.workstream } : to, g, "waiting", { waits });
     scene.waiting.set(key, row);
@@ -1313,7 +1342,7 @@ export class Organizer {
     if (this.pinned(scene, s.key) || scene.waiting.has(s.key) || !this.belongs(scene, s)) return false;
     const place = scene.places.get(s.key);
     if (place && ((place.ground === "records" && this.rests(scene, place)) || place.ground === "session")) return false;
-    if (!place && recordsPlace(scene.worked.get(s.key) ?? [], null)) return false;
+    if (!place && recordsPlace(this.asShown(scene, { ...NOTHING, worked: scene.worked.get(s.key) ?? [] }, visible).worked, null)) return false;
     return scene.purposes.get(s.key)?.lead?.evidence !== this.digest(scene, s, visible);
   }
 
@@ -1479,10 +1508,13 @@ export class Organizer {
         updatedAt: r.updated_at,
         home: this.home(r.cwd),
       });
+    const placed = this.all<{ session: string }>("SELECT session FROM session_places WHERE state = 'placed'")
+      .map((p) => p.session)
+      .filter((key) => !found.has(key));
     for (const { id, workbench } of this.deps.integrations.all()) {
       let listed: SessionView[] = [];
       try {
-        listed = workbench?.list?.(EXTERNAL_LISTED) ?? [];
+        if (workbench?.list) listed = listedBy(id, (limit, one) => workbench.list?.(limit, one) ?? [], EXTERNAL_LISTED, placed);
       } catch {
         // It can't be listed now: its sessions are looked at in the next pass.
       }
@@ -1710,8 +1742,8 @@ export class Organizer {
       const more = (tasks: readonly string[] | undefined, as: "work" | "offer") => {
         for (const task of tasks ?? []) if (!now.some((w) => w.task === task)) now.push({ task, as });
       };
-      more(scene.assigned.get(s.key), "work");
       more(scene.offered.get(s.key), "offer");
+      more(scene.assigned.get(s.key), "work");
       return {
         session: s.key,
         agent: s.agent,

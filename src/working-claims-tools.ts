@@ -230,7 +230,7 @@ export interface GuidelinesVersions {
   currentVersion(project: string): number | null;
 }
 
-export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions, organizer?: Pick<Organizer, "asks">): AgentTool[] {
+export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions, organizer?: Pick<Organizer, "takes" | "asks">): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
    * is made before any session is known, so this goes with propose_plan (`listed`): while some project has Team on.
@@ -248,14 +248,22 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           "Call list_tasks for project work. Implementers claim a ready task with claim_task and use report_progress for progress and completion proposals. " +
           "Independent reviewers must not claim the implementation task. Use review_task to take a visible proposal and submit findings and a verdict. " +
           "Check list_tasks for review progress and results without waking another session. If setup is missing, tell the owner. ";
-        // Where some project's sessions are organized, organize_sessions says how: suggesting a place in words is for the others.
-        return claims.organizesAnywhere() ? work.trim() : work + SUGGEST_IN_WORDS;
+        // No project is known when a tool is listed. Where one has its sessions organized, the answer says so in that one
+        // (sessionOrganization), and every other is told what it always was.
+        return (
+          work +
+          (claims.organizesAnywhere()
+            ? "Where list_tasks answers sessionOrganization, use organize_sessions and suggest no Workstream in words. Elsewhere: "
+            : "") +
+          SUGGEST_IN_WORDS
+        );
       },
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       requiredTrust: "routing",
       async run(call) {
         const view = claims.view(callerOf(call));
-        const organization = view.project && claims.organizesAnywhere() ? organizer?.asks(callerOf(call)) : null;
+        const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
+        const organization = organized ? organizer?.asks(callerOf(call)) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -278,7 +286,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),
           ...(view.run?.workstreams.some((w) => w.organized) && { organizedNote: ORGANIZED_IS_DATA }),
-          // Where the project's sessions are organized, and only while something is due.
+          // Where the project's sessions are organized. What it asks for, only while something is due.
+          ...(organized && { sessionOrganization: "on" }),
           ...(organization && { organization }),
         };
       },
