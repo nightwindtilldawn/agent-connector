@@ -3035,6 +3035,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed', 'sent')), -- 'sent': the owner's reply on its way, which counts for nothing yet
           follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- a reply whose channel can still say that it was refused
           at INTEGER NOT NULL,
+          ground TEXT CHECK (ground IS NULL OR (kind = 'escalated' AND json_type(ground) = 'array')), -- an escalation made only because these answers (their ids) didn't settle the blocker: it holds while one of them stands
           CHECK ((blocker IS NULL) = (kind = 'escalated')),
           CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
         );
@@ -3053,7 +3054,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE VIEW team_blockers_waiting AS SELECT b.* FROM team_blockers b WHERE b.state = 'current'
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts f WHERE f.blocker = b.id AND f.kind IN ('answer', 'act') AND f.state = 'stands' AND f.report = b.seq);
         -- The tasks, each at its revision, whose blockers are the owner's now: no answer of the owner's since stands.
+        -- An escalation rests on what it was made for, and falls with it: one made because an answer didn't settle the
+        -- blocker counts only while such an answer stands, so an answer that never arrived after all takes it away.
         CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
+          AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
 
         -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported

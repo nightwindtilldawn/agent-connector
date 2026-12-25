@@ -99,14 +99,16 @@ const toldOf = (db: Db, task: string, revision: number): number[] =>
       .all(task, revision) as Array<{ blocker: number }>
   ).map((r) => Number(r.blocker));
 
-/** Whether a blocker was answered by the owner, or by a leader that had been told of it: if it comes back, that didn't settle it. */
-const settledOnce = (db: Db, row: BlockerRow): boolean =>
-  db
-    .prepare(
-      `SELECT 1 FROM team_blockers_facts a WHERE a.blocker = ?1 AND a.kind = 'answer' AND a.state = 'stands' AND a.report > ?2 AND (a.how <> 'm'
-         OR EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = ?1 AND t.report > ?2 AND t.id < a.id))`,
-    )
-    .get(row.id, row.anew) !== undefined;
+/** The answers to a blocker by the owner, or by a leader that had been told of it, by their ids: if it comes back, they didn't settle it. */
+const settledOnce = (db: Db, row: BlockerRow): number[] =>
+  (
+    db
+      .prepare(
+        `SELECT a.id FROM team_blockers_facts a WHERE a.blocker = ?1 AND a.kind = 'answer' AND a.state = 'stands' AND a.report > ?2 AND (a.how <> 'm'
+           OR EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = ?1 AND t.report > ?2 AND t.id < a.id)) ORDER BY a.id`,
+      )
+      .all(row.id, row.anew) as Array<{ id: number }>
+  ).map((a) => Number(a.id));
 
 const record = (db: Db, row: BlockerRow, task: string, fact: { kind: "answer" | "act"; how: string; ref: string; at: number }) =>
   db
@@ -220,20 +222,18 @@ function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: numbe
   const waited = before !== undefined && openOf(db, t.task)?.id === before.id;
   over(db, t.task);
   // An answer didn't settle it: the owner's, or one of a leader that had been told of it.
-  const back = before !== undefined && !waited && settledOnce(db, before);
+  const answers = before !== undefined && !waited ? settledOnce(db, before) : [];
+  const back = answers.length > 0;
   const told = toldOf(db, t.task, event.revision);
   const already = escalated(db, t.task, event.revision);
-  const owners = already || back || (!told.includes(Number(before?.id)) && told.length >= BLOCKERS_TOLD);
+  const counted = !told.includes(Number(before?.id)) && told.length >= BLOCKERS_TOLD;
+  const owners = already || back || counted;
+  // Made only because those answers stood, it holds while one of them does (team_blockers_owners): an answer can turn
+  // out never to have arrived. The count can't be taken back.
   if (owners && !already)
-    db.prepare("INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at) VALUES (?, ?, ?, ?, ?, 'escalated', ?, ?)").run(
-      t.task,
-      event.revision,
-      claim.id,
-      event.seq,
-      note.seq,
-      `event:${event.seq}`,
-      event.at,
-    );
+    db.prepare(
+      "INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at, ground) VALUES (?, ?, ?, ?, ?, 'escalated', ?, ?, ?)",
+    ).run(t.task, event.revision, claim.id, event.seq, note.seq, `event:${event.seq}`, event.at, counted ? null : JSON.stringify(answers));
   const name = `${claim.id}:${Number(note.seq)}`;
   const done = note.waitsOn === null ? null : (becameDone(db, note.waitsOn)?.revision ?? null);
   if (!before) {
