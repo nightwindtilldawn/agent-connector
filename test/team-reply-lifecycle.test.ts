@@ -9,7 +9,8 @@
 //   the channel says waiting, or taken                      stays sent (the plug-in writes takenAt before it submits)
 //   the channel says started                                stands
 //   the channel says refused, expired too                   failed
-//   the channel's file can't be read (half written)         stays sent, and is asked again
+//   the channel's file can't be read (half written)         stays sent, and is asked again; still so after five
+//                                                           minutes, the channel removes it: failed
 //   the channel no longer knows the id (file removed)       failed
 //   the engine restarted                                    the same, from the ledger; an id never recorded: failed
 //
@@ -117,3 +118,17 @@ for (const [word, end] of [
       await stage.passes(2);
       assert.deepEqual(stage.fact(), [end]);
     }));
+
+test("a reply whose file never becomes whole: the channel removes it in time, and then the reply failed", () =>
+  within(async (stage) => {
+    const was = stage.counted();
+    const id = await stage.replies();
+    stage.plugin.halfWrites(id);
+    await stage.passes();
+    assert.deepEqual([stage.fact(), stage.counted()], [["sent"], was]);
+    stage.channel.tidy(Date.now() + 6 * 60_000);
+    assert.ok(!existsSync(stage.plugin.file(id)));
+    await stage.passes();
+    assert.deepEqual([stage.fact(), stage.counted()], [["failed"], was]);
+    await leaderUnblocks(stage, "never whole");
+  }));

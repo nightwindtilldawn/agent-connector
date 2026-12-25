@@ -14,6 +14,8 @@ export const CHECK_IN_LIFETIME_MS = 20_000;
 export const PROMPT_LIFETIME_MS = 60 * 60 * 1000;
 /** Settled prompt files are removed after this long. */
 const KEEP_SETTLED_MS = 10 * 60 * 1000;
+/** A prompt file that can't be read is being written, for a moment. One that stays so this long never will be whole. */
+const KEEP_UNREADABLE_MS = 5 * 60 * 1000;
 
 export type ReplyState = "waiting" | "taken" | "started" | "refused";
 
@@ -229,7 +231,11 @@ export class ClaudeChannel {
             const settled = v.startedAt !== undefined || v.refused !== undefined;
             if (settled) remove(path, KEEP_SETTLED_MS);
             else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
-          } catch {} // being written: next tidy
+          } catch {
+            // Being written: next tidy. A write that never finished is no receipt and tells nobody anything: once it
+            // is gone, whoever asks about the prompt hears that nothing is known of it, and settles it that way.
+            remove(path, KEEP_UNREADABLE_MS);
+          }
         }
       }
     } catch {} // no replies/ folder yet

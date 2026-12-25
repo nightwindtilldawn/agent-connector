@@ -3155,6 +3155,31 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
                AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
                AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd')
                  AND o.state = 'stands' AND o.id > e.id AND o.id < team_blockers_facts.id));
+          -- While it stood, it also began the leader's allowance anew: a blocker reported after it was the leader's
+          -- to hear of, whatever the leader had been told of before. Without it, the first report since that came
+          -- after the leader had been told of two others was the owner's, and it is now, by the count as it stands
+          -- (2 is BLOCKERS_TOLD of src/team-blockers.ts, as it was when this was written). An owner's answer to that
+          -- report or a later one that stands has settled it since. What is counted: the tellings before that report
+          -- since the last owner's answer that still stands.
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at)
+            SELECT b.task, b.revision, b.claim, b.seq, b.note, 'escalated', 'fell:' || NEW.id || ':' || b.id, b.at FROM team_blockers b
+             WHERE b.task = NEW.task AND b.revision = NEW.revision AND b.seq > NEW.report AND b.task IN (SELECT task FROM team_ruled_tasks)
+               AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer' AND o.how IN ('o', 'd')
+                 AND o.state = 'stands' AND o.report >= b.seq)
+               AND NOT EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = b.id AND t.report < b.seq AND t.id > (
+                 SELECT coalesce(max(o.id), 0) FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer'
+                    AND o.how IN ('o', 'd') AND o.state = 'stands'))
+               AND (SELECT count(DISTINCT t.blocker) FROM team_blockers_tellings t WHERE t.task = b.task AND t.revision = b.revision AND t.blocker <> b.id
+                 AND t.report < b.seq AND t.id > (
+                   SELECT coalesce(max(o.id), 0) FROM team_blockers_facts o WHERE o.task = b.task AND o.revision = b.revision AND o.kind = 'answer'
+                      AND o.how IN ('o', 'd') AND o.state = 'stands')) >= 2
+             ORDER BY b.seq LIMIT 1;
+          -- And a leader's answer to that report or a later one was let in only because the count had begun anew.
+          UPDATE team_blockers_facts SET state = 'failed'
+           WHERE kind = 'answer' AND how = 'm' AND state = 'stands' AND task = NEW.task AND revision = NEW.revision AND id > NEW.id
+             AND task IN (SELECT task FROM team_ruled_tasks)
+             AND report >= (SELECT min(e.report) FROM team_blockers_facts e WHERE e.kind = 'escalated' AND e.task = NEW.task AND e.revision = NEW.revision
+               AND e.ref LIKE 'fell:' || NEW.id || ':%');
         END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.

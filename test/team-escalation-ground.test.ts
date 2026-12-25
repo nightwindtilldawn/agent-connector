@@ -202,6 +202,69 @@ test("an escalation that rests on how many blockers the leader was told of stays
     assert.deepEqual(listed(s, run), ["answered"]);
   }));
 
+const DISK = "The disk is full.";
+const escalations = (s: Setup) => count(s, "team_blockers_facts WHERE kind = 'escalated'");
+/**
+ * The leader was told of two blockers. The owner's message is with the worker's client, which begins the leader's
+ * allowance anew while it stands. A third blocker is reported: the leader's to hear of, as things stand.
+ */
+async function third(s: Setup) {
+  const c = await blocked(s);
+  await says(s, c.claim, SERVER);
+  await s.quiet();
+  const message = (await s.writes(WORKER, "It is up again.")).id as string;
+  await says(s, c.claim, DISK);
+  await s.quiet();
+  assert.deepEqual([stateOf(s, message), answers(s), escalations(s), count(s, "team_blockers_owners"), told(s)], ["queued", ["o stands"], 0, 0, 3]);
+  return { ...c, message };
+}
+
+for (const never of ["failed", "expired", "denied"] as const)
+  test(`the owner's message began the leader's allowance anew and then ${never}: the third blocker is the owner's, as if it had never been written`, () =>
+    within(async (s) => {
+      const { run, message } = await third(s);
+      becomes(s, message, never);
+      assert.deepEqual([answers(s), count(s, "team_blockers_owners"), grounds(s), count(s, "team_blockers_waiting")], [["o failed"], 1, [null], 1]);
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual(listed(s, run), ["answered"]);
+      await s.say(LEAD, WORKER);
+      assert.deepEqual([answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting"), listed(s, run)], [["o failed"], 1, 1, ["answered"]]);
+      // The owner's answer that arrives ends it, as it ends any other.
+      becomes(s, (await s.writes(WORKER, "Clear the cache.")).id as string, "observed");
+      assert.deepEqual([answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [["o failed", "o stands"], 0, 0]);
+    }));
+
+test("the leader answered the third blocker before the owner's message failed: that answer was let in by the message, and falls with it", () =>
+  within(async (s) => {
+    const { run, message } = await third(s);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([answers(s), count(s, "team_blockers_waiting")], [["o stands", "m stands"], 0]);
+    becomes(s, message, "failed");
+    assert.deepEqual([answers(s), count(s, "team_blockers_owners"), grounds(s), count(s, "team_blockers_waiting")], [["o failed", "m failed"], 1, [null], 1]);
+    await s.tick();
+    assert.deepEqual(listed(s, run), ["answered"]);
+  }));
+
+test("the owner answered the third blocker too, and that answer stands: the first one failing changes nothing", () =>
+  within(async (s) => {
+    const { message } = await third(s);
+    await s.writes(WORKER, "Clear the cache.");
+    becomes(s, message, "failed");
+    assert.deepEqual([answers(s), escalations(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [["o failed", "o stands"], 0, 0, 0]);
+  }));
+
+test("the leader had been told of one blocker only: the owner's message failing makes the next one nobody's but its leader's", () =>
+  within(async (s) => {
+    const { claim } = await blocked(s);
+    const message = (await s.writes(WORKER)).id as string;
+    await says(s, claim, SERVER);
+    await s.quiet();
+    becomes(s, message, "failed");
+    assert.deepEqual([answers(s), escalations(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [["o failed"], 0, 0, 1]);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([answers(s), count(s, "team_blockers_waiting")], [["o failed", "m stands"], 0]);
+  }));
+
 test("what an escalation rests on is never changed afterwards", () =>
   within(async (s) => {
     await comesBack(s);
