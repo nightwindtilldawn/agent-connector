@@ -909,6 +909,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team (draft, switched off): before a message to a blocked worker is written, the engine asks what became of everything on its way to the run's waiting sessions and works out anew which tasks wait in a circle. Before, a leader's answer written right after the owner broke a circle was recorded as written into the circle and never counted.
+- Team (draft, switched off): a wake-up tells the leader by what it recorded of itself when it left. Before, the owner replacing the leader before the engine heard that the client had started on the wake-up lost that telling, and the third blocker wasn't the owner's.
 - Team (draft, switched off): whether a message is its run's leader's answer is fixed when the message is written: its sender led the run then, and the blocker was the leader's to answer. Before, that was asked when the engine heard that the client had started on the message, so replacing the leader in between changed whether the answer counted.
 - Team (draft, switched off): whose a blocker is no longer depends on the order the engine heard of a wake-up and an answer in. The leader's allowance counts blockers reported after the one the owner answered last, and a leader's answer goes with a telling of the same report, whichever was recorded first. Before, a telling recorded after the owner's answer to the same blocker used up part of the new allowance.
 - Team (draft, switched off): the owner's reply from the app that its session's client starts on after the session reported again answers nothing. Before, it was placed after everything recorded so far and so ended an escalation made for a later report, and began the leader's allowance of two blockers anew.

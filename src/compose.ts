@@ -117,6 +117,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     access,
     policy: () => policy.get(),
     limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), teamRuns.limiter],
+    // What a message to a blocked worker is recorded as goes by the ledger at that moment (src/working-claims.ts).
+    writing: (to) => workClaims.teamWriting(to),
   });
   // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
   // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a

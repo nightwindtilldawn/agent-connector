@@ -3154,6 +3154,35 @@ export class WorkClaims {
       this.deps.teamWork?.failed?.(error);
     }
   }
+  /**
+   * Before a message to a session is written. Whether it is its run's leader's answer is recorded with it, by what the
+   * ledger says at that moment: whose the blocker is, and whether its task waits in a circle. Both go by answers that
+   * count once their clients started on them, and the journal learns of a start at its pass. So for a session that
+   * waits on a blocker in a team run, the journal and the channel are asked first about everything on its way to the
+   * sessions that wait in that run and to its leader, and what waits for what is worked out anew. Then the record
+   * doesn't depend on when the pass last ran. Nobody else has that: with Team off, or for a session that waits for
+   * nothing, one plain read and nothing more. Never throws.
+   */
+  teamWriting(to: { agent: string; sessionId: string }): void {
+    try {
+      const sessions = this.db
+        .prepare(
+          `WITH runs AS (SELECT DISTINCT rt.run FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.state = 'current' AND b.session = ?)
+           SELECT d.session FROM runs JOIN team_runs r ON r.id = runs.run JOIN work_designations d ON d.id = r.leader AND d.state = 'live'
+           UNION SELECT b.session FROM runs JOIN team_ruled_tasks rt ON rt.run = runs.run JOIN team_blockers b ON b.task = rt.task AND b.state = 'current'`,
+        )
+        .all(`${to.agent}:${to.sessionId}`) as Array<{ session: string }>;
+      if (!sessions.length) return;
+      for (const { session } of sessions) {
+        const at = session.indexOf(":");
+        if (at > 0) this.deps.teamWork?.heard?.({ agent: session.slice(0, at), sessionId: session.slice(at + 1) });
+      }
+      this.followReplies();
+      this.team.circles();
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+    }
+  }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followReplies() {
     for (const { ref, receipt } of unsettledReplies(this.db)) this.followReply(ref, receipt);
