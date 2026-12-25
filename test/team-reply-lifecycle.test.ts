@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
+import { WORKER } from "./team-engine.ts";
 import { leaderUnblocks, table, within } from "./team-reply-channel.ts";
 
 // The paths on which the reply arrives, or is still on its way at the end.
@@ -95,3 +96,24 @@ test("two replies in a row, the first refused and the second started: one failed
     await stage.passes();
     assert.deepEqual([stage.fact(), stage.counted()], [["failed", "stands"], answered], "the same files read again by another engine");
   }));
+
+// The worker gives its task up while the reply is on its way. The call reads the channel's word first, as a report
+// does, also when no pass has: what the client said by then is what became of the reply, and it stays so.
+for (const [word, end] of [
+  ["started", "stands"],
+  ["refused", "failed"],
+  ["taken", "sent"],
+] as const)
+  test(`the worker releases its task before a pass read that the reply was ${word}: the reply ${end === "sent" ? "is still on its way" : end}`, () =>
+    within(async (stage) => {
+      const { s, claim } = stage;
+      const id = await stage.replies();
+      stage.plugin.says(id, word);
+      const answer = await s.ask(WORKER, "release_task", { claim, reason: "Not mine to do." });
+      assert.notEqual(answer.ok, false, JSON.stringify(answer));
+      assert.deepEqual(stage.fact(), [end]);
+      await stage.passes();
+      await stage.restarts();
+      await stage.passes(2);
+      assert.deepEqual(stage.fact(), [end]);
+    }));

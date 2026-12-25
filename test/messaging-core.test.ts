@@ -273,6 +273,31 @@ test("messenger: restart recovery looks for evidence and never redispatches; unc
   assert.equal(t.messenger.journal.get(lost.id)!.idempotencyKey, "x");
 });
 
+test("messenger: an uncertain message whose client then definitely refuses it has failed, with the client's reason", async () => {
+  const t = setup();
+  t.beta.state.next = "queued";
+  const sent = await t.send(A1, toB2, "t");
+  const id = sent.id!;
+  assert.equal(sent.state, "queued");
+  // Its evidence can't be found for a moment, and is back: the client hasn't decided yet.
+  t.beta.evidence.set(id, "unknown");
+  assert.equal(t.messenger.follow(), 1);
+  assert.equal(t.messenger.journal.get(id)!.state, "uncertain");
+  t.beta.evidence.set(id, "pending");
+  assert.equal(t.messenger.follow(), 0);
+  assert.equal(t.messenger.journal.get(id)!.state, "uncertain");
+  // Then the client says that it did not run it. That is taken in, also by an engine that starts later.
+  t.beta.evidence.set(id, { failed: "The prompt expired." });
+  const second = new Messenger(t.db, t.integrations, { projects: t.projects, access: t.access });
+  assert.equal(second.follow(), 1);
+  assert.deepEqual([second.journal.get(id)!.state, second.journal.get(id)!.reason], ["failed", "The prompt expired."]);
+  // What failed stays so, whatever is found afterwards, and nothing was sent again.
+  t.beta.evidence.set(id, "observed");
+  assert.equal(second.follow(), 0);
+  assert.equal(second.journal.get(id)!.state, "failed");
+  assert.equal(t.beta.dispatched.length, 1);
+});
+
 test("messenger: a refused dispatch fails, an unclear or crashed one is uncertain", async () => {
   const t = setup();
   t.beta.state.next = "refused";

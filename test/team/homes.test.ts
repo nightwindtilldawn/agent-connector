@@ -100,31 +100,24 @@ test("every file here has the homes set before it loads anything else", () => {
 
 const TESTS = join(import.meta.dirname, "..");
 const HOMES_FILE = join(import.meta.dirname, "homes.ts");
+// The other tests' own way to the same end (test/empty-homes.ts): each agent's folder is an empty one. A rehearsal has
+// more pointed away, the user's own folders too, so every file in this folder still takes ./homes.ts.
+const EMPTY_HOMES_FILE = join(TESTS, "empty-homes.ts");
+const HOMES_FILES = [HOMES_FILE, EMPTY_HOMES_FILE];
 const CONFIG_FILE = join(TESTS, "..", "src", "config.ts");
+// Where the older tests' servers are started for them (serveWorkbench). It loads nothing of src until it is called, so
+// the file that calls it is the one that starts a server.
+const STARTER = join(TESTS, "workbench-client.ts");
 
-// The test files that started a server before there were rehearsals. Nothing is added here: a new one imports the homes.
+// The test files that started a server before there were rehearsals, and still set no homes first. Nothing is added
+// here: a new one imports the homes. One that has them set now, or starts no server any more, leaves the list.
 const OLDER = [
-  "antigravity-desktop.test.ts",
   "approvals.test.ts",
   "engine-start-child.ts",
-  "grok-workbench-trial.test.ts",
-  "knowledge-claude-rollout-http.test.ts",
-  "muse-session.test.ts",
-  "native-releases-server.test.ts",
-  "native-session.test.ts",
-  "native-start-server.test.ts",
   "operations-http.test.ts",
-  "ordinary-memory-mcp.test.ts",
   "reply.test.ts",
   "requests.test.ts",
-  "session-projects.test.ts",
-  "stage7-acceptance.test.ts",
   "workbench-auth.test.ts",
-  "working-guidelines.test.ts",
-  "working-offers.test.ts",
-  "working-reviews.test.ts",
-  "working-roles.test.ts",
-  "working-state.test.ts",
   "workstreams.test.ts",
 ].map((f) => join(TESTS, f));
 
@@ -137,28 +130,34 @@ function runs(file: string, seen = new Set<string>(), order: string[] = []): str
   return order;
 }
 
+/** Whether the first thing a file loads is one of the two files that set the homes. */
+function homesFirst(file: string): boolean {
+  const first = loadsOf(file)[0];
+  return Boolean(first?.startsWith(".")) && HOMES_FILES.includes(join(file, "..", first));
+}
+
 test("every test file that starts a server has the homes set first, and so does every file that loads one", () => {
   const files = readdirSync(TESTS, { recursive: true, encoding: "utf8" })
     .filter((f) => /\.tsx?$/.test(f))
     .map((f) => join(TESTS, f));
-  const starts = files.filter((f) => /^(?!\s*(?:\/\/|\*)).*\bstartServer\(/m.test(readFileSync(f, "utf8")));
+  const starts = files.filter((f) => f !== STARTER && /^(?!\s*(?:\/\/|\*)).*\b(?:startServer|serveWorkbench)\(/m.test(readFileSync(f, "utf8")));
+  assert.match(readFileSync(STARTER, "utf8"), /\bstartServer\(/, "test/workbench-client.ts is where serveWorkbench starts a server");
   assert.deepEqual(
     OLDER.filter((f) => !starts.includes(f)),
     [],
     "one that starts no server any more leaves the list",
   );
+  assert.deepEqual(OLDER.filter(homesFirst), [], "one that has the homes set first leaves the list");
   const held = starts.filter((f) => !OLDER.includes(f));
   assert.ok(held.length >= 10, `${held.length} files start a server`);
-  for (const file of held) {
-    const first = loadsOf(file)[0];
-    assert.ok(first?.startsWith(".") && join(file, "..", first) === HOMES_FILE, `${file} imports test/team/homes.ts first`);
-  }
+  for (const file of held) assert.ok(homesFirst(file), `${file} imports test/team/homes.ts or test/empty-homes.ts first`);
   // src/config.ts reads the homes once, as it is loaded. A file that loads one of those may load a part of src before it.
   const late = files.filter((file) => {
     const order = runs(file);
-    return order.some((f) => held.includes(f)) && order.includes(CONFIG_FILE) && order.indexOf(CONFIG_FILE) < order.indexOf(HOMES_FILE);
+    const set = Math.min(...HOMES_FILES.map((f) => order.indexOf(f)).filter((at) => at >= 0));
+    return order.some((f) => held.includes(f)) && order.includes(CONFIG_FILE) && order.indexOf(CONFIG_FILE) < set;
   });
-  assert.deepEqual(late, [], "it loads src/config.ts before test/team/homes.ts: import that first");
+  assert.deepEqual(late, [], "it loads src/config.ts before the homes are set: import test/team/homes.ts or test/empty-homes.ts first");
 });
 
 test("homes a test made itself stay as it set them, and only those in the folder it named", async () => {

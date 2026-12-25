@@ -1651,13 +1651,16 @@ export class Messenger extends EventEmitter {
     }
     for (const m of this.journal.inFlight()) if (this.followOne(m)) settled++;
     // Evidence of an uncertain message can still appear (a Codex thread that ran later): upgrade it, never resend.
+    // So can its client's definite refusal: then it never arrived, and whatever counted on it learns that. The limiters
+    // aren't told: for them a refusal never comes after `uncertain`, and what they hold for it stays held.
     for (const m of this.journal.uncertainSince(now - UNCERTAIN_WATCH_MS)) {
       const delivery = this.integrations.get(m.to.agent)?.delivery;
       try {
-        if (delivery?.observe(m.to.sessionId, { id: m.id, receipt: m.receipt ?? undefined, sentAt: m.acceptedAt ?? m.createdAt }) === "observed") {
-          this.settle(m.id, "observed", { clearReason: true, from: ["uncertain"] });
-          settled++;
-        }
+        const seen = delivery?.observe(m.to.sessionId, { id: m.id, receipt: m.receipt ?? undefined, sentAt: m.acceptedAt ?? m.createdAt });
+        if (seen === "observed") this.settle(m.id, "observed", { clearReason: true, from: ["uncertain"] });
+        else if (typeof seen === "object") this.settle(m.id, "failed", { reason: seen.failed, from: ["uncertain"] });
+        else continue;
+        settled++;
       } catch {} // try again next pass
     }
     return settled;

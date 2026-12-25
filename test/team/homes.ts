@@ -2,8 +2,8 @@
 // looks for running Claude Code and Grok sessions and for providers' caches on this computer, whatever agents it was
 // given, and it finds each place through the environment. So a process that opens a rehearsal has all of them pointed
 // into one temporary folder, which goes when the process ends. src/config.ts reads its places once, as it is loaded:
-// this module is the first import of every file in this folder, and of every other test file that starts a server but
-// for the older ones, which a test holds each of them to.
+// this module is the first import of every file in this folder, and of the team's other test files that start a server.
+// The rest of the tests that start one take test/empty-homes.ts instead, but for the older ones. A test holds each to it.
 //
 // A test that starts a process with homes it made, or that sets some before it loads such a file, says so: it names
 // their folder in AC_TEST_HOMES. What points into that folder stays as the test set it. Everything else is still ours.

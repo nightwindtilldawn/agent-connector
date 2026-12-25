@@ -116,6 +116,75 @@ test("two answers didn't settle it: the escalation holds while one of them stand
     assert.notEqual(listed(s, run)[0], "answered");
   }));
 
+const SERVER = "The test server is down.";
+/**
+ * The owner's first answer arrived and the first blocker is over. A second blocker, a second message that is only with
+ * the client yet, and the second blocker again: the task is the owner's, on the ground of that second message alone.
+ */
+async function twoBlockers(s: Setup) {
+  const c = await blocked(s);
+  const first = (await s.writes(WORKER, "Take the key from the vault.")).id as string;
+  becomes(s, first, "observed");
+  await says(s, c.claim, SERVER);
+  const second = (await s.writes(WORKER, "It is up again.")).id as string;
+  await says(s, c.claim, SERVER);
+  assert.deepEqual([stateOf(s, second), answers(s), count(s, "team_blockers_owners"), grounds(s)], ["queued", ["o stands", "o stands"], 1, [1]]);
+  return { ...c, second };
+}
+
+test("a blocker that came back after an answer that arrived stays the owner's when another escalation falls with its own answer", () =>
+  within(async (s) => {
+    const { run, claim, second } = await twoBlockers(s);
+    // The first blocker comes back, though its answer arrived. That is a reason of its own, recorded beside the other.
+    await says(s, claim);
+    assert.deepEqual([count(s, "team_blockers_owners"), grounds(s), listed(s, run)], [1, [1, 1], ["answered"]]);
+    becomes(s, second, "failed");
+    assert.deepEqual([answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [["o stands", "o failed"], 1, 1]);
+    for (let i = 0; i < 3; i++) await s.tick();
+    // It is still the owner's, whatever passes: its leader's answer doesn't count.
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(
+      [answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting"), listed(s, run)],
+      [["o stands", "o failed"], 1, 1, ["answered"]],
+    );
+  }));
+
+test("the other escalation fell first, and the blocker that then comes back after an answer that arrived is the owner's all the same", () =>
+  within(async (s) => {
+    const { run, claim, second } = await twoBlockers(s);
+    becomes(s, second, "failed");
+    assert.deepEqual([answers(s), count(s, "team_blockers_owners")], [["o stands", "o failed"], 0]);
+    await says(s, claim);
+    assert.deepEqual([count(s, "team_blockers_owners"), grounds(s), listed(s, run)], [1, [1, 1], ["answered"]]);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([answers(s), count(s, "team_blockers_waiting"), listed(s, run)], [["o stands", "o failed"], 1, ["answered"]]);
+  }));
+
+test("a report with no reason of its own records none while another escalation holds, and is its leader's when that one falls", () =>
+  within(async (s) => {
+    const { run, claim, second } = await twoBlockers(s);
+    // A blocker nobody answered yet: it is the owner's only because the task's blockers are.
+    await says(s, claim, "The disk is full.");
+    assert.deepEqual([count(s, "team_blockers_owners"), grounds(s), listed(s, run)], [1, [1], ["answered"]]);
+    becomes(s, second, "failed");
+    assert.deepEqual([count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [0, 1]);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([answers(s), count(s, "team_blockers_waiting")], [["o stands", "o failed", "m stands"], 0]);
+  }));
+
+test("the owner's message was uncertain for a while before its client refused it: it answered nothing, as one refused at once", () =>
+  within(async (s) => {
+    const { run, sent } = await comesBack(s);
+    becomes(s, sent[0]!, "uncertain");
+    assert.deepEqual([answers(s), count(s, "team_blockers_owners"), listed(s, run)], [["o stands"], 1, ["answered"]]);
+    becomes(s, sent[0]!, "failed");
+    assert.deepEqual([answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")], [["o failed"], 0, 1]);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([answers(s), count(s, "team_blockers_waiting"), listed(s, run)], [["o failed", "m stands"], 0, [null]]);
+  }));
+
 test("an escalation that rests on how many blockers the leader was told of stays when an answer fails", () =>
   within(async (s) => {
     const { run, claim } = await blocked(s);
