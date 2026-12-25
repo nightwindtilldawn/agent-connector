@@ -122,7 +122,7 @@ import {
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
-import { PickSelect, PressButton, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, PressIcon, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
 import {
@@ -138,7 +138,6 @@ import {
   Disclosure,
   EmptyState,
   FieldMessage,
-  IconButton,
   LeaderIcon,
   ListIcon,
   Menu,
@@ -181,7 +180,7 @@ type Props = {
 };
 
 type Tab = "talk" | "plan" | "tasks";
-type Sheet = "start" | "leader" | "read" | "new-stream" | null;
+type Sheet = "start" | "who-leads" | "read" | "new-stream" | null;
 
 const browser = (): Storage | undefined => {
   try {
@@ -317,11 +316,11 @@ export function TeamPage({
   // Where a control that jumps takes the owner: the shown part's heading, the task's own, or what waits for them. A new object is a new jump.
   const heading = useRef<HTMLHeadingElement>(null);
   const jumpedTo = useRef<HTMLSpanElement>(null);
-  const [jump, setJump] = useState<{ to: "plan" | "task" | "leader" } | { to: "need"; task: string } | null>(null);
+  const [jump, setJump] = useState<{ to: "plan" | "task" | "who-leads" } | { to: "need"; task: string } | null>(null);
   useLayoutEffect(() => {
     if (!jump) return;
     if (jump.to === "need") arriveAt(side.current?.querySelector<HTMLElement>(`[data-task="${CSS.escape(jump.task)}"]`) ?? side.current);
-    else if (jump.to === "leader") arriveAt(leading.current?.querySelector("select") ?? leading.current);
+    else if (jump.to === "who-leads") arriveAt(leading.current?.querySelector("select") ?? leading.current);
     else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
   }, [jump]);
   const [, roomRef, parts] = useParts();
@@ -487,8 +486,8 @@ export function TeamPage({
     setJump({ to: "need", task });
   };
   const seeLeader = () => {
-    setSheet("leader");
-    setJump({ to: "leader" });
+    setSheet("who-leads");
+    setJump({ to: "who-leads" });
   };
   const inPlan = (task: string) => !sample && hasTask(task);
   const to = recipient(data);
@@ -557,7 +556,13 @@ export function TeamPage({
       <main className="team-main">
         <header className="team-main-head">
           {!railInline && (
-            <IconButton label="Show workstreams and agents" icon={<ListIcon />} aria-expanded={drawer === "rail"} onClick={() => setDrawer("rail")} />
+            <PressIcon
+              label="Show workstreams and agents"
+              icon={<ListIcon />}
+              aria-expanded={drawer === "rail"}
+              subject="rail"
+              onPress={() => setDrawer("rail")}
+            />
           )}
           <div className="team-main-title">
             <h1 ref={heading}>{title}</h1>
@@ -603,7 +608,7 @@ export function TeamPage({
               footer={(close) => (
                 <PressButton
                   variant="quiet"
-                  subject="leader"
+                  subject="who-leads"
                   onPress={() => {
                     close();
                     seeLeader();
@@ -616,27 +621,29 @@ export function TeamPage({
               <span className="team-leader-name">{data.leader ? `Leader · ${sessionName(data, data.leader.session)}` : "Choose a leader"}</span>
             </Menu>
             <span className="team-main-icons">
-              <IconButton
+              <PressIcon
                 label={search === null ? "Search the conversation" : "Close the search"}
                 icon={<SearchIcon />}
                 aria-pressed={search !== null}
-                onClick={() => {
+                subject={search === null ? "search" : "search-close"}
+                onPress={() => {
                   setSearch(search === null ? "" : null);
                   setTab("talk");
                 }}
               />
-              <IconButton
+              <PressIcon
                 label={sideShown ? "Hide the overview" : waiting.length ? `Show the overview: ${waiting.length} need you` : "Show the overview"}
                 icon={<PanelIcon />}
                 aria-expanded={sideShown}
-                onClick={() => (sideInline ? keep((now) => ({ ...now, side: !now.side })) : setDrawer(drawer === "side" ? null : "side"))}
+                subject={sideShown ? "side-hide" : "side-show"}
+                onPress={() => (sideInline ? keep((now) => ({ ...now, side: !now.side })) : setDrawer(drawer === "side" ? null : "side"))}
               />
               {!sideShown && waiting.length > 0 && <Badge tone="warning">{waiting.length}</Badge>}
             </span>
           </div>
         </header>
         <div className="team-top">
-          {sheet !== "leader" && shared.outcome("choose-leader")}
+          {sheet !== "who-leads" && shared.outcome("choose-leader")}
           {unplaced.map((r) => {
             const task = aboutTask(data, r.action);
             return (
@@ -808,7 +815,7 @@ export function TeamPage({
         <p className="team-meta">A run gives the team a goal. Its leader proposes a plan, and nothing is assigned until you approve it.</p>
         <StartRun {...shared} openMessaging={openMessaging} done={() => setSheet(null)} />
       </Dialog>
-      <Dialog open={sheet === "leader"} title="Leader" onClose={() => setSheet(null)}>
+      <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
         <Leader {...shared} section={leading} openSession={sample ? undefined : openSession} />
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>

@@ -75,11 +75,11 @@ test("every control of the Team page that jumps goes through the one helper", ()
   assert.match(page, /seeLeader=\{seeLeader\}/);
   // The plan, a task, the leader's choice in its dialog, and what waits for the owner in the overview: each is a jump,
   // and the one place that makes a jump goes through the helper for every one of them.
-  for (const to of ["plan", "task", "leader"]) assert.match(page, new RegExp(`setJump\\(\\{ to: "${to}" \\}\\)`));
+  for (const to of ["plan", "task", "who-leads"]) assert.match(page, new RegExp(`setJump\\(\\{ to: "${to}" \\}\\)`));
   assert.match(page, /setJump\(\{ to: "need", task \}\)/);
   const jump = page.slice(page.indexOf("if (!jump) return;"), page.indexOf("}, [jump]);"));
   assert.equal(jump.match(/arriveAt\(/g)?.length, 3);
-  assert.match(jump, /if \(jump\.to === "need"\) arriveAt\(.*\);\s+else if \(jump\.to === "leader"\) arriveAt\(.*\);\s+else arriveAt\(/);
+  assert.match(jump, /if \(jump\.to === "need"\) arriveAt\(.*\);\s+else if \(jump\.to === "who-leads"\) arriveAt\(.*\);\s+else arriveAt\(/);
   // A text put back into the composer takes the owner to the composer.
   assert.match(read("TeamComposer.tsx"), /arriveAt\(field\.current\)/);
   assert.match(read("Workbench.tsx"), /if \(revealFocused\.current\) arriveAt\(taskHeading\.current\)/);

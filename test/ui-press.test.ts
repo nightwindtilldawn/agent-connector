@@ -76,7 +76,20 @@ test("the shared button and every button of the Team page follow it", () => {
     for (const [use] of read(file).matchAll(/<Button\b[^\n]*/g)) assert.match(use, /\bsubject=/, `${file}: ${use}`);
 });
 
-test("the selector of a project's views has one place on its page, so switching keeps it and the focus in it", () => {
-  const page = readFileSync(new URL("../web/src/Workbench.tsx", import.meta.url), "utf8");
-  assert.equal(page.match(/\{pageViews\}/g)?.length, 1);
+test("a project's page has no views to switch between: one button leads to the Team room, and the room's own icon buttons follow the press too", () => {
+  const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+  // Team was a view of the project's page, chosen by a selector that had one place there. It is a destination of its
+  // own now (docs/team.md, "The Team room"), so that selector is gone, and nothing on the page stands in for it.
+  const page = read("Workbench.tsx");
+  assert.doesNotMatch(page, /pageViews|Project view/);
+  assert.equal(page.match(/Open Team/g)?.length, 1);
+  // An icon button of the room is made in TeamParts as well, and can't be used without a subject. The shared one
+  // follows a press by the same rule as the shared button.
+  for (const file of ["TeamRail.tsx", "TeamComposer.tsx", "TeamRoom.tsx"]) assert.doesNotMatch(read(file), /<(Icon)?Button\b/, file);
+  assert.match(
+    read("TeamParts.tsx"),
+    /export const PressIcon = \(\{ onPress, \.\.\.button \}: Omit<IconButtonProps, "onClick" \| "subject"> & \{ subject: string; onPress: \(\) => void \}\)/,
+  );
+  const button = read("ui/Button.tsx");
+  assert.equal(button.match(/usePress\(subject, busy, /g)?.length, 2, "the button and the icon button");
 });

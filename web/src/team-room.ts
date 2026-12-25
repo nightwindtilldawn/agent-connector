@@ -352,7 +352,7 @@ const STATUS: Record<UpdateKind, { label: string; tone: "neutral" | "info" | "su
 export const updateStatus = (did: UpdateKind) => STATUS[did];
 
 /** The part a session had in what it sent: Agent Connector's record of what it did says it. */
-export function partIn(data: Pick<TeamPageData, "leader">, entry: Pick<Update, "session" | "did">): string {
+export function partIn(data: { leader: { session: string } | null }, entry: Pick<Update, "session" | "did">): string {
   if (data.leader?.session === entry.session) return "Leader";
   return entry.did === "approved" || entry.did === "changes-requested" ? "Reviewer" : "Worker";
 }

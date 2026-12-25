@@ -4,8 +4,9 @@
 import { type ReactNode, useId } from "react";
 import type { RoomPlace } from "./team-room.ts";
 import { presenceName, type Roster } from "./team-roster.ts";
+import { PressIcon } from "./TeamParts.tsx";
 import { PressButton } from "./TeamParts.tsx";
-import { Avatar, Badge, type DotTone, IconButton, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
+import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
 
 const DOT: Record<Roster["sessions"][number]["state"], DotTone> = { running: "success", open: "info", closed: "off", unknown: "off" };
 
@@ -62,7 +63,7 @@ export function TeamRail({
       <nav className="team-rail-part" aria-labelledby={streams}>
         <div className="team-rail-title">
           <h2 id={streams}>Workstreams</h2>
-          {onNewStream && <IconButton size="sm" label="New workstream" icon={<PlusIcon />} onClick={onNewStream} />}
+          {onNewStream && <PressIcon size="sm" label="New workstream" icon={<PlusIcon />} subject="new-stream" onPress={onNewStream} />}
         </div>
         <ListRow
           mark={<span className="team-hash">#</span>}
@@ -109,7 +110,15 @@ export function TeamRail({
                 selected={place.session === s.session}
                 onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
                 end={
-                  openSession && <IconButton size="sm" label={`Open ${s.name}'s own conversation`} icon={<OpenIcon />} onClick={() => openSession(s.session)} />
+                  openSession && (
+                    <PressIcon
+                      size="sm"
+                      label={`Open ${s.name}'s own conversation`}
+                      icon={<OpenIcon />}
+                      subject={`open:${s.session}`}
+                      onPress={() => openSession(s.session)}
+                    />
+                  )
                 }
               />
             ))}
