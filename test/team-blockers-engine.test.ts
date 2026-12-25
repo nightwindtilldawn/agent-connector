@@ -1008,6 +1008,36 @@ for (const pass of [false, true])
       assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
     }));
 
+// Codex round 25. The last look before a wake-up is handed over is several transactions: the wake-up's causes, then each
+// limiter, which reserves its turn. The run's limiter asked what was on its way, the look at the causes didn't: an
+// owner's answer whose start was heard in between was recorded, and the wake-up it had made needless still went, with
+// the run's last turn. One decision is asked for once, at its start.
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  test(`a wake-up for a blocker the owner answered through ${route} isn't handed over when the start is heard while its delivery is proved: its turn comes back`, () =>
+    within(async (s) => {
+      const { claim } = await held(s, false);
+      await blocked(s, claim, A);
+      const id = await send(s);
+      const going = () => s.teamWakes.list().find((w) => w.state === "sending" && w.causes.some((x) => x.reason === "task-blocked"));
+      let stopped: string | undefined;
+      s.during.proof = async () => {
+        if (stopped !== undefined || !going()) return;
+        stopped = going()!.id;
+        if (s.replied.has(id)) s.replied.set(id, "started");
+        else s.starts(id);
+      };
+      await s.tick();
+      assert.ok(stopped, "it was on its way");
+      const { state, messageId } = s.teamWakes.wake(stopped)!;
+      assert.deepEqual(
+        [answers(s), state, s.messenger.journal.get(messageId!)!.state, { ...s.db.prepare("SELECT state FROM team_turns WHERE message = ?").get(messageId!) }],
+        [[{ how: "o", state: "stands" }], "refused", "failed", { state: "returned" }],
+      );
+    }));
+
 test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
   within(async (s) => {
     const { claim } = await held(s, false);
