@@ -16,7 +16,7 @@ import type { OfferState, OfferView, ProjectWorkSettings, TaskRecord } from "./a
 import type { Db } from "./db.ts";
 import type { ContactQuestion, ContactVerdict, Listed } from "./messaging/contact.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { sessionKey } from "./messaging/principal.ts";
+import { SESSION_KEY, sessionKey } from "./messaging/principal.ts";
 import type { Actor, AgentCaller, AgentOutcome, DesignationGrant, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 import { actionTrust } from "./working-roles.ts";
@@ -105,8 +105,6 @@ const ENGINE: Actor = { kind: "engine", component: "working-claims" };
 const OWNER: Actor = { kind: "owner" };
 const ENDED_SHOWN = 3;
 const OFFER_ACTION = "offer";
-/** A session as the owner and agents name it: "<agent>:<session id>". */
-const SESSION_KEY = /^([\w-]{1,40}):([\w-]{1,128})$/;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /**

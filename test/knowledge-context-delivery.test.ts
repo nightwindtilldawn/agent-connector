@@ -1,14 +1,12 @@
 // Post-admission context delivery (docs/post-admission-delivery.md): the store's one-packet slot, deterministic
 // selection, release-time revalidation and the content-free delivery records. Generated data only.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { memoryContext } from "../src/knowledge/memory-operations.ts";
 import { toolResultText } from "../src/tool-text.ts";
 import { ClaudeTaskReads, contextTerms, TASK_LIFETIME_MS, type ContextEntry, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
@@ -23,34 +21,17 @@ import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { RelayClient } from "../src/relay/relay.ts";
+import { evidenceStore, sha } from "./evidence-store.ts";
 
 const live = () => true;
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function setup(t: TestContext) {
-  const temp = realpathSync.native(tmpdir());
-  const dir = mkdtempSync(join(temp, "ac-context-"));
-  const workspace = join(dir, "workspace");
-  mkdirSync(workspace);
-  const db = openDb(join(dir, "test.db"));
-  t.after(() => {
-    db.close();
-    const target = realpathSync.native(dir);
-    assert.ok(target === dir && dirname(target) === temp && basename(target).startsWith("ac-context-"));
-    rmSync(target, { recursive: true, maxRetries: 3, retryDelay: 200 });
+  const { db, store, curation, enrollment, audience, profile, clock } = evidenceStore(t, {
+    prefix: "ac-context-",
+    profile: "generated deliver profile",
+    collection: { name: "Generated evidence", includeNew: false },
   });
-  const p = new Projects(db).register(workspace);
-  assert.ok(p.ok);
-  const enrollment = randomUUID(),
-    audience = randomUUID(),
-    profile = sha("generated deliver profile");
-  const owner = new KnowledgeEnrollment(db);
-  owner.change({ action: "enroll", id: enrollment, root: p.root });
-  const curation = new OwnerCuration(db, owner);
-  const now = Date.now();
-  const store = new ClaudeTaskReads(db, undefined, () => now);
-  store.configure(enrollment, { name: "Generated evidence", audience, includeNew: false }, null);
-  store.setTrust(profile, null);
+  const now = clock();
   const collection = () => store.view(enrollment).collection!.id;
   /** A record in the collection, or (shared: false) one the unit can't see. */
   const submit = (body: string, shared = true) => {

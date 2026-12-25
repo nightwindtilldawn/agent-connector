@@ -6,7 +6,7 @@ import type { WorkstreamBindingView, WorkstreamsSnapshot, WorkstreamView } from 
 import { initiativeKey } from "../../src/workstream-name.ts";
 import { GROUPING_LIMITS } from "../../src/browser-grouping.ts";
 import { projectName } from "./api.ts";
-import { counted } from "./ImportGrouping.tsx";
+import { counted } from "./words.ts";
 import { type CheckoutOutcome, type CheckoutPreview, type CheckoutRequest, type Organization, placeValue, reordered } from "./organization.ts";
 import { Button } from "./ui/index.ts";
 import { defaultStream, needsOwner, type Placement, type workspace } from "./workspace.ts";

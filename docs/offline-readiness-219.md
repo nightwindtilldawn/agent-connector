@@ -1,5 +1,7 @@
 # Offline queue #219
 
+**Finished.** The three drafts below (PR #220 to #222) were closed, and their work merged as PR #224 on 21 December 2026 (`6fb71c7`). The values still fixed in the code are listed in [Native client compatibility](client-qualification.md), under "Values still fixed in the code". The rest is the record of that review.
+
 All three drafts start from `eb1398f`. No production installation, real sign-in, provider launch or paid service is needed. Each pull request records its exact head, tree and Windows CI. Independent review is outstanding. Use the component branches once each. The version proposal `4a98483` is included in #221.
 
 | Workstream | Branch | Local Windows result (passed / failed / skipped) |

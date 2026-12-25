@@ -1,6 +1,7 @@
 // Session hierarchy: subordinate agent sessions (sub-agents) recorded from the
 // agents' own logs, nested in the sidebar, kept out of messaging, and counted
 // once. Hand-made transcripts in a temporary folder, never the user's agents.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";

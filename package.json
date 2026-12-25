@@ -3,7 +3,7 @@
   "version": "0.5.1",
   "private": true,
   "type": "module",
-  "description": "One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.",
+  "description": "One workbench for Claude Code, Codex, DeepSeek Harness, Grok and Antigravity on Windows.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=24"
@@ -47,6 +47,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@types/mdast": "4.0.4",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

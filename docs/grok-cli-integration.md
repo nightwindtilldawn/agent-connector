@@ -4,7 +4,8 @@
 `codex/grok-foundation`). Stage 7 milestone 4's messaging tools shipped in the same release (PR #39, `d2418c2`), with
 default-deny tool authorization. That release exposed only `whoami` for Grok.
 
-**Unreleased sender candidate.** Grok CLI now declares `whoami`, `list_sessions` and `send_message`.
+**Sender, merged and unreleased.** Grok CLI declares `whoami`, `list_sessions` and `send_message`, and since then also
+`publish_plan`, the task tools and `get_guidelines` (`src/messaging/integrations/grok.ts`).
 The supervised HTTPS relay discovers these tools from the engine. The project's ordinary messaging grants,
 first-contact policy, budgets and revocations apply. Grok has no return channel.
 
@@ -42,7 +43,7 @@ The user's Grok configuration was restored from the installer's backup afterward
   its approval (one dispatch, still marked not to reply) and its decline are covered by an automated test in
   `test/messaging-core.test.ts`.
 
-**12 December 2026, on `claude/grok-managed-completion` (not merged).** The "Open a new session" guidance is built
+**12 December 2026 (merged as PR #133, `ca8de81`).** The "Open a new session" guidance is built
 (§5.4, §7): the installer records when it first wrote its entry, and the workbench shows the guidance under an open
 session that predates it. Verified by automated tests; not yet seen live in a Grok TUI.
 

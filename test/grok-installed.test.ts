@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { grokNativePrincipal } from "../src/agents/grok-quota.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
@@ -19,6 +19,9 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const key = { provider: "grok", operation: randomUUID(), scope: "synthetic" };
 const account = "synthetic";
@@ -263,7 +266,7 @@ test("native admission refuses config overrides in the dedicated home and worksp
   assert.equal(plainGrokProfile(home, workspace), false);
 });
 
-test("the installed trial opens a session only when the client's sign-in answer fits the login on disk", async (t) => {
+test("the installed trial opens a session only when the client's sign-in answer fits the login on disk", async () => {
   const personal = { auth_mode: "Oidc", team_id: null, is_team_principal: false, is_organization_principal: false, gate: null };
   const cursor = "auth0|user_SYNTHETIC";
   const logins = {

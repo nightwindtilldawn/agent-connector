@@ -22,10 +22,9 @@
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { activityHeight, limitItems, MAX_WORKING_ROWS, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
+import { activityHeight, limitItems, MAX_WORKING_ROWS, resetsIn, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
 import { clearFinished, finishedRows, getFinished, noteFinished, setFinished, useFinished, type FinishedRow } from "./finished.ts";
 import { AGENTS, api, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
-import { resetsIn } from "./Limits.tsx";
 import { setStripPrefs, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
 import { fitRows, keepOrder, shortAge, stripView, waitingRows, waitingSummary, type WaitingRow } from "./waiting.ts";
 import "./styles.css";

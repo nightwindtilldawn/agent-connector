@@ -73,6 +73,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.reviewNative>>>();
   const [checking, setChecking] = useState(false);
   const asked = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the choice isn't read here; any change to it drops the last check
   useEffect(() => {
     asked.current++;
     setReview(undefined);

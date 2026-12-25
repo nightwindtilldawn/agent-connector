@@ -1,21 +1,22 @@
 // Shared Working State, first increment (docs/working-state.md): owner-curated task records and the read-only board.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
-import { Integrations } from "../src/messaging/integration.ts";
 import { TASK_LIMITS, TaskError, WorkingState, taskInput, type TaskInput } from "../src/working-state.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { freshLedger } from "./ledger.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
 
 function store() {
   const dir = mkdtempSync(join(tmpdir(), "ac-ws-"));
-  const db = openDb(join(dir, "ledger.db"));
-  return { db, ws: new WorkingState(db), done: () => (db.close(), rmSync(dir, { recursive: true, force: true })) };
+  const db = freshLedger(join(dir, "ledger.db"));
+  const done = () => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { db, ws: new WorkingState(db), done };
 }
 
 const task = (id: string, extra: Partial<TaskInput> = {}) => ({ id, title: `Task ${id}`, objective: `Do ${id}.`, acceptance: [`${id} works`], ...extra });
@@ -194,21 +195,8 @@ test("a row of an unknown schema is left out, never guessed at", () => {
 
 test("the workbench imports, updates and shows the board; a stale or malformed write is refused", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-ws-http-"));
-  const db = openDb(join(dir, "ledger.db"));
-  const port = await freePort();
-  const server = startServer({
-    db,
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: join(dir, "web"),
-    dataDir: dir,
-    port,
-    integrations: new Integrations(),
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const db = freshLedger(join(dir, "ledger.db"));
+  const { server, base } = await serveWorkbench({ db, dataDir: dir });
   const post = (body: unknown) =>
     fetch(
       `${base}/api/v1/working-state/tasks`,

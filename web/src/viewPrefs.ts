@@ -2,7 +2,7 @@
 // browser: Default (readable summaries), Compact (tighter, for long coding
 // sessions) or Raw logs (every tool's own name, input and output, open), and
 // the column's width. One small store, so Settings and the conversation agree.
-import { useSyncExternalStore } from "react";
+import { browserStore } from "./browserStore.ts";
 
 export type DisplayMode = "default" | "compact" | "raw";
 export type Width = "default" | "wide";
@@ -11,12 +11,9 @@ export interface ViewPrefs {
   width: Width;
 }
 
-const KEY = "agent-connector.view";
-const listeners = new Set<() => void>();
-
-function load(): ViewPrefs {
+const store = browserStore("agent-connector.view", (text): ViewPrefs => {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const v = JSON.parse(text ?? "null");
     return {
       mode: v?.mode === "compact" || v?.mode === "raw" ? v.mode : "default",
       width: v?.width === "wide" ? "wide" : "default",
@@ -24,24 +21,7 @@ function load(): ViewPrefs {
   } catch {
     return { mode: "default", width: "default" };
   }
-}
+});
 
-let current = load();
-
-export function setViewPrefs(change: Partial<ViewPrefs>) {
-  current = { ...current, ...change };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {} // storage off: changes last this visit
-  for (const l of listeners) l();
-}
-
-export function useViewPrefs(): ViewPrefs {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => current,
-  );
-}
+export const setViewPrefs = (change: Partial<ViewPrefs>) => store.set({ ...store.get(), ...change });
+export const useViewPrefs = store.use;

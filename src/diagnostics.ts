@@ -10,6 +10,7 @@ import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery, type ExecutionProfileDescriptor } from "./execution-profile.ts";
 import { Registry, type Query } from "./registry/registry.ts";
+import { writeTransaction } from "./transaction.ts";
 import { z } from "zod";
 
 // Operator checks must share the engine's installation history. Never
@@ -134,15 +135,7 @@ export class DiagnosticLifecycle {
     this.registry = new Registry(db, { now });
   }
   private atomic<T>(work: () => T) {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    return writeTransaction(this.db, work);
   }
 
   private inventory(q: Query): Inventory | undefined {

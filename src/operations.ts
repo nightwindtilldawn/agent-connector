@@ -10,6 +10,7 @@ import type { OperationRequestView, OperationsView, OperationState } from "./api
 import { AuditLog } from "./messaging/audit.ts";
 import type { Principal } from "./messaging/principal.ts";
 import { approvalMs, canonicalScope, operationOf, planOf, type OperationScope } from "./operation-registry.ts";
+import { writeTransaction } from "./transaction.ts";
 
 export const REQUEST_MS = 30 * 60_000;
 const REQUESTS_PER_HOUR = 20;
@@ -256,15 +257,7 @@ export class Operations {
   }
 
   private transaction<T>(run: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return writeTransaction(this.db, run);
   }
 
   private settle() {

@@ -3,6 +3,7 @@
 import { config } from "../config.ts";
 import type { NativeModel } from "../api-types.ts";
 import type { JsonProcess } from "../quotas.ts";
+import { CODEX_CLIENT } from "./codex-hook-review.ts";
 
 const unavailable = "Could not read the model list.";
 const PAGES = 5;
@@ -19,7 +20,7 @@ export async function codexModels(server: JsonProcess): Promise<NativeModel[]> {
     return answer.result;
   };
   try {
-    await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+    await request("initialize", { clientInfo: CODEX_CLIENT });
     server.send({ method: "initialized" });
     const models: NativeModel[] = [];
     let cursor: string | undefined;

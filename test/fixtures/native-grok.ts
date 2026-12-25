@@ -1,13 +1,11 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "../../src/grok-native-session.ts";
 import { grokFileIdentity } from "../../src/grok-process.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 import { directoryPin, privateEnvironment, temporaryDirectory, processPipes } from "../../src/grok-native-process.ts";
+import { compileFixture } from "./compile.ts";
 
 // Compile a disposable local peer. No configurable program, account path,
 // workspace, model, URL or launcher registration can turn this into hosted use.
@@ -28,14 +26,7 @@ export async function prepareNativeGrokFixture() {
     const login = join(grok, "synthetic-login");
     await writeFile(login, "fixture-" + randomUUID().replaceAll("-", ""), { flag: "wx" });
     const executable = join(root, "fixture.exe");
-    const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-    const source = fileURLToPath(new URL("./native-acp.cs", import.meta.url));
-    await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/reference:System.Web.Extensions.dll", "/out:" + executable, source], {
-      cwd: root,
-      windowsHide: true,
-      timeout: 10000,
-      env: privateEnvironment(home, root),
-    });
+    await compileFixture("native-acp.cs", executable, privateEnvironment(home, root));
     const file = grokFileIdentity(executable),
       signIn = grokFileIdentity(login);
     if (!file || !signIn) throw Error("Unqualified Windows fixture.");

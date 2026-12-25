@@ -25,6 +25,7 @@ import {
 } from "../../src/api-types.ts";
 import { FOUND_ON_TEAM_PAGE } from "./confirmation.ts";
 import { refused } from "./organization.ts";
+import { counted } from "./words.ts";
 
 /** The engine's own limits (src/working-state.ts), which the page can't import. A test holds them to be the same. */
 export const TASK_FILE = "tasks/1";
@@ -67,7 +68,7 @@ export interface TaskDraft {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-export const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export { counted }; // project-settings.ts still takes it from here
 export const isClosed = (status: TaskStatus) => status === "done" || status === "cancelled";
 /** Whether a form applies to a task at this status. Only an unfinished task is cancelled, and only a closed one reopened. */
 export const applies = (kind: TaskFormKind, status: TaskStatus) => (kind === "cancel" ? !isClosed(status) : kind === "reopen" ? isClosed(status) : true);

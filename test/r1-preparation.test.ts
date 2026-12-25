@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requireAuthorized } from "../experiments/delivery-experiment/execution/seam.ts";
 import {
@@ -28,6 +27,7 @@ import {
 import { isSealedPreflight, preflight, REQUIRED_CHECKS } from "../experiments/delivery-experiment/preparation/preflight.ts";
 import { checkBuilds, checkCaseFile, checkCasePackets, checkProtocol } from "../experiments/delivery-experiment/preparation/prerun.ts";
 import { measureHandoff, PROTOCOL } from "../experiments/delivery-experiment/protocol.ts";
+import { tempDir } from "./temp-dir.ts";
 
 const frozen = readFileSync(new URL("../docs/delivery-experiment-protocol-v3.md", import.meta.url), "utf8");
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -48,9 +48,12 @@ const auth = (over: Partial<ExecutionAuthorization> = {}): ExecutionAuthorizatio
   ...over,
 });
 
+/** Every gate's folder is made in here. */
+const folders = tempDir({ after }, "r1-auth-");
+
 /** A fresh owner folder outside the checkout, with the record written to it, for a test gate. Its clock can be moved. */
 function gate(record: ExecutionAuthorization | string | null, now = NOW): TestGateConfig & { dir: string; time: { now: number } } {
-  const dir = mkdtempSync(join(tmpdir(), "r1-auth-"));
+  const dir = mkdtempSync(join(folders, "gate-"));
   const recordPath = join(dir, "authorization.json");
   if (record !== null) writeFileSync(recordPath, typeof record === "string" ? record : JSON.stringify(record));
   const time = { now };

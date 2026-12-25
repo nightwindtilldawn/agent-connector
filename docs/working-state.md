@@ -27,8 +27,10 @@ change is written to the audit log as the owner's.
 
 - **A task record describes work and never authorizes it.** An assignee, a status or an evidence link grants no
   agent any access, and records nothing as verified.
-- **Only the owner writes records** in this increment, from the workbench. No agent reads or changes them yet.
-  Authorized claiming, progress updates and coordination come in later increments, each reviewed.
+- **Only the owner writes records**, from the Workbench, and only the owner marks a task done. Agents in the task's
+  project can list it. When the project's **Agent claims** setting, Off by default, allows it, they can also claim it,
+  report progress and propose completion: [claiming](working-state-claiming.md). A session the owner designated can also offer or
+  review tasks: [offers and reviews](working-state-teams.md), [roles](workstream-roles.md), [reviews in practice](passive-review.md).
 
 ## Using it
 

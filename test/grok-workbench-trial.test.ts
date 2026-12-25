@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,7 +7,6 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Billing } from "../src/billing.ts";
 import { config } from "../src/config.ts";
-import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
 import { operations, trialPrompt, trialConfig, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
@@ -26,11 +26,12 @@ import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { nativeReleases, selectionId } from "../src/native-releases.ts";
+import { selectionId } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { prepareNativeGrokFixture } from "./fixtures/native-grok.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 const launch = "/api/v1/workbench/launchers",
@@ -49,7 +50,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   config.dataDir = dataDir;
   config.grokHome = join(root, "empty-monitor");
   mkdirSync(dataDir);
-  const db = openDb(join(dataDir, "ledger.db"));
+  const db = freshLedger(join(dataDir, "ledger.db"));
   let shutdown: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {

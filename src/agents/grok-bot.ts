@@ -15,6 +15,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { SessionView, TokenTotals } from "../api-types.ts";
+import { logOnce } from "../log-once.ts";
 import { clampPercent, type QuotaReader, type QuotaReading } from "../quotas.ts";
 import type { ConversationItem } from "./types.ts";
 
@@ -61,8 +62,11 @@ export function cachePath(dir: string, key: string): string {
   return join(dir, name.length <= 240 ? name : `${base32(createHash("sha256").update(key).digest())}.kblob`);
 }
 
-/** A key's value, when its file names that key and holds one of `schemas`. */
-export function cacheValue(dir: string, key: string, schemas: number[]): any {
+/**
+ * A key's value, when its file names that key and holds one of `schemas`. Another schema is refused as if the entry
+ * weren't there, and the log says so once: `what` names the entry, because the key holds the account's id.
+ */
+export function cacheValue(dir: string, key: string, schemas: number[], what: string): any {
   const path = cachePath(dir, key);
   try {
     const st = lstatSync(path);
@@ -74,7 +78,11 @@ export function cacheValue(dir: string, key: string, schemas: number[]): any {
       text = text.slice(nl + 1);
     }
     const v = JSON.parse(text);
-    return schemas.includes(v?.schemaVersion) ? v.value : undefined;
+    const schema = v?.schemaVersion;
+    if (schemas.includes(schema)) return v.value;
+    const found = typeof schema === "number" ? `schema ${schema}` : "no schema number";
+    logOnce(`grok-bot-cache:${what}:${found}`, `[grok-bot] the cached ${what} has a format this version can't read`, found);
+    return undefined;
   } catch {
     return undefined;
   }
@@ -82,7 +90,7 @@ export function cacheValue(dir: string, key: string, schemas: number[]): any {
 
 /** The account the app is signed in to ("<provider>|<user>"), or undefined. */
 export function grokBotAccount(dir = grokBotDir()): string | undefined {
-  const v = cacheValue(dir, ACCOUNT_KEY, [1]);
+  const v = cacheValue(dir, ACCOUNT_KEY, [1], "account");
   return typeof v === "string" && v ? v : undefined;
 }
 
@@ -100,7 +108,7 @@ export interface BotSession extends SessionView {
 }
 
 function transcript(dir: string, account: string, bot: string): any[] {
-  const v = cacheValue(dir, keyOf(account, `transcript.replicas.${component(bot)}`), [1]);
+  const v = cacheValue(dir, keyOf(account, `transcript.replicas.${component(bot)}`), [1], "conversation");
   return Array.isArray(v?.entries) ? v.entries : [];
 }
 
@@ -123,7 +131,7 @@ export function botTurnRunning(entries: any[], now = Date.now()): boolean {
 export function grokBotSessions(dir = grokBotDir(), botId?: string): BotSession[] {
   const account = grokBotAccount(dir);
   if (!account) return [];
-  const roster = cacheValue(dir, keyOf(account, "roster.last-roster"), [4]);
+  const roster = cacheValue(dir, keyOf(account, "roster.last-roster"), [4], "bot list");
   const rows: any[] = Array.isArray(roster?.rows) ? roster.rows : [];
   const out: BotSession[] = [];
   const seen = new Set<string>();
@@ -193,7 +201,7 @@ export const grokBotQuota = (dir?: string): QuotaReader => ({
     if (!account) return null; // not installed or signed out: show nothing
     const base = { agent: "grok-bot", source: "Grok Bot's cache" } as const;
     // 1.1.0 and later write schema 3 (prepaid-balance fields added); earlier ones 2.
-    const v = cacheValue(d, keyOf(account, "weekly-usage.cache"), [3, 2]);
+    const v = cacheValue(d, keyOf(account, "weekly-usage.cache"), [3, 2], "weekly usage");
     if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
     if (v.kind !== "present" || v.selectedTeamId != null)
       return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };

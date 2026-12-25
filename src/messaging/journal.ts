@@ -170,12 +170,12 @@ export class Journal {
 
   /** Uncertain messages younger than `since`: evidence of them may still turn up (only ever upgraded to observed). */
   uncertainSince(since: number): JournalMessage[] {
-    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'uncertain' AND created_at >= ? ORDER BY created_at").all(since) as any[]).map(fromRow);
+    return this.db.prepare("SELECT * FROM agent_messages WHERE state = 'uncertain' AND created_at >= ? ORDER BY created_at").all(since).map(fromRow);
   }
 
   /** Held messages whose time for the user's decision has passed. */
   heldExpired(now: number): JournalMessage[] {
-    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' AND expires_at <= ? ORDER BY created_at").all(now) as any[]).map(fromRow);
+    return this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' AND expires_at <= ? ORDER BY created_at").all(now).map(fromRow);
   }
 
   /** Whether a message from `from` to `to` is waiting for the user now. */
@@ -196,21 +196,20 @@ export class Journal {
   }
 
   held(): JournalMessage[] {
-    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' ORDER BY created_at").all() as any[]).map(fromRow);
+    return this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' ORDER BY created_at").all().map(fromRow);
   }
 
   /** Pull replies waiting for the requester (docs/pull-replies-design.md). */
   retrievable(): JournalMessage[] {
-    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'retrievable' ORDER BY created_at").all() as any[]).map(fromRow);
+    return this.db.prepare("SELECT * FROM agent_messages WHERE state = 'retrievable' ORDER BY created_at").all().map(fromRow);
   }
 
   /** Direct replies to `parent` from the session it went to, addressed to its sender: the only ones get_replies lists. */
   repliesTo(parent: JournalMessage, states: readonly MessageState[], limit = 20): JournalMessage[] {
     if (parent.from.kind !== "agent-session") return [];
-    return (
-      this.db
-        .prepare(
-          `SELECT * FROM agent_messages AS m WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
+    return this.db
+      .prepare(
+        `SELECT * FROM agent_messages AS m WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
              AND state IN (${states.map(() => "?").join(",")})
            ORDER BY state = 'retrievable' DESC, updated_at DESC,
              -- Two handovers can share a millisecond. Their first-retrieval audit rows were committed
@@ -218,15 +217,16 @@ export class Journal {
              CASE WHEN state = 'retrieved' THEN (
                SELECT MAX(a.id) FROM audit_log AS a WHERE a.at = m.updated_at AND a.action = 'retrieve' AND a.subject = m.id
              ) END DESC, m.id LIMIT ?`,
-        )
-        .all(parent.id, parent.from.agent, parent.from.sessionId, parent.to.agent, parent.to.sessionId, ...states, limit) as any[]
-    ).map(fromRow);
+      )
+      .all(parent.id, parent.from.agent, parent.from.sessionId, parent.to.agent, parent.to.sessionId, ...states, limit)
+      .map(fromRow);
   }
 
   inFlight(): JournalMessage[] {
-    return (
-      this.db.prepare(`SELECT * FROM agent_messages WHERE state IN (${IN_FLIGHT.map(() => "?").join(",")}) ORDER BY created_at`).all(...IN_FLIGHT) as any[]
-    ).map(fromRow);
+    return this.db
+      .prepare(`SELECT * FROM agent_messages WHERE state IN (${IN_FLIGHT.map(() => "?").join(",")}) ORDER BY created_at`)
+      .all(...IN_FLIGHT)
+      .map(fromRow);
   }
 
   /** Keep outstanding approvals reachable even when they fall outside the latest 100 rows. */
@@ -240,6 +240,6 @@ export class Journal {
   }
 
   recent(limit = 50): JournalMessage[] {
-    return (this.db.prepare("SELECT * FROM agent_messages ORDER BY created_at DESC LIMIT ?").all(limit) as any[]).map(fromRow);
+    return this.db.prepare("SELECT * FROM agent_messages ORDER BY created_at DESC LIMIT ?").all(limit).map(fromRow);
   }
 }

@@ -47,24 +47,22 @@ export function listSessions(
 ): SessionView[] {
   // A link can point outside the sidebar's most recent page. Restrict the SQL
   // before limiting rows, then apply the same visibility and live-state rules.
+  // The page's sessions are chosen first, so only their calls are added up, not the whole ledger's.
   const keys = key === undefined ? [] : [key];
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
-       WHERE s.updated_at IS NOT NULL ${key === undefined ? "" : "AND s.key = ?"}
-       GROUP BY s.key ORDER BY s.updated_at DESC LIMIT ?`,
+       WHERE s.key IN (
+         SELECT key FROM sessions WHERE updated_at IS NOT NULL ${key === undefined ? "" : "AND key = ?"} ORDER BY updated_at DESC, key LIMIT ?
+       )
+       GROUP BY s.key ORDER BY s.updated_at DESC, s.key`,
     )
     .all(...keys, limit) as any[];
-  // A session's model is the one that wrote most of its output.
-  const models = new Map<string, string>();
-  const best = new Map<string, number>();
-  const modelQuery = `SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' ${key === undefined ? "" : "AND session = ?"} GROUP BY session, model`;
-  for (const m of db.prepare(modelQuery).all(...keys) as any[]) {
-    if ((best.get(m.session) ?? -1) < m.output) {
-      best.set(m.session, m.output);
-      models.set(m.session, m.model);
-    }
-  }
+  // A session's model is the one that wrote most of its output; the first by name when two wrote the same.
+  const topModel = db.prepare(
+    "SELECT model, SUM(output) AS written FROM events WHERE session = ? AND model <> 'Unknown' GROUP BY model ORDER BY written DESC, model LIMIT 1",
+  );
+  const modelOf = (session: string) => (topModel.get(session)?.model as string | undefined) ?? null;
   const visibility = new Map(integrations.all().map((i) => [i.id, i.workbench?.visibility?.()]));
   const fromLedger: SessionView[] = rows
     .filter((r) => visibility.get(r.agent)?.(r.session_id, r.file, totals(r).total > 0) ?? true)
@@ -91,7 +89,7 @@ export function listSessions(
         state: waiting.has(r.key) ? "waiting" : openIfReachable(state, checkedIn),
         ...(signalAt != null && signalAt <= now && signalAt > now - RECENT_MS && { executionUntil: signalAt + RECENT_MS }),
         reachable: checkedIn || (integration?.replies?.canQueue?.() ?? false),
-        model: models.get(r.key) ?? null,
+        model: modelOf(r.key),
         tokens: totals(r),
         ...(typeof r.parent === "string" && { parentKey: r.parent || null }),
         ...((r.role_task || r.role_nickname) && { role: { task: r.role_task ?? null, nickname: r.role_nickname ?? null } }),
@@ -135,7 +133,7 @@ export function listSessions(
       external.push({
         ...s,
         reachable: reachable.has(s.key) || s.reachable,
-        ...(workbench.ledgerUsage && { model: models.get(s.key) ?? s.model, tokens: totals(usage.get(s.key)) }),
+        ...(workbench.ledgerUsage && { model: modelOf(s.key) ?? s.model, tokens: totals(usage.get(s.key)) }),
       });
     }
   }

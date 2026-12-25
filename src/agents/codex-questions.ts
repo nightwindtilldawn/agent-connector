@@ -9,25 +9,23 @@
 // ends; any later message from the person closes it, as Codex then goes on
 // from that message. A reply is queued as the thread's next message
 // (`thread/queue/add`), so a turn still running takes it once it ends.
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync } from "node:fs";
 import { Billing } from "../billing.ts";
 import type { Db } from "../db.ts";
 import type { RequestView } from "../api-types.ts";
 import type { Requests } from "../requests.ts";
-import type { Decision, ParsedRequest } from "./claude-requests.ts";
+import { str, type Decision, type ParsedRequest } from "./claude-requests.ts";
+import { questionReplyMessage, type QuestionReply } from "./codex-question-reply.ts";
 import { codexIsArchived, codexIsReviewer, userWords } from "./codex.ts";
 import { clientIdOf, logHasClientId, codexEnqueue, codexQueueBilling } from "./codex-send.ts";
+import { readTail } from "../files.ts";
 import { logOnce, recovered } from "../log-once.ts";
 
 const TOOL = "request_user_input_async";
-const OPEN = "<send_user_message_question_reply>";
-const CLOSE = "</send_user_message_question_reply>";
 /** How much of a log's end is read for questions. */
 const TAIL = 2 * 1024 * 1024;
 /** Questions older than this are not shown. */
 const MAX_AGE = 24 * 60 * 60 * 1000;
-
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 export interface CodexAsk {
   callId: string;
@@ -96,21 +94,6 @@ export function openQuestions(text: string): CodexAsk[] {
   return asks;
 }
 
-/** The end of a file, from its first whole line. */
-function tail(file: string): string {
-  const fd = openSync(file, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, TAIL);
-    const buf = Buffer.alloc(length);
-    readSync(fd, buf, 0, length, size - length);
-    const text = buf.toString("utf8");
-    return length < size ? text.slice(text.indexOf("\n") + 1) : text;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** The card for a question set. */
 export function questionCard(sessionId: string, cwd: string | undefined, ask: CodexAsk): ParsedRequest {
   const repeated = new Set(ask.questions.map((a) => a.title)).size !== ask.questions.length;
@@ -142,28 +125,14 @@ export function codexQuestionResponse(req: ParsedRequest, d: Decision): { text: 
   if (req.kind !== "question" || !req.callId) return undefined;
   if (d.kind === "deny") return { skip: true };
   if (d.kind !== "answer") return undefined;
-  const replies: Array<{ questionItemId: string; question: string; answer: string }> = [];
+  const replies: QuestionReply[] = [];
   req.questions.forEach((q, i) => {
     const a = d.answers?.[q.answerKey ?? q.question];
     const words = [...(a?.selected ?? []).filter((s) => q.options.some((o) => o.label === s)), ...(a?.custom?.trim() ? [a.custom.trim()] : [])];
     if (words.length) replies.push({ questionItemId: questionKey(req.callId!, i), question: q.question, answer: words.join(", ") });
   });
   if (!replies.length || replies.length !== req.questions.length) return undefined;
-  return { text: `${OPEN}\n${JSON.stringify(replies)}\n${CLOSE}` };
-}
-
-/** A question reply's answers, for showing it in the conversation; undefined when the text isn't one. */
-export function questionReplyText(text: string): string | undefined {
-  const t = text.trim();
-  if (!t.startsWith(OPEN) || !t.endsWith(CLOSE)) return undefined;
-  try {
-    const value = JSON.parse(t.slice(OPEN.length, -CLOSE.length));
-    const list = Array.isArray(value) ? value : [value];
-    const lines = list.filter((r) => typeof r?.question === "string" && typeof r?.answer === "string").map((r) => `${r.question}\n→ ${r.answer}`);
-    return lines.length ? lines.join("\n\n") : undefined;
-  } catch {
-    return undefined;
-  }
+  return { text: questionReplyMessage(replies) };
 }
 
 type Send = (
@@ -190,7 +159,12 @@ export class CodexQuestions {
   private readonly verify?: (thread: string) => { source: "subscription"; paidFallback: false } | undefined;
   private readLog: (file: string) => CodexAsk[];
 
-  constructor(db: Db, requests: Requests, queue?: { send: Send; verify?: CodexQuestions["verify"] }, readLog = (file: string) => openQuestions(tail(file))) {
+  constructor(
+    db: Db,
+    requests: Requests,
+    queue?: { send: Send; verify?: CodexQuestions["verify"] },
+    readLog = (file: string) => openQuestions(readTail(file, TAIL)),
+  ) {
     this.db = db;
     this.requests = requests;
     this.send = queue?.send ?? ((thread, text, options) => codexEnqueue(thread, text, undefined, undefined, options));

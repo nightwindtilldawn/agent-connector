@@ -3,7 +3,7 @@ import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 // automated acceptance cases (§12): guards, limiters with all-or-nothing
 // reservation, the dispatch transaction, held messages, genuine replies,
 // idempotency, restart recovery, retention and purge, and the policy file.
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +26,9 @@ import { listSessionsTool, sendMessageTool } from "../src/messaging/messaging-to
 import type { WorkbenchMessage } from "../src/messaging/workbench-types.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const root = mkdtempSync(join(tmpdir(), "ac-core-"));
 after(() => rmSync(root, { recursive: true, force: true }));

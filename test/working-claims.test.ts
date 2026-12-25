@@ -6,18 +6,18 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../src/db.ts";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { type AgentCaller, ClaimError, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
+import { freshLedger } from "./ledger.ts";
 
 const P = "C:\\work\\project";
 const OTHER = "C:\\work\\other";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "ac-claims-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
   const access = new AgentAccess(db);
@@ -76,7 +76,10 @@ function setup() {
       now += ms;
     },
     now: () => now,
-    done: () => (db.close(), rmSync(dir, { recursive: true, force: true })),
+    done: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
