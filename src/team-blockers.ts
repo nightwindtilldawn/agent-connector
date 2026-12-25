@@ -342,9 +342,10 @@ export function blockerOf(db: Db, t: Task): Blocker | null {
 export const answerWaits = (db: Db, task: string): boolean =>
   db
     .prepare(
-      `SELECT 1 FROM team_blockers b JOIN team_runs r ON r.id = b.run JOIN work_designations d ON d.id = r.leader AND d.state = 'live'
+      `SELECT 1 FROM team_blockers b
          JOIN agent_messages m ON m.state = 'retrievable' AND b.seq <= (SELECT after FROM team_blockers_written WHERE message = m.id)
-          AND m.to_agent || ':' || m.to_session = b.session AND m.from_agent || ':' || m.from_session = d.session
+          AND m.to_agent || ':' || m.to_session = b.session
+          AND EXISTS (SELECT 1 FROM team_blockers_written_as w WHERE w.message = m.id AND w.blocker = b.id)
         WHERE b.task = ? AND b.state = 'current'`,
     )
     .get(task) !== undefined;
