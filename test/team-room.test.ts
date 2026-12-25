@@ -290,6 +290,30 @@ test("the left column's adapter takes a plain input from whoever knows where the
   assert.deepEqual(roster(teamSample("run")), rosterOf(rosterInput(teamSample("run"))));
 });
 
+test("the left column: a task is its holder's work alone, and a review with its verdict in is over", () => {
+  const data = teamSample("run");
+  const held = data.tasks.find((t) => !t.moved && t.holder && t.reviewer && t.column === "in_progress")!;
+  assert.ok(held, "the sample has a task that is held and has a reviewer");
+  const other = data.sessions.find((s) => s.session !== held.holder && s.session !== held.reviewer && s.session !== data.leader?.session)!.session;
+  const named = { ...data, tasks: data.tasks.map((t) => (t.id === held.id ? { ...t, agent: other } : t)) };
+  const of = (d: TeamPageData, session: string) => rosterInput(d).sessions.find((s) => s.session === session);
+  assert.ok(of(named, held.holder!)!.tasks.some((t) => t.id === held.id && t.as === "work"));
+  assert.ok(!of(named, other)?.tasks.some((t) => t.id === held.id), "named for it, but another session holds it");
+  const free = { ...data, tasks: data.tasks.map((t) => (t.id === held.id ? { ...t, agent: other, holder: null } : t)) };
+  assert.ok(
+    of(free, other)!.tasks.some((t) => t.id === held.id && t.as === "work"),
+    "nobody holds it: it is the named session's",
+  );
+  const proposed = (verdict: "approved" | "changes-requested" | null) => ({
+    ...data,
+    tasks: data.tasks.map((t) =>
+      t.id === held.id ? { ...t, proposal: { id: "p", verdict, confirmable: false } } : { ...t, reviewer: t.reviewer === held.reviewer ? null : t.reviewer },
+    ),
+  });
+  assert.match(of(proposed(null), held.reviewer!)!.activity, /^Reviewing /);
+  for (const verdict of ["approved", "changes-requested"] as const) assert.doesNotMatch(of(proposed(verdict), held.reviewer!)!.activity, /^Reviewing /);
+});
+
 test("the feed: one conversation, with the owner's words, the leader's, each session's updates and Agent Connector's own lines in their order", () => {
   const data = teamSample("run");
   const items = feed(data);
