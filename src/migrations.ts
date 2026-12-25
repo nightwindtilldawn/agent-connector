@@ -3044,7 +3044,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE INDEX team_blockers_facts_blocker ON team_blockers_facts(blocker, kind);
         CREATE INDEX team_blockers_facts_claim ON team_blockers_facts(claim);
         CREATE INDEX team_blockers_facts_follow ON team_blockers_facts(at) WHERE follow = 1;
-        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at ON team_blockers_facts
+        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at, ground ON team_blockers_facts
           BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
         CREATE TRIGGER team_blockers_facts_final BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'failed' AND NEW.state <> 'failed'
           BEGIN SELECT RAISE(ABORT, 'What never arrived stays so.'); END;

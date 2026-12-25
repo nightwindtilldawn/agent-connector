@@ -133,6 +133,13 @@ test("an escalation that rests on how many blockers the leader was told of stays
     assert.deepEqual(listed(s, run), ["answered"]);
   }));
 
+test("what an escalation rests on is never changed afterwards", () =>
+  within(async (s) => {
+    await comesBack(s);
+    assert.throws(() => s.db.prepare("UPDATE team_blockers_facts SET ground = NULL WHERE kind = 'escalated'").run(), /never changes/);
+    assert.deepEqual(grounds(s), [1]);
+  }));
+
 test("with Team switched off in between, a message that never arrived changes nothing of Team's", () =>
   within(async (s) => {
     const { sent } = await comesBack(s);
