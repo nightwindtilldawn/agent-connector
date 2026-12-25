@@ -20,6 +20,7 @@ import { composeTeam, rolesHeld, type TeamContext } from "../web/src/team-compos
 import { conversationUpdates, organizedInput } from "../web/src/team-organized.ts";
 import { feed, NO_FILTER, roster, rosterInput } from "../web/src/team-room.ts";
 import { loadTeam } from "../web/src/team-source.ts";
+import { pageState } from "../web/src/team-view.ts";
 import { workspace } from "../web/src/workspace.ts";
 import { CAST, organizeWorld, type OrganizeWorld } from "./organize-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -68,6 +69,7 @@ async function served(
   });
   await once(server, "listening");
   const base = `http://127.0.0.1:${port}`;
+  served.base = base;
   globalThis.fetch = (input, init = {}) => real(base + String(input), wb(init));
   try {
     const streams = await w.before();
@@ -81,6 +83,8 @@ async function served(
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
+
+served.base = "";
 
 const pages = (w: OrganizeWorld) => {
   const read = async () => {
@@ -178,6 +182,25 @@ test("the Team room, the Workbench and the engine have every organized session i
       "also in Mobile app",
     ])
       assert.ok(drawn.includes(words), `${words}\n${drawn.slice(0, 1500)}`);
+    // The run ends: every session stays where it is, and what independent ones reported stays in the conversation.
+    const places = (r: typeof team) => r.sessions.flatMap((s) => (s.place.workstream ? [`${s.session} ${s.place.workstream}`] : [])).sort();
+    assert.ok(data.run);
+    assert.equal(
+      (
+        await fetch("/api/v1/working-state/runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: new URL(served.base).origin },
+          body: JSON.stringify({ action: "stop", run: data.run.id }),
+        })
+      ).status,
+      200,
+    );
+    const later = await page.read();
+    assert.equal(pageState(later.data), "ended");
+    assert.deepEqual(places(roster(later.data)), places(team));
+    assert.ok(feed(later.data, { ...NO_FILTER, session: "grok:android" }).some((i) => i.kind === "update"));
+    const between = await page.drawn();
+    for (const words of ["Documentation", "Independent · Write the user manual", "Start a run"]) assert.ok(between.includes(words), words);
     // An undo shows in both.
     const { id } = org.sessions.find((s) => s.session === "claude:manual")!.place;
     await api.organize({ project: w.project, action: "undo", ids: [id as string] });
