@@ -910,6 +910,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team (draft, switched off): the owner's acts on a run, on a plan and on a task ask first as well, through one shared `askFirst` (`src/transaction.ts`). Before, they advanced the run's tasks in transactions of their own: after a worker lost its access, naming another session or reviewer, or editing the task, closed its blocker before the owner's answer or the leader's wake-up that the client had already started on was counted.
 - Team (draft, switched off): before every change to the ledger the engine asks what became of everything on its way in the runs where a worker waits. Before, only a worker's own report asked, and only about the leader of the moment: a wake-up the former leader had started on wasn't counted at the next report, and the owner's answer was lost when the owner took the claim away before the engine's pass had heard that the client started on it.
 - Team (draft, switched off): before a message to a blocked worker is written, the engine asks what became of everything on its way to the run's waiting sessions and works out anew which tasks wait in a circle. Before, a leader's answer written right after the owner broke a circle was recorded as written into the circle and never counted.
 - Team (draft, switched off): a wake-up tells the leader by what it recorded of itself when it left. Before, the owner replacing the leader before the engine heard that the client had started on the wake-up lost that telling, and the third blocker wasn't the owner's.
