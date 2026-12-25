@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { Organization, OrganizationRequest, OrganizeMode, ProjectWorkSettings } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedBy, WAITS, waitingGroups } from "./session-places.ts";
+import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedAs, WAITS, waitingGroups } from "./session-places.ts";
 import { Actions, Badge, Button, Card, CardHelp, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { useDraft } from "./Workstreams.tsx";
@@ -185,7 +185,7 @@ export function OrganizationPanel({
                 <small>
                   {c.from ? `${name(c.from)} → ${name(c.to, true)}` : name(c.to)}
                   {c.approved && " · you approved it"}
-                  {c.ended ? ` · ${endedAs(c)}` : ` · ${placedBy({ by: c.by, why: "" })}`}
+                  {c.ended ? ` · ${endedAs(c)}` : ` · ${placedAs(c.by)}`}
                 </small>
                 {!c.ended && (
                   <Button size="sm" busy={busy} subject={c.id} onClick={() => void decide({ project, action: "undo", ids: [c.id] })}>

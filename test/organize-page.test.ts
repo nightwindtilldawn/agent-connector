@@ -10,7 +10,7 @@ import { createServer } from "vite";
 import type { AutomaticPlaces, Board, Organization, SessionView } from "../src/api-types.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedBy, waitingGroups } from "../web/src/session-places.ts";
+import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedAs, placedBy, waitingGroups } from "../web/src/session-places.ts";
 import { workspace } from "../web/src/workspace.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { engine, LEAD, OTHER, WORKER, WORKER2 } from "./team-engine.ts";
@@ -173,7 +173,10 @@ test("what waits is one question for each workstream, however many sessions it i
       ["Alpha", "First", ["b"]],
     ],
   );
-  assert.deepEqual([placedBy({ by: "records", why: "" }), endedAs({ ended: null }), endedAs({ ended: "undone" })], ["Placed by its tasks.", "", "undone"]);
+  assert.deepEqual(
+    [placedBy({ by: "records", why: "" }), placedAs("session"), endedAs({ ended: null }), endedAs({ ended: "undone" })],
+    ["Placed by its tasks.", "placed by its own word", "", "undone"],
+  );
   // Turning it on says what the leader will see before the owner agrees to it.
   for (const next of ["suggest", "auto"] as const)
     assert.match(organizeEffects(next, "ask")[0], /leads this project's Team can list.*never sees a conversation/);

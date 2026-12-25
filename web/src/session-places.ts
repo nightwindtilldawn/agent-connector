@@ -33,6 +33,8 @@ const GROUND: Record<PlaceGround, string> = {
 };
 /** Why a session is in the workstream that organization gave it. */
 export const placedBy = ({ by, why }: { by: PlaceGround; why: string }) => (why ? `${GROUND[by]} ${why}` : GROUND[by]);
+/** The same as one item of a line. */
+export const placedAs = (by: PlaceGround) => GROUND[by].replace("Placed", "placed").replace(/\.$/, "");
 
 export const WAITS: Record<PlaceWait, string> = {
   suggest: "Waits for your approval.",
