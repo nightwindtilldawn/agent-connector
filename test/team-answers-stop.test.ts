@@ -147,9 +147,11 @@ const counted = (s: Setup, run: string) => [
 ];
 /**
  * `ends`: the Team rules no longer hold for the task after it, and the engine's own closing pass has run. `acts`:
- * somebody else acted on the blocker in between, so what happens then isn't the reply's doing.
+ * somebody else acted on the blocker in between, so what happens then isn't the reply's doing. `over`: its session
+ * reported again or went on, so the report the reply was written for is no longer its last, and a reply that starts
+ * after that came too late: it answers nothing.
  */
-const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolean; acts?: boolean }?]> = [
+const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolean; acts?: boolean; over?: boolean }?]> = [
   ["nothing", () => undefined],
   ["a housekeeping pass", (s) => s.tick()],
   ["a board read", (s) => s.workClaims.board(true)],
@@ -157,10 +159,10 @@ const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolea
   [
     "the blocker reported again",
     (s, c) => s.call(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." }),
-    { acts: true },
+    { acts: true, over: true },
   ],
-  ["work reported", (s, c) => s.call(WORKER, "report_progress", { claim: c.claim, progress: "in_progress" }), { acts: true }],
-  ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER), { acts: true }],
+  ["work reported", (s, c) => s.call(WORKER, "report_progress", { claim: c.claim, progress: "in_progress" }), { acts: true, over: true }],
+  ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER), { acts: true, over: true }],
   [
     "the task edited",
     (s, c) => {
@@ -174,7 +176,7 @@ const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolea
   ["the run stopped", (s, c) => s.teamRuns.stop(c.run), { ends: true }],
 ];
 for (const outcome of ["started", "not taken", "refused"] as const)
-  for (const [what, between, { ends = false, acts = false } = {}] of BETWEEN)
+  for (const [what, between, { ends = false, acts = false, over = false } = {}] of BETWEEN)
     test(`the owner's reply on its way, ${what} in between, then ${outcome}`, () =>
       within(async (s) => {
         const c = await blocked(s);
@@ -211,7 +213,7 @@ for (const outcome of ["started", "not taken", "refused"] as const)
         }
         s.workClaims.sweep();
         await s.workClaims.teamSettled();
-        if (ruled) assert.deepEqual({ ...fact() }, { state: outcome === "started" ? "stands" : "failed", follow: 0 });
+        if (ruled) assert.deepEqual({ ...fact() }, { state: outcome === "started" && !over ? "stands" : "failed", follow: 0 });
         else assert.equal(teamRows(s), before, "left as recorded");
       }));
 

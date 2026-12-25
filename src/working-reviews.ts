@@ -362,8 +362,21 @@ export class WorkReviews {
    */
   countsByRule(v: Pick<ReviewRow, "id" | "trust">, settings: ProjectWorkSettings): boolean {
     if (!this.counts(v.trust, settings)) return false;
-    const then = this.row<{ level: ProjectWorkSettings["reviewTrust"] }>("SELECT level FROM team_review_levels WHERE review = ?", v.id);
-    return then !== undefined && meetsTrust(v.trust as TrustLevel, then.level);
+    const then = this.levelThen(v.id);
+    return then !== undefined && meetsTrust(v.trust as TrustLevel, then);
+  }
+
+  /**
+   * Whether a verdict was advice when it was given: there is a record of the level that stood then, and the verdict
+   * was below it. One with no record, given when no run's rule held for its task, was not: nothing is said of it.
+   */
+  adviceThen(v: Pick<ReviewRow, "id" | "trust">): boolean {
+    const then = this.levelThen(v.id);
+    return then !== undefined && v.trust !== null && !meetsTrust(v.trust as TrustLevel, then);
+  }
+
+  private levelThen(review: string): ProjectWorkSettings["reviewTrust"] | undefined {
+    return this.row<{ level: ProjectWorkSettings["reviewTrust"] }>("SELECT level FROM team_review_levels WHERE review = ?", review)?.level;
   }
 
   /**

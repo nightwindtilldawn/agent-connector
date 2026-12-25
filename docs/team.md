@@ -403,16 +403,17 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 | Event | What is recorded |
 |---|---|
 | The worker reports it | The blocker is open, and any other of that task is over |
-| A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, one whose message definitely failed, or a read that shows another blocker, tells nobody |
+| The leader's client starts on a wake-up for it (`observed`, `retrieved`), or the leader's `list_tasks` answer shows it | The leader was told of it, recorded in the statement that records the start. A wake-up on its way, one that is with the client and not started, one whose message failed, or a read that shows another blocker, tells nobody |
 | Somebody acts, as above | It is answered. A message, the leader's or the owner's, is recorded in the statement that records that its session's client started on it or that the session fetched it (`observed`, `retrieved`), whichever part of the engine learns that: the journal's pass, the look at what is out after a restart, or the worker's own report, which asks about its own messages first. So it counts once, also when it was held first or sent again, and when the engine stopped right after the handoff. Until then it is no answer: nobody is woken for it, and a blocker that comes back meanwhile wasn't answered. A leader's message counts for the session that leads the run at that moment, so replacing the leader later changes nothing. The owner's reply from the app has no record in the journal. It is recorded before it is handed over (`Integrations.replying`), a plain read first and one row if the session reported a run's task blocked last, and taken away again if its channel didn't take it. Until its channel says that the client started on it, it is only on its way (`sent`) and counts for nothing: nobody is woken for it, and a blocker that comes back meanwhile wasn't answered. The decision record has the whole table. With Team off, or after the run, nothing is written |
 | A message or a reply turns out never to have arrived | It never was an answer. One whose client started on it stays an answer for good: the ledger refuses to change it |
-| A wake-up turns out never to have arrived | That one telling no longer counts, whatever became of it before that was learned |
+| The client starts on the owner's reply after its session reported again, or went on | It answers nothing (`failed`): the report it was written for is no longer the session's last, as for a message |
+| A wake-up turns out never to have arrived | It never told the leader, so nothing was recorded and nothing counted by it |
 | The worker reports `in_progress`, proposes the completion, or its claim ends | It is over |
 
 **The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
 
 - it comes back after the owner answered it, or after the leader was told of it and answered; or
-- the leader was told of two others since the owner last answered. Only those it was really told of count.
+- the leader was told of two others since the owner last answered. Only those it was really told of count: a wake-up counts once the leader's client started on it. The worker's report asks the journal about the wake-ups to its leader first.
 
 From then on every blocker of the task at that revision is the owner's, whoever leads the run and whoever holds the task, and the leader's messages no longer count as an answer. Only the owner's answer or another approved revision ends that. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in.
 

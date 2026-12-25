@@ -176,11 +176,16 @@ export const nameOf = ({ path, restart, again, seen }: Row) =>
     seen ? "a pass at each word" : "no pass until the end",
   ].join(" | ");
 
-/** What becomes of the fact by the rule. */
-export function ends({ path, restart }: Row): "sent" | "stands" | "failed" {
+/**
+ * What becomes of the fact by the rule. A reply whose client starts on it after its session reported again answers
+ * nothing: the report it was written for is no longer what its session reported last, so it came too late, as a
+ * message does that is started on then.
+ */
+export function ends({ path, restart, again }: Row): "sent" | "stands" | "failed" {
   if (restart === "unrecorded") return UNRECORDED;
   const last = path.at(-1);
-  return last === "started" ? "stands" : last === undefined || last === "taken" ? "sent" : "failed";
+  if (last === "started") return again === "waiting" || again === "taken" ? "failed" : "stands";
+  return last === undefined || last === "taken" ? "sent" : "failed";
 }
 
 export async function plays(stage: Stage, row: Row) {

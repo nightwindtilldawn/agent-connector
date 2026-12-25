@@ -2571,7 +2571,7 @@ export class TeamWork {
             verdict: v.state,
             counts: counts(v),
             countsForOwner: trusted(v),
-            beforeSetting: trusted(v) && !!settings && !this.host.reviews.countsByRule(v, settings),
+            beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),
           sentBack: settings ? this.sentBack(row.task, settings) : 0,

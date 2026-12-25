@@ -7,7 +7,7 @@ import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
-import { engine, LEAD, type Setup, task, WORKER } from "./team-engine.ts";
+import { engine, LEAD, OTHER, type Setup, task, WORKER } from "./team-engine.ts";
 
 // Nobody writes a file here, so git isn't asked about the empty folder (see test/team-owes-histories.test.ts).
 mock.method(WorkspaceSnapshots.prototype, "snapshot", async () => "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
@@ -308,14 +308,15 @@ test("a blocker that wasn't the owner's: the leader's answer counts while the ow
   }));
 
 // The journal learns that a client started on a message at its pass. A worker that reports in between has it asked
-// first, about its own messages only: what came back after an answer the client had started on came back after an answer.
+// first, about its own messages and the wake-ups to its run's leader, and nobody else's: what came back after an answer
+// the client had started on came back after an answer.
 test("the worker reports the same blocker again right after its client started on the owner's message, before any pass: it came back after an answer", () =>
   within(async (s) => {
     const { run, claim } = await blocked(s);
     const id = await withClient(s);
     // Another session's message that its client started on is none of this report's business.
     s.during.queued = true;
-    const { id: other } = await s.writes(LEAD, "And you?");
+    const { id: other } = await s.writes(OTHER, "And you?");
     s.during.queued = false;
     s.starts(id);
     s.starts(other as string);
@@ -325,15 +326,21 @@ test("the worker reports the same blocker again right after its client started o
     assert.deepEqual([stands(s, run), grounds(s)], [[["o stands"], 1, 1, ["answered"]], [1]]);
   }));
 
-test("with Team off, or for a session that waits for nothing, a report asks the journal nothing", () =>
+test("with Team off, or for a session that never reported a blocker, a report asks the journal nothing", () =>
   within(async (s) => {
-    const { claim } = await blocked(s);
-    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
-    const first = await withClient(s);
-    s.starts(first);
+    const { ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const claim = await s.accept(ids.one!, WORKER);
+    s.during.queued = true;
+    const { id: first } = await s.writes(WORKER);
+    s.during.queued = false;
+    s.starts(first as string);
     await s.call(WORKER, "report_progress", { claim, note: "Going on." });
-    assert.equal(stateOf(s, first), "queued", "it waits for nothing: the pass will hear of it");
+    assert.equal(stateOf(s, first as string), "queued", "it reported no blocker: the pass will hear of it");
     await says(s, claim, SERVER);
+    assert.equal(stateOf(s, first as string), "queued", "nor before its first one, which nothing came before");
+    await says(s, claim, SERVER);
+    assert.equal(stateOf(s, first as string), "observed");
     const second = await withClient(s, "And this.");
     s.starts(second);
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });

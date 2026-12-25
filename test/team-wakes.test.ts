@@ -2703,6 +2703,7 @@ test("milestone 6's own migration only adds: its tables, triggers on a run's, th
   assert.deepEqual(elsewhere.map((o) => [o.name, o.tbl_name]).sort(), [
     ["team_blockers_answered_at_once", "agent_messages"],
     ["team_blockers_answered_later", "agent_messages"],
+    ["team_blockers_delivered", "agent_messages"],
     ["team_blockers_message", "agent_messages"],
     ["team_blockers_message_gone", "agent_messages"],
     ["team_blockers_owner_answered_at_once", "agent_messages"],

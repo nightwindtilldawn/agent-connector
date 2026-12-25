@@ -3022,7 +3022,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
 
         -- What happened to a task's blockers, one row each, in the order it happened. A telling and an answer have a
         -- fate of their own: one that turns out never to have arrived has 'failed', and takes nothing else with it.
-        --   'told'      the leader was told of the blocker, by a wake-up that arrived or its own read
+        --   'told'      the leader was told of the blocker, by a wake-up its client started on or its own read
         --   'answer'    a message to the worker, of whoever led the run at that moment ('m') or for the owner ('o'), or
         --               the owner's word against what it proposed ('d'). After the owner's, what was the owner's to
         --               settle of the task no longer is
@@ -3069,20 +3069,21 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
 
-        -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
-        -- last, or when the leader's own read showed it. Being on its way tells nobody.
-        CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON team_wakes
-          WHEN OLD.state IN ('sending', 'uncertain') AND NEW.state IN ('sent', 'answered') AND NEW.sent_at IS NOT NULL BEGIN
+        -- The leader is told of a blocker when its client starts on a wake-up that went for it, while it is what the
+        -- worker reported last, or when the leader's own read showed it. A wake-up that is with the client and not
+        -- started, or of which nobody can tell whether it arrived, has told nobody yet, and one that fails never did. It
+        -- is written in the statement that records the start, as an answer by message is. So a telling, once recorded,
+        -- is never taken away, and nothing that was decided by the count of them has to be put right afterwards.
+        CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON agent_messages
+          WHEN NEW.state IN ${STARTED} AND OLD.state NOT IN ${STARTED} AND EXISTS (SELECT 1 FROM team_wakes WHERE message = NEW.id) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
-            SELECT task, revision, id, claim, seq, note, 'told', 'wake:' || NEW.id, NEW.sent_at FROM team_blockers
-             WHERE state = 'current' AND run = NEW.run
-               AND subject IN (SELECT subject FROM team_wake_causes WHERE wake = NEW.id AND state = 'sent' AND reason = 'task-blocked');
+            SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'told', 'wake:' || w.id, NEW.updated_at
+              FROM team_wakes w JOIN team_blockers b ON b.run = w.run AND b.state = 'current'
+             WHERE w.message = NEW.id AND b.task IN (SELECT task FROM team_ruled_tasks)
+               AND b.subject IN (SELECT subject FROM team_wake_causes WHERE wake = w.id AND state = 'sent' AND reason = 'task-blocked');
         END;
-        -- The tellings that count now. One by a wake-up whose message is known never to have arrived doesn't, whatever
-        -- became of the wake-up before that was learned: this asks what is known of it each time.
-        CREATE VIEW team_blockers_tellings AS SELECT f.* FROM team_blockers_facts f WHERE f.kind = 'told' AND f.state = 'stands'
-          AND NOT EXISTS (SELECT 1 FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message
-            WHERE f.ref LIKE 'wake:%' AND w.id = substr(f.ref, 6) AND (w.state = 'refused' OR m.state IN ('failed', 'denied', 'expired')));
+        -- The tellings: each stands from when it was recorded.
+        CREATE VIEW team_blockers_tellings AS SELECT f.* FROM team_blockers_facts f WHERE f.kind = 'told' AND f.state = 'stands';
         CREATE TRIGGER team_blockers_shown AFTER UPDATE OF state ON team_wake_causes
           WHEN NEW.reason = 'task-blocked' AND NEW.state = 'seen' AND OLD.state <> 'seen' BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)

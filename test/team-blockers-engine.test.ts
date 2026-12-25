@@ -588,6 +588,99 @@ for (const [route, send] of [
       assert.deepEqual(asked(s, run), ["work-open"]);
     }));
 
+// Codex round 19, blocking 1: a reply that started late was placed after an escalation made meanwhile and ended it,
+// and began the leader's allowance anew, though it was written for an earlier report.
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const) {
+  const moved = (s: Setup, run: string) => [
+    Number(s.db.prepare("SELECT count(*) AS n FROM team_wakes WHERE recipient = ?").get(LEAD)!.n),
+    s.teamRuns.run(run)!.turnsUsed,
+  ];
+  const owners = [["one", "worker-blocked", "answered"]];
+  test(`the owner's answer through ${route} that its client starts on after the worker reported another blocker answers nothing: what became the owner's meanwhile stays so`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      await s.turn(LEAD, s.read);
+      const id = await send(s);
+      await blocked(s, claim, C);
+      assert.deepEqual(listed(s, run), owners, "the third one, after its leader was told of two");
+      for (let i = 0; i < 2; i++) await s.tick();
+      const was = moved(s, run);
+      fate(s, id, "observed");
+      await s.restart();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run), moved(s, run)], [owners, [], was]);
+      // It is still the owner's: its leader's message is no answer to it, also after another restart.
+      await s.say(LEAD, WORKER);
+      await s.restart();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+      assert.deepEqual(
+        s.db
+          .prepare("SELECT state FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id")
+          .all()
+          .map((f) => f.state),
+        route === "messaging" ? [] : ["failed"],
+      );
+    }));
+  test(`the owner's answer through ${route} that was written for one blocker and started on after the next doesn't begin the leader's allowance anew`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      const id = await send(s);
+      await blocked(s, claim, B);
+      await s.turn(LEAD, s.read);
+      fate(s, id, "observed");
+      await s.restart();
+      // B still waits, and isn't the owner's by any answer: its leader saw it and said nothing.
+      assert.deepEqual([listed(s, run), asked(s, run)], [[["one", "worker-blocked", "unanswered"]], []]);
+      await blocked(s, claim, C);
+      assert.deepEqual(listed(s, run), owners, "the third one: the answer that came too late began nothing anew");
+    }));
+}
+
+// Codex round 19, blocking 2: a wake-up counted as having told the leader while it was only with the leader's client.
+// An escalation made by that count stayed when the client then refused the wake-up.
+for (const learned of ["before the next blocker is reported", "by the next report itself, with no pass in between"] as const)
+  test(`a wake-up its leader's client refuses never told the leader, learned ${learned}: the next blocker is still its leader's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      await s.tick();
+      const wake = lastTo(s, LEAD);
+      assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(wake)?.state], [["task-blocked"], "queued"]);
+      // Its client refuses it. That is on record at once, or only where the client wrote it.
+      s.shows.set(LEAD, { failed: "Its client refused it." });
+      if (learned.startsWith("before")) await s.timers();
+      await blocked(s, claim, C);
+      s.shows.delete(LEAD);
+      assert.equal(s.messenger.journal.get(wake)?.state, "failed");
+      assert.deepEqual([listed(s, run), Number(s.db.prepare("SELECT count(*) AS n FROM team_blockers_owners").get()!.n)], [[["one", null, null]], 0]);
+      await s.restart();
+      for (let i = 0; i < 2; i++) await s.tick();
+      await s.say(LEAD, WORKER);
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    }));
+
+test("a wake-up its leader's client started on told the leader, also when only the next report learns of it: the third blocker is the owner's", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.turn(LEAD, s.read);
+    await blocked(s, claim, B);
+    await s.tick();
+    s.starts(lastTo(s, LEAD));
+    await blocked(s, claim, C);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+  }));
+
 test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
   within(async (s) => {
     const { claim } = await held(s, false);
@@ -653,8 +746,27 @@ test("a wake-up that definitely failed told the leader nothing: it uses up none 
     assert.deepEqual(listed(s, run), [["one", null, null]]);
   }));
 
+test("a wake-up that is with the leader's client and not started has told nobody: what comes back after the leader's answer isn't the owner's, whatever becomes of the wake-up", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.tick();
+    assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(lastTo(s, LEAD))?.state], [["task-blocked"], "queued"]);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    await blocked(s, claim, A);
+    assert.deepEqual([listed(s, run), s.db.prepare("SELECT count(*) AS n FROM team_blockers_tellings").get()!.n], [[["one", null, null]], 0]);
+  }));
+
 for (const [how, tell] of [
-  ["a wake-up that arrived, whether or not it read its tasks then", (s: Setup) => s.tick()],
+  [
+    "a wake-up its client started on, whether or not it read its tasks then",
+    async (s: Setup) => {
+      await s.tick();
+      // The client has started on it, and no pass has asked: the worker's next report does.
+      s.starts(lastTo(s, LEAD));
+    },
+  ],
   ["its own read, before any wake-up went", (s: Setup) => s.read(LEAD)],
 ] as const)
   test(`the leader is told of a blocker by ${how}: what comes back after its answer is the owner's`, () =>
@@ -995,7 +1107,19 @@ test("in generated histories every open blocker is on its way to the leader, wai
           if (c.reason !== "task-blocked") continue;
           assert.ok(w, `seed ${seed}: the leader is woken for a blocker nobody waits on: ${acted.join(", ")}`);
           assert.ok(!isOwners(w.entry), `seed ${seed}: the leader is woken for what is the owner's: ${acted.join(", ")}`);
-          tell(key, w, wake.id);
+          // It tells the leader once the leader's client starts on it, of what its worker reports last then.
+          if (wake.messageId) going.push({ message: wake.messageId, wake: wake.id, key, name: w.key, entry: w.entry });
+        }
+      };
+      /** Wake-ups for a blocker that were handed to the leader's client and haven't been started on. */
+      const going: Array<{ message: string; wake: string; key: string; name: string; entry: Entry }> = [];
+      const starts = () => {
+        for (const g of going.splice(0)) {
+          const state = s.messenger.journal.get(g.message)?.state;
+          if (state === "queued" || state === "uncertain" || state === "accepted") going.push(g);
+          const w = current.get(g.key);
+          if (state !== "observed" || !w || w.entry !== g.entry || w.key !== g.name) continue;
+          tell(g.key, w, g.wake);
           saw("the leader is told");
         }
       };
@@ -1051,6 +1175,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
       };
       /** What the journal has heard since: a turn of the recipient took the message, and a pass or its own report asked. */
       const arrivals = () => {
+        starts();
         for (const id of [...pending.keys()]) if (s.messenger.journal.get(id)?.state === "observed") arrive(id);
       };
       const answers = (key: string, id: string | null, owner: boolean) => {

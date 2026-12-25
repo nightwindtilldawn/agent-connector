@@ -3019,14 +3019,26 @@ export class WorkClaims {
    */
   private hearReplies(caller: AgentCaller) {
     try {
-      // A message counts as an answer once its client started on it, and the journal learns that at its pass. So a
-      // session that waits on a blocker in a team run has the journal asked about its own messages first. Nobody else
-      // has: with Team off, or for a session that waits for nothing, a call reads nothing more than it did.
-      const { agent, sessionId } = caller.principal;
-      const waits = this.db
-        .prepare("SELECT 1 FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.session = ? AND b.state = 'current' LIMIT 1")
-        .get(sessionKey(caller.principal));
-      if (waits) this.deps.teamWork?.heard?.({ agent, sessionId });
+      // A message counts as an answer, and a wake-up as having told the leader, once its client started on it, and
+      // the journal learns that at its pass. So a session that has reported a blocker on a task in a team run has the
+      // journal asked first: about the wake-ups to the leaders of those runs, then about its own messages, in the
+      // order they were written. What its report is judged by is then what is on record at that moment, whenever
+      // the pass last ran. Nobody else has that: with Team off, or for a session that reported no blocker, a call
+      // reads nothing more than it did.
+      const key = sessionKey(caller.principal);
+      const leaders = this.db
+        .prepare(
+          `SELECT DISTINCT d.session FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task JOIN team_runs r ON r.id = rt.run
+             LEFT JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE b.session = ?`,
+        )
+        .all(key) as Array<{ session: string | null }>;
+      const asked = new Set<string>();
+      for (const session of [...leaders.map((l) => l.session), ...(leaders.length ? [key] : [])]) {
+        if (!session || asked.has(session)) continue;
+        asked.add(session);
+        const at = session.indexOf(":");
+        if (at > 0) this.deps.teamWork?.heard?.({ agent: session.slice(0, at), sessionId: session.slice(at + 1) });
+      }
       const to = `reply:${sessionKey(caller.principal)}:`;
       for (const { ref, receipt } of unsettledReplies(this.db)) if (ref.startsWith(to)) this.followReply(ref, receipt);
     } catch (error) {

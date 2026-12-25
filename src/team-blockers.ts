@@ -158,29 +158,40 @@ export const replyReceipt = (db: Db, ref: string, receipt: string) =>
     .prepare("UPDATE team_blockers_facts SET receipt = ? WHERE ref = ? AND receipt IS NULL AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)")
     .run(receipt, ref);
 /**
- * Its channel says the client started on it: it stands, for good, and it happened now. Its record was written when it
+ * Its channel says the client started on it: it stands, for good, and it happened now, or it came too late. Its record was written when it
  * was handed over, so it takes its place in the order of what happened, and its time, here: after what its leader was
  * told while it was on its way, as the answer by a message does, which is written when its client starts on it. All
  * of a reply's rows or none.
  */
 export const replyArrived = (db: Db, ref: string, at: number) => {
+  // It answers the report it was written for, if that is still what its session reported last. A session that has
+  // reported again since, the same blocker or another, wasn't answered by it: then it answered nothing, as a message
+  // doesn't whose client starts on it after a later report. So an answer never lands on a report, an escalation or an
+  // allowance that came after it was written.
   const rows = db
-    .prepare("SELECT id FROM team_blockers_facts WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks) ORDER BY id")
-    .all(ref) as Array<{ id: number }>;
+    .prepare(
+      `SELECT f.id, EXISTS (SELECT 1 FROM team_blockers b WHERE b.id = f.blocker AND b.state = 'current' AND b.seq = f.report) AS still
+         FROM team_blockers_facts f WHERE f.ref = ? AND f.state = 'sent' AND f.task IN (SELECT task FROM team_ruled_tasks) ORDER BY f.id`,
+    )
+    .all(ref) as Array<{ id: number; still: number }>;
   if (!rows.length) return;
   const place = db.prepare(
     "UPDATE team_blockers_facts SET id = (SELECT max(id) + 1 FROM team_blockers_facts), at = max(at, ?), state = 'stands', follow = 0 WHERE id = ? AND state = 'sent'",
   );
+  const late = db.prepare("UPDATE team_blockers_facts SET state = 'failed', follow = 0 WHERE id = ? AND state = 'sent'");
   db.exec("SAVEPOINT reply_arrived");
   try {
-    for (const { id } of rows) place.run(at, Number(id));
+    for (const { id, still } of rows) {
+      if (still) place.run(at, Number(id));
+      else late.run(Number(id));
+    }
     db.exec("RELEASE reply_arrived");
   } catch (error) {
     db.exec("ROLLBACK TO reply_arrived; RELEASE reply_arrived");
     throw error;
   }
 };
-/** It wasn't taken, was refused, or nobody can say that it arrived: it answered nothing. */
+/** It wasn't taken, was refused, or nobody can say that it arrived: it answered nothing. So did one that started after its session had reported again (`replyArrived`). */
 export const replyFailed = (db: Db, ref: string) =>
   db
     .prepare("UPDATE team_blockers_facts SET state = 'failed', follow = 0 WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)")

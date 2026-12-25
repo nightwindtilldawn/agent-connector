@@ -942,6 +942,22 @@ test("a verdict that doesn't count completes nothing, marks nothing and raises n
   s.db.close();
 });
 
+// Codex round 19, minor: a verdict given after its run was stopped has no record of the level that stood, and the page
+// said of it that it had been advice when it was given.
+test("a verdict given after the run was stopped is not said to have been advice: nothing was recorded of it, and the owner's confirmation reads it", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  s.runs.stop(run);
+  assert.equal((await s.review(REV, proposal)).counts, true);
+  assert.equal(Number(s.db.prepare("SELECT count(*) AS n FROM team_review_levels").get()!.n), 0);
+  assert.deepEqual(
+    s.view(run, ids.a).reviews.map((r) => [r.verdict, r.countsForOwner, r.beforeSetting]),
+    [["approved", true, false]],
+  );
+  s.db.close();
+});
+
 test("a verdict counts for the run's rule by the setting that stood when it was given, and by the one that stands now", async () => {
   // Given while the project let such verdicts count: it counts, stops counting when the owner raises the level, and
   // counts again when the owner lowers it, because it counted when it was given.
