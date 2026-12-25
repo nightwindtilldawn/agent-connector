@@ -21,8 +21,32 @@ export const askBefore = (db: Db, ask: () => void): void => void asks.set(db, as
  * transaction already open it does nothing: whoever began that one asked.
  */
 export const askFirst = (db: Db): void => {
-  if (!db.isTransaction) asks.get(db)?.();
+  if (!db.isTransaction && !quiet.has(db)) asks.get(db)?.();
 };
+
+/** The ledgers on which one decision is being made now: what it goes by was asked at its start. */
+const quiet = new WeakSet<Db>();
+
+/** Runs `decide` with no asking on this ledger. Synchronous: nothing else runs meanwhile. */
+function asked<T>(db: Db, decide: () => T): T {
+  if (quiet.has(db)) return decide();
+  quiet.add(db);
+  try {
+    return decide();
+  } finally {
+    quiet.delete(db);
+  }
+}
+
+/**
+ * One decision made of several transactions goes by one asking: asks, then runs `decide` with no further asking. So
+ * what a later part of it learns can't differ from what an earlier part was decided by, such as the last look before a
+ * handoff, where a wake-up's causes are checked and then its turn is reserved.
+ */
+export function askedOnce<T>(db: Db, decide: () => T): T {
+  askFirst(db);
+  return asked(db, decide);
+}
 
 function within<T>(db: Db, begin: string, run: () => T): T {
   db.exec(begin);

@@ -73,14 +73,8 @@ export function waitingGroups({ waiting, workstreams }: Pick<Organization, "wait
 }
 
 /** How many of the project's sessions have a workstream, and who saw to it. */
-export function coverage({ sessions, moreSessions }: Pick<Organization, "sessions" | "moreSessions">) {
-  const placed = sessions.filter((s) => s.place.workstream);
-  return {
-    sessions: sessions.length + moreSessions,
-    placed: placed.length,
-    automatic: placed.filter((s) => s.place.id).length,
-    byYou: placed.filter((s) => s.place.by === "owner").length,
-  };
+export function coverage({ sessions, moreSessions, placed }: Pick<Organization, "sessions" | "moreSessions" | "placed">) {
+  return { sessions: sessions.length + moreSessions, placed: placed.all, automatic: placed.automatic };
 }
 
 const ENDED: Record<NonNullable<PlaceChange["ended"]>, string> = {

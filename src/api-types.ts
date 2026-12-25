@@ -2255,6 +2255,8 @@ export interface Organization {
   recent: PlaceChange[];
   /** Every automatic place that stands, also those `recent` and `sessions` no longer have. */
   standing: number;
+  /** How many sessions are in a workstream, and how many of them automatically, those that aren't listed too. */
+  placed: { all: number; automatic: number };
   /** Sessions of the project beyond those listed. */
   moreSessions: number;
 }

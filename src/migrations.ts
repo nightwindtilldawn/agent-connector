@@ -3239,6 +3239,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           ground TEXT NOT NULL CHECK (ground IN ('records', 'session', 'lead', 'reference', 'worktree')),
           author TEXT NOT NULL CHECK (json_valid(author)), -- the session whose word it is, or the engine
           why TEXT NOT NULL, evidence TEXT NOT NULL, -- what was known then: the same evidence never moves a session twice
+          tasks TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tasks)), -- those a place from records was made from
           waits TEXT CHECK (waits IS NULL OR waits IN ('suggest', 'same-evidence', 'returned', 'name', 'limit', 'trust')),
           prior TEXT, -- the place it replaced
           approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
