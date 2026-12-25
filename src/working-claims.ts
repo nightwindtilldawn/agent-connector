@@ -1061,6 +1061,11 @@ export class WorkClaims {
           JSON.stringify(changed),
           at,
         );
+      // Turned on again for another folder than before: what was placed for that one ends.
+      if (organizedFor) {
+        const before = this.row<{ organize_identity: string | null }>("SELECT organize_identity FROM work_project_settings WHERE project = ?", project);
+        if (before?.organize_identity && before.organize_identity !== organizedFor) this.deps.organization?.replaced(project, at);
+      }
       // Off with Team or agent claims by the statement above already (migration 45).
       if (organize !== this.settings(project).organize)
         this.db
@@ -3280,11 +3285,13 @@ export class WorkClaims {
     return this.team.tasks(run);
   }
 
-  /** What the run's sessions sent about its tasks, for the owner's page: the newest, oldest first, and how many came before. */
+  /** What a project's independent sessions sent, about the tasks no run has or had: like `runUpdates`. */
   projectUpdates(project: string, limit: number): ProjectUpdates {
     const { run: _run, ...updates } = updatesOf(this.db, { project }, limit, (task, revision) => this.criteriaAt(task, revision));
     return { project, ...updates };
   }
+
+  /** What the run's sessions sent about its tasks, for the owner's page: the newest, oldest first, and how many came before. */
   runUpdates(run: string, limit: number): TeamUpdates {
     return runUpdates(this.db, run, limit, (task, revision) => this.criteriaAt(task, revision));
   }

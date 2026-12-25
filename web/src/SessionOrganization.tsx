@@ -119,6 +119,8 @@ export function OrganizationPanel({
   decide: (request: OrganizationRequest) => Promise<unknown>;
 }) {
   const { project } = now;
+  // Those that can be taken back one by one below. An older place can stand beyond them.
+  const undoable = now.recent.filter((c) => !c.ended).length;
   const groups = waitingGroups(now);
   if (now.policy === "off" && !groups.length && !now.recent.length) return null;
   const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
@@ -182,7 +184,7 @@ export function OrganizationPanel({
               </li>
             ))}
           </ul>
-          {now.standing > 1 && (
+          {(now.standing > 1 || now.standing > undoable) && (
             <Confirm
               label="Undo all"
               size="sm"

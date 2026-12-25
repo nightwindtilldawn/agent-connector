@@ -50,7 +50,7 @@ export function latestWords(db: Db, task: string, revision: number, criteria: nu
 export const runUpdates = (db: Db, run: string, limit: number, criteriaAt: (task: string, revision: number) => string[] | null): TeamUpdates =>
   updatesOf(db, { run }, limit, criteriaAt);
 
-/** The same for all of a project's tasks, in a run or not: what its independent sessions sent is read the same way. */
+/** The same for a project's tasks that no run has or had: what its independent sessions sent is read the same way. */
 export function updatesOf(
   db: Db,
   of: { run: string } | { project: string },
@@ -60,7 +60,7 @@ export function updatesOf(
   const [tasks, id] =
     "run" in of
       ? ["SELECT task FROM team_run_tasks WHERE run = :id", of.run]
-      : ["SELECT id AS task FROM work_tasks WHERE json_extract(body, '$.project') = :id", of.project];
+      : ["SELECT id AS task FROM work_tasks WHERE json_extract(body, '$.project') = :id AND id NOT IN (SELECT task FROM team_run_tasks)", of.project];
   const rows = db
     .prepare(
       `WITH tasks AS (${tasks}),

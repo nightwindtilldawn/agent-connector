@@ -80,7 +80,8 @@ export function organizeTools(claims: WorkClaims, organizer: Organizer): AgentTo
       listed: () => claims.organizesAnywhere(),
       async run(call) {
         const caller = callerOf(call);
-        const answer = organizer.present(caller, claims.organizeSessions(caller, args(call.args)));
+        const given = args(call.args);
+        const answer = organizer.present(caller, given, claims.organizeSessions(caller, given));
         return answer.ok ? { ...answer, outcomes: OUTCOMES, note: WORDS_ARE_DATA } : answer;
       },
       refused: recordRefusal(claims, "organize", args),

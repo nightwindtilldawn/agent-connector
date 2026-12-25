@@ -224,7 +224,9 @@ export class Organizer {
       const scene = this.scene(project);
       const shown = [...scene.sessions.values()].filter((s) => visible(s.key) && this.shownHere(scene, s));
       shown.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.key < b.key ? -1 : 1));
-      const listed = new Set(shown.slice(0, ORGANIZE_LIMITS.listed).map((s) => s.key));
+      // Where there are more than can be listed, those in a workstream come before the rest, however old they are.
+      const placed = shown.filter((s) => this.shown(scene, s).stream);
+      const listed = new Set([...new Set([...placed, ...shown])].slice(0, ORGANIZE_LIMITS.listed).map((s) => s.key));
       const streams = this.streamsOf(scene);
       const roles = this.roles(scene);
       return {
@@ -358,19 +360,28 @@ export class Organizer {
     this.end(scene, row, "undone");
     const before = !all && row.prior ? this.one<PlaceRow>("SELECT * FROM session_places WHERE id = ?", row.prior) : undefined;
     if (before?.reason === "moved" && before.workstream) {
-      const was = scene.streams.get(before.workstream) as Stream;
-      if (this.untouched(before.workstream, true)) {
-        const refused = this.deps.workstreams.createRefusal(scene.project, was.name);
-        if (!refused) this.bringBack(scene, before.workstream, owner);
-        else
-          notes.push(
-            `It is taken back. "${was.name}", where the session was before, stays archived: ${refused.code === "name-taken" ? "another workstream has its name now" : "the project has no room for another workstream"}.`,
-          );
-      }
-      if (scene.streams.get(before.workstream)?.active && !this.pinned(scene, row.session))
-        this.insert(scene, row.session, before.workstream, { ground: before.ground, why: before.why, author: authorOf(before) }, null, !!before.approved);
+      const stays = this.reopened(scene, row.session, before.workstream, owner);
+      if (stays) notes.push(`It is taken back. ${stays}`);
+      else this.insert(scene, row.session, before.workstream, { ground: before.ground, why: before.why, author: authorOf(before) }, null, !!before.approved);
     }
     this.clear(scene, row.workstream as string, owner);
+    return null;
+  }
+
+  /** Whether a session can go back to where a move took it from, which is opened again for that. Otherwise why not, for the owner. */
+  private reopened(scene: Scene, key: string, stream: string, owner: Principal): string | null {
+    const session = scene.sessions.get(key);
+    const was = scene.streams.get(stream);
+    if (!session || !this.belongs(scene, session)) return "The session isn't in this project any more.";
+    if (!was || this.pinned(scene, key) || this.barred(scene, key, was.name, stream))
+      return `The session isn't put back in "${was?.name ?? "the workstream before"}": you had taken it out of there, or declined it.`;
+    if (was.active) return null;
+    const stays = `"${was.name}", where the session was before, stays archived`;
+    if (!this.untouched(stream, true)) return `${stays}.`;
+    const refused = this.deps.workstreams.createRefusal(scene.project, was.name)?.code;
+    if (refused === "limit") return `${stays}: the project has no room for another workstream.`;
+    if (refused || this.nameHeld(scene, initiativeKey(was.name) as string, stream)) return `${stays}: something else has its name now, or asks for it.`;
+    this.bringBack(scene, stream, owner);
     return null;
   }
 
@@ -415,9 +426,8 @@ export class Organizer {
     const made = new Map<string, string>();
     const results = entries.map((e) => {
       const key = e.session ?? me;
-      const known = scene.sessions.get(key);
       const base = e.session === null ? {} : { session: key };
-      if (!known || !this.belongs(scene, known) || this.deps.standing(key) !== "top" || (key !== me && !visible?.shows(known))) {
+      if (!this.named(scene, key, me, visible)) {
         if (key !== me) return { ...base, outcome: "kept" };
         throw new ClaimError(
           "unknown-session",
@@ -438,24 +448,10 @@ export class Organizer {
         const to = this.seen(scene, e.to.existing);
         return to ? { ...base, ...this.outcome(scene, key, this.settle(scene, key, to.id, g, caller.principal)) } : { ...base, outcome: "choose" };
       }
-      const { name, distinct } = e.to.create;
+      const { name } = e.to.create;
       const same = made.get(initiativeKey(name) as string);
       if (same) return { ...base, ...this.outcome(scene, key, this.settle(scene, key, same, g, caller.principal)) };
-      // One that waits for the owner is offered like one that is there. Asking for exactly its name joins it.
-      const wanted = this.suggested(
-        scene,
-        [...scene.waiting.values()].filter((w) => w.session !== key),
-      );
-      const joins = wanted.some((s) => initiativeKey(s.name) === initiativeKey(name));
-      const alike = related(
-        { name, purpose: e.to.create.purpose || purpose, refs: references(name, e.to.create.purpose, purpose, known.title) },
-        [
-          ...[...scene.streams.values()].filter((s) => s.active && !s.hidden).map((s) => ({ ...s, refs: this.citedIn(scene, s.id) })),
-          ...(joins ? [] : wanted).map((s) => ({ ...s, refs: new Set(references(s.name, s.purpose)) })),
-        ],
-        this.workedIn(scene, key, key === me ? null : visible),
-      ).filter((r) => r.sameName || !(distinct || joins));
-      if (alike.length) return { ...base, outcome: "choose", related: alike };
+      if (this.alike(scene, key, me, visible, e.to.create, purpose).length) return { ...base, outcome: "choose" };
       const done = this.create(scene, key, { name, purpose: e.to.create.purpose || purpose }, g, caller.principal);
       const place = scene.places.get(key);
       if (done === "placed" && place) made.set(initiativeKey(name) as string, place.workstream as string);
@@ -465,14 +461,42 @@ export class Organizer {
     return { ok: true, results, ...(merged.length > 0 && { merged }) };
   }
 
+  /** Whether the caller may say or be told anything of a session: its own, or, for the leader, one it is shown. */
+  private named(scene: Scene, key: string, me: string, visible: Visibility | null): boolean {
+    const s = scene.sessions.get(key);
+    return !!s && this.belongs(scene, s) && this.deps.standing(key) === "top" && (key === me || !!visible?.shows(s));
+  }
+
   /**
-   * How many tasks a session worked on in each workstream, as its asker may know it: who holds a task the leader could
-   * review isn't told, not by counting it either. `visible` is the leader's, for a session that isn't its own.
+   * The workstreams that a new one for this session may be the same as, by what its asker may know now. None: it can
+   * be made. One that waits for the owner is offered like one that is there, and asking for exactly its name joins it.
    */
-  private workedIn(scene: Scene, key: string, visible: Visibility | null): Map<string, number> {
+  private alike(
+    scene: Scene,
+    key: string,
+    me: string,
+    visible: Visibility | null,
+    asked: { name: string; purpose: string; distinct: boolean },
+    purpose: string,
+  ): Related[] {
+    const { name } = asked;
+    const wanted = this.suggested(
+      scene,
+      [...scene.waiting.values()].filter((w) => w.session !== key),
+    );
+    const joins = wanted.some((s) => initiativeKey(s.name) === initiativeKey(name));
     const worked = new Map<string, number>();
-    for (const w of scene.worked.get(key) ?? []) if (w.stream && !visible?.anonymous.has(w.task)) worked.set(w.stream, (worked.get(w.stream) ?? 0) + 1);
-    return worked;
+    // Who holds a task the leader could review isn't told, not by counting it here either.
+    for (const w of scene.worked.get(key) ?? [])
+      if (w.stream && (key === me || !visible?.anonymous.has(w.task))) worked.set(w.stream, (worked.get(w.stream) ?? 0) + 1);
+    return related(
+      { name, purpose: asked.purpose || purpose, refs: references(name, asked.purpose, purpose, scene.sessions.get(key)?.title) },
+      [
+        ...[...scene.streams.values()].filter((s) => s.active && !s.hidden).map((s) => ({ ...s, refs: this.citedIn(scene, s.id) })),
+        ...(joins ? [] : wanted).map((s) => ({ ...s, refs: new Set(references(s.name, s.purpose)) })),
+      ],
+      worked,
+    ).filter((r) => r.sameName || !(asked.distinct || joins));
   }
 
   /** What an agent is told of one session: never why it waits, nor that a place is one it can't see. */
@@ -481,52 +505,55 @@ export class Organizer {
     return { outcome, ...((outcome === "placed" || outcome === "unchanged") && at && this.seen(scene, at) && { workstream: at }) };
   }
 
-  /** The stored answer with the names and purposes as agents may read them now. */
-  present(caller: AgentCaller, outcome: AgentOutcome): AgentOutcome {
+  /**
+   * The answer as its caller may read it now. What is stored is only what was done. Which workstreams look related,
+   * their names, and whether anything may be said of another session are worked out here, for a first answer and a
+   * repeated one alike.
+   */
+  present(caller: AgentCaller, args: Record<string, unknown>, outcome: AgentOutcome): AgentOutcome {
     if (!outcome.ok || !Array.isArray(outcome.results)) return outcome;
-    const rows = outcome.results as Array<{ outcome: string; session?: string; workstream?: string; related?: Related[] }>;
-    const nothing = { all: new Map<string, Stream>(), asked: [] as Suggestion[], worked: new Map<string, Map<string, number>>() };
+    const { entries } = asked(args);
     const me = sessionKey(caller.principal);
-    // The work of another session that made a workstream look related is counted again: whose it is can be secret since.
-    const others = rows.flatMap((r) => (r.session && r.session !== me && r.related?.some((x) => x.tasks) ? [r.session] : []));
-    const { all, asked, worked } =
-      this.deps.claims().inProject(caller, (project) => {
-        if (!this.within(caller, project)) return nothing;
-        const streams = this.streams(project);
-        const waiting = this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state = 'waiting' ORDER BY seq", project);
-        const scene = others.length ? this.scene(project) : null;
-        const visible = scene && this.visibility(scene, caller);
-        return {
-          all: streams,
-          asked: this.suggested({ project, streams }, waiting),
-          worked: new Map(scene ? others.map((key) => [key, this.workedIn(scene, key, visible)]) : []),
-        };
-      }) ?? nothing;
-    const shown = (id: string) => !!all.get(id)?.active && !all.get(id)?.hidden;
-    const now = (r: Related, session?: string): object[] => {
-      if (!r.suggested) {
-        const tasks = session && session !== me ? Math.min(r.tasks, worked.get(session)?.get(r.id) ?? 0) : r.tasks;
-        return shown(r.id) && (tasks || r.sameName || r.refs.length || r.words.length) ? [{ ...r, tasks }] : [];
-      }
-      const { id, ...rest } = r;
-      const s = asked.find((x) => x.id === id);
-      return s ? [{ name: s.name, ...rest }] : [];
-    };
+    const done = outcome.results as Array<{ outcome: string; workstream?: string }>;
+    const merged = (outcome.merged ?? []) as Array<{ from: string; into: string; outcome: string }>;
+    const told = this.deps.claims().inProject(caller, (project, at) => {
+      if (!this.within(caller, project)) return null;
+      const scene = this.scene(project, at);
+      const visible = this.deps.claims().leadsProject(caller, project) ? this.visibility(scene, caller) : null;
+      const known = (id: string) => !!scene.streams.get(id) && !scene.streams.get(id)?.hidden;
+      const asks = [...scene.waiting.values()];
+      return {
+        results: done.map(({ outcome: was, workstream }, i) => {
+          const { session, purpose, to } = entries[i];
+          const key = session ?? me;
+          const base = session === null ? {} : { session };
+          if (key !== me && !this.named(scene, key, me, visible)) return { ...base, outcome: "kept" };
+          const word = purpose ?? scene.purposes.get(key)?.[key === me ? "session" : "lead"]?.purpose ?? "";
+          return {
+            ...base,
+            outcome: was,
+            ...(workstream !== undefined && this.seen(scene, workstream) && { workstream }),
+            ...(was === "choose" &&
+              to &&
+              "create" in to && {
+                related: this.alike(scene, key, me, visible, to.create, word).map(({ id, ...r }) =>
+                  r.suggested ? { name: asks.find((w) => w.id === id)?.create_name, ...r } : { id, ...r },
+                ),
+              }),
+          };
+        }),
+        ...(merged.length > 0 && {
+          merged: merged.map(({ from, into, outcome }) => ({ ...(known(from) && { from }), ...(known(into) && { into }), outcome })),
+        }),
+        ...(done.some((r) => r.outcome === "choose" || r.outcome === "noted") && {
+          workstreams: this.choices(scene.streams),
+          ...suggestedPart(this.suggested(scene, asks)),
+        }),
+      };
+    });
     return {
-      ...outcome,
-      results: rows.map(({ workstream, related, ...r }) => ({
-        ...r,
-        ...(workstream !== undefined && shown(workstream) && { workstream }),
-        ...(related && { related: related.flatMap((x) => now(x, r.session)) }),
-      })),
-      ...(Array.isArray(outcome.merged) && {
-        merged: (outcome.merged as Array<{ from?: string; into?: string; outcome: string }>).map(({ from, into, ...m }) => ({
-          ...(from && all.has(from) && !all.get(from)?.hidden && { from }),
-          ...(into && all.has(into) && !all.get(into)?.hidden && { into }),
-          ...m,
-        })),
-      }),
-      ...(rows.some((r) => r.outcome === "choose" || r.outcome === "noted") && { workstreams: this.choices(all), ...suggestedPart(asked) }),
+      ok: true,
+      ...(told ?? { results: done.map((r, i) => (entries[i].session === null ? { outcome: r.outcome } : { session: entries[i].session, outcome: "kept" })) }),
     };
   }
 

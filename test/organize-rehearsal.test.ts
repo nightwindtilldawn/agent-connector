@@ -77,6 +77,17 @@ rehearse("Auto: every session that belongs somewhere is there, with no act of th
   );
   for (const s of v.sessions) assert.equal(page.placementOf(s.session).stream ?? null, s.place.workstream, s.session);
 
+  // What independent sessions sent is read apart from any run's, so neither fills the other's page.
+  const runs = new Set(
+    w.db
+      .prepare("SELECT task FROM team_run_tasks")
+      .all()
+      .map((t) => t.task),
+  );
+  const own = w.workClaims.projectUpdates(w.project, 3);
+  assert.ok(runs.size > 0 && own.updates.length === 3 && own.more > 0);
+  assert.ok(w.workClaims.projectUpdates(w.project, 500).updates.every((u) => !runs.has(u.task)));
+
   // Everything automatic can be taken back at once, and is not tried again.
   const undone = w.organizer.decide({ project: w.project, action: "undo", ids: "all", revision });
   assert.deepEqual([undone.skipped, w.view().sessions.filter((s) => s.place.id !== null).length], [[], 0]);
