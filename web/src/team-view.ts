@@ -102,10 +102,22 @@ const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.
  * as in the project's designations. An unknown one shows its key.
  */
 export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | null): string {
-  const s = sessionOf(data, key);
-  if (!s) return key ?? "Nobody";
-  const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
-  return alike.length < 2 ? label(s) : `${label(s)} · ${shortIds(alike)(s.session)}`;
+  const known = names.get(data.sessions) ?? namesOf(data.sessions);
+  names.set(data.sessions, known);
+  return known.get(key ?? "") ?? key ?? "Nobody";
+}
+
+// A project can have hundreds of sessions, and a page names each: they are all named once, for as long as the list is.
+const names = new WeakMap<TeamPageData["sessions"], Map<string, string>>();
+function namesOf(sessions: TeamPageData["sessions"]): Map<string, string> {
+  const alike = new Map<string, string[]>();
+  for (const s of sessions) alike.set(label(s), [...(alike.get(label(s)) ?? []), s.session]);
+  return new Map(
+    [...alike].flatMap(([shared, keys]) => {
+      const short = keys.length < 2 ? null : shortIds(keys);
+      return keys.map((key) => [key, short ? `${shared} · ${short(key)}` : shared] as const);
+    }),
+  );
 }
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
