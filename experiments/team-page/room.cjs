@@ -235,6 +235,19 @@ app
         await size([390, 800]);
         await room("&team-sample=run", theme);
         check((await run(`document.querySelector(".team").dataset.rail`)) === "closed", "Narrow: the left column isn't a drawer");
+        // The leader's menu opens inside the window, wherever its button stands, and the arrow keys reach its last row.
+        await click(`document.querySelector(".team-leader-menu")`, "the leader's menu, narrow");
+        await wait(`document.querySelector("[role=menu]")`, "the open menu, narrow");
+        await sleep(100);
+        const outside = await run(`(() => { const width = document.documentElement.clientWidth;
+          return [...document.querySelectorAll("[role=menu], [role=menu] .ui-menu-label, [role=menu] .ui-menu-foot button")].map((el) => el.getBoundingClientRect())
+            .filter((r) => r.left < 0 || r.right > width + 1).map((r) => Math.round(r.left) + ".." + Math.round(r.right)); })()`);
+        check(outside.length === 0, `Narrow, ${theme}: the leader's menu is outside the window: ${outside.join(", ")}`);
+        await shot(`room-leader-menu-${theme}-390x800`);
+        await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); void 0`);
+        check(await run(`document.activeElement?.textContent.includes("Leader details")`), "The arrow keys never reach Leader details in the leader's menu");
+        await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); void 0`);
+        await wait(`!document.querySelector("[role=menu]")`, "the narrow menu closed by Escape");
         await click(labelled("Show workstreams and agents", ".team-main-head"), "Show workstreams and agents");
         await wait(`document.querySelector(".team").dataset.rail === "open"`, "the left column open");
         await shot(`room-rail-open-${theme}-390x800`);
@@ -316,6 +329,21 @@ app
     await wait(`document.querySelectorAll(".team-talk .team-update").length > 0`, "the sessions' updates");
     await real("working");
 
+    // Two reports in a row from one session about one task are one update. The earlier one is under it, whole: every
+    // line its session wrote, and the report it came with.
+    await ask({ step: "progress-twice" });
+    for (const theme of THEMES) {
+      await room("", theme);
+      await wait(says("1 earlier update on this", ".team-talk"), "a folded update");
+      await run(`for (const d of document.querySelectorAll(".team-talk details")) d.open = true; void 0`);
+      await run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
+      const under = (text) => `[...document.querySelectorAll(".team-earlier-updates")].some((el) => el.textContent.includes(${JSON.stringify(text)}))`;
+      check(await run(under("The third thing: nothing tests a link that is used twice.")), "A folded update lost the end of what its session wrote");
+      check(await run(under("Add the test for a link used twice.")), "A folded update lost the report it came with");
+      await shot(`real-folded-updates-${theme}-1440x900`);
+    }
+    await room("");
+
     // Lines that arrive while the owner reads back move nothing; at the end, the feed follows.
     await ask({ step: "long-talk" });
     await wait(says("Answer 24:", ".team-talk"), "a long conversation");
@@ -375,10 +403,95 @@ app
     await wait(says("Nothing more is running. Tell me when you want the next run.", ".team-talk"), "what the leader says after the run");
     await real("ended");
 
+    // ---- what becomes of a message the owner writes ----
+    const send = `document.querySelector('.team-compose [aria-label="Send"]')`;
+    const mine = (text) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${JSON.stringify(text)})`;
+    const toEnd = () => run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
+    // The owner leaves Team while the engine hasn't answered a send, and comes back: the message has its answer, and
+    // the composer sends again.
+    await run(`(() => { const real = window.fetch; window.heldReplies = [];
+      window.fetch = (input, init) => /\\/reply$/.test(String(input)) && init?.method === "POST" && window.heldReplies
+        ? new Promise((go, fail) => window.heldReplies.push(() => real(input, init).then(go, fail))) : real(input, init); })()`);
+    await type(composer, "Sent just before leaving the room.", "the composer");
+    await enter();
+    await wait(`${mine("Sent just before leaving the room.")}?.dataset.state === "sending"`, "a message on its way");
+    check((await run(`${send}.getAttribute("aria-busy")`)) === "true", "While a message is on its way, Send doesn't say so");
+    await click(`document.querySelector('.topbar [aria-label="Task workspace"]')`, "Task workspace, while a message is on its way");
+    await wait(`!document.querySelector(".team")`, "the workspace, with the room gone");
+    await run(`(() => { for (const go of window.heldReplies) go(); window.heldReplies = null; })()`);
+    await sleep(600);
+    await click(`document.querySelector('.topbar [aria-label="Team"]')`, "Team again");
+    await wait(`document.querySelector(".team[data-state]") && ${mine("Sent just before leaving the room.")}`, "the room again, with the message");
+    await wait(`${mine("Sent just before leaving the room.")}.dataset.state !== "waiting"`, "the engine's word on the message");
+    const stands = await run(`${mine("Sent just before leaving the room.")}.dataset.state`);
+    check(stands === "started", `A message sent just before leaving Team stands as "${stands}", not as delivered`);
+    check((await run(`${send}.getAttribute("aria-busy")`)) !== "true", "After leaving Team during a send, Send stays busy");
+    await type(composer, "And one more, after coming back.", "the composer, after coming back");
+    await enter();
+    await wait(`${mine("And one more, after coming back.")}?.dataset.state === "started"`, "a message sent after coming back");
+
+    // Somebody else wrote "Please go ahead" into the leader's conversation. The owner writes the same words, and the
+    // session's client refuses them: the earlier line stays somebody's, and the owner's message says it wasn't delivered.
+    await ask({ step: "said-before" });
+    await wait(`[...document.querySelectorAll(".team-line--note")].some((l) => l.textContent.includes("Please go ahead"))`, "the words somebody else wrote");
+    await ask({ step: "refuse-replies" });
+    await type(composer, "Please go ahead", "the composer");
+    await enter();
+    await wait(`${mine("Please go ahead")}?.dataset.state === "refused"`, "a refused message");
+    const refusal = async (name) => {
+      check(await run(`${mine("Please go ahead")}.textContent.includes("Not delivered: The client refused it.")`), `${name}: a refused message doesn't say that it wasn't delivered`);
+      check(await run(`${mine("Please go ahead")}.textContent.includes("Send again to Claude Code · Docs and reviews")`), `${name}: Send again doesn't name where it goes`);
+      check(await run(`[...document.querySelectorAll(".team-line--note")].filter((l) => l.textContent.includes("Please go ahead")).length === 1`), `${name}: the words somebody else wrote are shown as the owner's`);
+      check(await run(`document.querySelectorAll(".team-line--owner[data-state=refused]").length === 1`), `${name}: the refused message isn't there once`);
+    };
+    for (const theme of THEMES) {
+      await room("", theme);
+      await wait(`${mine("Please go ahead")}?.dataset.state === "refused"`, "the refused message, kept by the browser");
+      await toEnd();
+      await refusal(`refused, ${theme}`);
+      await shot(`real-message-refused-${theme}-1440x900`);
+    }
+    await room("");
+    await ask({ step: "take-replies" });
+
+    // A press on Send that began for one leader sends nothing once another leads. A whole press for the one that leads does.
+    await type(composer, "For whoever led when I pressed.", "the composer");
+    const press = async (type) => {
+      const at = await run(`(() => { const r = ${send}.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      w.webContents.sendInputEvent({ type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+      await sleep(120);
+    };
+    await press("mouseDown");
+    await ask({ step: "lead-again" });
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work")`, "the composer writing to the leader that was appointed under the press");
+    await press("mouseUp");
+    await sleep(700);
+    check((await run(`${composer}.value`)) === "For whoever led when I pressed.", "A press on Send that began for another leader sent the message");
+    check(!(await run(`Boolean(${mine("For whoever led when I pressed.")})`)), "A press on Send that began for another leader put a message in the feed");
+    await press("mouseDown");
+    await press("mouseUp");
+    await wait(`${mine("For whoever led when I pressed.")}?.dataset.state === "started"`, "the message, sent by a whole press");
+    check((await run(`${composer}.value`)) === "", "A whole press on Send didn't send");
+    // The refused message was written to the leader before. It isn't offered to that session again, nor to the new one unseen.
+    await wait(`${mine("Please go ahead")}.textContent.includes("which doesn't lead now")`, "why a message to a former leader isn't sent again");
+    check(!(await run(`[...${mine("Please go ahead")}.querySelectorAll("button")].some((b) => b.textContent.startsWith("Send again"))`)), "Send again is offered for a session that no longer leads");
+    await toEnd();
+    await shot("real-message-former-leader-light-1440x900");
+    await click(`[...${mine("Please go ahead")}.querySelectorAll("button")].find((b) => b.textContent.trim() === "Edit it")`, "Edit it");
+    await wait(`${composer}.value === "Please go ahead" && !${mine("Please go ahead")}`, "the message back in the composer");
+    await type(composer, "", "the composer, cleared");
+
     // Every control is reached with Tab, and shows where the focus is.
     w.webContents.debugger.attach("1.3");
     await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
     await run(`document.querySelector(".team button, .team select").focus(); void 0`);
+    // The mouse was used just before (the presses on Send), and a browser draws no focus outline on what a program
+    // focuses after that. One Tab on and one back, by the keyboard, and the walk begins where it would for a person.
+    for (const modifiers of [[], ["shift"]]) {
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab", modifiers });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab", modifiers });
+      await sleep(60);
+    }
     const seen = [];
     const unringed = [];
     for (let i = 0; i < 200; i++) {

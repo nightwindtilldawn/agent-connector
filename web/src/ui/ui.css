@@ -447,7 +447,8 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   transition: background-color var(--duration-fast) var(--easing-standard);
 }
 .ui-composer-send svg { width: var(--icon-size-md); height: var(--icon-size-md); }
-.ui-composer-send:hover:not([aria-disabled="true"]) { background: var(--color-accent-hover); }
+.ui-composer-send:hover:not([aria-disabled="true"]) { background: var(--color-accent-hover); color: var(--color-accent-on); }
+.ui-composer-send:active:not([aria-disabled="true"]) { background: var(--color-accent-pressed); color: var(--color-accent-on); }
 .ui-composer-send:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
 .ui-composer-send[aria-disabled="true"] { background: var(--color-bg-disabled); color: var(--color-fg-disabled); cursor: default; }
 .ui-composer-status { min-height: 18px; padding: 0 var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }

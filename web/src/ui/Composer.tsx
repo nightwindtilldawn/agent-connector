@@ -1,14 +1,19 @@
 // The message composer: one surface with the field, what goes beside it, and the send button. Enter sends,
 // Shift+Enter adds a line. The field grows with its text up to a share of the window, then scrolls.
+//
+// Who a message goes to can change while the page is read again. The send button is an IconButton that follows its
+// press (`subject`, web/src/ui/press-state.ts): it sends only when the recipient at the release is the one at the
+// start of the press, as every other button that acts for the owner does.
 import type { ReactNode, Ref } from "react";
+import { IconButton } from "./Button.tsx";
 import { SendIcon } from "./icons.tsx";
-import { useTooltip } from "./Tooltip.tsx";
 
 export function Composer({
   label,
   value,
   onChange,
   onSend,
+  subject,
   placeholder,
   disabled = false,
   busy = false,
@@ -22,6 +27,8 @@ export function Composer({
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
+  /** Who the message goes to, as the page says it now. A press on the send button that began for another sends nothing. */
+  subject: string;
   placeholder?: string;
   /** Nothing can be written: there is nobody to write to. Say why in `status`. */
   disabled?: boolean;
@@ -35,7 +42,6 @@ export function Composer({
   ref?: Ref<HTMLTextAreaElement>;
 }) {
   const ready = !disabled && !busy && value.trim() !== "";
-  const { triggerProps, tooltip } = useTooltip("Send");
   return (
     <div className="ui-composer-wrap">
       <div className="ui-composer" data-disabled={disabled || undefined}>
@@ -57,18 +63,15 @@ export function Composer({
         <div className="ui-composer-foot">
           <div className="ui-composer-tools">{tools}</div>
           <span className="ui-composer-hint">{hint}</span>
-          <button
-            type="button"
+          <IconButton
             className="ui-composer-send"
-            aria-label="Send"
-            aria-busy={busy || undefined}
+            label="Send"
+            icon={<SendIcon />}
+            busy={busy}
+            subject={subject}
             aria-disabled={!ready || undefined}
             onClick={() => ready && onSend()}
-            {...triggerProps}
-          >
-            {busy ? <span className="ui-spinner" aria-hidden="true" /> : <SendIcon />}
-          </button>
-          {tooltip}
+          />
         </div>
       </div>
       <div className="ui-composer-status">{status}</div>

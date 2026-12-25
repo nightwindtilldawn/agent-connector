@@ -93,3 +93,30 @@ test("a project's page has no views to switch between: one button leads to the T
   const button = read("ui/Button.tsx");
   assert.equal(button.match(/usePress\(subject, busy, /g)?.length, 2, "the button and the icon button");
 });
+
+test("the composer's send button follows its press: a message goes to the recipient the press began with, or nowhere", () => {
+  const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+  // The first review of the Team room found the one button that didn't (B3): the composer drew its own, and a leader
+  // that changed under the press was sent the message. It is the shared icon button now, and can't be made without
+  // saying who the message goes to.
+  const composer = read("ui/Composer.tsx");
+  assert.doesNotMatch(composer, /<button\b/);
+  assert.match(composer, /<IconButton\b[\s\S]*?label="Send"[\s\S]*?subject=\{subject\}[\s\S]*?\/>/);
+  assert.match(composer, /\n {2}subject: string;\n/, "a composer without a subject doesn't compile");
+  assert.match(read("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}`\}/);
+  // A press that began for one leader and ends on another sends nothing; so does a held key that the change came under.
+  const [lead, docs] = ["send:claude:lead", "send:claude:docs"];
+  const pointer = pressStep(null, { type: "pointer" }, lead);
+  assert.equal(pressStep(pointer.press, { type: "click", detail: 1 }, docs).acts, false);
+  const key = pressStep(null, { type: "key", repeat: false }, lead);
+  assert.equal(pressStep(key.press, { type: "click", detail: 0 }, docs).acts, false);
+  assert.equal(pressStep(key.press, { type: "click", detail: 0 }, lead).acts, true);
+});
+
+test("the app asks the engine nothing for Team that it didn't ask before: whether Team is on anywhere comes from the workbench's own board", () => {
+  const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+  const app = read("App.tsx");
+  assert.doesNotMatch(app, /api\s*\.\s*workspace\(/, "no read of the board of its own");
+  assert.doesNotMatch(app, /teamShown/);
+  assert.match(app, /onTeamProjects=\{setTeamAnywhere\}/);
+});

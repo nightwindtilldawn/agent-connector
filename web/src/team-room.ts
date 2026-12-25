@@ -4,7 +4,7 @@
 //
 // The left column reads a `Roster`, made by the one adapter in web/src/team-roster.ts from a plain `RosterInput`.
 // `rosterInput` here fills that input from what the Team page already has.
-import type { LedBefore, TeamEntry, TeamPageData, TeamSession, UpdateKind } from "./team-contract.ts";
+import type { TeamEntry, TeamPageData, TeamSession, UpdateKind } from "./team-contract.ts";
 import { type Presence, presenceName, type Roster, type RosterInput, type RosterSession, type RosterWorkstream, rosterOf } from "./team-roster.ts";
 import {
   type Filter,
@@ -32,8 +32,6 @@ export interface RoomPlace {
   session: string | null;
   /** The time of the newest line the owner has seen at the foot of the feed. */
   seen: number;
-  /** Who led the project, as this browser saw it, oldest first: the last one leads now, or nobody does. */
-  led: LedBefore[];
 }
 export interface RoomPrefs {
   project: string | null;
@@ -44,34 +42,16 @@ export interface RoomPrefs {
 }
 export const ROOM_KEY = "agent-connector.team-room";
 export const SIDE_WIDTH = { min: 280, max: 520, reset: 340, step: 16 } as const;
-export const NO_PLACE: RoomPlace = { stream: null, session: null, seen: 0, led: [] };
-/** How many leaders' times are kept: the conversation reads each one's own log. */
-export const LED_KEPT = 6;
+export const NO_PLACE: RoomPlace = { stream: null, session: null, seen: 0 };
 const DEFAULTS: RoomPrefs = { project: null, side: true, sideWidth: SIDE_WIDTH.reset, places: {} };
 type Kept = Pick<Storage, "getItem" | "setItem">;
 
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
-const ledKept = (kept: unknown): LedBefore[] =>
-  (Array.isArray(kept) ? kept : [])
-    .filter((l): l is LedBefore => !!l && typeof l.session === "string" && Number.isFinite(l.from) && (l.until === null || Number.isFinite(l.until)))
-    .map((l) => ({ session: l.session, from: l.from, until: l.until }))
-    .slice(-LED_KEPT);
-
 /**
- * Who led, once the page has seen who leads now. The engine says who leads and since when, and who led a run during
- * it. It keeps no list of who led between runs, so the room keeps what it saw: an earlier leader's time ends where the
- * next one's begins, or now when nobody leads. Returns the same list when nothing changed.
+ * What this browser kept of the room, or the defaults: anything it can't read is left out, never guessed. Who led and
+ * when is never kept here: the conversation goes by the engine's record of it alone (web/src/team-compose.ts).
  */
-export function ledStep(led: readonly LedBefore[], leader: { session: string; since: number } | null, now: number): readonly LedBefore[] {
-  const last = led.at(-1);
-  const open = last && last.until === null ? last : null;
-  if (leader ? open?.session === leader.session && open.from === leader.since : !open) return led;
-  const closed = open ? [...led.slice(0, -1), { ...open, until: Math.max(open.from, leader?.since ?? now) }] : [...led];
-  return (leader ? [...closed, { session: leader.session, from: leader.since, until: null }] : closed).slice(-LED_KEPT);
-}
-
-/** What this browser kept of the room, or the defaults: anything it can't read is left out, never guessed. */
 export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPrefs {
   try {
     const kept = JSON.parse(storage?.getItem(ROOM_KEY) ?? "null");
@@ -79,7 +59,7 @@ export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPre
     const places: Record<string, RoomPlace> = {};
     for (const [project, p] of Object.entries((kept.places ?? {}) as Record<string, Partial<RoomPlace> | null>))
       if (p && typeof p === "object")
-        places[project] = { stream: text(p.stream), session: text(p.session), seen: Number.isFinite(p.seen) ? Number(p.seen) : 0, led: ledKept(p.led) };
+        places[project] = { stream: text(p.stream), session: text(p.session), seen: Number.isFinite(p.seen) ? Number(p.seen) : 0 };
     const width = Number(kept.sideWidth);
     return {
       project: text(kept.project),
@@ -115,19 +95,23 @@ const presence = (s: TeamSession): Presence => (s.open === null ? "unknown" : !s
 
 /**
  * The left column's data from what the page has now. A session is in the team when it leads, holds a role in the
- * project, or is named by a task of the run; an open session the engine places in the project is listed too, as
- * someone who could be given a part. Its primary workstream is the one its role is for, else the one of the task it
- * works on, else of one it reviews. A leader of the whole project belongs to no single workstream.
+ * project, is named by a task of the run, or is in the open run by the engine's own word (`run.sessions.now`: also
+ * whoever was offered a task and hasn't answered, and whoever reviews one without being named for it), open or
+ * closed; an open session the engine places in the project is listed too, as someone who could be given a part. Its
+ * primary workstream is the one its role is for, else the one of the task it works on, else of one it reviews, else of
+ * one it was offered. A leader of the whole project belongs to no single workstream. An archived workstream is listed
+ * while the run still has something in it, as the filter always listed it.
  */
 export function rosterInput(data: TeamPageData): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
   const live = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
   const workstreams = data.workstreams
-    .filter((w) => !w.archived)
+    .filter((w) => !w.archived || row(w.id) !== undefined)
     .map((w): RosterWorkstream => {
       const tasks = live.filter((t) => t.workstream === w.id);
       const counted = row(w.id);
+      const note = counted?.note ?? (data.run ? "No tasks in this run" : "No tasks yet");
       return {
         id: w.id,
         name: w.name,
@@ -139,15 +123,23 @@ export function rosterInput(data: TeamPageData): RosterInput {
           blocked: tasks.filter((t) => t.column === "blocked").length,
           review: tasks.filter((t) => t.proposal && t.column !== "done").length,
         },
-        note: counted?.note ?? (data.run ? "No tasks in this run" : "No tasks yet"),
+        note: w.archived ? `${note} · archived` : note,
         needs: counted?.needs ?? needs(data, w.id).length,
       };
     });
   const all = row(null);
   const held = data.held ?? [];
   const leading = new Set(data.leader ? [data.leader.session] : []);
+  // Who is in the open run is the engine's to say. A session it names that nothing else lists is in the team all the same.
+  const inRun = new Set(runOpen(data) ? (data.run?.sessions?.now ?? []) : []);
+  const offers = Object.values(data.taskStates ?? {}).flatMap((w) => (w.offer?.state === "pending" ? [{ to: w.offer.to, task: w.task }] : []));
+  const unlisted = [...inRun]
+    .filter((key) => !sessionOf(data, key))
+    .map(
+      (key): TeamSession => ({ session: key, agent: key.split(":")[0], agentName: key.split(":")[0], title: null, open: null, working: false, trust: null }),
+    );
   const sessions: RosterSession[] = [];
-  for (const s of data.sessions) {
+  for (const s of [...data.sessions, ...unlisted]) {
     const mine = live.flatMap((t) => {
       // Who does it is who holds it; the session named for it does only until someone holds it. A task that was
       // named for one session and is held by another isn't both sessions' work.
@@ -157,8 +149,9 @@ export function rosterInput(data: TeamPageData): RosterInput {
     const roles = held.filter((h) => h.session === s.session);
     const leader = leading.has(s.session);
     const placed = data.candidates?.includes(s.session) ?? false;
-    if (!leader && !roles.length && !mine.length && !(placed && s.open)) continue;
+    if (!leader && !roles.length && !mine.length && !inRun.has(s.session) && !(placed && s.open)) continue;
     const state = presence(s);
+    const offered = live.find((t) => offers.some((o) => o.to === s.session && o.task === t.id));
     const doing = mine.find((t) => t.as === "work" && t.column === "in_progress") ?? mine.find((t) => t.as === "work" && t.column === "blocked");
     // A proposal that has its verdict isn't being reviewed any more, though it waits until the task is confirmed.
     const reviewing = mine.find((t) => {
@@ -169,7 +162,13 @@ export function rosterInput(data: TeamPageData): RosterInput {
     const primary =
       leader && data.leader?.scope === null
         ? null
-        : (scoped ?? doing?.workstream ?? mine.find((t) => t.as === "work")?.workstream ?? reviewing?.workstream ?? mine[0]?.workstream ?? null);
+        : (scoped ??
+          doing?.workstream ??
+          mine.find((t) => t.as === "work")?.workstream ??
+          reviewing?.workstream ??
+          mine[0]?.workstream ??
+          offered?.workstream ??
+          null);
     const also = new Map<string, "work" | "review">();
     for (const t of mine) if (t.workstream && t.workstream !== primary && !also.has(t.workstream)) also.set(t.workstream, t.as);
     const role = leader
@@ -181,7 +180,11 @@ export function rosterInput(data: TeamPageData): RosterInput {
             : "Worker"
           : mine.length
             ? "Reviewer"
-            : "In this project"));
+            : offered
+              ? "Offered a task"
+              : inRun.has(s.session)
+                ? "In this run"
+                : "In this project"));
     const activity =
       state === "closed" || state === "unknown"
         ? presenceName(state)
@@ -189,7 +192,9 @@ export function rosterInput(data: TeamPageData): RosterInput {
           ? `${doing.column === "blocked" ? "Blocked on" : "Working on"} “${doing.title}”`
           : reviewing
             ? `Reviewing “${reviewing.title}”`
-            : presenceName(state);
+            : offered
+              ? `Offered “${offered.title}”`
+              : presenceName(state);
     sessions.push({
       session: s.session,
       agent: s.agent,
@@ -215,7 +220,9 @@ export const roster = (data: TeamPageData): Roster => rosterOf(rosterInput(data)
 /**
  * A message typed in the room. The engine keeps no record of who wrote into a session's conversation, so this
  * browser's own record is what lets the feed call it the owner's. `sending`: not answered yet. `failed`: the engine
- * refused it or didn't answer, and it may not have been sent. The others are the engine's word on the delivery.
+ * refused it or didn't answer, and it may not have been sent. `unknown`: nothing can say what became of it any more:
+ * the page went away before the engine answered, or the engine no longer knows the delivery. The others are the
+ * engine's word on the delivery.
  */
 export interface SentMessage {
   /** The delivery's id once the engine took it; a local one until then, and for one that failed. */
@@ -223,7 +230,7 @@ export interface SentMessage {
   session: string;
   text: string;
   at: number;
-  state: "sending" | "waiting" | "taken" | "started" | "refused" | "failed";
+  state: "sending" | "waiting" | "taken" | "started" | "refused" | "failed" | "unknown";
   reason?: string;
 }
 export const SENT_KEY = "agent-connector.team-sent";
@@ -254,7 +261,14 @@ export type SentEvent =
   | { type: "accepted"; local: string; id: string }
   | { type: "status"; id: string; state: "waiting" | "taken" | "started" | "refused"; reason?: string }
   | { type: "failed"; local: string; reason: string }
+  /** The engine no longer knows the delivery, so nothing more will be said of it. */
+  | { type: "lost"; id: string }
   | { type: "dismiss"; id: string };
+
+export const LOST_SENDING =
+  "The page was left before Agent Connector answered, so it isn't known here whether this was sent. Look in the session's conversation before you send it again.";
+export const LOST_DELIVERY =
+  "Agent Connector no longer follows this message, so it isn't known here whether it was delivered. Look in the session's conversation before you send it again.";
 
 /** The record after one thing happened to a message. Nothing is ever sent twice from here: a retry is a new message. */
 export function sentStep(sent: readonly SentMessage[], e: SentEvent): SentMessage[] {
@@ -263,17 +277,27 @@ export function sentStep(sent: readonly SentMessage[], e: SentEvent): SentMessag
   return sent.map((m) => {
     if (e.type === "accepted") return m.id === e.local ? { ...m, id: e.id, state: "waiting" } : m;
     if (e.type === "failed") return m.id === e.local ? { ...m, state: "failed", reason: e.reason } : m;
+    if (e.type === "lost") return m.id === e.id && (m.state === "waiting" || m.state === "taken") ? { ...m, state: "unknown", reason: LOST_DELIVERY } : m;
     // A delivery that began never goes back to waiting: checks can answer out of order.
     if (m.id !== e.id || m.state === "started" || m.state === "refused") return m;
     return { ...m, state: e.state, ...(e.reason !== undefined && { reason: e.reason }) };
   });
 }
 
-/** Which messages are still followed: the engine has them, hasn't said how they ended, and they aren't old. */
-export const followed = (sent: readonly SentMessage[], now: number): SentMessage[] =>
-  sent.filter((m) => (m.state === "waiting" || m.state === "taken") && now - m.at < FOLLOWED_FOR);
-/** How long a delivery is asked after. An engine that restarted no longer knows it, and nothing more will be said of it. */
-export const FOLLOWED_FOR = 10 * 60_000;
+/**
+ * The record as a page finds it when it opens. A message still `sending` is one whose answer nothing waits for any
+ * more, unless this page itself is sending it (`inFlight`): the page that sent it was closed or read again first. It
+ * is never left as sending, which would keep the composer from sending anything else. What became of it isn't known.
+ */
+export const settled = (sent: readonly SentMessage[], inFlight: ReadonlySet<string> = new Set()): SentMessage[] =>
+  sent.map((m) => (m.state === "sending" && !inFlight.has(m.id) ? { ...m, state: "unknown", reason: LOST_SENDING } : m));
+
+/**
+ * Which messages are still followed: the engine has them and hasn't said how they ended. A leader's turn can last a
+ * long time, and a message waits for its end, so age ends nothing: an engine that no longer knows a delivery says so,
+ * and that ends it (`lost`).
+ */
+export const followed = (sent: readonly SentMessage[]): SentMessage[] => sent.filter((m) => m.state === "waiting" || m.state === "taken");
 
 const SENT_NOTE: Record<SentMessage["state"], string> = {
   sending: "Sending…",
@@ -282,37 +306,48 @@ const SENT_NOTE: Record<SentMessage["state"], string> = {
   started: "Delivered",
   refused: "Not delivered",
   failed: "Not sent",
+  unknown: "Not known whether it was delivered",
 };
+/** A message that didn't go through, or of which that isn't known: the owner can send it again or take it back. */
+export const undelivered = (m: Pick<SentMessage, "state">): boolean => m.state === "refused" || m.state === "failed" || m.state === "unknown";
 export const sentNote = (m: Pick<SentMessage, "state" | "reason">): string =>
-  m.state === "refused" || m.state === "failed" ? `${SENT_NOTE[m.state]}${m.reason ? `: ${m.reason}` : "."}` : SENT_NOTE[m.state];
+  undelivered(m) ? `${SENT_NOTE[m.state]}${m.reason ? `: ${m.reason}` : "."}` : SENT_NOTE[m.state];
 
 const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
-/** How long before its own record a conversation's line may be dated and still be that message: two clocks differ. */
-const CLOCK_SLACK = 2 * 60_000;
 const MATCH_WITHIN = 24 * 60 * 60_000;
 
 /**
  * Which lines of the leaders' conversations are messages the owner sent from here, and which sent messages no line
- * stands for yet. Each record matches one line at most: the first with its text, to its session, from its time on.
+ * stands for yet. A line is the owner's only where the engine itself said that the message went into that session
+ * (`started`), the line is in that session's conversation with the message's text, and it isn't dated before the
+ * message was written: the same words written there earlier are somebody else's. A message that was refused, that
+ * wasn't sent, or that still waits stands for no line, and is shown as it is. Each record matches one line at most.
  */
 export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMessage[]): { mine: Map<string, SentMessage>; pending: SentMessage[] } {
   const mine = new Map<string, SentMessage>();
   const left = [...sent].sort((a, b) => a.at - b.at);
   for (const e of entries) {
     if (e.kind !== "to-leader") continue;
-    const at = left.findIndex(
-      (m) =>
-        m.state !== "failed" &&
-        (e.session === undefined || m.session === e.session) &&
-        same(m.text, e.text) &&
-        e.at >= m.at - CLOCK_SLACK &&
-        e.at <= m.at + MATCH_WITHIN,
-    );
+    const at = left.findIndex((m) => m.state === "started" && m.session === e.session && same(m.text, e.text) && e.at >= m.at && e.at <= m.at + MATCH_WITHIN);
     if (at < 0) continue;
     mine.set(e.id, left[at]);
     left.splice(at, 1);
   }
   return { mine, pending: left };
+}
+
+/**
+ * What "Send again" does with a message that didn't go through: it goes to the session it was written to, named on
+ * the button, and only while that session is still who the composer writes to. Once another session leads, or none
+ * can be written to, nothing is sent again from here: the owner takes the text back and sends it to whoever leads.
+ */
+export function sendAgain(data: TeamPageData, m: Pick<SentMessage, "session">): { session: string; label: string } | { session: null; why: string } {
+  const to = recipient(data);
+  const was = sessionName(data, m.session);
+  if (to.session !== m.session)
+    return { session: null, why: `It was written to ${was}, which doesn't lead now. Edit it to send it to ${to.session ? to.name : "whoever leads next"}.` };
+  if (to.blocked) return { session: null, why: to.blocked.why };
+  return { session: m.session, label: `Send again to ${was}` };
 }
 
 // ---- the feed ----
@@ -357,10 +392,15 @@ const STATUS: Record<UpdateKind, { label: string; tone: "neutral" | "info" | "su
 /** The one word beside an update: what Agent Connector recorded that the session did. */
 export const updateStatus = (did: UpdateKind) => STATUS[did];
 
-/** The part a session had in what it sent: Agent Connector's record of what it did says it. */
-export function partIn(data: { leader: { session: string } | null }, entry: Pick<Update, "session" | "did">): string {
-  if (data.leader?.session === entry.session) return "Leader";
-  return entry.did === "approved" || entry.did === "changes-requested" ? "Reviewer" : "Worker";
+/**
+ * The part a session had in what it sent, as it was then. Agent Connector's record of what it did says it: a verdict
+ * is a reviewer's, and anything else is the leader's only where the run's own record says that the session led at
+ * that time. Who leads now changes nothing about what was sent before.
+ */
+export function partIn(data: Pick<TeamPageData, "run">, entry: Pick<Update, "session" | "did" | "at">): string {
+  if (entry.did === "approved" || entry.did === "changes-requested") return "Reviewer";
+  const led = (data.run?.leaders ?? []).some((l) => l.session === entry.session && entry.at >= l.from && (l.until === null || entry.at < l.until));
+  return led ? "Leader" : "Worker";
 }
 
 /**
@@ -391,7 +431,7 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
     } else if (e.kind === "to-leader") {
       if (only !== null && e.session !== only) continue;
       const record = mine.get(e.id);
-      if (record) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: false, to: e.session ?? null, sent: { ...record, state: "started" } });
+      if (record) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: false, to: e.session ?? null, sent: record });
       else out.push({ kind: "note", id: e.id, at: e.at, text: e.text, to: e.session ?? null });
     } else if (e.kind === "leader-said") {
       if (only === null || e.session === only) out.push({ kind: "said", id: e.id, at: e.at, session: e.session, text: e.text });
@@ -416,7 +456,7 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
     ? out.filter((i) => {
         const said =
           i.kind === "update"
-            ? `${updateText(i.entry).summary} ${i.entry.original ?? ""} ${sessionName(data, i.entry.session)} ${streamName(data, i.entry.workstream)}`
+            ? `${[i.entry, ...i.earlier].map((u) => `${updateText(u).summary} ${u.original ?? ""}`).join(" ")} ${sessionName(data, i.entry.session)} ${streamName(data, i.entry.workstream)}`
             : i.kind === "unread"
               ? ""
               : i.text;
@@ -531,12 +571,14 @@ export interface LeaderOption {
 /** Everyone the header's menu offers: who leads, who could, and who can't with the engine's reason. */
 export function leaderOptions(data: TeamPageData): LeaderOption[] {
   const state = leaderState(data);
+  // Named among everyone the menu can offer: two sessions that would read the same carry the start of their ids.
+  const everyone = { sessions: [...data.sessions, ...data.others.filter((o) => !sessionOf(data, o.session))] };
   const option = (session: string, other: boolean): LeaderOption => {
     const s = sessionOf(data, session) ?? data.others.find((o) => o.session === session);
     const current = data.leader?.session === session;
     const change = leaderChange(data, session);
     const presence = s?.open === false ? "Closed" : s?.open === null || !s ? "Not listed now" : s.working ? "Working" : "Available";
-    const name = s ? sessionName({ sessions: [s] }, session) : sessionName(data, session);
+    const name = sessionName(everyone, session);
     if (current) return { session, name, current, action: change && change.label !== null ? change.action : null, help: `Leads now · ${state.label}`, other };
     if (change && change.label === null) return { session, name, current, action: null, help: change.why, other };
     return { session, name, current, action: change?.action ?? null, help: other ? `${presence} · checked when chosen` : presence, other };

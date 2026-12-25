@@ -2,10 +2,15 @@
 // through the app's own delivery into that session's conversation (api.reply, the route its own composer uses), and is
 // followed until the session took it. It is only ever a message: a run is started, and a plan approved, by their own
 // controls, and the line under the field says so.
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+//
+// The record of what was sent isn't this component's: it is the store's (web/src/team-sent.ts), which goes on when
+// the room is taken off the page. A message sent just before the owner went elsewhere gets its answer recorded, and
+// the composer that is drawn next reads how it stands.
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
-import { followed, quickPrompts, readSent, type Recipient, type SentEvent, type SentMessage, sentNote, sentStep, writeSent } from "./team-room.ts";
+import { followed, quickPrompts, type Recipient, type SentMessage, sentNote, sentStep } from "./team-room.ts";
+import { sentStore } from "./team-sent.ts";
 import { arriveAt } from "./team-jump.ts";
 import { PressButton } from "./TeamParts.tsx";
 import { Composer, Menu } from "./ui/index.ts";
@@ -18,6 +23,9 @@ const kept = (): Storage | undefined => {
   }
 };
 let made = 0;
+/** This page's one record of what was sent, for every project: the app's own delivery, and this browser's storage. */
+const store = sentStore({ storage: kept, reply: api.reply, status: api.replyStatus });
+const NOTHING: readonly SentMessage[] = [];
 
 /**
  * What the owner sent from this page for one project, kept by this browser, and the way to send more. `off`: the
@@ -25,61 +33,50 @@ let made = 0;
  * page reads the conversation again.
  */
 export function useSent(project: string, off: boolean, arrived: () => void) {
-  const [sent, setSent] = useState<SentMessage[]>(() => (off ? [] : readSent(kept(), project)));
-  const apply = useCallback(
-    (e: SentEvent) =>
-      setSent((before) => {
-        const next = sentStep(before, e);
-        if (!off) writeSent(kept(), project, next);
-        return next;
-      }),
-    [off, project],
+  const recorded = useSyncExternalStore(
+    store.subscribe,
+    () => (off ? NOTHING : store.read(project)),
+    () => NOTHING,
   );
-  const waiting = followed(sent, Date.now())
-    .map((m) => `${m.session}|${m.id}`)
-    .join(",");
+  // Made-up data: what is "sent" is shown for the visit, with why nothing was.
+  const [pretend, setPretend] = useState<SentMessage[]>([]);
+  const sent = off ? pretend : recorded;
+  const follows = !off && followed(sent).length > 0;
   const told = useRef(arrived);
   told.current = arrived;
   useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(async () => {
-      for (const each of waiting.split(",")) {
-        const [session, id] = each.split("|");
-        try {
-          const status = await api.replyStatus(session, id);
-          apply({ type: "status", id, state: status.state, reason: status.reason });
-          if (status.state === "started") told.current();
-        } catch {
-          // One missed check is a blip. A message nothing answers for stops being followed by its age (followed).
-        }
-      }
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [waiting, apply]);
+    if (!follows) return;
+    let here = true;
+    // Asked at once too: a message may have waited while the room was off the page.
+    const ask = async () => {
+      if ((await store.check(project)) && here) told.current();
+    };
+    ask();
+    const timer = setInterval(ask, 1000);
+    return () => {
+      here = false;
+      clearInterval(timer);
+    };
+  }, [follows, project]);
   const send = useCallback(
     async (session: string, text: string): Promise<boolean> => {
+      if (!off) return store.send(project, session, text);
       const local = `local:${Date.now()}:${++made}`;
-      apply({ type: "send", local, session, text, at: Date.now() });
-      if (off) {
-        apply({ type: "failed", local, reason: "This page shows made-up data. Nothing is sent." });
-        return false;
-      }
-      try {
-        const { id } = await api.reply(session, text);
-        apply({ type: "accepted", local, id });
-        return true;
-      } catch (error) {
-        apply({
+      setPretend((before) =>
+        sentStep(sentStep(before, { type: "send", local, session, text, at: Date.now() }), {
           type: "failed",
           local,
-          reason: error instanceof Error && error.message ? error.message : "Agent Connector didn't answer. It may not have been sent.",
-        });
-        return false;
-      }
+          reason: "This page shows made-up data. Nothing is sent.",
+        }),
+      );
+      return false;
     },
-    [apply, off],
+    [off, project],
   );
-  const dismiss = useCallback((id: string) => apply({ type: "dismiss", id }), [apply]);
+  const dismiss = useCallback(
+    (id: string) => (off ? setPretend((before) => sentStep(before, { type: "dismiss", id })) : store.dismiss(project, id)),
+    [off, project],
+  );
   return { sent, send, dismiss };
 }
 
@@ -107,6 +104,7 @@ export function TeamComposer({
   onFix: (fix: "choose-leader" | "open-session") => void;
   field: RefObject<HTMLTextAreaElement | null>;
 }) {
+  // Only a message this page is sending now is `sending`: one an earlier page left so is settled when it is read.
   const busy = sent.some((m) => m.state === "sending");
   const last = sent.at(-1);
   const short = to.name.split(" · ")[0];
@@ -125,6 +123,7 @@ export function TeamComposer({
       value={draft}
       onChange={(v) => setDraft(v || undefined)}
       onSend={submit}
+      subject={`send:${to.session ?? ""}`}
       disabled={to.blocked !== null}
       busy={busy}
       tools={

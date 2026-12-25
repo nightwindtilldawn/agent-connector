@@ -32,7 +32,7 @@ import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
-import { teamShown } from "./team-view.ts";
+
 import { Workbench } from "./Workbench.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -285,17 +285,10 @@ export function App() {
   }, [title]);
 
   const inWorkspace = view === "home" || view === "workspace" || view === "team";
-  // Whether any project has Team on. The workbench says so whenever it is shown; before that, one read of the board does.
+  // Whether any project has Team on. The workbench says so from the board it reads anyway, whenever it is shown. This
+  // page reads nothing for it: with Team off everywhere it asks the engine exactly what it asked before Team. So on
+  // Messages and Usage the top bar offers Team once the workbench has been shown in this visit, which it is at the start.
   const [teamAnywhere, setTeamAnywhere] = useState(false);
-  useEffect(() => {
-    if (inWorkspace) return;
-    const stop = new AbortController();
-    api
-      .workspace(stop.signal)
-      .then((board) => setTeamAnywhere(board.projects.some(teamShown)))
-      .catch(() => {});
-    return () => stop.abort();
-  }, [inWorkspace]);
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);

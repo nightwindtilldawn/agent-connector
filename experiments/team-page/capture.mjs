@@ -421,6 +421,39 @@ const steps = {
     world.say("lead", "agent", `Line ${++more} since then: still nothing waits for you.`);
     world.changed();
   },
+  /** Two reports in a row from one session about one task: the feed folds the first under the second. */
+  "progress-twice": async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("reset")).claim.id;
+    await world.call("auth", "report_progress", {
+      claim,
+      note: "The reviewer is right: nothing tests an expired link.\nI wrote that test, and it passes.\nThe third thing: nothing tests a link that is used twice.",
+      report: {
+        revision: revision("reset"),
+        summary: "Added the test for an expired link.",
+        criteria: [{ index: 1, status: "in-progress" }],
+        next: "Add the test for a link used twice.",
+      },
+    });
+    await world.call("auth", "report_progress", {
+      claim,
+      note: "Both tests are in. I am running the whole suite once more.",
+      report: { revision: revision("reset"), summary: "Both tests are in.", criteria: [{ index: 1, status: "in-progress" }] },
+    });
+    world.changed();
+  },
+  /** Somebody else writes into the leader's conversation the words the owner is about to write from the room. */
+  "said-before": () => {
+    world.say("docs", "owner", "Please go ahead");
+    world.changed();
+  },
+  /** The leader's client refuses what the owner writes to it from the app, and takes it again. */
+  "refuse-replies": () => world.refusesReplies("docs", true),
+  "take-replies": () => world.refusesReplies("docs", false),
+  /** The owner appoints the first leader again, from another window. */
+  "lead-again": async () => {
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    world.changed();
+  },
   "close-leader": () => world.close("docs"),
   "open-leader": () => world.open("docs"),
   "after-run": () => {

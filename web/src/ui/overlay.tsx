@@ -2,6 +2,7 @@
 // for choosing one of a few things from a button. Both are named, close with Escape, and give the focus back.
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, type ButtonProps, IconButton } from "./Button.tsx";
+import { shiftInto } from "./fit.ts";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./icons.tsx";
 
 const cls = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(" ");
@@ -99,7 +100,10 @@ export function Menu<T extends string>({
   children: ReactNode;
   align?: "start" | "end";
   up?: boolean;
-  /** A last row under the items: one more action, as a button. Receives what closes the menu. */
+  /**
+   * A last row under the items: one more action, as a button. Receives what closes the menu. Give the button
+   * `role="menuitem"` and `tabIndex={-1}`: the arrow keys then reach it as they reach the items.
+   */
   footer?: (close: () => void) => ReactNode;
 } & Pick<ButtonProps, "variant" | "size" | "icon" | "disabled" | "className">) {
   const [open, setOpen] = useState(false);
@@ -119,6 +123,25 @@ export function Menu<T extends string>({
     const rows = list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not(:disabled)");
     (([...(rows ?? [])].find((r) => r.getAttribute("aria-checked") === "true") ?? rows?.[0]) as HTMLElement | undefined)?.focus();
     return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+  // The list opens beside its button, which can stand anywhere in a narrow window: it is moved until all of it is in
+  // the window, each time it is drawn and when the window's size changes.
+  const fit = () => {
+    const el = list.current;
+    if (!el) return;
+    el.style.translate = "";
+    const box = el.getBoundingClientRect();
+    const by = Math.round(shiftInto(box.left, box.right, document.documentElement.clientWidth));
+    if (by) el.style.translate = `${by}px 0`;
+  };
+  useLayoutEffect(() => {
+    if (open) fit();
+  });
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: fit reads only refs, which are the same for the menu's life
   }, [open]);
   const keys = (e: KeyboardEvent) => {
     const rows = [...(list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not(:disabled)") ?? [])];
@@ -174,7 +197,11 @@ export function Menu<T extends string>({
               </button>
             </div>
           ))}
-          {footer && <div className="ui-menu-foot">{footer(() => close(false))}</div>}
+          {footer && (
+            <div className="ui-menu-foot" role="none">
+              {footer(() => close(false))}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLa
 import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
-import { composeTeam, rolesHeld, type TeamContext } from "./team-compose.ts";
+import { composeTeam, projectLeaders, rolesHeld, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
@@ -28,13 +28,14 @@ import {
   type RoomPrefs,
   roster,
   type SentMessage,
+  sendAgain,
   sentNote,
   SIDE_WIDTH,
+  undelivered,
   unreadCount,
   updateStatus,
   withPlace,
   writeRoom,
-  ledStep,
 } from "./team-room.ts";
 import { IDLE, oneAtATime, type Sending } from "./team-sending.ts";
 import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
@@ -345,11 +346,12 @@ export function TeamPage({
     : load.state === "sample"
       ? load.data
       : load.state === "ready"
-        ? composeTeam(load.answers, { ...context, project: project.id, led: place.led })
+        ? composeTeam(load.answers, { ...context, project: project.id })
         : null;
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
-  // the run and of the project's roles that it doesn't have are looked up. The conversation of whoever leads now is
-  // read with those of the run's leaders: the team's conversation goes on between runs.
+  // the run and of the project's roles that it doesn't have are looked up. The conversation of whoever led the whole
+  // project, by the board's own record, is read with those of the runs' leaders: the team's conversation goes on
+  // between runs.
   const [updates, read] = useState(TEAM_UPDATES_SHOWN);
   const asks = useRef<TeamAsks>({});
   const leaderNow = data?.leader?.session ?? null;
@@ -358,20 +360,9 @@ export function TeamPage({
       updates,
       listed: context.sessions.map((s) => s.key),
       also: rolesHeld(context.board, project.id),
-      talk: [...new Set([...(leaderNow ? [leaderNow] : []), ...place.led.map((l) => l.session)])],
+      talk: [...new Set([...(leaderNow ? [leaderNow] : []), ...projectLeaders(context.board, project.id).map((l) => l.session)])],
     };
   });
-  // Who led, as this browser saw it: an earlier leader's words stay in the conversation after another is chosen.
-  const leaderSince = data?.leader?.since;
-  const known = load?.state === "ready";
-  useEffect(() => {
-    if (!known) return;
-    keep((now) => {
-      const was = placeOf(now, project.id).led;
-      const led = ledStep(was, leaderNow !== null && leaderSince !== undefined ? { session: leaderNow, since: leaderSince } : null, Date.now());
-      return led === was ? now : withPlace(now, project.id, { led: [...led] });
-    });
-  }, [known, leaderNow, leaderSince, keep, project.id]);
   useEffect(() => {
     if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
   }, [updates, refresh]);
@@ -608,6 +599,8 @@ export function TeamPage({
               footer={(close) => (
                 <PressButton
                   variant="quiet"
+                  role="menuitem"
+                  tabIndex={-1}
                   subject="who-leads"
                   onPress={() => {
                     close();
@@ -714,8 +707,12 @@ export function TeamPage({
               seeNeed={seeNeed}
               seePlan={seePlan}
               again={(m) => {
+                // Only to the session it was written to, and only while that is who the composer writes to: the
+                // button named it, and a leader chosen since is never sent an earlier leader's message from here.
+                const go = sendAgain(data, m);
+                if (go.session === null) return;
                 mail.dismiss(m.id);
-                mail.send(m.session, m.text);
+                mail.send(go.session, m.text);
               }}
               takeBack={(m) => {
                 mail.dismiss(m.id);
@@ -1100,6 +1097,18 @@ function Long({ by, children }: { by: string; children: string }) {
   );
 }
 
+/** What opening an update adds to its summary: the whole of what its session wrote, and the report it came with. */
+function UpdateMore({ data, entry }: { data: TeamPageData; entry: Extract<FeedItem, { kind: "update" }>["entry"] }) {
+  const text = updateText(entry);
+  if (!text.original && !text.report) return null;
+  return (
+    <Disclosure summary={text.more}>
+      {text.original && <Said by={sessionName(data, entry.session)}>{text.original}</Said>}
+      {text.report && <ReportView {...text.report} />}
+    </Disclosure>
+  );
+}
+
 /**
  * The one conversation: what the owner wrote, what the leader answered, each session's reports, and Agent
  * Connector's own lines, oldest first (feed in team-room.ts). Each line says who, in which part, about which
@@ -1129,7 +1138,7 @@ export function Conversation({
   /** Goes to what waits for the owner about a task. */
   seeNeed?: (task: string) => void;
   seePlan?: () => void;
-  /** Sends a message that wasn't sent once more, and takes one back into the composer. */
+  /** Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer. */
   again?: (message: SentMessage) => void;
   takeBack?: (message: SentMessage) => void;
 }) {
@@ -1177,12 +1186,15 @@ export function Conversation({
             </li>
           );
         if (i.kind === "owner") {
-          const failed = i.sent?.state === "failed" || i.sent?.state === "refused";
+          const failed = i.sent ? undelivered(i.sent) : false;
+          // Where sending it again would go, said on the button; or why it isn't offered.
+          const resend = i.sent && failed ? sendAgain(data, i.sent) : null;
           return (
             <li key={i.id} className="team-line team-line--owner" data-state={i.sent?.state}>
               <div className="team-meta">
                 You · {clock(i.at)}
                 {i.goal ? " · Run goal" : ""}
+                {i.to && i.to !== data.leader?.session ? ` · to ${sessionName(data, i.to)}` : ""}
               </div>
               <p className="team-bubble">{i.text}</p>
               {i.sent && i.sent.state !== "started" && (
@@ -1190,11 +1202,12 @@ export function Conversation({
                   {sentNote(i.sent)}
                 </FieldMessage>
               )}
+              {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
               {i.sent && failed && (again || takeBack) && (
                 <Actions align="end">
-                  {again && (
-                    <PressButton size="sm" subject={`again:${i.sent.id}`} onPress={() => i.sent && again(i.sent)}>
-                      Send again
+                  {again && resend && resend.session !== null && (
+                    <PressButton size="sm" subject={`again:${i.sent.id}:${resend.session}`} onPress={() => i.sent && again(i.sent)}>
+                      {resend.label}
                     </PressButton>
                   )}
                   {takeBack && (
@@ -1264,18 +1277,15 @@ export function Conversation({
                   </PressButton>
                 )}
               </Actions>
-              {(text.original || text.report) && (
-                <Disclosure summary={text.more}>
-                  {text.original && <Said by={sessionName(data, e.session)}>{text.original}</Said>}
-                  {text.report && <ReportView {...text.report} />}
-                </Disclosure>
-              )}
+              <UpdateMore data={data} entry={e} />
               {i.earlier.length > 0 && (
                 <Disclosure summary={i.earlier.length === 1 ? "1 earlier update on this" : `${i.earlier.length} earlier updates on this`}>
                   <ul className="team-earlier-updates">
+                    {/* Folded, never cut: each earlier update opens to everything its session wrote and reported, as the newest does. */}
                     {i.earlier.map((old) => (
                       <li key={old.id}>
                         <span className="team-meta">{clock(old.at)}</span> <span className="team-agent-text">{updateText(old).summary}</span>
+                        <UpdateMore data={data} entry={old} />
                       </li>
                     ))}
                   </ul>

@@ -92,7 +92,11 @@ test("the Team room, and each control that opens it, is drawn only under that ch
   // The app's navigation offers Team only while some project has it on, and the top bar draws nothing without that.
   const app = read("web/src/App.tsx");
   assert.match(app, /onOpenTeam=\{teamAnywhere \|\| view === "team" \? \(\) => openView\("team"\) : undefined\}/);
-  assert.match(app, /setTeamAnywhere\(board\.projects\.some\(teamShown\)\)/);
+  // Whether some project has it on is the workbench's to say, from the board it reads anyway. The app reads nothing
+  // for it: with Team off everywhere it asks the engine what it asked before Team, and nothing more.
+  assert.doesNotMatch(app, /api\s*\.\s*workspace\(/);
+  assert.match(app, /onTeamProjects=\{setTeamAnywhere\}/);
+  assert.match(workbench, /const teamAnywhere = board \? board\.projects\.some\(teamShown\) : undefined;/);
   assert.match(
     read("web/src/TopBar.tsx"),
     /\{onOpenTeam && \(\s*<button type="button" className=\{`icon-button\$\{teamOpen \? " on" : ""\}`\} aria-label="Team"/,

@@ -65,9 +65,12 @@ export interface TeamAsks {
   listed?: readonly string[];
   /** Sessions with a part in the project beside those the run names: whoever holds a role in it. */
   also?: readonly string[];
-  /** Sessions whose own conversation is read beside those that led the run: the one that leads now. */
+  /** Sessions whose own conversation is read beside those that led the run: whoever led the whole project, by the board's record. */
   talk?: readonly string[];
 }
+
+/** The most conversations one read takes of sessions that led a run before the one shown, the newest run's first. */
+export const EARLIER_TALKS_READ = 6;
 
 /** One session looked up by its key, or null: the workbench's list holds only the newest, and a run's can be older. */
 async function lookedUp(key: string, signal?: AbortSignal): Promise<ListedSession | null> {
@@ -91,7 +94,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     ]);
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
-    const led = [...new Set([...(run?.leaders ?? []).flatMap((l) => l.session ?? []), ...(asks.talk ?? [])])];
+    const first = new Set([...(run?.leaders ?? []).flatMap((l) => l.session ?? []), ...(asks.talk ?? [])]);
+    const earlier = [...new Set(runs.runs.filter((r) => r !== run).flatMap((r) => (r.leaders ?? []).flatMap((l) => l.session ?? [])))];
+    const led = [...first, ...earlier.filter((s) => !first.has(s)).slice(0, EARLIER_TALKS_READ)];
     const { listed } = asks;
     const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...(asks.also ?? [])])] : [];
     const [plans, wakes, all, updates, unlisted, talks] = await Promise.all([

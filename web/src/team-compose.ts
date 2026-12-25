@@ -12,7 +12,6 @@ import { otherSessions, rolesFor } from "./roles-view.ts";
 import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
-  LedBefore,
   CriterionClaim,
   CriterionFinding,
   EarlierRun,
@@ -39,8 +38,6 @@ export interface TeamContext {
   /** What sessions ask the owner, whatever session asks, answered or not. */
   requests: ReadonlyArray<Pick<RequestView, "id" | "agent" | "sessionId" | "kind" | "toolName" | "delivery">>;
   agentName: (agent: string) => string;
-  /** Who led before now, as this browser saw it (web/src/team-room.ts, `ledStep`): their words then stay in the conversation. */
-  led?: readonly LedBefore[];
 }
 
 /** What leading a run needs, and what assigning directly and reviewing need: read from what a role or a designation grants. */
@@ -188,6 +185,29 @@ const liveRoles = (board: Board, project: string) =>
     ...(board.roleScopes?.grants ?? []).map((d) => ({ d: d as DesignationView, scope: d.scope as string | null })),
   ].filter(({ d }) => d.project === project && d.state === "live");
 
+/** One time a session led the whole project, by the engine's record of the designation it led by. */
+export interface ProjectLeader {
+  designation: string;
+  session: string;
+  from: number;
+  /** When the designation ended, or null while it is live. */
+  until: number | null;
+}
+
+/**
+ * Who led the whole project and when, oldest first, by the engine's own record and nothing else: each of the project's
+ * designations that may lead, from when it was made until it ended. The board lists the live ones and the newest that
+ * ended. One it no longer lists is not here, and nothing is shown for its time: no browser's memory stands in for it.
+ * A designation for one workstream is none of these. It leads only the runs started for that workstream, and each
+ * run's own record says when.
+ */
+export function projectLeaders(board: Pick<Board, "designations">, project: string): ProjectLeader[] {
+  return board.designations
+    .filter((d) => d.project === project && (grants(d, OFFER) || grants(d, LEAD)))
+    .map((d) => ({ designation: d.id, session: d.session, from: d.createdAt, until: d.state === "live" ? null : (d.endedAt ?? d.createdAt) }))
+    .sort((a, b) => a.from - b.from);
+}
+
 /** Every session that holds a role in a project now. */
 export const rolesHeld = (board: Board, project: string): string[] => [...new Set(liveRoles(board, project).map(({ d }) => d.session))].sort();
 
@@ -215,7 +235,6 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       leads: grants(d, LEAD),
       // A leader offers tasks itself only where the owner lets a designated session offer.
       offers: settings?.offers !== "designated" || !offer ? false : offer.usable,
-      since: d.createdAt,
     };
   };
   const leading = live.filter(({ d }) => grants(d, OFFER) || grants(d, LEAD)).map(leaderOf);
@@ -347,9 +366,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
   }
-  // The conversation goes on between runs. What was written to the session that leads now, and what it answered, is
-  // the team's from the time it was appointed, whether a run was open then or not. Runs before the one shown keep
-  // their goal and their start and end: what their sessions sent is in each session's own conversation.
+  // The conversation goes on between runs. Who led then, and when, is the engine's record and nothing else. Outside
+  // every run it is whoever led the whole project by a designation the board lists, for that designation's own time
+  // (`projectLeaders`). During a run it is whoever that run's own record names, so what a project's leader said while
+  // another session led a run, or what a workstream's leader said before its run began, is nobody's here. Runs before
+  // the one shown keep their goal, their start and end, and what their leaders were told and said while they led:
+  // what their sessions sent is in each session's own conversation.
   const before: TeamEntry[] = [];
   const after: TeamEntry[] = [];
   const have = new Set(leads.map((e) => e.id));
@@ -360,27 +382,26 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       (run && e.at >= run.startedAt ? after : before).push(e);
     }
   };
-  // Who led before, outside a run: the engine doesn't list that, so it is what this browser saw. Inside a run the
-  // run's own record says who led, and says the change.
-  const duringRun = (at: number) => run !== null && at >= run.startedAt && (run.endedAt === null || at <= run.endedAt);
-  for (const [i, l] of (context.led ?? []).entries()) {
-    if (l.until === null) continue;
+  const duringRun = (at: number) => answers.runs.runs.some((r) => at >= r.startedAt && (r.endedAt === null || at < r.endedAt));
+  const ledProject = projectLeaders(board, project);
+  for (const [i, l] of ledProject.entries()) {
     const talk = answers.talks[l.session];
-    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until));
-    const next = context.led?.[i + 1];
-    // The same session appointed again is no change of leader.
-    if (!duringRun(l.until) && !(next?.from === l.until && next.session === l.session))
-      between([{ kind: "leader-changed", id: `led:${l.session}:${l.from}`, at: l.until, to: next?.from === l.until ? next.session : null }]);
+    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at)));
+    // The same session appointed again is no change of leader, and a change during a run is in that run's record.
+    const last = ledProject[i - 1];
+    if (last && last.session !== l.session && !duringRun(l.from)) between([{ kind: "leader-changed", id: `led:${l.designation}`, at: l.from, to: l.session }]);
   }
-  const talkNow = leader?.since === undefined ? null : answers.talks[leader.session];
-  if (leader?.since !== undefined && talkNow) between(leaderTalk(talkNow.items, leader.session, leader.since, null));
-  before.sort((a, b) => a.at - b.at);
-  after.sort((a, b) => a.at - b.at);
   const past: TeamEntry[] = [];
   for (const r of answers.runs.runs.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
     past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
+    for (const l of r.leaders ?? []) {
+      const talk = l.session === null ? null : answers.talks[l.session];
+      if (talk && l.session !== null) between(leaderTalk(talk.items, l.session, l.from, l.until ?? r.endedAt));
+    }
   }
+  before.sort((a, b) => a.at - b.at);
+  after.sort((a, b) => a.at - b.at);
   const conversation = oneConversation(oneConversation(past, before), work, state, leads, after);
 
   // ---- loops among this project's tasks ----
