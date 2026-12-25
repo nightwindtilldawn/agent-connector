@@ -129,7 +129,8 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **One that only waits is offered too.** What waits for the owner has a name and no id yet. It is among the candidates, in the leader's overview and in the reminder, marked `suggested`, and an agent joins it by asking for exactly its name. Without this, two sessions in Suggest would each ask for their own version of the same workstream, and approving both would make a duplicate. One that waits because its name is held (3) is offered to nobody.
 
-- **What waited is done in Auto only if it could be asked for now:** the session that asked still has access, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner.
+**What waited is done in Auto only if it could be asked for now:** the session that asked still has access, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner.
+
 **Automatic workstreams are visible to agents,** so that others find and join them and a plan can name them. Suggest creates nothing before the owner approves, and what is approved is visible too. A workstream the owner hid stays hidden, and is named to nobody but the owner.
 
 **What this gives away.** An agent that asks for exactly the name of a workstream it can't see is told `waiting`. So it is for a limit, a waiting plan, an earlier undo or Suggest. An agent can therefore suspect that a name is taken, and learns nothing else. The owner's direction accepts this by making automatic workstreams visible.
