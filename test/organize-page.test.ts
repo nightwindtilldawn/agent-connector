@@ -105,7 +105,7 @@ test("the Workbench and Team show every session in the same place, and both foll
     const { team, places } = await compare();
     const at = (key: string) => team.sessions.find((x) => x.session === key)!.place;
     assert.deepEqual([at(OTHER).workstream, at(WORKER).workstream, at(WORKER).by, at(WORKER2).by, at(LEAD).workstream], [alpha, beta, "work", "owner", null]);
-    assert.deepEqual(coverage(team), { sessions: 6, placed: 3, automatic: 1, byYou: 1 });
+    assert.deepEqual(coverage(team), { sessions: 6, placed: 3, automatic: 1 });
     const { id } = places.places.find((p) => p.session === OTHER)!;
     assert.deepEqual(await post({ project: s.project, action: "undo", ids: [id] }), { status: 200, ok: true, result: { done: 1, skipped: [], notes: [] } });
     const after = await compare();
@@ -197,6 +197,7 @@ test("the panel asks once for each workstream, names what was placed, and says n
     ],
     recent: [{ id: "p", at: 1, session: "claude:b", from: null, to: "gone", by: "records", author: null, approved: false, ended: null }],
     standing: 1,
+    placed: { all: 1, automatic: 1 },
     moreSessions: 0,
   };
   const render = (more: Partial<Organization>) =>

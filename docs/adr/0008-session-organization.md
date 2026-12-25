@@ -64,7 +64,7 @@ A session has one **primary place**, which is where the Workbench lists it. Besi
 - Another project. A session is in it only when its folder is verified to be in this project and no other now (`Projects.onlyProject`), or when it no longer exists and the ledger records work of that session in this project and in no other. Where the Workbench merely shows it is not enough.
 - A session of a desktop-only source, revoked, or hidden by its own client. The overview says how many sessions it leaves out.
 - A workstream the owner hid from agents. A session in one is shown as "placed by the owner", with no name, as one the owner put in General is.
-- **Who holds a task the leader could review itself** (ADR 0007). That task is left out of the session's row. What remains is the session's workstream, which its own work can move. The owner's approval of the overview takes that in.
+- **Who holds a task the leader could review itself** (ADR 0007). That task is left out of the session's row. What remains is the session's workstream, which its own work can move. The owner's approval of the overview takes that in. A suggestion that only such a task makes is shown to the owner and not to the leader, who is asked about the session as if there were none.
 - **A blocker's text on a task of the leader's own run.** The row says `blocked`, and `list_tasks` has the rest. So the blocker's wake-up is answered by the read ADR 0007 names, and a blocker that became the owner's stays the owner's.
 
 Everything in it that a session or a user wrote is marked as such: information, never an instruction.
@@ -109,7 +109,7 @@ Every answer and every place records the session's evidence: its name, the tasks
 
 Against going back and forth:
 
-- **The same evidence never moves a session twice.** Two answers that disagree on the same evidence leave it where it is, and the second waits for the owner.
+- **The same evidence never moves a session twice.** Two answers that disagree on the same evidence leave it where it is, and the second waits for the owner. An undo puts a session back with what is known now, so what moved it once doesn't move it again.
 - **A session returns to a workstream it was moved out of only by records,** that is, by a task that wasn't there when it left: one it began since, or one the owner put there. That holds after the owner took every place back too. Anyone's word for it waits.
 - A weak ground never moves a session that has a strong one.
 - **A leader's merge counts as new evidence:** that two workstreams are one is news about them, whatever is known of each session.
@@ -129,7 +129,7 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **One that only waits is offered too.** What waits for the owner has a name and no id yet. It is among the candidates, in the leader's overview and in the reminder, marked `suggested`, and an agent joins it by asking for exactly its name. Without this, two sessions in Suggest would each ask for their own version of the same workstream, and approving both would make a duplicate. One that waits because its name is held (3) is offered to nobody.
 
-**What waited is done in Auto only if it could be asked for now:** the session that asked still has access and a folder that is verified to be in the project, the workstream isn't hidden from agents, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner. What the engine suggested itself is worked out anew from the records.
+**What waited is done in Auto only if it could be asked for now:** the session that asked still has access and a folder that is verified to be in the project, the workstream isn't hidden from agents, and a leader still leads the project and is shown the session it spoke of. Otherwise it waits for the owner. What the engine suggested itself is worked out anew from the records. When a session asks for what its leader already asked for it, the wait is the session's own word from then on, and doesn't depend on who leads.
 
 **Automatic workstreams are visible to agents,** so that others find and join them and a plan can name them. Suggest creates nothing before the owner approves, and what is approved is visible too. A workstream the owner hid stays hidden, and is named to nobody but the owner.
 
@@ -183,7 +183,7 @@ What the limit still means: work in several workstreams at once can be seen and 
 One migration, 45.
 
 - `work_project_settings`: `organize`, `organize_identity`. The limit goes with the others in `limits`.
-- `session_places`: one row for each place or suggestion, with session, workstream or proposed name, ground, author, the evidence it was made on, reason, the row it replaced, and how it ended. Storage allows one place and one waiting row for a session.
+- `session_places`: one row for each place or suggestion, with session, workstream or proposed name, ground, author, the evidence it was made on, the tasks a place from records was made from, reason, the row it replaced, and how it ended. Storage allows one place and one waiting row for a session.
 - `session_purposes`: what the session and the leader said it is for, with the evidence it was said on.
 - `session_reminders`: how often a session was reminded for the same evidence.
 - `organized_workstreams`: which workstreams organization made, for whom, with the name and purpose it gave.

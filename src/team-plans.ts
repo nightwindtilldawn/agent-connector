@@ -927,8 +927,9 @@ export class TeamPlans {
     }
     if (existing?.hidden && existing.project === run.project)
       notes.push({ code: "workstream-hidden", message: `The plan names "${existing.name}", which you hid from agents.` });
-    // The exact name is refused (`conflicts`). One that differs only in case or spaces would be a second of the same.
-    const wanted = "create" in proposal.workstream && row.state === "proposed" ? proposal.workstream.create.name : null;
+    // The exact name is refused (`conflicts`). One that differs only in case or spaces would be a second of the same,
+    // which matters where agents name workstreams too.
+    const wanted = settings.organize !== "off" && "create" in proposal.workstream && row.state === "proposed" ? proposal.workstream.create.name : null;
     const alike = wanted === null ? undefined : this.sameName(run.project, wanted);
     if (alike && alike.name !== wanted)
       notes.push({
