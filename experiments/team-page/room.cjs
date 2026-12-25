@@ -560,9 +560,15 @@ app
     // ---- what the second review found, pressed as it was reproduced there ----
     // The page's requests are watched, and some are made to go wrong as a network or an engine would make them.
     await room("");
-    await run(`(() => { const real = window.fetch; const on = (window.r2 = { posts: [], lose: false, deaf: false, refuse: false, release: null });
+    await run(`(() => { const real = window.fetch; const on = (window.r2 = { posts: [], lose: false, deaf: false, refuse: false, release: null, slow: false, designate: null, late: false, boards: [], room: false });
       window.fetch = async (input, init) => { const url = String(input); const method = init?.method ?? "GET";
         if (method === "POST") on.posts.push(url);
+        // A change of leader stays on its way until it is let through.
+        if (on.slow && method === "POST" && url.endsWith("/api/v1/working-state/designations")) await new Promise((go) => (on.designate = go));
+        // The room's own read asks for its runs and for the board in one go. Any other read of the board is the
+        // workbench's, for its own views: that one is answered late.
+        if (method === "GET" && url.includes("/api/v1/working-state/runs?project=")) { on.room = true; setTimeout(() => (on.room = false), 0); }
+        if (on.late && method === "GET" && url.includes("/api/v1/working-state/board") && !on.room) await new Promise((go) => on.boards.push(go));
         // The engine takes the message, and its answer is lost on the way back.
         if (on.lose && method === "POST" && /\\/reply$/.test(url)) { await real(input, init); throw new TypeError("Failed to fetch"); }
         // The engine doesn't answer what the Team room reads.
@@ -713,6 +719,58 @@ app
     await wait(nameField, "an empty form");
     check((await run(`${nameField}.value`)) === "", "A workstream that was created left its name in the form");
     await click(labelled("Close", "dialog[open]"), "Close");
+
+    // ---- what the third review found: two orders of events in which a message went to the leader from before ----
+    // B. A change of leader is on its way. Something else changes meanwhile and the room reads, and that read is
+    // answered from before the change. Nothing is sent until the change was answered and the room has read after it.
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "Round 3 begins with another leader than the one it expects");
+    let replied = (await posts("/reply")).length;
+    await type(composer, "Written while the leader changes.", "the composer");
+    await run(`window.r2.slow = true; void 0`);
+    await click(leaderButton, "the leader's menu");
+    await click(item("Docs and reviews"), "another session to lead, by a request that stays on its way");
+    await wait(`window.r2.designate`, "the change of leader on its way");
+    await ask({ step: "more-talk" });
+    await wait(says("Line 3 since then", ".team-talk"), "a read answered while the change is on its way");
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "The read during the change wasn't answered from before it");
+    check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", "While a change of leader is on its way, Send is ready for the leader from before");
+    check(await run(says("Reading the team again after your change…", ".team-compose")), "While a change of leader is on its way, the composer doesn't say why it waits");
+    await enter();
+    await press("mouseDown");
+    await press("mouseUp");
+    await sleep(600);
+    check((await posts("/reply")).length === replied, "While a change of leader was on its way, a message went to the leader from before");
+    check((await run(`${composer}.value`)) === "Written while the leader changes.", "The composer lost what was typed while the leader changed");
+    await shot("real-leader-changing-light-1440x900");
+    await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room read again");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader");
+    await enter();
+    await wait(`${mine("Written while the leader changes.")}?.dataset.state === "started"`, "the message, delivered to the new leader");
+    let urls = await posts("/reply");
+    check(urls.length === replied + 1 && urls.at(-1) === toDocs[0], `After the change of leader the message went to ${urls.at(-1)}`);
+
+    // A. After a run ended, who leads is on the board. The owner chooses another leader, and the workbench's own read
+    // of the board is answered late: the room shows and writes to the new leader by its own read all the same.
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button, .team-side button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run");
+    await click(`[...document.querySelectorAll(".team-side .ui-confirm button")].filter((b) => b.textContent.trim() === "Stop run").at(-1)`, "Stop run, confirmed");
+    await wait(`document.querySelector(".team").dataset.state === "ended"`, "the second run, ended");
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews") && !${leaderButton}.disabled`, "the project's leader after the run");
+    replied = (await posts("/reply")).length;
+    await run(`window.r2.late = true; void 0`);
+    await click(leaderButton, "the leader's menu, after the run");
+    await click(item("Lead the login work"), "another session to lead, after the run");
+    await wait(`window.r2.boards.length > 0`, "the workbench's read of the board, not answered yet");
+    await wait(`${leaderButton}.textContent.includes("Lead the login work")`, "the new leader, by the room's own read of the board");
+    await type(composer, "After the run, to who leads now.", "the composer");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader, after the run");
+    check(await run(`window.r2.boards.length > 0`), "The workbench's read of the board was answered before the room showed the new leader");
+    await enter();
+    await wait(`${mine("After the run, to who leads now.")}?.dataset.state === "started"`, "the message, delivered after the run");
+    urls = await posts("/reply");
+    check(urls.length === replied + 1 && urls.at(-1) === sent[1], `After the run the message went to ${urls.at(-1)}, not to the leader that was just chosen`);
+    check(urls.at(-1) !== toDocs[0], "After the run the message went to the leader from before");
+    await run(`window.r2.late = false; for (const go of window.r2.boards.splice(0)) go(); void 0`);
     w.webContents.debugger.detach();
 
     if (failures.length) {

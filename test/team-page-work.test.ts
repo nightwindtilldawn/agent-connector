@@ -109,14 +109,19 @@ async function started(
     return load.answers;
   };
   const page = async (earlier: { board?: Board; answers?: TeamAnswers; requests?: TeamContext["requests"] } = {}): Promise<TeamPageData> => {
-    return composeTeam(earlier.answers ?? (await answers()), {
-      project: world.project,
-      board: earlier.board ?? (await board()),
-      sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
-      placed: new Map(world.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
-      requests: earlier.requests ?? [],
-      agentName: (id) => ({ claude: "Claude Code", codex: "Codex" })[id] ?? id,
-    });
+    // The page's read asks for the board with the runs. The two are still two answers, and either can be the older:
+    // a test gives the one it kept, and the other is read now.
+    const read = earlier.answers ?? (await answers());
+    return composeTeam(
+      { ...read, board: earlier.board ?? (earlier.answers ? await board() : read.board) },
+      {
+        project: world.project,
+        sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
+        placed: new Map(world.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
+        requests: earlier.requests ?? [],
+        agentName: (id) => ({ claude: "Claude Code", codex: "Codex" })[id] ?? id,
+      },
+    );
   };
   const id = (key: string) => world.runs.tasks(run.id).find((t) => t.key === key)!.task;
   const task = (data: TeamPageData, key: string) => data.tasks.find((t) => t.key === key)!;

@@ -19,18 +19,19 @@ export interface Sending {
 
 /**
  * A sender that changes nothing by data that isn't current: the leader, the run or the task a control was drawn for
- * may be another by now. `wrote` is told when a change is sent and again when it was answered, so the page knows what
- * it has to read before it is current again (Currency in team-room.ts).
+ * may be another by now. `wrote` is told when a change is sent (`began`) and again when it was answered or failed
+ * (`answered`), so the page knows that one is on its way, and what it has to read before it is current again
+ * (Currency in team-room.ts).
  */
 export const whenCurrent =
-  (send: (action: TeamAction) => Promise<TeamResult>, current: () => boolean, wrote: () => void, refusal: string) =>
+  (send: (action: TeamAction) => Promise<TeamResult>, current: () => boolean, wrote: (phase: "began" | "answered") => void, refusal: string) =>
   async (action: TeamAction): Promise<TeamResult> => {
     if (!current()) return { ok: false, message: refusal };
-    wrote();
+    wrote("began");
     try {
       return await send(action);
     } finally {
-      wrote();
+      wrote("answered");
     }
   };
 

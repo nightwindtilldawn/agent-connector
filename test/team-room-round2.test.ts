@@ -111,7 +111,7 @@ test("B2: once the page changed who leads and its next read wasn't answered, not
         return { ok: true as const };
       },
       () => fresh() === "current",
-      () => tell({ type: "write" }),
+      (phase: "began" | "answered") => tell({ type: "write", phase }),
       NOT_CURRENT,
     ),
     (now) => {
@@ -150,9 +150,9 @@ test("B2: once the page changed who leads and its next read wasn't answered, not
   assert.deepEqual(made, [choose, pause]);
 
   // A read that began before the change was answered may not have it: it doesn't make the page current.
-  let early = currencyStep(CURRENT, { type: "write" });
+  let early = currencyStep(CURRENT, { type: "write", phase: "began" });
   const from = early.wrote;
-  early = currencyStep(early, { type: "write" });
+  early = currencyStep(early, { type: "write", phase: "answered" });
   early = currencyStep(early, { type: "read", from });
   assert.equal(freshOf(early), "reading");
   assert.equal(freshOf(currencyStep(early, { type: "read", from: early.wrote })), "current");

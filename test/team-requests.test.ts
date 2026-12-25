@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import { AGENT_WRITE_MODES, type Board, OVERSEE_LIMITS, type RequestView } from "../src/api-types.ts";
 import type { PlanCard as EngineCard, TeamPlans } from "../src/team-plans.ts";
 import type { TeamRuns } from "../src/team-runs.ts";
-import { criteriaOf, composeTeam, leaderTalk, rolesHeld, type TeamContext } from "../web/src/team-compose.ts";
+import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/src/team-compose.ts";
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { CLAIMS_IN_A_RUN, modeEffects, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
 import { act, loadTeam, pausedEverywhere, type TeamAsks } from "../web/src/team-source.ts";
@@ -82,19 +82,22 @@ async function opened(name: string, opts: { team?: boolean; replies?: boolean } 
     sent.push({ method, path, body: init.body === undefined ? null : JSON.parse(String(init.body)) });
     return real(base + path, wb({ ...init, headers: { ...(init.headers as Record<string, string>), ...(method === "POST" && { origin: base }) } }));
   };
+  /** The board as the engine answers it now, read by itself. */
+  const board = async () => (await (await real(`${base}/api/v1/working-state/board?context=workbench`, wb())).json()) as Board;
   const context = async (more: Partial<TeamContext> = {}): Promise<TeamContext> => ({
     project: world.project,
-    board: (await (await real(`${base}/api/v1/working-state/board?context=workbench`, wb())).json()) as Board,
     sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
     placed: new Map(world.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
     requests: [],
     agentName: (id) => ({ claude: "Claude Code", codex: "Codex" })[id] ?? id,
     ...more,
   });
-  const page = async (more: Partial<TeamContext> = {}): Promise<TeamPageData> => {
+  /** As the page shows it: by the board its own read was answered, or by the one a test gives in its place. */
+  const page = async ({ board: other, ...more }: Partial<TeamContext> & { board?: Board } = {}): Promise<TeamPageData> => {
     const load = await loadTeam(world.project, undefined, "");
     assert.equal(load.state, "ready");
-    return composeTeam((load as Extract<typeof load, { state: "ready" }>).answers, await context(more));
+    const { answers } = load as Extract<typeof load, { state: "ready" }>;
+    return composeTeam(other ? { ...answers, board: other } : answers, await context(more));
   };
   /** The owner presses something: it must be accepted, and exactly these requests are what it sent. */
   const press = async (action: TeamAction): Promise<Sent[]> => {
@@ -102,7 +105,7 @@ async function opened(name: string, opts: { team?: boolean; replies?: boolean } 
     assert.deepEqual(await act(action, ""), { ok: true });
     return sent.splice(0);
   };
-  return { world, sent, page, press, context };
+  return { world, sent, page, press, context, board };
 }
 
 const RUNS = "/api/v1/working-state/runs";
@@ -153,11 +156,13 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     assert.deepEqual(data.candidates, [world.keyOf("lead"), world.keyOf("auth"), world.keyOf("mobile"), world.keyOf("docs")]);
     assert.equal(startLeaders(data).why, "A run needs a leader. Choose one under Leader first.");
     // Reading asked for the runs, the workstreams, the sessions, what billing holds and whether agent messaging is on, of this project, and for no plan: there is no run.
+    // And for the board, in the same read: who leads outside a run is on it, and the page sends to that leader.
     const query = `?project=${encodeURIComponent(world.project).replaceAll("%20", "+")}`;
     sent.length = 0;
     await loadTeam(world.project, undefined, "");
     assert.deepEqual(sent.map((r) => r.path).sort(), [
       "/api/v1/messaging/policy",
+      "/api/v1/working-state/board?context=workbench",
       `${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`,
       PLANS + query,
       RUNS + query,
@@ -621,13 +626,16 @@ test("a new leader doesn't take the earlier one's words away: each is shown for 
 });
 
 test("the conversation goes on with no run open: what is written to the leader, what it answers, and an earlier leader's words for the time the engine says it led", async () => {
-  const { world, context, press } = await opened("between-runs", { replies: true });
+  const { world, context, press, board } = await opened("between-runs", { replies: true });
   const wait = () => new Promise((done) => setTimeout(done, 5));
   const [lead, docs] = [world.keyOf("lead"), world.keyOf("docs")];
-  const read = async (asks: TeamAsks, more: Partial<TeamContext> = {}) => {
-    const load = await loadTeam(world.project, undefined, "", asks);
+  // The read takes the conversation of everyone the board says led. `only`: as it is when one of them couldn't be
+  // taken, with nothing of the others' conversations.
+  const read = async (only: readonly string[] | null = null, more: Partial<TeamContext> = {}) => {
+    const load = await loadTeam(world.project, undefined, "");
     assert.ok(load.state === "ready");
-    return composeTeam(load.answers, await context(more));
+    const talks = only ? Object.fromEntries(only.filter((s) => s in load.answers.talks).map((s) => [s, load.answers.talks[s]])) : load.answers.talks;
+    return composeTeam({ ...load.answers, talks }, await context(more));
   };
   const told = (data: TeamPageData) =>
     data.conversation.map((e) =>
@@ -644,7 +652,7 @@ test("the conversation goes on with no run open: what is written to the leader, 
     world.say("lead", "agent", "Before I led anything.");
     await wait();
     // Nobody leads: the room has nobody to write to, and nothing of anyone's conversation is the team's.
-    let data = await read({});
+    let data = await read();
     assert.deepEqual([data.leader, told(data), recipient(data).blocked?.fix], [null, [], "choose-leader"]);
     // The owner chooses a leader from the header: the existing designation, and nothing else.
     const choose = leaderOptions(data).find((o) => o.session === lead)?.action;
@@ -653,25 +661,25 @@ test("the conversation goes on with no run open: what is written to the leader, 
       (await press(choose)).map((r) => [r.method, r.path]),
       [["POST", DESIGNATIONS]],
     );
-    data = await read({});
+    data = await read();
     assert.equal(data.leader?.session, lead);
     // Who led the whole project, and from when, is on the board: the page reads those sessions' conversations.
     const { projectLeaders } = await import("../web/src/team-compose.ts");
-    const led = async () => projectLeaders((await context()).board, world.project);
+    const led = async () => projectLeaders(await board(), world.project);
     assert.deepEqual(
       (await led()).map((l) => [l.session, l.until]),
       [[lead, null]],
     );
-    // The room asks for the conversation of whoever leads now. Its words from before it led stay its own.
+    // The room reads the conversation of whoever leads now. Its words from before it led stay its own.
     const reachable = { sessions: (await context()).sessions.map((x) => ({ ...x, replies: true })) };
-    assert.deepEqual(told(await read({ talk: [lead] })), []);
-    assert.equal(recipient(await read({ talk: [lead] }, reachable)).blocked, null);
+    assert.deepEqual(told(await read()), []);
+    assert.equal(recipient(await read(null, reachable)).blocked, null);
     // The composer writes through the app's own reply route, into the leader's own conversation.
     await wait();
     const { id } = await api.reply(lead, "Which part of login worries you most?");
     assert.equal((await api.replyStatus(lead, id)).state, "started");
     world.say("lead", "agent", "The reset link.");
-    data = await read({ talk: [lead] });
+    data = await read();
     assert.deepEqual(told(data), [`to ${lead}: Which part of login worries you most?`, `${lead}: The reset link.`]);
     // The engine doesn't say who wrote it. The browser's own record of what was sent from here does, once the engine
     // has said that the message went in.
@@ -713,7 +721,7 @@ test("the conversation goes on with no run open: what is written to the leader, 
         [docs, true],
       ],
     );
-    data = await read({ talk: [docs] });
+    data = await read([docs]);
     assert.equal(data.leader?.session, docs);
     assert.deepEqual(
       told(data),
@@ -722,8 +730,7 @@ test("the conversation goes on with no run open: what is written to the leader, 
     );
     // As the page reads it: the conversation of everyone the board says led. What the earlier leader said after it
     // was replaced is no part of it.
-    const everyone = async () => ({ talk: (await led()).map((l) => l.session) });
-    data = await read(await everyone());
+    data = await read();
     assert.deepEqual(told(data), [`to ${lead}: Which part of login worries you most?`, `${lead}: The reset link.`, `leader: ${docs}`, `${docs}: I lead now.`]);
 
     // A run starts: its goal and its lines come after what was said before it, and nothing is said twice.
@@ -733,7 +740,7 @@ test("the conversation goes on with no run open: what is written to the leader, 
     // A turn is shown by the last thing its session said, so what the owner writes next begins another.
     world.say("docs", "owner", "Plan it, please.");
     world.say("docs", "agent", "The run is mine to plan.");
-    data = await read(await everyone());
+    data = await read();
     assert.deepEqual(told(data), [
       `to ${lead}: Which part of login worries you most?`,
       `${lead}: The reset link.`,
@@ -784,7 +791,7 @@ test("who led is the engine's record and nothing else: a workstream's leader spe
     world.say("lead", "agent", "The project's leader, after the run.");
 
     // The page reads the conversation of both, as it does of everyone that leads or led.
-    const load = await loadTeam(world.project, undefined, "", { talk: [lead, docs] });
+    const load = await loadTeam(world.project, undefined, "");
     assert.ok(load.state === "ready");
     const data = composeTeam(load.answers, await context());
     assert.deepEqual([data.leader?.session, data.run?.leaders?.map((l) => l.session)], [lead, [docs]]);
@@ -824,9 +831,9 @@ test("a leader's words that can't be shown are said to be missing, never left ou
     const load = await loadTeam(world.project, undefined, "");
     assert.ok(load.state === "ready");
     const board = world.claims.board(true) as Board;
-    const context: TeamContext = { project: world.project, board, sessions: [], placed: new Map(), requests: [], agentName: (id) => id };
+    const context: TeamContext = { project: world.project, sessions: [], placed: new Map(), requests: [], agentName: (id) => id };
     const lines = (talks: (typeof load.answers)["talks"]) =>
-      composeTeam({ ...load.answers, talks }, context).conversation.flatMap((e) => (e.kind === "missing" ? [e.why] : []));
+      composeTeam({ ...load.answers, board, talks }, context).conversation.flatMap((e) => (e.kind === "missing" ? [e.why] : []));
     const session = world.keyOf("lead");
     const item = (at: number) => ({ id: `i${at}`, role: "assistant" as const, text: "Said.", at });
     assert.deepEqual(lines({ [session]: { items: [item(run.startedAt + 1)], cut: false } }), []);
@@ -836,7 +843,7 @@ test("a leader's words that can't be shown are said to be missing, never left ou
     assert.deepEqual(lines({ [session]: { items: [item(run.startedAt - 1), item(run.startedAt + 1)], cut: true } }), []);
     // A leader whose designation is no longer kept can't be read at all: its time still shows.
     const gone = { ...load.answers.runs, runs: load.answers.runs.runs.map((r) => ({ ...r, leaders: r.leaders!.map((l) => ({ ...l, session: null })) })) };
-    const data = composeTeam({ ...load.answers, runs: gone, talks: {} }, context);
+    const data = composeTeam({ ...load.answers, board, runs: gone, talks: {} }, context);
     assert.deepEqual(
       data.conversation.flatMap((e) => (e.kind === "missing" ? [e.why] : [])),
       ["unkept"],
@@ -1042,7 +1049,7 @@ test("a session of the run that the workbench's own list doesn't have is looked 
       return { load, data: composeTeam(load.answers, await context({ sessions: others })) };
     };
     world.close("docs");
-    const { load, data } = await read({ listed: others.map((s) => s.key), also: rolesHeld(world.claims.board(true) as Board, world.project) });
+    const { load, data } = await read({ listed: others.map((s) => s.key) });
     assert.deepEqual(load.answers.unlisted.map((s) => s.key).sort(), [world.keyOf("auth"), world.keyOf("docs"), world.keyOf("lead")].sort());
     const docs = data.sessions.find((s) => s.session === world.keyOf("docs"))!;
     assert.deepEqual([docs.title, docs.open], ["Docs and reviews", false], "known, and known to be closed");

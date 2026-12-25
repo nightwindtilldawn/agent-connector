@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLa
 import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
-import { composeTeam, projectLeaders, rolesHeld, type TeamContext } from "./team-compose.ts";
+import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
@@ -334,7 +334,7 @@ export function TeamPage({
       whenCurrent(
         act,
         () => freshOf(currencyNow.current) === "current",
-        () => tell({ type: "write" }),
+        (phase) => tell({ type: "write", phase }),
         NOT_CURRENT,
       ),
       setSending,
@@ -389,29 +389,17 @@ export function TeamPage({
         ? composeTeam(load.answers, { ...context, project: project.id })
         : null;
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
-  // the run and of the project's roles that it doesn't have are looked up. The conversation of whoever led the whole
-  // project, by the board's own record, is read with those of the runs' leaders: the team's conversation goes on
-  // between runs.
+  // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
+  // read, the read works out itself from the board it is answered (team-source.ts): nothing an earlier read showed
+  // decides it.
   const [updates, read] = useState(TEAM_UPDATES_SHOWN);
   const asks = useRef<TeamAsks>({});
-  const leaderNow = data?.leader?.session ?? null;
   useEffect(() => {
-    asks.current = {
-      updates,
-      listed: context.sessions.map((s) => s.key),
-      also: rolesHeld(context.board, project.id),
-      talk: [...new Set([...(leaderNow ? [leaderNow] : []), ...projectLeaders(context.board, project.id).map((l) => l.session)])],
-    };
+    asks.current = { updates, listed: context.sessions.map((s) => s.key) };
   });
   useEffect(() => {
     if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
   }, [updates, refresh]);
-  const talkRead = useRef<string | null>(null);
-  useEffect(() => {
-    if (!leaderNow || talkRead.current === leaderNow || sample) return;
-    talkRead.current = leaderNow;
-    refresh.dispatchEvent(new Event("change"));
-  }, [leaderNow, refresh, sample]);
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));

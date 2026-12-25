@@ -365,33 +365,46 @@ export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMess
 // ---- how current the page is ----
 
 /**
- * How current what the page shows is. `current`: read after everything this page changed, and the last read was
- * answered. `reading`: the page changed something, and hasn't read the team since. `stale`: the last read wasn't
- * answered, so anything may have changed, a leader the owner just chose included. Only on `current` data does the
- * page send or change anything: who leads, which run is open and how a task stands are what its controls act on.
+ * How current what the page shows is. The rule, in one place: the page is `current` only when
+ *
+ * 1. no change of its own is on its way (between sending one and its answer nothing is current, whatever is read
+ *    meanwhile: a read may be answered from before the change or from after it, and the page can't tell which);
+ * 2. what it shows was read by a read that began after its last change was answered (a read that began earlier may
+ *    not have the change, however late its answer comes); and
+ * 3. its last read was answered.
+ *
+ * "What it shows" is one read and nothing beside it: the run's record and the board, on which who leads outside a
+ * run and every role are written, are asked for by the same read (`loadTeam` in team-source.ts), so there is no
+ * second source that could be older than the first. `reading`: 1 or 2 doesn't hold. `stale`: 3 doesn't, so anything
+ * may have changed, a leader the owner just chose included. Only on `current` data does the page send or change
+ * anything: who leads, which run is open and how a task stands are what its controls act on.
  */
 export type Fresh = "current" | "reading" | "stale";
 
-/** What the page knows of that: how often it began or ended a change, and how many of those the data shown was read after. */
+/**
+ * What the page knows of that. `writing`: changes sent and not answered yet. `wrote`: how often a change began or was
+ * answered. `read`: `wrote` as it was when the read whose answer is shown began.
+ */
 export interface Currency {
+  writing: number;
   wrote: number;
   read: number;
   failed: boolean;
 }
-export const CURRENT: Currency = { wrote: 0, read: 0, failed: false };
+export const CURRENT: Currency = { writing: 0, wrote: 0, read: 0, failed: false };
 export type CurrencyEvent =
-  /** A change is sent, or its answer came. A read that began before the answer may not have it, so both count. */
-  | { type: "write" }
+  /** A change is sent (`began`), or its answer came, whatever it says (`answered`). */
+  | { type: "write"; phase: "began" | "answered" }
   /** A read was answered. `from`: `wrote` as it was when that read began. */
   | { type: "read"; from: number }
   | { type: "read-failed" };
 
 export function currencyStep(c: Currency, e: CurrencyEvent): Currency {
-  if (e.type === "write") return { ...c, wrote: c.wrote + 1 };
+  if (e.type === "write") return { ...c, wrote: c.wrote + 1, writing: Math.max(0, c.writing + (e.phase === "began" ? 1 : -1)) };
   if (e.type === "read-failed") return c.failed ? c : { ...c, failed: true };
-  return { wrote: c.wrote, read: Math.max(c.read, e.from), failed: false };
+  return { ...c, read: Math.max(c.read, e.from), failed: false };
 }
-export const freshOf = (c: Currency): Fresh => (c.failed ? "stale" : c.read < c.wrote ? "reading" : "current");
+export const freshOf = (c: Currency): Fresh => (c.failed ? "stale" : c.writing > 0 || c.read < c.wrote ? "reading" : "current");
 
 export const STALE_WHY = "Agent Connector didn't answer, so who leads may have changed. Nothing is sent until the team has been read again.";
 export const READING_WHY = "Reading the team again after your change…";

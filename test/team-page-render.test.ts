@@ -947,3 +947,51 @@ test("where a filter leaves nothing of the updates that were read, the earlier o
     "Nothing in the conversation matches.",
   );
 });
+
+// ---- what the third review of the Team room found beside its blocking finding ----
+
+test("with Team on nowhere, the room's address reads nothing that this browser kept of the room", async () => {
+  const { TeamRoom } = await vite.ssrLoadModule("/src/TeamRoom.tsx");
+  const { ROOM_KEY } = await vite.ssrLoadModule("/src/team-room.ts");
+  // A browser in which Team was on once: the room it kept is still in its storage.
+  const read: string[] = [];
+  const storage = {
+    getItem(key: string) {
+      read.push(key);
+      return key === ROOM_KEY ? JSON.stringify({ project: "b", side: false, places: {} }) : null;
+    },
+    setItem() {},
+    removeItem() {},
+  };
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  const none = () => {};
+  const page = { context: {}, changes: new EventTarget(), hasTask: () => true, openTask: none, openSession: none, openMessaging: none };
+  try {
+    // `?view=team` while no project has Team on: the room says so, and nothing of Team was read from the browser.
+    const off = written(renderToStaticMarkup(createElement(TeamRoom, { ...page, projects: [] })));
+    assert.match(off, /^Team \| No project has Team turned on\./);
+    assert.deepEqual(
+      read.filter((key) => key.includes("team")),
+      [],
+      "nothing the room kept is read while Team is on nowhere",
+    );
+    // Where a project has Team on, what was kept is read, and the room opens on the project chosen last.
+    begun.load = { state: "failed" };
+    const on = renderToStaticMarkup(
+      createElement(TeamRoom, {
+        ...page,
+        projects: [
+          { id: "a", name: "First" },
+          { id: "b", name: "Second" },
+        ],
+      }),
+    );
+    assert.ok(read.includes(ROOM_KEY), "with Team on, the room reads what it kept");
+    assert.ok(on.includes("Second") && !on.includes("First"), "and opens on the project it was left on");
+  } finally {
+    delete begun.load;
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
