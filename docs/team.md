@@ -1,6 +1,6 @@
 # Team
 
-**Status: being built, switched off. Nothing here is accepted or merged.** The decision is [ADR 0007](adr/0007-team-coordination-loop.md), status Proposed. This page says what the code does today, and grows with each milestone.
+**Status: being built, switched off, not merged.** The decision is [ADR 0007](adr/0007-team-coordination-loop.md), which the owner accepted on 25 December 2026, to be merged switched off. This page says what the code does today, and grows with each milestone.
 
 Team lets the owner give a project one goal and approve one plan. The project's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
 
@@ -413,7 +413,7 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 **The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
 
 - it comes back after the owner answered it, or after the leader was told of it and answered; or
-- the leader was told of two others that were reported after the one the owner last answered. Only those it was really told of count: a wake-up counts once the leader's client started on it. The worker's report asks the journal about the wake-ups to its leader first.
+- the leader was told of two others that were reported after the one the owner last answered. Only those it was really told of count: a wake-up counts once the leader's client started on it. Before every change to the ledger the engine asks the journal and the channel about everything on its way in the runs where a worker waits (`WorkClaims.hearTeam`; the decision record, "Asked first"), so the count is the same whenever its pass last ran, and whoever led the run when a wake-up left.
 
 Both go by the numbers of the reports in the ledger, not by which of a telling and an answer the engine happened to record first (`toldOf` and `settledOnce` in `src/team-blockers.ts`). A telling of the blocker the owner answered takes nothing from the allowance that answer began. A leader was told of a blocker it answered if it was told of that report or of one before.
 

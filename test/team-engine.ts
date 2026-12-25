@@ -487,6 +487,8 @@ export async function engine(opts: EngineOptions = {}) {
     },
     /** The engine ends where it stands, as a process does. The sessions and their logs stay. */
     async stop() {
+      // What a call started may still be on its way: it would find the ledger closed.
+      await s.workClaims.teamSettled();
       await s.turns.turnChanges.settled();
       await s.teamBaselines.settled();
       running = false;
