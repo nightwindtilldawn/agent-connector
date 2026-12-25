@@ -17,7 +17,8 @@
 import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
 import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
-import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
+import { claudeFolderNow, claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
+import type { TurnEvidence } from "../../turn-records.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
 import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
 import { ancestry, connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
@@ -171,8 +172,11 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
 }
 
 /** Claude Code's sessions: every session is visible; a live one is in Claude Code's registry with its process running. */
-export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()): SessionSource {
+export function claudeSessions(given?: ClaudeSessionsSource): SessionSource {
+  const sessions: ClaudeSessionsSource = given ?? (() => claudeSessionsVerified());
   return {
+    // From the registry itself, which `eligibility` reads too before it waits for each process's evidence.
+    ...(given ? {} : { folderNow: claudeFolderNow }),
     async eligibility(sessionId, anchor) {
       const view = await viewOf(sessions);
       const p = view.live.get(sessionId);
@@ -201,6 +205,19 @@ export function claudeDelivery(channel: ClaudeChannel, sessions: ClaudeSessionsS
       if (p) return p.status === "running" || p.status === "waiting";
       return view.unavailable.has(sessionId) || view.incomplete ? "unknown" : false;
     },
+  };
+}
+
+/**
+ * What Claude Code's own registry shows for a session now, for turn records (src/turn-records.ts): the same
+ * evidence turnActive reads. Gone only when the registry was read whole and no longer holds the session.
+ */
+export function claudeTurnEvidence(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()) {
+  return async (sessionId: string): Promise<TurnEvidence> => {
+    const view = await viewOf(sessions);
+    const p = view.live.get(sessionId);
+    if (p) return p.status === "running" || p.status === "waiting" ? "busy" : "idle";
+    return view.unavailable.has(sessionId) || view.incomplete ? "unknown" : "gone";
   };
 }
 
@@ -259,6 +276,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     "release_task",
     "assign_task",
     "review_task",
+    "propose_plan",
     "get_guidelines",
     ...PROJECT_MEMORY_TOOLS,
   ],
@@ -281,4 +299,5 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
   replies: channel && channelReplies(channel),
   delivery: channel && claudeDelivery(channel, deps?.sessions),
   interrupt: channel && claudeInterrupt(channel),
+  turnEvidence: claudeTurnEvidence(deps?.sessions),
 });

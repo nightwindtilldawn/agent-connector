@@ -14,6 +14,7 @@
 import {
   type Board,
   type BoardTask,
+  type ProposalView,
   TASK_SCHEMA,
   TASK_STATUSES,
   type TaskEvidence,
@@ -22,6 +23,7 @@ import {
   type TaskStatus,
   type WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
+import { FOUND_ON_TEAM_PAGE } from "./confirmation.ts";
 import { refused } from "./organization.ts";
 import { counted } from "./words.ts";
 
@@ -210,7 +212,7 @@ function effectsOf(task: BoardTask, next: TaskInput, statusOf: (id: string) => T
   if (offers.length) said.push(`${counted(offers.length, "open offer")} will end. An offer is for one revision of a task, and isn't made again by itself.`);
   if (claim) {
     const proposed = proposal ? " Its waiting proposal closes without your confirmation." : "";
-    if (next.status === "done") said.push(`The active claim ends as completed.${proposed}`);
+    if (next.status === "done") said.push(`The active claim ends as completed.${proposed}`, ...(proposal?.onTeamPage ? [FOUND_ON_TEAM_PAGE] : []));
     else if (next.status === "cancelled") said.push(`The active claim ends.${proposed} The agent's session isn't stopped.`);
     else if (moved) said.push(`The active claim ends, because the task leaves its project.${proposed}`);
     else if (added.length) said.push(`The active claim ends, because the task now waits for ${added.join(", ")}.${proposed}`);
@@ -293,7 +295,8 @@ export interface TaskFormsState {
 }
 export interface TaskFormsApi {
   add(file: unknown): Promise<{ added: string[] }>;
-  update(task: TaskInput, expectedRevision: number): Promise<{ task: { id: string; revision: number } }>;
+  /** `shown`: what the board showed of the proposal that waits (ProposalView.shown), when the task is set to Done over it. */
+  update(task: TaskInput, expectedRevision: number, shown?: string): Promise<{ task: { id: string; revision: number } }>;
   board(): Promise<Pick<Board, "tasks">>;
   /** The shared grouping as the page shows it now, or null before it was read. */
   grouping(): Grouping | null;
@@ -353,6 +356,12 @@ export function unfinished({ kind, base, draft, step, unsure }: TaskForm): boole
   if (step !== "open" || unsure) return true;
   if (kind === "new") return !same({ ...draft, project: "" }, emptyDraft(""));
   return kind === "edit" && !!base && changedFields(base.input, inputFrom(draft, base.input)).length > 0;
+}
+
+/** A run's proposal that waits for the owner and that saving `next` as Done would settle: the form shows what they'd confirm. */
+export function settles(tasks: BoardTask[], next: TaskInput): ProposalView | null {
+  const proposal = next.status === "done" ? tasks.find((t) => t.id === next.id)?.proposal : null;
+  return proposal?.shown ? proposal : null;
 }
 
 /** The one task form of the page. It outlasts its dialog, the board failing to load, and a visit to another view. */
@@ -464,8 +473,11 @@ export class TaskForms {
     this.update({ draft, conflicts: form.conflicts.filter((f) => f !== field) });
   }
 
-  /** Sends the form once, at the revision it stands on. */
-  async save() {
+  /**
+   * Sends the form once, at the revision it stands on. `shown`: the name of the proposal that the form drew as the one
+   * this settles (`settles`), as it was drawn: a board read since then isn't what the owner pressed on.
+   */
+  async save(shown?: string) {
     const { form, tasks } = this.state;
     if (!form || held(form, tasks)) return;
     const task = wanted(form);
@@ -475,7 +487,7 @@ export class TaskForms {
     let revision = 1;
     try {
       if (form.base) {
-        const answer = await this.api.update(task, form.base.revision);
+        const answer = await this.api.update(task, form.base.revision, shown);
         if (answer?.task?.id !== task.id) throw new Error("The engine's answer was cut short.");
         revision = answer.task.revision;
       } else {

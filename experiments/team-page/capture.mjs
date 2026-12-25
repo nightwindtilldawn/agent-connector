@@ -1,0 +1,436 @@
+// Screenshots and checks of the Team page (docs/ui-components.md, "Review checklist"; docs/team.md).
+//
+// Private engines on synthetic data (test/team-page-world.ts): an in-memory ledger, a temporary folder, one made-up
+// project and four made-up sessions. No agent runs, nothing is sent, and the owner's data folder is never read. The
+// page is the build in --web (default dist/web), shown in a hidden window of its own.
+//
+//   node experiments/team-page/capture.mjs --out <folder> [--web <dist>] [--against <dist>] [--electron <electron.exe>]
+//                                          [--only off,real,work,moves,files,sample,keys] [--states run,limit]
+//
+// off     Team off: no Team control anywhere. With --against (a build of the page from another commit), the same
+//         pages are taken from both builds and must be the same pixel for pixel.
+// real    real-<state>-<theme>-<width>.png: the page on the engine's own routes. The owner's part is pressed in the
+//         page; the sessions' part is played through the agent tools.
+// work    The same, for what the engine does with a run's tasks by itself: offers, completions, wake-ups, and each
+//         thing it leaves to the owner, pressed in the page.
+// moves   The same, for what changes between the owner's choice or press and the engine's answer: a chosen session that
+//         closes, a task settled in another window meanwhile, and what still waits in a run once the next has started.
+// files   The same, for a change of more files than a sentence names: their number, and the list that shows each.
+// sample  team-<state>-<theme>-<width>.png: the page's made-up data (`?team-sample=<state>`), many states at once.
+// keys    The keyboard, on the engine's own data.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+const { values: args } = parseArgs({
+  options: {
+    out: { type: "string" },
+    web: { type: "string", default: "dist/web" },
+    against: { type: "string" },
+    electron: { type: "string" },
+    only: { type: "string", default: "off,real,work,moves,files,sample,keys" },
+    states: { type: "string" },
+  },
+});
+if (!args.out) throw Error("--out <folder> is required");
+mkdirSync(args.out, { recursive: true });
+
+const home = homedir(); // The owner's own, before the homes below are set: nothing shown may name it.
+const dir = mkdtempSync(join(tmpdir(), "ac-team-preview-"));
+for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR", "ANTIGRAVITY_HOME"]) {
+  process.env[variable] = join(dir, variable);
+  mkdirSync(process.env[variable]);
+}
+process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
+// These stay as they are set here. test/team/homes.ts, which the next import loads, gives every other home a folder too.
+process.env.AC_TEST_HOMES = dir;
+
+const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
+const { appBearer } = await import("../../app/engine.mjs");
+const { freePort } = await import("../../test/workbench-client.ts");
+const electron = args.electron ?? (await import("electron")).default;
+
+const worlds = [];
+let world;
+
+/** A new private engine in a folder of the same name as every other's, with Team off and agents on, and the one task that puts its project on the board. */
+async function openWorld({ web = "this", team = true } = {}) {
+  const instance = randomBytes(16).toString("hex");
+  const workbenchKey = randomBytes(32).toString("hex");
+  const port = await freePort();
+  world = teamWorld(join(dir, String(worlds.length + 1), "Example"), { port, webDir: resolve(web === "this" ? args.web : args.against), workbenchKey, instance, team });
+  worlds.push(world);
+  await world.ready();
+  // Its sessions do in seconds what takes agents hours. At the usual 10 task writes a minute, a fast walk would see
+  // wake-ups held for that and a slow one wouldn't.
+  world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
+  world.task("help-pages", "Move the help pages");
+  const origin = `http://127.0.0.1:${port}`;
+  const bearer = appBearer(workbenchKey, { pid: process.pid, instance });
+  const paired = await fetch(`${origin}/api/v1/workbench/pair-codes`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, origin } });
+  if (!paired.ok) throw Error("Isolated pairing failed");
+  return { origin, bearer, pair: (await paired.json()).code };
+}
+
+// ---- the sessions' part ----
+
+const runId = () => world.runs.list(world.project)[0].id;
+const taskId = (key) => world.runs.tasks(runId()).find((t) => t.key === key).task;
+const revision = (key) => world.state.task(taskId(key)).revision;
+const report = (key, summary) => ({
+  revision: revision(key),
+  criteria: [0, 1].map((index) => ({ index, status: "met", evidence: [0] })),
+  summary,
+  limitations: "I tried it with the newest mail client only.",
+});
+const review = async (key, verdict, summary, findings) => {
+  // The role that reaches the task, where it holds one for the project and one for a workstream.
+  const { designations } = await world.call("docs", "list_tasks");
+  const designation = (designations.find((d) => d.applicableTasks?.includes(taskId(key))) ?? designations[0]).id;
+  const proposal = world.claims.board().tasks.find((t) => t.id === taskId(key)).proposal.id;
+  const taken = await world.call("docs", "review_task", { designation, proposal });
+  await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary });
+};
+
+/** The named session takes the offer the engine made it, and proposes its work as done. */
+const accept = async (player, key) => {
+  const { offer } = (await world.call(player, "list_tasks")).tasks.find((t) => t.id === taskId(key));
+  return (await world.call(player, "claim_task", { task: taskId(key), offer: offer.id })).claim;
+};
+const proposeDone = (player, key, claim, summary) =>
+  world.call(player, "report_progress", {
+    claim,
+    proposal: { revision: revision(key), evidence: [{ label: "Tests", ref: `${key}.test.ts` }], report: report(key, summary) },
+  });
+
+const steps = {
+  "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
+  /** The leader's own conversation since the run began. */
+  talk: () => {
+    world.say("lead", "owner", "Please start with the reset bug: it is what people write to us about.");
+    world.say("lead", "agent", "Login comes first. The mobile build can go on beside it, because it touches other files.");
+    world.changed();
+  },
+  propose: () =>
+    world.propose("lead", {
+      workstream: { create: { name: "Login fixes", purpose: "Sign-in, sign-up and password reset" } },
+      tasks: [
+        planTask("reset", "Fix the reset email bug", {
+          objective: "The reset link expires at once for people far from the server's time zone. Find out why, and fix it.",
+          acceptance: ["A reset link works for the full 60 minutes in any time zone.", "New tests cover a fresh link and an expired one."],
+          agent: world.keyOf("auth"),
+          reviewer: world.keyOf("docs"),
+        }),
+        planTask("stay", "Keep people signed in after an update", {
+          acceptance: ["Updating the app signs nobody out.", "Signing out still ends the session at once."],
+          dependencies: ["reset"],
+          agent: world.keyOf("mobile"),
+          reviewer: world.keyOf("docs"),
+        }),
+        planTask("switch", "Switch the sign-in page over", { dependencies: ["stay"], ownerOnly: true }),
+      ],
+    }),
+  "take-name": () => {
+    world.stream("Login fixes");
+    world.changed();
+  },
+  work: async () => {
+    await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review);
+    const claim = await accept("auth", "reset");
+    await world.call("auth", "report_progress", {
+      claim,
+      note: "The server compares local time with UTC, so a link made west of it is already old.\nI will compare both in UTC, and add a test for each side of the date line.",
+      report: { revision: revision("reset"), summary: "Found the cause: local time compared with UTC.", criteria: [{ index: 0, status: "in-progress" }] },
+    });
+    const evidence = [{ label: "Tests", ref: "reset.test.ts" }];
+    await world.call("auth", "report_progress", { claim, proposal: { revision: revision("reset"), evidence, report: report("reset", "Reset email bug fixed. Ready for review.") } });
+    await review("reset", "changes-requested", "The fix holds. One test is missing.", [
+      { blocking: true, criterion: 1, text: "Nothing tests an expired link. The criterion asks for both." },
+    ]);
+    // A task the owner changes after approving it, and two sessions that wait on each other.
+    const { schema: _s, revision: was, createdAt: _c, updatedAt: _u, ...stored } = world.state.task(taskId("switch"));
+    world.state.update({ ...stored, title: "Switch the sign-in page over, in two steps" }, was);
+    world.task("camera", "Add the camera package");
+    const [a, b] = [await world.claim("mobile", "camera"), await world.claim("docs", "help-pages")];
+    await world.call("mobile", "report_progress", {
+      claim: a,
+      progress: "blocked",
+      blocker: "The help pages say which package to use, and they are being moved.",
+      blockedOn: "help-pages",
+    });
+    await world.call("docs", "report_progress", { claim: b, progress: "blocked", blocker: "I need the camera screen to describe it.", blockedOn: "camera" });
+    await world.wake();
+  },
+  fixed: async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("reset")).claim.id;
+    const evidence = [{ label: "Tests", ref: "reset.test.ts" }];
+    await world.call("auth", "report_progress", { claim, proposal: { revision: revision("reset"), evidence, report: report("reset", "Added a test for an expired link.") } });
+    await review("reset", "approved", "Both criteria hold.", []);
+  },
+  /** The owner edits the waiting plan in another window. */
+  "other-window": () => {
+    const { id, revision, proposal } = world.plans.waitingFor(runId());
+    world.plans.edit(id, revision, { ...proposal, tasks: proposal.tasks.map((t, i) => (i ? t : { ...t, objective: `${t.objective} Start with the time zones.` })) });
+    world.changed();
+  },
+  "still-waits": () => {
+    if (world.plans.waitingFor(runId())?.state !== "proposed") throw Error("The plan of another revision was decided.");
+  },
+  /** A turn that the worker's session never finished, and a good one after it. */
+  interrupted: async () => {
+    const at = Date.now();
+    await world.turn("auth", at, "interrupted");
+    await world.turn("auth", at + 1, "finished", []);
+  },
+  away: () => world.away(),
+  back: () => world.back(),
+  /** Everything is paused from another window, while the owner holds a key down in this one. */
+  "pause-elsewhere": () => {
+    world.runs.pauseAll();
+    world.changed();
+  },
+  "still-paused": () => {
+    if (!world.runs.pausedAll().paused) throw Error("A press that began on Pause all resumed everything.");
+  },
+  /** Pause all, and then Team off in the only project: nothing of Team is left to lift it from. */
+  "paused-team-off": () => {
+    world.runs.pauseAll();
+    world.claims.setSettings(world.project, { team: "off" });
+    world.changed();
+  },
+  resumed: () => {
+    if (world.runs.pausedAll().paused) throw Error("Resume all was pressed, and everything is still paused.");
+  },
+  /** A run led for one workstream, whose leader is gone. The project has a leader of its own. */
+  "lane-run": async () => {
+    for (const r of world.runs.list(world.project)) if (r.state !== "ended") world.runs.stop(r.id);
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    const leader = await world.scoped("lead", ROLE.lead, lane);
+    world.runs.start(world.project, { goal: "Tidy the sign-in code.", leader });
+    await world.unscoped(leader, lane);
+    world.changed();
+  },
+  /** A plan that waits, in a project where each claim waits for the owner. */
+  "rules-plan": async () => {
+    world.claims.setSettings(world.project, { mode: "ask", team: "ask" });
+    const { designation: leader } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review);
+    world.runs.start(world.project, { goal: "Make signing in simpler.", leader });
+    const task = (key, title, agent, more) => planTask(key, title, { agent: agent && world.keyOf(agent), reviewer: world.keyOf("docs"), ...more });
+    await world.propose("lead", {
+      workstream: { create: { name: "Login fixes", purpose: "Sign-in, sign-up and password reset" } },
+      tasks: [
+        task("sessions", "Keep people signed in after an update", "mobile"),
+        task("form", "Shorten the sign-in form", "auth"),
+        task("reset", "Fix the reset email bug", "auth"),
+        task("hint", "Say what makes a strong password", "auth"),
+        task("tablet", "Check the tablet layout", "mobile", { dependencies: ["reset"] }),
+        task("texts", "Translate the new texts", null),
+        task("mail", "Send the reset email in the person's language", "auth", { dependencies: ["reset"] }),
+      ],
+    });
+  },
+  /** Approved, its tasks are each somewhere else with the engine, so that every kind of thing it leaves to the owner shows. */
+  "rules-run": async () => {
+    const plan = world.plans.waitingFor(runId());
+    await world.claims.readWaiting(world.plans.named(plan.id));
+    world.plans.approve(plan.id, plan.revision);
+    await world.settled();
+    let at = Date.now();
+    // Approved, and it changed a migration: the review doesn't complete it.
+    await proposeDone("mobile", "sessions", await accept("mobile", "sessions"), "Sessions are kept in their own table now.");
+    await world.turn("mobile", at, "finished", [{ path: "src/session.ts", status: "M" }, { path: "db/migrations/0007_sessions.sql", status: "A" }]);
+    await review("sessions", "approved", "Both criteria hold.", []);
+    // Sent back twice.
+    const form = await accept("auth", "form");
+    for (const text of ["The form still asks for the name.", "It asks for the name again after an error."]) {
+      await proposeDone("auth", "form", form, "The form asks for two things now.");
+      await review("form", "changes-requested", "Not yet.", [{ blocking: true, criterion: 0, text }]);
+    }
+    // Its session is closed when its turn comes.
+    world.close("mobile");
+    // Completed by the rule, which starts the two that wait for it. A turn that began before that is recorded later.
+    at = Date.now();
+    await proposeDone("auth", "reset", await accept("auth", "reset"), "Reset links hold in every time zone.");
+    await world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await review("reset", "approved", "Both criteria hold.", []);
+    await world.turn("auth", at + 1, "finished", [{ path: "src/mail/links.ts", status: "M" }]);
+    const offered = (await world.call("auth", "list_tasks")).tasks.find((t) => t.id === taskId("mail")).offer;
+    await world.call("auth", "release_task", { offer: offered.id });
+    // Work ready for review, whose wake-up nobody can say arrived.
+    await proposeDone("auth", "hint", await accept("auth", "hint"), "The hint is under the field.");
+    world.takes("docs", "uncertain");
+    await world.housekeeping();
+    await world.wake();
+  },
+  /** Approved, and its worker changed more files that need the owner than a sentence can name. */
+  "many-files": async () => {
+    const billing = Array.from({ length: 20 }, (_, i) => ({ path: `src/billing/statements/monthly/part-${String(i + 1).padStart(2, "0")}-of-the-statement.ts`, status: "M" }));
+    await world.turn("auth", Date.now(), "finished", [...billing, { path: "db/migrations.sql", status: "A" }, { path: "src/billing/old-price.ts", status: "D" }]);
+    await review("hint", "approved", "Both criteria hold.", []);
+    world.changed();
+  },
+  "auth-closed": () => world.close("auth"),
+  "auth-open": () => world.open("auth"),
+  "named-auth": () => {
+    const { agent } = world.runs.tasks(runId()).find((t) => t.key === "texts");
+    if (agent !== world.keyOf("auth")) throw Error(`The task names ${agent}, not the session the page showed.`);
+  },
+  /** The run ends with work that waits for the owner, and its leader's next one starts. */
+  "next-run": () => {
+    const { id, leader } = world.runs.list(world.project).find((r) => r.state !== "ended");
+    world.runs.stop(id);
+    world.runs.start(world.project, { goal: "Make signing up simpler as well.", leader });
+    world.changed();
+  },
+  /** The change found late in the run before is accepted in another window. */
+  "accepted-elsewhere": () => {
+    const [, before] = world.runs.list(world.project);
+    const { task } = world.runs.tasks(before.id).find((t) => t.key === "reset");
+    world.claims.clearMark(task, world.claims.runTasks(before.id).find((t) => t.task === task).mark, "late-change");
+    world.changed();
+  },
+  "held-by-billing": async () => {
+    world.refuses("codex", "Subscription Only is on, and nothing says that Codex's plan has room left.");
+    await world.wake();
+  },
+  /** A run led for one workstream, which the owner then hides from agents. */
+  "hidden-run": async () => {
+    world.refuses("codex", null);
+    world.runs.stop(runId());
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    world.runs.start(world.project, { goal: "Tidy the sign-in code.", leader: await world.scoped("lead", ROLE.lead, lane) });
+    world.plans.describeWorkstream(lane, { hideFromAgents: true });
+    world.changed();
+  },
+  /** Its leader is asked for a plan twice, and ends both turns without one. */
+  "no-plan": async () => {
+    await world.idle("lead");
+    await world.idle("lead");
+    world.changed();
+  },
+  /** It writes one after all. Then one session never answers its offer, one stops in the middle, and one never reviews. */
+  stopped: async () => {
+    world.open("mobile");
+    // The run is led for this workstream, and its reviewer's role is for the whole project: that doesn't reach its tasks.
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    const task = (key, title, agent) => planTask(key, title, { agent: world.keyOf(agent), reviewer: world.keyOf("docs") });
+    await world.propose("lead", {
+      workstream: { existing: lane },
+      tasks: [
+        task("errors", "Say what went wrong when signing in fails", "auth"),
+        task("strings", "Move the sign-in texts to one file", "mobile"),
+        task("buttons", "Use one button on every sign-in page", "mobile"),
+      ],
+    });
+    const plan = world.plans.waitingFor(runId());
+    await world.claims.readWaiting(world.plans.named(plan.id));
+    world.plans.approve(plan.id, plan.revision);
+    await world.settled();
+    await proposeDone("auth", "errors", await accept("auth", "errors"), "Each way it can fail has its own sentence.");
+    await accept("mobile", "strings");
+    for (let i = 0; i < 2; i++) {
+      await world.wake();
+      await world.idle("mobile");
+    }
+    world.changed();
+  },
+  /** The reviewer's wake-up goes out, and it ends two turns without a verdict. */
+  unreviewed: async () => {
+    world.takes("docs", "queued");
+    for (let i = 0; i < 2; i++) {
+      await world.wake();
+      await world.idle("docs");
+    }
+    world.changed();
+  },
+  /** The review comes and asks for a change, while another session is in a turn in the worker's folder. */
+  "folder-busy": async () => {
+    await world.turn("mobile", Date.now(), null);
+    await review("errors", "changes-requested", "One case is missing.", [{ blocking: true, criterion: 0, text: "Nothing is said when the server can't be reached." }]);
+    await world.wake();
+  },
+  /** A worker reports what it is blocked on. Then nobody leads the run any more, so only the owner can answer it. */
+  blocked: async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("strings")).claim.id;
+    await world.call("mobile", "report_progress", { claim, progress: "blocked", blocker: "Two texts say the opposite of each other. Which one is right?" });
+    world.changed();
+  },
+  "blocked-alone": async () => {
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    await world.unscoped(world.runs.list(world.project).find((r) => r.state !== "ended").leader, lane);
+    await world.settled();
+    world.changed();
+  },
+  /** The owner suspends the workstream's roles, in its details: every task delegated to it stops there. */
+  suspended: async () => {
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    await world.claims.applyScope(world.claims.previewScope({ kind: "suspend", project: world.project, scope: lane }).token);
+    await world.settled();
+    world.changed();
+  },
+  /** The owner cancels one task and moves another out of the project, in Plan. Each keeps the run open. */
+  aside: () => {
+    for (const [key, change] of [
+      ["tablet", { status: "cancelled" }],
+      ["texts", { project: null }],
+    ]) {
+      const { schema: _s, revision: was, createdAt: _c, updatedAt: _u, ...stored } = world.state.task(taskId(key));
+      world.state.update({ ...stored, ...change }, was);
+    }
+    world.changed();
+  },
+  /** The leader's agent has no session listed now, and billing would refuse its deliveries. */
+  "billing-first": () => {
+    world.close("lead");
+    world.close("docs");
+    world.refuses("claude", "Subscription Only is on, and nothing says that Claude Code's plan has room left.");
+  },
+  "messaging-off": async () => {
+    world.messaging(false);
+    await world.wake();
+  },
+  "leader-gone": () => world.claims.removeDesignation(world.runs.list(world.project)[0].leader),
+  /** A run that was open when its ledger was upgraded: its leader has the role from before Team. */
+  "earlier-run": async () => {
+    const { designation } = await world.claims.designate(world.project, world.keyOf("auth"), ROLE.earlierLead);
+    world.earlierRun(designation, "Bring the old records in without losing any.");
+  },
+};
+
+let code = 0;
+try {
+  const child = spawn(electron, [resolve(import.meta.dirname, "window.cjs")], {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      TEAM_PREVIEW_PROFILE: join(dir, "profile"),
+      TEAM_PREVIEW_OUT: resolve(args.out),
+      TEAM_PREVIEW_HOME: home,
+      TEAM_PREVIEW_TEMP: dir,
+      TEAM_PREVIEW_ONLY: args.only,
+      TEAM_PREVIEW_AGAINST: args.against ? "1" : "",
+      TEAM_PREVIEW_STATES: args.states ?? "",
+    },
+  });
+  child.on("message", async ({ id, world: open, step }) => {
+    try {
+      const answer = open ? await openWorld(open) : await steps[step]();
+      child.send({ id, answer: open ? answer : null });
+    } catch (error) {
+      child.send({ id, error: String(error?.stack ?? error) });
+    }
+  });
+  const killed = setTimeout(() => child.kill(), 540_000);
+  code = await new Promise((r) => child.on("close", r));
+  clearTimeout(killed);
+  if (code !== 0) throw Error(`The preview window failed (${code}).`);
+} finally {
+  for (const each of worlds) await each.stop();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+}
+process.exit(code ? 1 : 0);

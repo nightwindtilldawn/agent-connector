@@ -2,8 +2,13 @@
 // Cancel takes the focus, so a second Enter doesn't confirm by accident, and gets it back to the button when the
 // question closes. Escape inside it cancels, like Cancel, and goes no further: the dialog around it stays open.
 // Destructive actions use `danger`. Settings uses this rather than a second dialog over its own.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+//
+// `subject` names what the question is about, where that can change behind it (a plan's revision, a run). A question
+// opened about one never confirms another: when the subject changes, it closes and says so.
+import { useEffect, useReducer, useRef, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
+import { confirmStep, RESTING } from "./confirm-state.ts";
+import { FieldMessage } from "./fields.tsx";
 
 export function Confirm({
   label,
@@ -13,6 +18,7 @@ export function Confirm({
   danger,
   disabled,
   size,
+  subject,
 }: {
   /** The button that asks. */
   label: string;
@@ -24,12 +30,19 @@ export function Confirm({
   danger?: boolean;
   disabled?: boolean;
   size?: "sm" | "md";
+  /** What the action is done to, when the page can come to show another: its id, with its revision where it has one. */
+  subject?: string;
 }) {
-  const [asking, setAsking] = useState(false);
-  const [working, setWorking] = useState(false);
+  const [state, step] = useReducer(confirmStep, RESTING);
+  const about = confirmStep(state, { type: "about", subject });
+  // Told while rendering, so no frame shows the old question over the new thing.
+  if (about !== state) step({ type: "about", subject });
+  const { asking, working, moved } = about;
   const cancel = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const wasAsking = useRef(false);
+  // Its own buttons are pressed over the same thing: a key held down since the first doesn't press the next.
+  const over = subject === undefined ? {} : { subject };
   useEffect(() => {
     if (asking) cancel.current?.focus();
     else if (wasAsking.current) opener.current?.focus();
@@ -37,9 +50,23 @@ export function Confirm({
   }, [asking]);
   if (!asking)
     return (
-      <Button ref={opener} size={size} variant={danger ? "danger-quiet" : "secondary"} disabled={disabled} onClick={() => setAsking(true)}>
-        {label}
-      </Button>
+      <>
+        <Button
+          {...over}
+          ref={opener}
+          size={size}
+          variant={danger ? "danger-quiet" : "secondary"}
+          disabled={disabled}
+          onClick={() => step({ type: "ask", subject })}
+        >
+          {label}
+        </Button>
+        {moved && (
+          <FieldMessage tone="info" urgent>
+            What you were asked about changed meanwhile, so the question was closed. Nothing was done.
+          </FieldMessage>
+        )}
+      </>
     );
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset's border and legend would fight the row's layout
@@ -51,25 +78,25 @@ export function Confirm({
         if (e.key !== "Escape" || working) return;
         e.preventDefault();
         e.stopPropagation();
-        setAsking(false);
+        step({ type: "cancel" });
       }}
     >
       <span className="ui-confirm-text">{question}</span>
       <span className="ui-actions">
-        <Button ref={cancel} size={size} disabled={working} onClick={() => setAsking(false)}>
+        <Button {...over} ref={cancel} size={size} disabled={working} onClick={() => step({ type: "cancel" })}>
           Cancel
         </Button>
         <Button
+          {...over}
           size={size}
           variant={danger ? "danger" : "primary"}
           busy={working}
           onClick={async () => {
-            setWorking(true);
+            step({ type: "confirm" });
             try {
               await onConfirm();
             } finally {
-              setWorking(false);
-              setAsking(false);
+              step({ type: "done" });
             }
           }}
         >

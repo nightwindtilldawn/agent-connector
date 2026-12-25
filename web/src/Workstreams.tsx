@@ -8,6 +8,7 @@ import { GROUPING_LIMITS } from "../../src/browser-grouping.ts";
 import { projectName } from "./api.ts";
 import { counted } from "./words.ts";
 import { type CheckoutOutcome, type CheckoutPreview, type CheckoutRequest, type Organization, placeValue, reordered } from "./organization.ts";
+import { Button } from "./ui/index.ts";
 import { defaultStream, needsOwner, type Placement, type workspace } from "./workspace.ts";
 
 type View = ReturnType<typeof workspace>;
@@ -15,7 +16,28 @@ type View = ReturnType<typeof workspace>;
 type Run = (change: () => unknown) => Promise<void>;
 
 /** A button that keeps its place, and the keyboard's, while it can't be used. */
-export function Action({ off, act, label, primary, children }: { off?: boolean; act: () => void; label?: string; primary?: boolean; children: ReactNode }) {
+/** `subject`: what a press settles, where a refresh can change that under it. The shared button then holds a press to it. */
+export function Action({
+  off,
+  act,
+  label,
+  primary,
+  subject,
+  children,
+}: {
+  off?: boolean;
+  act: () => void;
+  label?: string;
+  primary?: boolean;
+  subject?: string;
+  children: ReactNode;
+}) {
+  if (subject !== undefined)
+    return (
+      <Button variant={primary ? "primary" : "secondary"} subject={subject} aria-label={label} aria-disabled={off || undefined} onClick={() => !off && act()}>
+        {children}
+      </Button>
+    );
   return (
     <button
       type="button"

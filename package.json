@@ -35,7 +35,8 @@
     "relay:status": "node src/relay-install.ts status",
     "antigravity:remove": "node src/antigravity-install.ts remove",
     "dsh-plugin:status": "node src/dsh-plugin-install.ts status",
-    "grok:relay": "node src/grok-install.ts"
+    "grok:relay": "node src/grok-install.ts",
+    "team:demo": "node test/team/demo.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

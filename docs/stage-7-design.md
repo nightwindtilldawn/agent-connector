@@ -607,7 +607,13 @@ Lifecycle: `held → accepted → queued → observed`, or `failed`, `uncertain`
   messages; after a **bounded deadline** with no evidence a message becomes `uncertain`. Each `Delivery` declares
   its deadline (how long its runtime can take to record a message), with an engine default and bound. An
   `uncertain` message is still watched for late evidence for 24 hours (`UNCERTAIN_WATCH_MS`), and upgraded, never
-  resent.
+  resent. Its client's definite refusal in that time is evidence too: the message is then `failed`, with the
+  client's reason. The limiters aren't told of that, so what they reserved for the message stays counted. A receipt
+  that is there and can't be read for a moment, because its client is writing it, is no sign that the message is
+  gone: the Claude channel says `pending` for it and is asked again. A receipt the channel has read and
+  found not whole, with the same contents at its own looks for five minutes, was never finished. The channel's tidy
+  removes it, the message becomes `uncertain` as it always did, and the owner can send it again. A prompt file that
+  can't be read at all, because another program holds it, is kept however old it is: it may be whole, and not taken.
 - **After a restart** the follower reconciles everything not settled: an `accepted` message whose dispatch
   wasn't recorded is checked with `observe` first, never redispatched blindly.
 - **Never automatic resend.** An `uncertain` message is shown with what's known. **Send again** is the user's

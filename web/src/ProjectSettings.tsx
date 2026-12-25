@@ -9,17 +9,22 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { MODES, modeEffects, offersEffect } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
+import { TeamSetting, teamSupported, useOpenRun } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
 
 type Act = (run: () => Promise<unknown>) => void;
 
 /** Off, Ask or Allow. Choosing one changes nothing: it shows what the change would do, with the button that makes it. */
-function ModeSetting({ project, board, act }: { project: string; board: Board; act: Act }) {
-  const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
+function ModeSetting({ project, board, changes, act }: { project: string; board: Board; changes: EventTarget; act: Act }) {
+  const settings = board.projects.find((p) => p.project === project);
+  const mode = settings?.mode ?? "off";
+  const team = (settings?.team ?? "off") !== "off";
   const [draft, choose] = useDraft(mode);
   const next = draft as AgentWriteMode;
+  // Off ends the project's team run too, and the board has no runs. With Team off there is none, and nothing is read.
+  const run = useOpenRun(project, team && next === "off" && mode !== "off", changes);
   const select = useRef<HTMLSelectElement>(null);
   return (
     <>
@@ -34,15 +39,19 @@ function ModeSetting({ project, board, act }: { project: string; board: Board; a
         </select>
       </label>
       {next === mode ? (
-        <small>{MODES[mode].says}</small>
+        <>
+          <small>{MODES[mode].says}</small>
+          {team && mode === "ask" && <small>{CLAIMS_IN_A_RUN}</small>}
+        </>
       ) : (
         <div className="contextNote" role="status" data-mode-change={next}>
           <b>
             Not changed yet · {MODES[mode].label} to {MODES[next].label}
           </b>
           <p>{MODES[next].says}</p>
+          {team && next === "ask" && <p>{CLAIMS_IN_A_RUN}</p>}
           <ul>
-            {modeEffects(board, project, next).map((line) => (
+            {modeEffects(board, project, next, team ? run : null).map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ul>
@@ -97,6 +106,7 @@ export function ProjectSettings({
   const offers = offersSupported(board);
   const reviews = reviewsSupported(board);
   const returning = offersEffect(board, id);
+  const onlyYou = (settings?.team ?? "off") === "off" ? "Only you confirm completion" : "Outside a team run, only you confirm completion";
   const required = settings?.acceptance === "owner-after-review";
   const shortPath = id.replace(/^.+([\\/][^\\/]+[\\/][^\\/]+)$/, "…$1");
   return (
@@ -125,20 +135,31 @@ export function ProjectSettings({
               <dd>{settings?.reviewTrust === "routing" ? "Routing or higher" : "Corroborated"}</dd>
             </>
           )}
+          {/* Named only once the owner turned it on: with Team off these are the policies they always were. */}
+          {settings?.team !== undefined && settings.team !== "off" && (
+            <>
+              <dt>Team</dt>
+              <dd>{TEAM_SETTING[settings.team].label}</dd>
+            </>
+          )}
         </dl>
         {mode === "off" ? (
           <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
         ) : reviews && required ? (
-          <small>Only you confirm completion. A proposal needs an approving review that counts.</small>
+          <small>{`${onlyYou}. A proposal needs an approving review that counts.`}</small>
         ) : reviews ? (
-          <small>Reviews advise you. Only you confirm completion.</small>
+          <small>{`Reviews advise you. ${onlyYou}.`}</small>
         ) : null}
+        {reviews && mode !== "off" && (settings?.team ?? "off") !== "off" && (
+          <small>In a team run, the review its plan names completes a task by itself, unless something about it needs you.</small>
+        )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
-          <ModeSetting project={id} board={board} act={act} />
+          <ModeSetting project={id} board={board} changes={changes} act={act} />
           {offers && <OffersSetting project={id} settings={settings} act={act} />}
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
+          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
         </details>
       </section>
       <section>

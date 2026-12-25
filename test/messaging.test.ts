@@ -876,6 +876,13 @@ test("Codex's session source: the session list's visibility rules, and open now;
   assert.ok(!sessions.eligibility("00000000-0000-4000-8000-0000000000ff").ok, "unknown to the ledger");
   open.delete(T1);
   assert.match((sessions.eligibility(T1) as { reason: string }).reason, /isn't open/);
+  // The folder it works in now, for the last look before a handoff: the ledger's, also through the hierarchy's guard.
+  const { guardSessions } = await import("../src/session-hierarchy.ts");
+  const guarded = guardSessions("codex", sessions, () => undefined);
+  assert.equal(guarded.folderNow!(T1), ok.session.workspace);
+  db.prepare("UPDATE sessions SET cwd = ? WHERE key = ?").run("C:\\moved", `codex:${T1}`);
+  assert.deepEqual([sessions.folderNow(T1), guarded.folderNow!(T1)], ["C:\\moved", "C:\\moved"]);
+  assert.equal(sessions.folderNow("00000000-0000-4000-8000-0000000000ff"), undefined, "unknown to the ledger");
   // An imported copy is hidden until it's used in Codex; archived and reviewer threads always are.
   const imported = new Set([T1]);
   assert.equal(codexThreadHidden(T1, null, false, imported), true);
@@ -938,7 +945,12 @@ test("a closed Codex conversation stays visible and accepts a user reply while a
     const reply = await integration.replies!.send(T1, "hello");
     assert.ok("id" in reply);
     assert.deepEqual(integration.replies!.status(T1, reply.id), { id: reply.id, state: "taken", reason: "Woke the thread in the Codex app" });
-    writeFileSync(live, JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "user_message", message: "hello" } }));
+    // Its words in the thread's log are not this reply: only the submission Codex was given, by its id, is.
+    const words = JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "user_message", message: "hello" } });
+    writeFileSync(live, `${words}\n`);
+    assert.equal(integration.replies!.status(T1, reply.id)?.state, "taken");
+    const item = { type: "item_completed", thread_id: T1, item: { type: "UserMessage", client_id: "receipt" } };
+    writeFileSync(live, `${words}\n${JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: item })}\n`);
     assert.equal(integration.replies!.status(T1, reply.id)?.state, "started");
     assert.equal(integration.delivery!.observe(T1, { id: "some-other-id", sentAt: Date.now() }), "unknown");
     const reviewerFile = live + ".reviewer";
@@ -1080,7 +1092,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
     const messaging = ["whoami", "list_sessions", "send_message", "get_replies"];
     // publish_plan (src/plan-reports.ts), the task tools (src/working-claims-tools.ts) and get_guidelines
     // (src/working-guidelines-tools.ts) need an identity, as messaging does; none is a reply channel.
-    const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "get_guidelines"];
+    const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan", "get_guidelines"];
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work, ...memory]);
     assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work, ...memory]);

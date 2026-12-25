@@ -323,8 +323,24 @@ process.stdin.on("data", (d) => {
   assert.equal(outbox.status(thread, sent.id)!.state, "taken");
   const unclear = await codexEnqueue(thread, "missing client id", [process.execPath, fake], () => assert.fail("No wake"), { beforeQueue: () => undefined });
   assert.ok("error" in unclear && unclear.uncertain);
-  // Codex runs it: the log shows it as the user's message.
-  writeFileSync(log, JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "user_message", message: "say hi" } }) + "\n");
+  // Another message of the user's is not this one: neither one with these words in it, nor one with the same words,
+  // nor this submission's id in another thread or quoted in a tool's output.
+  const line = (o: object) => `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`;
+  const user = (message: string, client_id: string, thread_id = thread) => [
+    line({ type: "event_msg", payload: { type: "user_message", message } }),
+    line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: message }] } }),
+    line({ type: "event_msg", payload: { type: "item_completed", thread_id, item: { type: "UserMessage", client_id } } }),
+  ];
+  const others = [
+    ...user("Now say hi to them, please.", "agent-connector:another"),
+    ...user("say hi", "agent-connector:another"),
+    ...user("say hi", call.clientUserMessageId, "01a225f8-4741-7b73-8ac1-000000000000"),
+    line({ type: "response_item", payload: { type: "function_call_output", output: `{"client_id":"${call.clientUserMessageId}"}` } }),
+  ];
+  writeFileSync(log, others.join(""));
+  assert.equal(outbox.status(thread, sent.id)!.state, "taken");
+  // Codex runs it: the log shows this submission as the user's message.
+  writeFileSync(log, [...others, ...user("say hi", call.clientUserMessageId)].join(""));
   assert.equal(outbox.status(thread, sent.id)!.state, "started");
   assert.match(((await outbox.send(thread, "refuse me", log, [process.execPath, fake], () => {})) as any).error, /thread not found/);
   assert.match(((await outbox.send("not-a-uuid", "hi", log, [process.execPath, fake], () => {})) as any).error, /Not a Codex thread/);

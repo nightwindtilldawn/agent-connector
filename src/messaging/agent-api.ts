@@ -23,7 +23,7 @@
 //   POST /api/v1/dev/messages             { to: "<agent>:<session>", text } from the user, for verification
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import { type AgentTools, PROJECT_MEMORY_TOOLS } from "./agent-tools.ts";
+import { type AgentTool, type AgentTools, PROJECT_MEMORY_TOOLS } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
 import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grant, type Grants } from "./grants.ts";
@@ -140,6 +140,16 @@ export function listedTools(tools: AgentTools, integrations: Integrations, integ
         scopes.every((i) => toolAllowed(i, t.name)) &&
         (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
     );
+}
+
+/**
+ * The tool a session's call would be let through to, or null: one that is offered now, for a relay's integration that
+ * takes agent calls, and declared by both that integration and the session's own. The dispatcher decides each call by
+ * it, and a plan's card reads the same for a session it names (src/team-plans.ts).
+ */
+export function offeredTool(tools: AgentTools, relay: AgentIntegration | undefined, principal: AgentIntegration | undefined, name: string): AgentTool | null {
+  const tool = tools.get(name);
+  return tool && relay?.identity && toolAllowed(relay, name) && toolAllowed(principal, name) ? tool : null;
 }
 
 /** Seconds to wait after a check that couldn't be made now (at least one). */
@@ -389,8 +399,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       // principal integration declares nothing, so it fails closed.
       if (
         (privateMemory && toolAllowed(privateMemory, tool.name) && (integration !== privateMemory || grant.principal.agent !== privateMemory.id)) ||
-        !toolAllowed(integration, tool.name) ||
-        !toolAllowed(lookup(grant.principal.agent), tool.name)
+        !offeredTool(tools, integration, lookup(grant.principal.agent), tool.name)
       ) {
         json(res, 403, { error: "Tool is unavailable for this integration." });
         return true;

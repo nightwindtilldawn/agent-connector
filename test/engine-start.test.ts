@@ -260,6 +260,18 @@ test("a clean exit removes server.json only while this engine still owns it", as
   assert.ok(!existsSync(serverFilePath(dataDir)));
 });
 
+test("many servers in one process share one exit hook, and each one's server.json is removed on the way out", async () => {
+  const dataDir = join(root, "many");
+  const child = engine(dataDir, 0, join("test", "engine-start-many-child.ts"), { AC_TEST_HOMES: root });
+  assert.equal(await child.exited, 0, child.output());
+  assert.match(child.output(), /^hooks: 1$/m);
+  assert.doesNotMatch(child.output(), /MaxListenersExceededWarning/);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(existsSync(join(dataDir, String(i), "ledger.db")), `server ${i} started`);
+    assert.ok(!existsSync(serverFilePath(join(dataDir, String(i)))), `server ${i} left its file`);
+  }
+});
+
 test("the hook sends only the hook key: an old engine's server.json without one gets no request", async () => {
   const dataDir = join(root, "old-engine");
   mkdirSync(dataDir, { recursive: true });

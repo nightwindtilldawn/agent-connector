@@ -197,6 +197,9 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 }
 .brand { font-weight: 600; }
 .error { grid-area: err; background: #e5484d22; color: #e5484d; padding: 6px 16px; }
+/* Pause all, while it is on, shares that row with the error line, which is then inside it (PausedNotice.tsx). */
+.app-paused { grid-area: err; min-width: 0; }
+.app-paused > .ui-notice { margin: var(--space-2) var(--space-4); }
 .muted { color: var(--muted); }
 .pad { padding: 16px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }

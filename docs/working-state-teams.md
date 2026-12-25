@@ -200,7 +200,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **New tables** for designations, offers and reviews, apart from the owner's record. Each has ids that can't be reused, final end states, and the storage triggers increment 2 uses, including the ones that act on revocation.
 - **Events.** Each new decision is an event with its real actor, and links to the designation, offer and review ids that apply.
 - **Idempotency and rate.** The new agent writes use the same request ids, rate budget and refusal records. The designation, offer and review ids a call names are part of what its request id is bound to, so a retry naming different ids is a conflict.
-- **Retention.** Offers and reviews are kept and deleted with their task. A live designation and a project's current guidelines are never removed by housekeeping. Ended designations and earlier guideline versions are kept as policy decisions are: while a kept task's history refers to them, and otherwise for 90 days.
+- **Retention.** Offers and reviews are kept and deleted with their task. A live designation and a project's current guidelines are never removed by housekeeping. Ended designations and earlier guideline versions are kept as policy decisions are: while a kept task's history refers to them, and otherwise for 90 days. A designation that led a team run is kept as long as the run's history names it.
 - **Refusals before the tool runs.** Today a call refused for insufficient identity is answered before the tool's refusal record is written (`src/messaging/agent-api.ts`). For the new tools that refusal is recorded and charged like any other, and tested.
 
 ## Tools

@@ -19,7 +19,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, summary } from "./queries.ts";
-import type { SessionView } from "./api-types.ts";
+import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
@@ -49,6 +49,9 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
+import type { TeamPlans } from "./team-plans.ts";
+import type { TeamRuns } from "./team-runs.ts";
+import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -176,6 +179,11 @@ export interface ServerOptions {
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
   workingState?: WorkingState;
   workClaims?: WorkClaims;
+  /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
+  teamRuns?: TeamRuns;
+  teamWakes?: TeamWakes;
+  /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
+  teamPlans?: TeamPlans;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -198,6 +206,15 @@ export interface ServerOptions {
   fx?: FxRates;
 }
 
+/** What each server this process published does on the way out. One hook runs them all, however many servers there were. */
+const goodbyes: Array<() => void> = [];
+function onExit(goodbye: () => void) {
+  if (goodbyes.push(goodbye) > 1) return;
+  process.on("exit", () => {
+    for (const each of goodbyes) each();
+  });
+}
+
 export function startServer({
   boundServer,
   externalShutdown = false,
@@ -218,6 +235,9 @@ export function startServer({
   integrations,
   workingState = new WorkingState(db),
   workClaims,
+  teamRuns,
+  teamWakes,
+  teamPlans,
   workGuidelines,
   workstreams,
   initiativeIntake,
@@ -643,15 +663,19 @@ export function startServer({
                 result = await workClaims.decideRequest(body.request, body.action === "approve");
               } else if (path.endsWith("/claims")) {
                 if (body?.action !== "revoke") return json(res, 400, { error: "Unsupported claim action." });
-                result = workClaims.revokeClaim(body.claim);
+                result = await workClaims.ownerRevokes(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
-                result = workClaims.decideProposal(body.proposal, body.action === "confirm");
+                // For a run's task what changed is read first: the owner confirms nothing that they weren't shown.
+                result =
+                  body.action === "confirm" ? await workClaims.confirmProposal(body.proposal, body.shown) : workClaims.decideProposal(body.proposal, false);
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
                 if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);
                 else if (body?.action === "scope-apply") result = await workClaims.applyScope(body.token);
-                else if (body?.action === "designate" && !("scope" in body)) result = await workClaims.designate(body.project, body.session, body.role);
+                // With a run, the session also becomes that run's leader, or nothing changes.
+                else if (body?.action === "designate" && !("scope" in body))
+                  result = await workClaims.designate(body.project, body.session, body.role, undefined, "run" in body ? { id: body.run } : undefined);
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
               } else if (path.endsWith("/offers")) {
@@ -659,7 +683,7 @@ export function startServer({
                 // offer a leader made; or the withdrawal of any open offer. An offer authorizes nothing.
                 if (body?.action === "offer") result = await workClaims.offer(body.task, body.revision, body.session);
                 else if (body?.action === "approve" || body?.action === "decline") result = await workClaims.decideOffer(body.offer, body.action === "approve");
-                else if (body?.action === "withdraw") result = workClaims.withdrawOffer(body.offer);
+                else if (body?.action === "withdraw") result = await workClaims.ownerWithdraws(body.offer);
                 else return json(res, 400, { error: "Unsupported offer action." });
               } else {
                 // The exact project id the owner chose on the board: never resolved again, which could pick another project.
@@ -669,6 +693,7 @@ export function startServer({
                   offers: body?.offers,
                   reviewSeparation: body?.reviewSeparation,
                   reviewTrust: body?.reviewTrust,
+                  team: body?.team,
                   limits: body?.limits,
                 });
               }
@@ -676,6 +701,126 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError || error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // Team runs (docs/team.md): the owner starts, pauses, resumes and stops a project's run, sets its turn limit
+          // and its leader, and pauses or resumes every delivery agents start. Only the owner's page calls these: no
+          // agent tool reads or changes a run.
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
+            const project = url.searchParams.get("project");
+            return json(res, 200, {
+              pausedAll: teamRuns.pausedAll(),
+              planless: teamRuns.planlessAgents(),
+              // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
+              runs: teamRuns.list(project).map((run) => ({
+                ...run,
+                ...teamRuns.record(run.id),
+                tasks: teamRuns.tasks(run.id),
+                work: workClaims?.runTasks(run.id) ?? [],
+                leaderLacks: teamRuns.leaderLacks(run.id),
+                planBlocked: teamRuns.planBlocked(run.id),
+                planStalled: workClaims?.planStalled(run.id) ?? null,
+              })),
+            });
+          }
+          // What the run's sessions sent about its tasks (src/team-updates.ts): the newest first `limit` of them, and how many came before.
+          if (teamRuns && workClaims && path === "/api/v1/working-state/runs/updates" && method === "GET") {
+            const limit = Number(url.searchParams.get("limit") ?? TEAM_UPDATES_SHOWN);
+            if (!Number.isSafeInteger(limit) || limit < 1) return json(res, 400, { error: "The limit is a whole number from 1." });
+            return json(res, 200, workClaims.runUpdates(url.searchParams.get("run") ?? "", limit));
+          }
+          // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
+          if (teamRuns && path === "/api/v1/working-state/runs/pause" && method === "GET") return json(res, 200, teamRuns.pausedAll());
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered
+              // with it, and so is another task of the session whose offer the act ends.
+              if (body?.action === "approve-task" || body?.action === "set-agent")
+                await workClaims?.readForTask(body.task, body.action === "set-agent" ? body.agent : undefined);
+              // The exact project id from the board, as for a setting; the run's own id for everything after.
+              if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
+              else if (body?.action === "pause") result = teamRuns.pause(body.run);
+              else if (body?.action === "resume") result = teamRuns.resume(body.run);
+              else if (body?.action === "stop") result = teamRuns.stop(body.run);
+              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
+              else if (body?.action === "set-leader") result = teamRuns.setLeader(body.run, body.leader);
+              else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
+              else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
+              else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
+              // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
+              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark, body.reason);
+              else if (body?.action === "pause-all") result = teamRuns.pauseAll();
+              else if (body?.action === "resume-all") result = teamRuns.resumeAll();
+              else return json(res, 400, { error: "Unsupported run action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Team wake-ups (docs/team.md): the owner reads them with their causes, states and why each waits, and per
+          // provider whether billing would refuse deliveries now; and dismisses an uncertain one. No agent tool.
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "GET") {
+            const run = url.searchParams.get("run");
+            const project = url.searchParams.get("project");
+            return json(res, 200, {
+              wakes: teamWakes.list({ run, project }),
+              unsent: run ? teamWakes.unsent(run) : [],
+              billing: teamWakes.billing(),
+            });
+          }
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported wake-up action." });
+              const result = teamWakes.dismiss(String(body.wake ?? ""));
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // A run's plans (docs/team.md): the owner reads each revision with the card's facts, and approves, edits or
+          // declines the one that waits. Only the owner's page calls these: an agent proposes with propose_plan, and
+          // is told nothing these routes show.
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "GET") {
+            try {
+              const plan = url.searchParams.get("plan");
+              if (plan) return json(res, 200, { card: await teamPlans.card(plan) });
+              const run = url.searchParams.get("run");
+              if (run) return json(res, 200, await teamPlans.ofRun(run));
+              const project = url.searchParams.get("project");
+              if (project) return json(res, 200, { project, workstreams: teamPlans.workstreams(project) });
+              return json(res, 400, { error: "Name a plan, a run or a project." });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 404, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // Each decision names the plan and the revision the owner was shown: any other revision changes nothing.
+              if (body?.action === "approve") {
+                // How the sessions it names are listed now: approving offers them the tasks that are ready.
+                await workClaims?.readWaiting(teamPlans.named(body.plan));
+                result = teamPlans.approve(body.plan, body.revision);
+              } else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
+              else if (body?.action === "edit") result = teamPlans.edit(body.plan, body.revision, body.proposal);
+              else if (body?.action === "describe-workstream")
+                result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
+              else return json(res, 400, { error: "Unsupported plan action." });
+              // The store tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
           }
@@ -713,7 +858,7 @@ export function startServer({
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-              // The store tells open pages of a save itself, once (its onChange, src/main.ts): no notify() here.
+              // The store tells open pages of a save itself, once (its onChange, src/compose.ts): no notify() here.
               const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
               return json(res, 200, { ok: true, result });
             } catch (error) {
@@ -725,7 +870,7 @@ export function startServer({
           // (docs/workbench-workstreams-and-board-transition.md). The owner's own credential, a paired browser's
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
-          // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          // tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
           if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             const body = await readBody(req);
@@ -783,7 +928,11 @@ export function startServer({
                 return json(res, 200, { ok: true, added: added.map((t) => t.id) });
               }
               if (body?.action === "update") {
-                const task = workingState.update(withCanonicalProject(body.task), body.expectedRevision);
+                const edited = withCanonicalProject(body.task);
+                // Setting a run's task to Done over a proposal that waits is for what the owner was shown of it.
+                const task = workClaims
+                  ? await workClaims.editTask(edited, body.expectedRevision, body.shown)
+                  : workingState.update(edited, body.expectedRevision);
                 notify();
                 return json(res, 200, { ok: true, task });
               }
@@ -894,8 +1043,10 @@ export function startServer({
             const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"), integrations);
             return view ? json(res, 200, view) : json(res, 404, { error: "no such session" });
           }
-          const items = conversationView(db, engine, key, limit, false, undefined, integrations)?.items;
-          return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
+          const view = conversationView(db, engine, key, limit, false, undefined, integrations);
+          if (!view) return json(res, 404, { error: "no such session" });
+          // `read=1` also asks whether the log could be read: a list alone can't say that no items isn't "said nothing".
+          return json(res, 200, url.searchParams.get("read") === "1" ? { items: view.items, unreadable: view.unreadable === true } : view.items);
         }
         const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);
         if (changes) return json(res, 200, turnChangesOf(db, decodeURIComponent(changes[1])));
@@ -1155,7 +1306,7 @@ export function startServer({
       messaging.memoryIntegration = reads.memoryIntegration;
     }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
-    process.on("exit", () => {
+    onExit(() => {
       try {
         claudeReadPilot?.close();
       } catch {} // Process exit still invalidates the private relay binding.

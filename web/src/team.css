@@ -1,0 +1,124 @@
+/* The Team page's layout (web/src/TeamPage.tsx). Controls, notices, cards and badges are the shared components of
+   web/src/ui/; this file only places them. Spacing, type, radius and colour are design tokens and colour roles
+   (docs/ui-components.md), and test/team-view.test.ts holds it to that. The only literal lengths are the page's own
+   column widths and the widths at which the columns change. The page sits in the workbench's main column, whose width changes
+   with the sidebar and the inspector, so its three columns follow the column's own width, not the window's. */
+.team {
+  container: team / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-stack);
+  min-width: 0;
+  padding-bottom: var(--space-6);
+  font-size: var(--font-size-lg);
+  line-height: var(--line-height-normal);
+  color: var(--color-fg-primary);
+}
+/* The workbench's own rules for headings and disclosures (workspace.css) stop at the page's edge. */
+.content .team :is(h1, h2, h3, p, ol, ul, figure, blockquote) { margin: 0; }
+.wb .team .ui-disclosure > summary { padding: 0; border-radius: var(--radius-sm); gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.wb .team .ui-disclosure--section > summary { font-size: var(--font-size-md); color: var(--color-fg-primary); }
+.wb .team .ui-disclosure > summary::after { content: none; }
+.wb .team .ui-disclosure > summary:hover { background: none; }
+.team h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.team h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.team h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.team ol, .team ul { padding: 0; list-style: none; }
+.team select { max-width: 100%; }
+
+.team-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.team-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+
+/* Why a change wasn't made, where its own control is gone: it stays in sight however far down the owner pressed. */
+.team-refused { position: sticky; top: var(--space-2); z-index: 1; display: flex; flex-direction: column; gap: var(--space-2); }
+
+.team-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-section); align-items: start; }
+.team-streams, .team-main, .team-side { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
+.team-side > section, .team-leader, .team-run { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-leader, .team-run { padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-border-subtle); }
+/* The parts are written in the order they are shown (pageParts in team-view.ts), so the keyboard follows the eye: nothing
+   here moves one past another. */
+@container team (min-width: 720px) {
+  .team-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+  .team-streams { grid-column: 1 / -1; }
+  /* Across the page's width, the filter's rows sit side by side. */
+  .team-streams .ui-choice-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+}
+@container team (min-width: 1040px) {
+  .team-body { grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(280px, 340px); }
+  .team-streams { grid-column: auto; }
+  .team-streams .ui-choice-list { display: flex; }
+}
+
+.team-main-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+/* Where a control that jumps takes the focus (team-jump.ts), clear of the edge it is scrolled to. */
+.team-main-head h2, .team-task > summary { scroll-margin-top: var(--space-3); }
+.team-main-head h2:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
+.team-meta { font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team-meta b { font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
+.team-who { display: inline-flex; align-items: center; gap: var(--space-1); vertical-align: bottom; }
+.team-who .agent-logo { flex: none; }
+
+/* An agent's words stay text: line breaks kept, nothing rendered. */
+.team-agent-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-said { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-said > figcaption { font-size: var(--font-size-xs); color: var(--color-fg-muted); }
+.team-said > blockquote {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-inset);
+  font-size: var(--font-size-md);
+  color: var(--color-fg-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.team-talk { display: flex; flex-direction: column; gap: var(--space-5); }
+.team-line { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-line--owner { align-items: flex-end; }
+.team-bubble {
+  max-width: 82%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2xl);
+  background: var(--color-bg-selected);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-updates { border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised); }
+.team-updates-head { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team-update { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2-5) var(--space-3); border-top: var(--border-width) solid var(--color-border-subtle); }
+.team-divider { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); text-align: center; }
+.team-divider::before, .team-divider::after { content: ""; flex: 1; height: var(--border-width); background: var(--color-border-subtle); }
+.team-reply { padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-subtle); }
+
+.team-tasks { display: flex; flex-direction: column; gap: var(--space-2); }
+.team-task { padding: var(--space-1) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised); }
+.team-task > .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-2); }
+.team-task-summary { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
+.team-task-title { min-width: 0; overflow-wrap: anywhere; }
+.team .team-rubric { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; }
+.team-rubric > li > span { display: block; }
+.team-rubric .ui-badge { vertical-align: baseline; }
+.team .team-reasons { padding-left: var(--space-5); list-style: disc; font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team .team-plan-tasks { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; font-size: var(--font-size-md); }
+.team-plan-tasks > li > :is(.team-agent-text, .team-meta) { display: block; }
+
+:is(.team-side, .team-main) .ui-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team .ui-card-title { white-space: normal; overflow-wrap: anywhere; }
+/* The plan: what it names, and the owner's edit of it. */
+.team .team-files { padding-left: var(--space-5); list-style: disc; overflow-wrap: anywhere; }
+.team-plan-tasks > li > .team-reasons { margin-top: var(--space-1); }
+.team-plan-tasks b { font-weight: var(--font-weight-semibold); }
+.team .team-named { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--font-size-md); }
+.team-named > li { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-earlier, .team-task-fields { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--gap-controls); }
+.team-pair > * { min-width: 0; }
+.team-edit { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.team-after { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.team-read .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); }
+/* Made-up data is marked down the page's whole side, so no part of it can be taken for the project. */
+.team[data-sample] { padding-left: var(--space-3); border-left: var(--space-1) dashed var(--color-warning-fg); }
+.team-meter { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
+.team-run progress { width: 100%; accent-color: var(--color-accent-fill); }
+.team[data-state="limit"] .team-run progress { accent-color: var(--color-warning-fg); }

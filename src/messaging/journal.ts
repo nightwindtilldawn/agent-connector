@@ -168,7 +168,7 @@ export class Journal {
     return Number(r.changes) === 1;
   }
 
-  /** Uncertain messages younger than `since`: evidence of them may still turn up (only ever upgraded to observed). */
+  /** Uncertain messages younger than `since`: evidence of them may still turn up, that they arrived or that their client refused them. */
   uncertainSince(since: number): JournalMessage[] {
     return this.db.prepare("SELECT * FROM agent_messages WHERE state = 'uncertain' AND created_at >= ? ORDER BY created_at").all(since).map(fromRow);
   }

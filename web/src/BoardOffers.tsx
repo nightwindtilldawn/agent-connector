@@ -50,6 +50,7 @@ const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleStr
 const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
 function Maker({ offer }: { offer: OfferView }) {
+  if (offer.from === "plan") return <>the approved plan</>;
   return offer.from === "owner" ? <>you</> : <code title={`Designation ${offer.from.designation}`}>{offer.from.session}</code>;
 }
 
