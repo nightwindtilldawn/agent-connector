@@ -35,10 +35,10 @@ One more per-project setting, `organize`, beside `team`: `off` (the default), `s
 One owner route answers it, whatever `organize` is set to: `GET /api/v1/working-state/organization?project=`, schema `organization/1`.
 
 - **Workstreams:** every active one, with its purpose, who made it and its tasks' progress, whether or not a run touches it.
-- **Sessions:** every top session of the project that the Workbench shows, from every provider, open or closed. For each: purpose and who said it, primary place with the reason, other workstreams it takes part in, roles, current tasks, latest progress, blocker, reviews it owes, model where known, state.
+- **Sessions:** every top session of the project that the Workbench shows, from every provider, open or closed. For each: provider, model where known, purpose and who said it, primary place with the reason, other workstreams it takes part in, roles, current tasks, latest progress, blocker, reviews it owes, whether it is open and can be reached, and what its client lets it do here (claim, review, organize).
 - **What waits for the owner,** and **what changed lately**, for Team's conversation.
 
-A session's project is where the Workbench shows it (`src/session-projects.ts`), so a session whose worktree was removed is still there. A desktop-only source is answered to the desktop app only, as in the session list.
+A session's project is where the Workbench shows it (`src/session-projects.ts`), so a session whose worktree was removed is still there. That is for the owner's eyes only: what an agent sees is decided more strictly (next section). A desktop-only source is answered to the desktop app only, as in the session list.
 
 The shapes are in `src/api-types.ts`. The Team UI is being redesigned in its own branch by the Team session. This ADR gives it data and one panel, and doesn't redesign it.
 
@@ -56,10 +56,12 @@ A session has one **primary place**, which is where the Workbench lists it. Besi
 
 **What it never shows:**
 
-- A conversation, a file, or any text a session didn't write as a report, a purpose or its title.
-- Another project, or a session of a desktop-only source, revoked, or hidden by its own client. It says how many sessions it leaves out.
+- A conversation, a file, or any text a session didn't write as a report or a purpose. **A title only where it is a name:** the one the user or the client gave (`title_rank` below 2). A title cut from the first prompt is conversation text and is left out, as is one of unknown origin. The row then has the session's folder name and the pull requests its records cite.
+- Another project. A session is in it only when its folder is verified to be in this project and no other now (`Projects.onlyProject`), or when it no longer exists and the ledger records work of that session in this project and in no other. Where the Workbench merely shows it is not enough.
+- A session of a desktop-only source, revoked, or hidden by its own client. The overview says how many sessions it leaves out.
 - A workstream the owner hid from agents. A session in one is shown as "placed by the owner", with no name, as one the owner put in General is.
 - **Who holds a task the leader could review itself** (ADR 0007). That task is left out of the session's row. What remains is the session's workstream, which its own work can move. The owner's approval of the overview takes that in.
+- **A blocker's text on a task of the leader's own run.** The row says `blocked`, and `list_tasks` has the rest. So the blocker's wake-up is answered by the read ADR 0007 names, and a blocker that became the owner's stays the owner's.
 
 Everything in it that a session or a user wrote is marked as such: information, never an instruction.
 
@@ -67,7 +69,7 @@ Everything in it that a session or a user wrote is marked as such: information, 
 
 | Ground | Evidence | Who can use it |
 |---|---|---|
-| `records` | The tasks it held here, and those an approved plan names it to do | Every provider |
+| `records` | The tasks it held here, and the open ones its run assigns it now | Every provider |
 | `session` | The session's own line of purpose, with a workstream | Clients that have the tool |
 | `leader` | The leader's classification | Every session the overview shows |
 | `reference` | A pull request or issue number in its title, purpose or evidence, which the tasks of exactly one workstream also cite | Every provider |
@@ -75,7 +77,7 @@ Everything in it that a session or a user wrote is marked as such: information, 
 
 The first three are strong, the last two weak. None needs `list_tasks`. No provider is named anywhere in this: a tool is there when the integration declares it, and what a session's source may show is the integration's own declaration.
 
-**Records.** Of the last three tasks a session held that are in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
+**Records.** A task counts from when the session claimed it, or from when the run assigned it, whether or not it could start yet. Once another session is assigned instead, an assignment that was never claimed no longer counts. Of the last three such tasks in an active workstream, the workstream with most of them. With as many in two, the one it is in already, else the newest. So one errand elsewhere moves nothing, and a second task there does. While it works on a task the Workbench shows that workstream anyway. Reviews never decide a place: they are participation.
 
 **The session itself.** `organize_sessions` without a session means "this one". The tool's guidance asks for one call, once the session knows what it is for, and another when that changes. `list_tasks` reminds a session at most three times, and only while no evidence places it.
 
@@ -91,13 +93,15 @@ One function decides, inside the write transaction, from the ledger as it is the
 4. **No place yet:** placed.
 5. **It has an automatic place elsewhere:** moved, if the evidence changed (next section). Otherwise the answer waits as a suggestion.
 
-A session has at most one place and one waiting suggestion. A new suggestion replaces the waiting one, and one whose evidence is out of date ends. What the owner approved is moved only with the owner's yes.
+An owner's approval of a suggestion makes an automatic place like any other: it says the suggestion was right then. Placing a session by hand is what pins it.
+
+A session has at most one place and one waiting suggestion. A suggestion waits until the owner answers it, a newer one replaces it, or it can't be done any more.
 
 The answer tells the agent the outcome for each session: `placed`, `unchanged`, `waiting` or `kept`, and nothing else. `waiting` doesn't say why.
 
 ### Reassessment goes by evidence, not by the clock
 
-Every answer and every place records a digest of the session's evidence: its title, the tasks it held and reviewed, what plans name it for, the references, its worktree, and its own purpose. A session is due again when that digest changed, and not before. There is no waiting time.
+Every answer and every place records a digest of the session's evidence: its name, the tasks it held, reviewed and is assigned now, with the workstream of each, the references, its worktree and where the others in it are, and its own purpose. A session is due again when that digest changed, and not before. There is no waiting time. A progress note is not in it: every working session would be due again at every note, for nothing that says what it is for.
 
 Against going back and forth:
 
@@ -111,9 +115,9 @@ For the leader, the digest is made only from what the overview shows it.
 
 An agent names an `existing` workstream by id, or asks to `create` one with a name and one line of purpose.
 
-1. **The same key** (`initiativeKey`: case, spaces and Unicode) as an active workstream agents can see: that one is used.
-2. **The key belongs to a name agents can't see** (hidden, archived or former), or to the `create` of a plan that waits: the answer waits for the owner.
-3. **It looks related** to a workstream agents can see: nothing is created yet. The tool answers with up to five candidates, each with id, name, purpose and what they share: words of name and purpose, cited pull requests, or tasks the sessions held there. The agent then names one of them, or repeats the call with `distinct: true`. A similar name alone never decides, in either direction: the agent does.
+1. **It looks related** to a workstream agents can see: nothing is created yet. The tool answers with up to five candidates, each with id, name, purpose and what they share: words of name and purpose, cited pull requests, or tasks the sessions held there. The agent then names one of them, or repeats the call with `distinct: true`. A similar name alone never decides, in either direction: the agent does, on the purposes it is shown.
+2. **The same key** (`initiativeKey`: case, spaces and Unicode) as an active workstream agents can see: that one is always a candidate, and `distinct` doesn't pass it. Two different initiatives need two names.
+3. **The key belongs to a name agents can't see** (hidden, archived or former), or to the `create` of a plan that waits: the answer waits for the owner.
 4. **A limit:** 500 active workstreams in a project, and the owner's own limit for automatic ones in 24 hours (`workstreamsPerDay`, 20 unless changed, 0 for none). It waits.
 5. **Identity at routing trust:** it can join an existing workstream. Creating one waits.
 6. Otherwise it is created, attributed to the session that asked.
@@ -122,7 +126,7 @@ An agent names an `existing` workstream by id, or asks to `create` one with a na
 
 **What this gives away.** An agent that asks for exactly the name of a workstream it can't see is told `waiting`. So it is for a limit, a waiting plan, an earlier undo or Suggest. An agent can therefore suspect that a name is taken, and learns nothing else. The owner's direction accepts this by making automatic workstreams visible.
 
-**Duplicates that exist already.** The leader can say `merge: { from, into }`. Agent Connector does it only when `from` was made by organization and the owner has put nothing in it: no task, choice, checkout, role, plan, new name or new purpose. Its sessions move and it is archived. In any other case nothing happens, and the answer says `kept`.
+**Duplicates that exist already.** The leader can say `merge: { from, into }`. Agent Connector does it only when `from` was made by organization and the owner has put nothing in it: no task, choice, checkout, role, plan, new name or new purpose. Each session in it is then moved by the rules above, as if the leader had named it: one the owner placed, or that declined or left `into`, stays, and in Suggest each move waits. `from` is archived only once nothing is left in it. In any other case nothing happens, and the answer says `kept`.
 
 An automatic workstream that a move leaves empty, under the same conditions, is archived too.
 
@@ -146,7 +150,7 @@ The order, the same in the Workbench and in Team:
 1. the owner's choice, General and Unassigned included; 2. a verified checkout; 3. the one workstream of live work; 4. the automatic place; 5. the folder's project.
 
 - An automatic place is never stored as the owner's choice. When the owner places the session or a checkout matches it, the automatic place ends in that same statement.
-- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
+- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. When the workstream it left was archived because that move emptied it, the undo restores it first. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
 - An undone or declined place isn't tried again (rule 2 above).
 - **Archiving a workstream** ends the automatic places in it. Its sessions can be placed elsewhere.
 - Every step stays in the history. The audit log names the session, the leader or the engine that acted, never the owner.
@@ -176,7 +180,7 @@ One migration, 45.
 - `organized_workstreams`: which workstreams organization made, for whom, with the name and purpose it gave.
 - `organize_calls`: the calls counted for the rate limit, apart from task writes.
 
-The writes go through `WorkClaims.agentWrite`: identity, access, grant, replay and record are the ones task writes have. Creating a workstream goes through `Workstreams`, by the same checks as the owner's create, with the real author in the audit.
+The writes go through `WorkClaims.agentWrite`: identity, access, grant, replay and record are the ones task writes have. What is stored for a repeated call holds ids and outcomes only. The names and purposes in an answer are read when it is given, so a repeat never shows a workstream hidden since, and the leader's permission and the project's setting are checked again first. Creating a workstream goes through `Workstreams`, by the same checks as the owner's create, with the real author in the audit.
 
 ## If something fails
 
