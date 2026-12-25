@@ -517,9 +517,16 @@ const fate = (s: Setup, id: string, state: "failed" | "observed") => {
 const lastTo = (s: Setup, session = WORKER) =>
   (s.db.prepare("SELECT id FROM agent_messages WHERE to_session = ? ORDER BY rowid DESC LIMIT 1").get(session.slice("test:".length)) as { id: string }).id;
 
-for (const [route, send] of [
-  ["the app's reply box", async (s: Setup) => (await s.say("owner", WORKER)).id!],
-  ["messaging", async (s: Setup) => (await s.writes(WORKER)).id!],
+/** The owner's reply from the app, which its client hasn't picked up: it is no answer until the client started on it. */
+const queuedReply = async (s: Setup) => {
+  s.during.queued = true;
+  const { id } = await s.say("owner", WORKER);
+  s.during.queued = false;
+  return id as string;
+};
+for (const [route, send, atOnce] of [
+  ["the app's reply box", queuedReply, false],
+  ["messaging", async (s: Setup) => (await s.writes(WORKER)).id!, true],
 ] as const)
   test(`what the owner sends through ${route} is the owner's answer, and leaves the blocker the owner's if it never arrived`, () =>
     within(async (s) => {
@@ -531,7 +538,8 @@ for (const [route, send] of [
       const owners = [["one", "worker-blocked", "answered"]];
       assert.deepEqual(listed(s, run), owners);
       const id = await send(s);
-      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+      // A message counts from when it reached its session; a reply only once its client started on it.
+      assert.deepEqual([asked(s, run), listed(s, run)], atOnce ? [["work-open"], [["one", null, null]]] : [[], owners]);
       fate(s, id, "failed");
       assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
       await s.say(LEAD, WORKER);
@@ -555,7 +563,8 @@ test("a blocker is answered while any answer to it stands, whichever of them fai
     assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
     await blocked(s, claim, A);
     assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]], "the one that stands settled nothing");
-    const both = [(await s.say("owner", WORKER)).id!, (await s.writes(WORKER)).id!];
+    // Two messages: a reply from the app that stands can't fail any more.
+    const both = [(await s.writes(WORKER)).id!, (await s.writes(WORKER)).id!];
     fate(s, both[1]!, "failed");
     assert.deepEqual(asked(s, run), ["work-open"]);
     fate(s, both[0]!, "failed");
@@ -965,7 +974,8 @@ test("in generated histories every open blocker is on its way to the leader, wai
       const answers = (key: string, id: string | null, owner: boolean) => {
         if (id === null) return;
         const w = current.get(key);
-        fates.push(id);
+        // A reply from the app has its fate when it stands: only a message's can change afterwards.
+        if (!s.replied.has(id)) fates.push(id);
         // The owner's counts for whatever its worker reported last, a leader's only for what isn't the owner's.
         if (w && (owner || (!isOwners(w.entry) && !circular(key, w))))
           w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });

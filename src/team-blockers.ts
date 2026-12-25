@@ -123,8 +123,8 @@ export const reportedBlocked = (db: Db, session: string): boolean =>
 /**
  * Something was handed over to a session for the owner, by whatever route: the owner's answer to each blocker it
  * reported last. `after`: the ledger's last event when it was sent, so a blocker reported after that isn't answered
- * by it, whatever the clock did in between. `follow`: its
- * channel can still say that it was refused (`unsettledReplies`). One statement, which writes these rows and nothing
+ * by it, whatever the clock did in between. `follow`: it is on its way first, and its channel says what becomes of it
+ * (`unsettledReplies`). One statement, which writes these rows and nothing
  * else, so it needs no transaction of WorkClaims'. Returns whether there were any.
  */
 export const ownerAnswered = (db: Db, session: string, ref: string, after: number, at: number, follow: boolean): boolean =>
@@ -135,34 +135,36 @@ export const ownerAnswered = (db: Db, session: string, ref: string, after: numbe
          SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', ?, ?, ?, ? FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
           WHERE b.state = 'current' AND b.session = ? AND b.seq <= ?`,
       )
-      // One that can still be refused is on its way first ('sent'), and counts for nothing until its delivery says it arrived.
+      // On its way ('sent') it counts for nothing.
       .run(ref, follow ? 1 : 0, follow ? "sent" : "stands", at, session, after).changes,
   ) > 0;
 
-/** The owner's replies whose channel may still say that they were refused, while the Team rules hold for their task: after that nobody asks. */
-export const unsettledReplies = (db: Db): string[] =>
-  (
-    db.prepare("SELECT DISTINCT ref FROM team_blockers_facts WHERE follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)").all() as Array<{
-      ref: string;
-    }>
-  ).map((r) => r.ref);
-/** What became of one: refused, so it answered nothing, or it can't be refused any more. Once the Team rules no longer hold for its task, it is left as recorded. */
-export const replySettled = (db: Db, ref: string, refused: boolean) =>
+/**
+ * The owner's replies that are on their way, with the id each one's channel gave it, while the Team rules hold for
+ * their task: after that nobody asks. What becomes of one is its channel's word and nothing else (docs/adr/0007, "The
+ * owner's reply"): it stands once the channel says the client started on it, and failed otherwise. Each statement below
+ * asks for one that is still on its way, so what a reply became it stays, whoever says it again.
+ */
+export const unsettledReplies = (db: Db): Array<{ ref: string; receipt: string | null }> =>
+  db.prepare("SELECT DISTINCT ref, receipt FROM team_blockers_facts WHERE follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)").all() as Array<{
+    ref: string;
+    receipt: string | null;
+  }>;
+/** Its channel took it and gave it this id. Written once, so the engine that follows it need not be the one that sent it. */
+export const replyReceipt = (db: Db, ref: string, receipt: string) =>
   db
-    .prepare(
-      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' WHEN state = 'sent' THEN 'stands' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
-    )
-    .run(refused ? 1 : 0, ref);
-/** Its channel no longer knows of it: one that was still on its way didn't arrive, and one that stands can't be refused any more. */
-export const replyGone = (db: Db, ref: string) =>
-  db
-    .prepare(
-      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN state = 'sent' THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
-    )
-    .run(ref);
-/** Its delivery says that it arrived: it stands from here on, and its channel can still say that it was refused. */
+    .prepare("UPDATE team_blockers_facts SET receipt = ? WHERE ref = ? AND receipt IS NULL AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)")
+    .run(receipt, ref);
+/** Its channel says the client started on it: it stands, for good. */
 export const replyArrived = (db: Db, ref: string) =>
-  db.prepare("UPDATE team_blockers_facts SET state = 'stands' WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)").run(ref);
+  db
+    .prepare("UPDATE team_blockers_facts SET state = 'stands', follow = 0 WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)")
+    .run(ref);
+/** It wasn't taken, was refused, or nobody can say that it arrived: it answered nothing. */
+export const replyFailed = (db: Db, ref: string) =>
+  db
+    .prepare("UPDATE team_blockers_facts SET state = 'failed', follow = 0 WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)")
+    .run(ref);
 
 /**
  * Takes in what happened to a run's task since: a report that opens a blocker or takes the place of one, the claim that

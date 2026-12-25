@@ -263,7 +263,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       folders: teamBaselines,
       ownCalls: (session, turnAt, endAt) => ownCalls(db, engine, session, turnAt, endAt),
       offered,
-      reply: (agent, session, id) => integrations.get(agent)?.replies?.status(session, id)?.state,
+      // Where a channel can tell "can't be read now" from "not known", that read: the first is asked again, the second didn't arrive.
+      reply: (agent, session, id) => {
+        const replies = integrations.get(agent)?.replies;
+        return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
+      },
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),

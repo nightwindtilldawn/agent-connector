@@ -70,7 +70,7 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
-import { ownerAnswered, replyArrived, replyGone, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -2994,51 +2994,43 @@ export class WorkClaims {
     const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
     const ref = `reply:${session}:${randomUUID()}`;
     if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
-    this.replies.set(ref, undefined);
+    this.handing.add(ref);
     return (id) => {
-      if (id === undefined) {
-        replySettled(this.db, ref, true);
-        this.replies.delete(ref);
-      } else {
-        this.replies.set(ref, id);
-        this.followReply(ref, true);
+      this.handing.delete(ref);
+      if (id === undefined) replyFailed(this.db, ref);
+      else {
+        replyReceipt(this.db, ref, id);
+        this.followReply(ref, id);
       }
       this.deps.onChange?.();
     };
   }
-  /** The replies of this engine, by the answer each is: with the id its channel gave it, or none while it is on its way. */
-  private readonly replies = new Map<string, string | undefined>();
+  /** The replies this engine is handing over right now: recorded, and their channel hasn't answered yet. */
+  private readonly handing = new Set<string>();
 
-  /**
-   * What became of the owner's replies since: one its channel refused after all answered nothing. One that an engine
-   * before this one handed over, or was about to, can't be asked about any more: nobody can tell that it didn't arrive,
-   * so it stands, as a message does of which nobody can tell.
-   */
+  /** What became of the owner's replies that are on their way, at each pass. */
   private followReplies() {
-    for (const ref of unsettledReplies(this.db)) this.followReply(ref);
+    for (const { ref, receipt } of unsettledReplies(this.db)) this.followReply(ref, receipt);
   }
   /**
-   * That it arrived is its channel's own word that the client took it, never the id: one that waits to be picked up is
-   * still on its way. `handed`: right after the handoff, where a channel that keeps no status has no other word than the id.
+   * What its channel says of a reply that is on its way (docs/adr/0007, "The owner's reply"). Every channel has a word
+   * for a reply it gave an id: only that the client started on it makes it stand, and one that waits or was only taken
+   * is asked about again. Refused, or unknown to the channel, it didn't arrive: so does one with no id in the ledger
+   * that this engine isn't handing over, which an engine stopped on. The safe side: a worker that did get it goes on by
+   * itself, and one that is woken for an answer it doesn't have uses a turn for nothing.
    */
-  private followReply(ref: string, handed = false) {
+  private followReply(ref: string, receipt: string | null) {
+    if (this.handing.has(ref)) return;
     const [, agent, ...rest] = ref.split(":");
-    const id = this.replies.get(ref);
-    if (id === undefined && this.replies.has(ref)) return; // On its way: its own delivery says what became of it.
     let state: string | undefined;
     try {
-      state = id === undefined ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), id);
+      state = receipt === null ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), receipt);
     } catch {
       return; // Unreadable now: asked again at the next pass.
     }
-    if (state === "waiting") return;
-    const word = handed && state === undefined;
-    if (state === "taken" || state === "started" || word) replyArrived(this.db, ref);
-    if (state === "taken" || word) return; // It can still be refused.
-    // Its channel no longer knows of one it handed over: one it never said was taken didn't arrive.
-    if (state === undefined && id !== undefined) replyGone(this.db, ref);
-    else replySettled(this.db, ref, state === "refused");
-    this.replies.delete(ref);
+    if (state === "waiting" || state === "taken") return;
+    if (state === "started") replyArrived(this.db, ref);
+    else replyFailed(this.db, ref);
   }
 
   /** Inside the transaction in which the owner named another reviewer for a run's task (TeamRunsDeps.reviewerChanged). */

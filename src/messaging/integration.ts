@@ -236,6 +236,8 @@ export interface WorkbenchReplies {
     ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
   ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
+  /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */
+  read?(sessionId: string, id: string): ReplyStatus | undefined;
   checkedIn?(): Set<string>;
   canQueue?(): boolean;
   tidy?(): void;

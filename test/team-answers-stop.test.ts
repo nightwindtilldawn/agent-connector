@@ -56,7 +56,6 @@ async function sendsAgain(s: Setup) {
 }
 for (const [who, send, how] of [
   ["the owner's message", (s: Setup) => s.writes(WORKER), ["o stands message"]],
-  ["the owner's reply from the app", (s: Setup) => s.say("owner", WORKER), ["o stands reply"]],
   ["the owner's message, sent again,", sendsAgain, ["o stands message", "o stands message"]],
   ["the leader's message", (s: Setup) => s.say(LEAD, WORKER), ["m stands message"]],
 ] as const)
@@ -83,8 +82,9 @@ test("the owner's reply that its channel didn't take, or refused later, answers 
     await s.integrations.get("test")!.replies!.send("worker", "Go on.");
     assert.deepEqual(answers(s), ["o failed reply"]);
     s.reopen(WORKER);
+    s.during.queued = true;
     const { id } = await s.say("owner", WORKER);
-    assert.deepEqual(answers(s), ["o failed reply", "o stands reply"]);
+    assert.deepEqual(answers(s), ["o failed reply", "o sent reply"]);
     s.replied.set(id, "refused");
     await s.timers();
     assert.deepEqual(answers(s), ["o failed reply", "o failed reply"]);
@@ -145,10 +145,10 @@ const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolea
   ["a pass and an hour", (s) => s.timers().then(() => s.pass(60 * 60_000))],
   [
     "the blocker reported again",
-    (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." }),
+    (s, c) => s.call(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." }),
     { acts: true },
   ],
-  ["work reported", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "working" }), { acts: true }],
+  ["work reported", (s, c) => s.call(WORKER, "report_progress", { claim: c.claim, progress: "in_progress" }), { acts: true }],
   ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER), { acts: true }],
   [
     "the task edited",
@@ -162,7 +162,7 @@ const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolea
   ["Team switched off", (s) => s.workClaims.setSettings(s.project, { mode: "ask", team: "off" }), { ends: true }],
   ["the run stopped", (s, c) => s.teamRuns.stop(c.run), { ends: true }],
 ];
-for (const outcome of ["taken", "not taken", "refused later"] as const)
+for (const outcome of ["started", "not taken", "refused"] as const)
   for (const [what, between, { ends = false, acts = false } = {}] of BETWEEN)
     test(`the owner's reply on its way, ${what} in between, then ${outcome}`, () =>
       within(async (s) => {
@@ -189,17 +189,166 @@ for (const outcome of ["taken", "not taken", "refused later"] as const)
         assert.equal(ruled, !ends);
         const before = teamRows(s);
 
+        // Its channel has it now: the client starts on it at once, or it waits and is refused.
+        s.during.queued = outcome === "refused";
         answer(outcome === "not taken" ? "closed" : "taken");
         const reply = await sent;
-        if ("id" in reply) s.replied.set(reply.id, outcome === "taken" ? "taken" : "refused");
+        s.during.queued = false;
+        if ("id" in reply && outcome === "refused") {
+          if (ruled) assert.deepEqual({ ...fact() }, { state: "sent", follow: 1 });
+          s.replied.set(reply.id, "refused");
+        }
         s.workClaims.sweep();
         await s.workClaims.teamSettled();
-        // One its channel says was taken stands, and is asked about while the channel still knows of it.
-        if (ruled) assert.deepEqual({ ...fact() }, outcome === "taken" ? { state: "stands", follow: 1 } : { state: "failed", follow: 0 });
+        if (ruled) assert.deepEqual({ ...fact() }, { state: outcome === "started" ? "stands" : "failed", follow: 0 });
         else assert.equal(teamRows(s), before, "left as recorded");
       }));
 
-test("the owner's reply on its way when the engine stopped: nobody can tell, so it stands", () =>
+/** A reply its channel has, and its client hasn't picked up. */
+async function queued(s: Setup) {
+  s.during.queued = true;
+  const { id } = await s.say("owner", WORKER);
+  s.during.queued = false;
+  return id as string;
+}
+const passes = async (s: Setup, times = 3) => {
+  for (let i = 0; i < times; i++) await s.tick();
+};
+
+// What becomes of a reply that is on its way, by each thing that can happen to it (docs/adr/0007, "The owner's reply").
+// Only its channel's word that the client started on it makes it stand, and what it became it stays.
+const EVENTS: Array<[string, (s: Setup) => unknown, "sent" | "stands" | "failed"]> = [
+  ["its handoff hasn't returned", (s) => onItsWay(s), "sent"],
+  [
+    "its handoff returns no id",
+    async (s) => {
+      const { answer, sent } = await onItsWay(s);
+      answer("closed");
+      await sent;
+    },
+    "failed",
+  ],
+  ["its channel says it waits", (s) => queued(s), "sent"],
+  ["its channel says it was taken", async (s) => s.replied.set(await queued(s), "taken"), "sent"],
+  ["its channel says the client started on it", async (s) => s.replied.set(await queued(s), "started"), "stands"],
+  ["its channel says it was refused", async (s) => s.replied.set(await queued(s), "refused"), "failed"],
+  ["its channel can't be read", async (s) => s.replied.set(await queued(s), "unreadable"), "sent"],
+  ["its channel doesn't know it", async (s) => s.replied.delete(await queued(s)), "failed"],
+  [
+    "it was taken, and then refused",
+    async (s) => {
+      const id = await queued(s);
+      s.replied.set(id, "taken");
+      await s.tick();
+      s.replied.set(id, "refused");
+    },
+    "failed",
+  ],
+  [
+    "the client started on it, and then its channel says refused",
+    async (s) => {
+      const id = await queued(s);
+      s.replied.set(id, "started");
+      await s.tick();
+      s.replied.set(id, "refused");
+    },
+    "stands",
+  ],
+  [
+    "it was refused, and then its channel says started",
+    async (s) => {
+      const id = await queued(s);
+      s.replied.set(id, "refused");
+      await s.tick();
+      s.replied.set(id, "started");
+    },
+    "failed",
+  ],
+  [
+    "its delivery answers twice, with an id and then without",
+    (s) => {
+      const told = s.workClaims.replying(WORKER)!;
+      s.replied.set("twice", "started");
+      told("twice");
+      told(undefined);
+    },
+    "stands",
+  ],
+  [
+    "its delivery answers twice, without an id and then with one",
+    (s) => {
+      const told = s.workClaims.replying(WORKER)!;
+      s.replied.set("twice", "started");
+      told(undefined);
+      told("twice");
+    },
+    "failed",
+  ],
+  [
+    "a pass comes before its delivery answers",
+    async (s) => {
+      const told = s.workClaims.replying(WORKER)!;
+      s.replied.set("late", "started");
+      await s.tick();
+      told("late");
+    },
+    "stands",
+  ],
+];
+for (const [what, event, becomes] of EVENTS)
+  test(`the owner's reply on its way, and ${what}: ${becomes}`, () =>
+    within(async (s) => {
+      const { run } = await blocked(s);
+      const was = counted(s, run);
+      const fact = () => ({ ...s.db.prepare("SELECT state, follow FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id LIMIT 1").get() });
+      await event(s);
+      await s.workClaims.teamSettled();
+      // Before any pass it counts for nothing unless it stands already.
+      if (fact().state !== "stands") assert.deepEqual(counted(s, run), was);
+      await passes(s);
+      assert.deepEqual(fact(), { state: becomes, follow: becomes === "sent" ? 1 : 0 });
+      const now = counted(s, run);
+      // One that stands is what the worker is woken for, once it no longer waits. Any other wakes nobody, uses no
+      // turn, leaves the worker waiting and makes nothing the owner's.
+      if (becomes === "stands") assert.deepEqual([now[0]! > was[0]!, now[1]! > was[1]!, now[2], now[3]], [true, true, 0, 0]);
+      else assert.deepEqual(now, was);
+    }));
+
+// An engine that stops while a reply is on its way (round 13). The id its channel gave it is in the ledger, so the
+// next engine asks the channel as the first would have.
+for (const [word, becomes] of [
+  ["refused", "failed"],
+  ["started", "stands"],
+  ["waiting", "sent"],
+] as const)
+  test(`a reply that waited when the engine stopped, of which its channel says ${word} meanwhile: ${becomes} after the restart`, () =>
+    within(async (s) => {
+      const { run } = await blocked(s);
+      // One turn is left, as with two of three used.
+      s.teamRuns.setLimit(run, s.teamRuns.run(run)!.turnsUsed + 1);
+      const was = counted(s, run);
+      const id = await queued(s);
+      await s.stop();
+      s.replied.set(id, word);
+      await s.restart();
+      await passes(s, 4);
+      assert.deepEqual([answers(s), counted(s, run)], [[`o ${becomes} reply`], becomes === "stands" ? [was[0]! + 1, was[1]! + 1, 0, 0] : was]);
+    }));
+
+test("the engine stopped between the record of a reply and the id its channel gave it: it didn't arrive", () =>
+  within(async (s) => {
+    const { run } = await blocked(s);
+    const was = counted(s, run);
+    stopsAfterHandoff(s);
+    await s.say("owner", WORKER).catch(() => {});
+    assert.equal(s.waiting.filter((w) => w.to === WORKER).length, 1, "its client has it");
+    await restarted(s);
+    await passes(s, 2);
+    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply"], was]);
+    assert.equal(s.db.prepare("SELECT receipt FROM team_blockers_facts WHERE kind = 'answer'").get()!.receipt, null);
+  }));
+
+test("the owner's reply still being handed over when the engine stopped didn't arrive", () =>
   within(async (s) => {
     await blocked(s);
     s.during.reply = () => new Promise(() => {});
@@ -207,78 +356,77 @@ test("the owner's reply on its way when the engine stopped: nobody can tell, so 
     for (let i = 0; i < 100; i++) await Promise.resolve();
     await restarted(s);
     s.workClaims.sweep();
-    assert.deepEqual(answers(s), ["o stands reply"]);
-    assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE follow = 1").get()!.n, 0);
+    assert.deepEqual(answers(s), ["o failed reply"]);
+    assert.equal(count(s, "team_blockers_facts WHERE follow = 1"), 0);
   }));
 
-// The two ways an answer that hadn't arrived cost the owner something (round 11).
-test("the owner's reply on its way doesn't use the run's last turn, and a refused one leaves it", () =>
+test("a reply that is waiting or only taken uses no turn, and the one the client started on uses the last", () =>
   within(async (s) => {
     const { run } = await blocked(s);
     s.teamRuns.setLimit(run, s.teamRuns.run(run)!.turnsUsed + 1);
     const was = counted(s, run);
     const { answer, sent } = await onItsWay(s);
-    for (let i = 0; i < 3; i++) await s.tick();
+    await passes(s);
     assert.deepEqual(counted(s, run), was, "nobody is woken for an answer that hasn't arrived");
     answer("closed");
     await sent;
-    for (let i = 0; i < 3; i++) await s.tick();
-    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply"], was]);
-    // One its channel has, and its client hasn't picked up, is still on its way: its id is no word that it arrived.
-    s.during.queued = true;
-    const refused = await s.say("owner", WORKER);
-    for (let i = 0; i < 3; i++) await s.tick();
+    const id = await queued(s);
+    await passes(s);
+    s.replied.set(id, "taken");
+    await passes(s);
     assert.deepEqual([answers(s), counted(s, run)], [["o failed reply", "o sent reply"], was]);
-    s.replied.set(refused.id, "refused");
-    for (let i = 0; i < 3; i++) await s.tick();
-    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply", "o failed reply"], was]);
-    // One that its client took is what the last turn is for.
-    const taken = await s.say("owner", WORKER);
-    for (let i = 0; i < 3; i++) await s.tick();
-    assert.deepEqual(counted(s, run), was);
-    s.replied.set(taken.id, "taken");
-    for (let i = 0; i < 3; i++) await s.tick();
-    assert.deepEqual(counted(s, run), [was[0]! + 1, was[1]! + 1, 0, 0]);
+    s.replied.set(id, "started");
+    await passes(s);
+    assert.deepEqual(
+      [answers(s), counted(s, run)],
+      [
+        ["o failed reply", "o stands reply"],
+        [was[0]! + 1, was[1]! + 1, 0, 0],
+      ],
+    );
   }));
 
-test("a reply its channel refused, which no pass has seen yet: a blocker reported again isn't the owner's, and the leader's answer unblocks the worker", () =>
+test("a reply that was taken and then refused, with the blocker reported again before a pass saw it: it isn't the owner's, and the leader's answer unblocks the worker", () =>
   within(async (s) => {
     const { claim } = await blocked(s);
     const now = () => [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")];
-    s.during.queued = true;
-    const { id } = await s.say("owner", WORKER);
+    const id = await queued(s);
+    s.replied.set(id, "taken");
+    await s.tick();
+    assert.deepEqual(answers(s), ["o sent reply"]);
     s.replied.set(id, "refused");
-    await s.ask(WORKER, "report_progress", { claim, progress: "working" });
-    await s.ask(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
+    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+    await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
     assert.deepEqual(now(), [0, 0, 1]);
-    for (let i = 0; i < 3; i++) await s.tick();
+    await passes(s, 4);
     assert.deepEqual([answers(s), now()], [["o failed reply"], [0, 0, 1]]);
     await s.say(LEAD, WORKER);
     assert.deepEqual(now(), [0, 0, 0]);
   }));
 
-test("a reply its channel no longer knows of: one that was never taken didn't arrive, and one that was taken stands", () =>
+test("two replies, the first refused and the second started: the blocker is answered once", () =>
   within(async (s) => {
-    await blocked(s);
-    s.during.queued = true;
-    const waited = await s.say("owner", WORKER);
-    s.replied.delete(waited.id);
-    await s.tick();
-    assert.deepEqual(answers(s), ["o failed reply"]);
-    s.during.queued = false;
-    const taken = await s.say("owner", WORKER);
-    s.replied.delete(taken.id);
-    await s.tick();
-    assert.deepEqual(answers(s), ["o failed reply", "o stands reply"]);
-    assert.equal(count(s, "team_blockers_facts WHERE follow = 1"), 0);
+    const { run } = await blocked(s);
+    const was = counted(s, run);
+    const [first, second] = [await queued(s), await queued(s)];
+    s.replied.set(first, "refused");
+    s.replied.set(second, "started");
+    await passes(s);
+    assert.deepEqual(
+      [answers(s), counted(s, run)],
+      [
+        ["o failed reply", "o stands reply"],
+        [was[0]! + 1, was[1]! + 1, 0, 0],
+      ],
+    );
   }));
 
 test("a blocker reported again while the owner's reply is on its way isn't the owner's for that, and a refused reply leaves it so", () =>
   within(async (s) => {
     const { run, claim } = await blocked(s);
     const { answer, sent } = await onItsWay(s);
-    await s.ask(WORKER, "report_progress", { claim, progress: "working" });
-    await s.ask(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
+    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+    await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
     await s.tick();
     assert.deepEqual(
       [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")],

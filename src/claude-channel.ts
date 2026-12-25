@@ -151,20 +151,25 @@ export class ClaudeChannel {
     return { id };
   }
 
-  /** Where words left for a session stand, as the plugin wrote it. */
+  /** Where words left for a session stand, as the plugin wrote it. Never throws: what can't be read has no status. */
   status(sessionId: string, id: string): ReplyStatus | undefined {
-    if (!validId(sessionId) || !validId(id)) return undefined;
     try {
-      const path = join(this.dir, "prompts", sessionId, id + ".json");
-      const v = readPrompt(path) ?? readPrompt(path + ".purging");
-      if (!v) return undefined;
-      if (v.refused !== undefined) return { id, state: "refused", reason: plainReason(String(v.refused)) };
-      if (v.startedAt !== undefined) return { id, state: "started" };
-      if (v.takenAt !== undefined) return { id, state: "taken" };
-      return { id, state: "waiting" };
+      return this.read(sessionId, id);
     } catch {
       return undefined;
     }
+  }
+
+  /** As `status`, but throws when what is there can't be read now, a half-written file for one: nothing only for what isn't there. */
+  read(sessionId: string, id: string): ReplyStatus | undefined {
+    if (!validId(sessionId) || !validId(id)) return undefined;
+    const path = join(this.dir, "prompts", sessionId, id + ".json");
+    const v = readPrompt(path) ?? readPrompt(path + ".purging");
+    if (!v) return undefined;
+    if (v.refused !== undefined) return { id, state: "refused", reason: plainReason(String(v.refused)) };
+    if (v.startedAt !== undefined) return { id, state: "started" };
+    if (v.takenAt !== undefined) return { id, state: "taken" };
+    return { id, state: "waiting" };
   }
 
   /**

@@ -43,7 +43,9 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
 
     // And two answers of the owner's that are on their way: a message its client hasn't taken, and a reply.
     const { id: message } = await s.writes(WORKER);
+    s.during.queued = true;
     const { id: reply } = await s.say("owner", WORKER);
+    s.during.queued = false;
     // And three replies that are still on their way: their channel hasn't answered the engine.
     const flying: Array<{ answer: (took: "taken" | "closed") => void; sent: Promise<{ id: string } | { error: string }> }> = [];
     for (let i = 0; i < 3; i++) {
@@ -65,7 +67,7 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
         rows("team_blockers_facts WHERE state = 'sent'"),
         rows("team_blockers_facts WHERE follow = 1"),
       ],
-      [2, 3, 4],
+      [1, 4, 4],
     );
 
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
@@ -83,11 +85,11 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       before = now;
     };
     await act("another pass", () => s.timers());
-    for (const [i, outcome] of (["taken", "not taken", "refused later"] as const).entries())
+    for (const [i, outcome] of (["started", "not taken", "refused"] as const).entries())
       await act(`a reply that was on its way, ${outcome}`, async () => {
         flying[i]!.answer(outcome === "not taken" ? "closed" : "taken");
         const went = await flying[i]!.sent;
-        if ("id" in went) s.replied.set(went.id, outcome === "taken" ? "taken" : "refused");
+        if ("id" in went && outcome !== "not taken") s.replied.set(went.id, outcome);
         await s.timers();
         s.workClaims.sweep();
       });
@@ -107,7 +109,7 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
     await act("a pass after the messages", () => s.timers());
     await act("a claim", () => s.ask(OTHER, "claim_task", { task: ids.three }));
     await act("a report", () => s.ask(WORKER, "report_progress", { claim: blocked, progress: "blocked", blocker: "The door is shut." }));
-    await act("a report of work", () => s.ask(WORKER, "report_progress", { claim: blocked, progress: "working" }));
+    await act("a report of work", () => s.call(WORKER, "report_progress", { claim: blocked, progress: "in_progress" }));
     await act("a verdict", () => s.ask(REVIEWER2, "review_task", { review, verdict: "approved", findings: [], summary: "Looked." }));
     await act("an edit", () => {
       const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(ids.three!)!;

@@ -5,6 +5,7 @@ export function channelReplies(channel: ClaudeChannel): WorkbenchReplies {
   return {
     send: (id, text) => channel.leave(id, text),
     status: (id, receipt) => channel.status(id, receipt),
+    read: (id, receipt) => channel.read(id, receipt),
     checkedIn: () => channel.reachable(),
     tidy: () => channel.tidy(),
   };

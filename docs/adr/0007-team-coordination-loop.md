@@ -176,6 +176,21 @@ A new action, `oversee`, needs corroborated identity. A leader without this view
   Nothing is raised or listed this way for a task that isn't at its approved revision, or while the run or everything is paused. It is looked at again when that is over.
 - **A blocked worker waits for somebody else.** A worker that reported a task blocked owes nothing on it until somebody else acts: its leader or the owner sends it a message, the task changes and the owner approves it, the task it named is done, or the owner declines its proposal. Then it is asked again, once for that act.
   - Each blocker is recorded, in the transaction of the event: that it was reported, that the leader was really told of it, and who answered it while they led the run. Each telling and each answer is a row with a fate of its own: one that never arrived takes only itself away. What the owner sends counts by whichever route it goes, from the moment its delivery is known, however that becomes known: also by an engine that started after the one that handed it over had stopped. It counts once.
+  - **The owner's reply.** A reply written in the app has no record in the journal. It is recorded before it is handed over, as `sent`, and counts for nothing: nobody is woken for it, and a blocker reported again meanwhile wasn't answered. Its channel's word decides what becomes of it, once. It stands or it failed, and never changes after that.
+
+    | What happens to a reply that is `sent` | It becomes |
+    |---|---|
+    | The handoff returns no id | `failed` |
+    | The handoff returns an id | The id is written to the ledger, and the channel is asked by it, also by an engine that starts later |
+    | The channel says it waits, or was taken | Stays `sent`, asked again at each pass |
+    | The channel says the client started on it | `stands` |
+    | The channel says it was refused | `failed` |
+    | The channel can't be read now | Stays `sent`, asked again |
+    | The channel doesn't know the id | `failed` |
+    | No id is in the ledger, and no engine is handing it over | `failed` |
+    | The Team rules no longer hold for the task | Left as recorded |
+
+    What nobody can tell didn't arrive. That is the safe side: a worker that did get the reply goes on by itself and its next report ends the blocker, and a worker woken for an answer it doesn't have uses a turn for nothing.
   - The leader is told of each blocker once. The same one reported again is no news.
   - When a blocker comes back after an answer, or the leader has been told of two others, the task's blockers are the owner's to settle. The leader isn't told, and its messages no longer count as answers. That is a fact of the task at its approved revision: only the owner's answer or another approved revision ends it, and another leader or another worker doesn't.
   - Tasks that wait for each other, through dependencies or through what their workers named, are the owner's at once, and each of them is shown.

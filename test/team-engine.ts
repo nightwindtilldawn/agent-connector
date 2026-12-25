@@ -96,7 +96,8 @@ export async function engine(opts: EngineOptions = {}) {
   const waiting: Array<{ to: string; id: string }> = [];
   const taken = new Set<string>();
   /** What became of each reply of the owner's. */
-  const replied = new Map<string, "waiting" | "taken" | "started" | "refused">();
+  /** Each reply's word from its channel, which a test can set. None: the channel no longer knows of it. "unreadable": it can't be read now. */
+  const replied = new Map<string, "waiting" | "taken" | "started" | "refused" | "unreadable">();
   const inTurn = new Set<string>();
   /** What a session's client says of its open turn, where that isn't what `inTurn` and `closed` make of it. */
   const says = new Map<string, TurnEvidence>();
@@ -171,12 +172,16 @@ export async function engine(opts: EngineOptions = {}) {
               const id = `r${++calls}`;
               dispatched.push({ to: `test:${session}`, text });
               waiting.push({ to: `test:${session}`, id });
-              // Its client takes it at once, unless the test leaves it waiting to be picked up (`during.queued`).
-              replied.set(id, during.queued ? "waiting" : "taken");
+              // Its client starts on it at once, unless the test leaves it waiting to be picked up (`during.queued`).
+              replied.set(id, during.queued ? "waiting" : "started");
               during.handoff?.(`test:${session}`);
               return { id };
             },
-            status: (_session: string, id: string) => (replied.has(id) ? { id, state: replied.get(id) } : undefined),
+            status: (_session: string, id: string) => (replied.has(id) && replied.get(id) !== "unreadable" ? { id, state: replied.get(id) } : undefined),
+            read: (_session: string, id: string) => {
+              if (replied.get(id) === "unreadable") throw new Error("Its status can't be read now.");
+              return replied.has(id) ? { id, state: replied.get(id) } : undefined;
+            },
           },
         } as never);
         if (opts.peer)

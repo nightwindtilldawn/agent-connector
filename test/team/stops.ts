@@ -455,12 +455,20 @@ async function count(h: Harness, team: Team, run: string, told: Told, commits: C
   const unknown = uncertain.filter((m) => !arrived.some((a) => a.id === m.id)).length;
   const sent = arrived.filter((a) => a.via === "delivery").length;
   if (end.turnsUsed !== sent + unknown) told.wrong.push(`${sent} deliveries arrived, ${unknown} may have, and ${end.turnsUsed} turns were charged`);
-  // What the owner sent a blocked worker is the answer to its blocker from the moment it arrived, whatever stopped after that.
+  // What the owner sent a blocked worker is the answer to its blocker once its channel says the client started on it.
+  // The one reply the engine stopped on right after its handoff has no id in the ledger, so nobody can ask its channel:
+  // it is recorded as not arrived (docs/adr/0007, "The owner's reply"), never left on its way, and the run goes on.
   const said = arrived.filter((a) => a.via === "owner").length;
-  const { answered } = h.parts.db
-    .prepare("SELECT count(DISTINCT ref) AS answered FROM team_blockers_facts WHERE kind = 'answer' AND how = 'o' AND state = 'stands'")
-    .get() as { answered: number };
-  if (Number(answered) < said) told.wrong.push(`${said} answers of the owner's arrived, and ${answered} are recorded`);
+  const stopped = told.where.startsWith("after the owner's reply") ? 1 : 0;
+  const fates = h.parts.db
+    .prepare("SELECT state, count(DISTINCT ref) AS n FROM team_blockers_facts WHERE kind = 'answer' AND how = 'o' GROUP BY state")
+    .all() as Array<{
+    state: string;
+    n: number;
+  }>;
+  const of = (state: string) => Number(fates.find((f) => f.state === state)?.n ?? 0);
+  if (of("stands") < said - stopped) told.wrong.push(`${said} answers of the owner's arrived, and ${of("stands")} are recorded`);
+  if (of("failed") < stopped || of("sent")) told.wrong.push(`the reply the engine stopped on: ${JSON.stringify(fates)}`);
   told.commits = commits.count;
   told.sentBefore = [...commits.sentBefore];
   told.handoffs = arrived.length;
