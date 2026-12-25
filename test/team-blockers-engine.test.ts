@@ -821,6 +821,223 @@ test("a leader's message written while the blocker was the owner's is no answer,
     );
   }));
 
+// Codex round 22, blocking 1: whether a blocker waits in a circle is kept with it and worked out at the engine's pass.
+// The owner's answer to the other worker breaks the circle at once, and a leader's message written before the next
+// pass was recorded as written into a circle: it never counted.
+for (const pass of ["a housekeeping pass", "no pass", "the owner's answer not heard of yet and no pass"] as const)
+  test(`a leader's answer written after the owner broke the circle counts, with ${pass} in between: what comes back is the owner's`, () =>
+    within(async (s) => {
+      const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
+      const two = await s.accept(ids.two!, WORKER2);
+      await blocked(s, claim, A, { blockedOn: ids.two! });
+      await s.turn(LEAD, s.read);
+      await blocked(s, two, B, { blockedOn: ids.one! }, WORKER2);
+      assert.deepEqual(listed(s, run)[0], ["one", "worker-blocked", "circular"]);
+      // The owner answers the other worker: it waits no longer, so nothing waits in a circle.
+      // The journal hears of that at its own pass over the messages, which works nothing out anew.
+      s.starts(await queued(s, () => s.writes(WORKER2)));
+      if (!pass.startsWith("the owner's answer not heard")) s.messenger.follow();
+      if (pass === "a housekeeping pass") await s.tick();
+      const id = await queued(s, () => s.say(LEAD, WORKER));
+      await s.tick();
+      s.starts(id);
+      await s.restart();
+      await blocked(s, claim, A, { blockedOn: ids.two! });
+      assert.deepEqual(
+        [
+          s.db
+            .prepare("SELECT how FROM team_blockers_facts WHERE kind = 'answer' AND ref = ?")
+            .all(`message:${id}`)
+            .map((f) => f.how),
+          Number(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE kind = 'escalated'").get()!.n),
+        ],
+        [["m"], 1],
+      );
+    }));
+
+// Codex round 22, blocking 2: a wake-up tells the leader by the causes it went for, and the owner replacing the leader
+// makes those wait again for the next one. A start the engine heard of after that told nobody, and the third blocker
+// wasn't the owner's.
+for (const heard of ["before the leader is replaced", "after the leader is replaced", "by a restart after the leader is replaced"] as const)
+  test(`a wake-up its leader's client started on told the leader, heard of ${heard}: the third blocker is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      await s.tick();
+      const wake = lastTo(s, LEAD);
+      assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(wake)?.state], [["task-blocked"], "queued"]);
+      s.starts(wake);
+      if (heard.startsWith("before")) s.messenger.follow();
+      await leads(s, run, OTHER);
+      if (heard.startsWith("after")) s.messenger.follow();
+      if (heard.startsWith("by a restart")) await s.restart();
+      await blocked(s, claim, C);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual([Number(s.db.prepare("SELECT count(DISTINCT blocker) AS n FROM team_blockers_tellings").get()!.n), listed(s, run)], [2, owners]);
+      await s.say(OTHER, WORKER);
+      await s.restart();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+    }));
+
+// Codex round 23. The engine learns that a client started on something at its pass, and a change to the ledger made in
+// between was judged without it: a worker's report asked only the leader of the moment, and the owner taking a claim
+// away asked nobody. Every change to the ledger now asks first about all that is on its way in the run.
+for (const started of ["before the leader is replaced", "after the leader is replaced"] as const)
+  test(`a wake-up the leader of the time started on ${started} told it, with no pass before the next report: the third blocker is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      await s.tick();
+      const wake = lastTo(s, LEAD);
+      assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(wake)?.state], [["task-blocked"], "queued"]);
+      if (started.startsWith("before")) s.starts(wake);
+      await leads(s, run, OTHER);
+      if (started.startsWith("after")) s.starts(wake);
+      await blocked(s, claim, C);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual([Number(s.db.prepare("SELECT count(DISTINCT blocker) AS n FROM team_blockers_tellings").get()!.n), listed(s, run)], [2, owners]);
+      await s.say(OTHER, WORKER);
+      await s.restart();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+    }));
+
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  test(`the owner's answer through ${route} that its client started on stands when the owner takes the claim away before any pass: the same blocker from the next holder is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      const id = await send(s);
+      if (s.replied.has(id)) s.replied.set(id, "started");
+      else s.starts(id);
+      mock.timers.tick(20_000);
+      s.workClaims.revokeClaim(claim);
+      assert.deepEqual(
+        s.db
+          .prepare("SELECT how, state FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id")
+          .all()
+          .map((f) => ({ ...f })),
+        [{ how: "o", state: "stands" }],
+      );
+      await s.workClaims.offerAgain(s.idsOf(run).one!, s.workClaims.runTasks(run)[0]!.listed!.id);
+      await s.workClaims.teamSettled();
+      await blocked(s, await s.accept(s.idsOf(run).one!), A);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual(listed(s, run), owners);
+      await s.restart();
+      await s.say(LEAD, WORKER);
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+    }));
+
+// Codex round 24. The owner's acts on a run, on a plan and on a task begin transactions of their own, and those advanced
+// the run's tasks without asking first: a claim that had ended by then (its session's access revoked) had its blocker
+// closed, and what its client had started on came too late. Every such transaction asks first now (src/transaction.ts).
+const answers = (s: Setup) =>
+  s.db
+    .prepare("SELECT how, state FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id")
+    .all()
+    .map((f) => ({ ...f }));
+const noAccess = (s: Setup, session: string) => s.access.revoke({ kind: "session", agent: session.split(":")[0]!, sessionId: session.split(":")[1]! });
+const ACTS = [
+  ["names another session for the task", (s: Setup, task: string) => void s.teamRuns.setAgent(task, WORKER2)],
+  ["names another reviewer", (s: Setup, task: string) => void s.teamRuns.setReviewer(task, REVIEWER2)],
+  ["edits the task", (s: Setup, task: string) => revise(s, task, "Another way.", false)],
+] as const;
+
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  for (const [act, acts] of ACTS)
+    for (const pass of [false, true])
+      test(`the owner's answer through ${route} that its client started on stands when its session loses access and the owner ${act}, ${pass ? "after a pass" : "before any pass"}`, () =>
+        within(async (s) => {
+          const { run, claim } = await held(s, false);
+          const one = s.idsOf(run).one!;
+          await blocked(s, claim, A);
+          const id = await send(s);
+          if (s.replied.has(id)) s.replied.set(id, "started");
+          else s.starts(id);
+          mock.timers.tick(20_000);
+          if (pass) await s.tick();
+          noAccess(s, WORKER);
+          acts(s, one);
+          assert.deepEqual(answers(s), [{ how: "o", state: "stands" }]);
+          if (act.startsWith("edits")) return;
+          if (!act.includes("session")) s.teamRuns.setAgent(one, WORKER2);
+          await s.workClaims.teamSettled();
+          await blocked(s, await s.accept(one, WORKER2), A, {}, WORKER2);
+          const owners = [["one", "worker-blocked", "answered"]];
+          assert.deepEqual(listed(s, run), owners);
+          await s.restart();
+          await s.say(LEAD, WORKER2);
+          for (let i = 0; i < 3; i++) await s.tick();
+          assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+        }));
+
+for (const pass of [false, true])
+  test(`a wake-up the leader started on told it when the worker loses access and the owner names another, ${pass ? "after a pass" : "before any pass"}: the third blocker is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      const one = s.idsOf(run).one!;
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      await blocked(s, claim, B);
+      await s.tick();
+      const wake = lastTo(s, LEAD);
+      assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(wake)?.state], [["task-blocked"], "queued"]);
+      s.starts(wake);
+      if (pass) s.messenger.follow();
+      noAccess(s, WORKER);
+      s.teamRuns.setAgent(one, WORKER2);
+      await s.workClaims.teamSettled();
+      await blocked(s, await s.accept(one, WORKER2), C, {}, WORKER2);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual([Number(s.db.prepare("SELECT count(DISTINCT blocker) AS n FROM team_blockers_tellings").get()!.n), listed(s, run)], [2, owners]);
+      await s.restart();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([listed(s, run), asked(s, run)], [owners, []]);
+    }));
+
+// Codex round 25. The last look before a wake-up is handed over is several transactions: the wake-up's causes, then each
+// limiter, which reserves its turn. The run's limiter asked what was on its way, the look at the causes didn't: an
+// owner's answer whose start was heard in between was recorded, and the wake-up it had made needless still went, with
+// the run's last turn. One decision is asked for once, at its start.
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  test(`a wake-up for a blocker the owner answered through ${route} isn't handed over when the start is heard while its delivery is proved: its turn comes back`, () =>
+    within(async (s) => {
+      const { claim } = await held(s, false);
+      await blocked(s, claim, A);
+      const id = await send(s);
+      const going = () => s.teamWakes.list().find((w) => w.state === "sending" && w.causes.some((x) => x.reason === "task-blocked"));
+      let stopped: string | undefined;
+      s.during.proof = async () => {
+        if (stopped !== undefined || !going()) return;
+        stopped = going()!.id;
+        if (s.replied.has(id)) s.replied.set(id, "started");
+        else s.starts(id);
+      };
+      await s.tick();
+      assert.ok(stopped, "it was on its way");
+      const { state, messageId } = s.teamWakes.wake(stopped)!;
+      assert.deepEqual(
+        [answers(s), state, s.messenger.journal.get(messageId!)!.state, { ...s.db.prepare("SELECT state FROM team_turns WHERE message = ?").get(messageId!) }],
+        [[{ how: "o", state: "stands" }], "refused", "failed", { state: "returned" }],
+      );
+    }));
+
 test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
   within(async (s) => {
     const { claim } = await held(s, false);

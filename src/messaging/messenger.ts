@@ -25,6 +25,7 @@
 import { EventEmitter } from "node:events";
 import { logOnce, recovered } from "../log-once.ts";
 import type { Db } from "../db.ts";
+import { askedOnce } from "../transaction.ts";
 import type { AgentAccess } from "./access.ts";
 import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
@@ -235,6 +236,12 @@ export interface MessagingDeps {
   /** Defaults to Stage 7's guards and limiters; a test or a later stage may add its own. */
   guards?: readonly Guard[];
   limiters?: (db: Db, exchanges: Exchanges) => Limiter[];
+  /**
+   * Called right before the transaction that writes a message to a session, after every check that reads nothing of
+   * the ledger: whoever records something with the message as it is written can bring what that goes by up to date
+   * first. It decides nothing here, and what it throws is dropped.
+   */
+  writing?: (to: { agent: string; sessionId: string }) => void;
 }
 
 const endpoint = (p: Principal) => (p.kind === "agent-session" ? { agent: p.agent, sessionId: p.sessionId } : { kind: p.kind });
@@ -293,6 +300,7 @@ export class Messenger extends EventEmitter {
   private readonly db: Db;
   private readonly integrations: Integrations;
   private readonly deps: GuardDeps;
+  private readonly writing: MessagingDeps["writing"];
   private readonly policy: () => MessagingPolicy;
   private readonly guards: readonly Guard[];
   private readonly limiters: Limiter[];
@@ -316,6 +324,7 @@ export class Messenger extends EventEmitter {
     this.guards = deps.guards ?? STAGE7_GUARDS;
     this.limiters = (deps.limiters ?? ((d, x) => [exchangeBudget(x), sessionRate(d)]))(db, this.exchanges);
     this.deps = { projects: deps.projects, access: deps.access, exchanges: this.exchanges, journal: this.journal };
+    this.writing = deps.writing;
   }
 
   private currentPolicy(): MessagingPolicy {
@@ -696,6 +705,12 @@ export class Messenger extends EventEmitter {
     ) {
       const fresh = await this.eligibility(req.from);
       if (fresh?.ok && fresh.session.agent === req.from.agent && fresh.session.sessionId === req.from.sessionId) listedWorkspace = fresh.session.workspace;
+    }
+
+    try {
+      this.writing?.({ agent: to.agent, sessionId: to.sessionId });
+    } catch {
+      // Not the message's concern.
     }
 
     // 2–5. The transaction.
@@ -1339,7 +1354,10 @@ export class Messenger extends EventEmitter {
       // message may be sent is then asked again too, here and at every later look, by the folders both sessions are in now.
       let late = false;
       let beenLooked = false;
-      const lastLook = (looked = false) => {
+      // One decision of several transactions, the notice's own and each limiter's: what it goes by is asked once, at its
+      // start (src/transaction.ts). Asked in between, a limiter could learn what the notice's look was decided without.
+      const lastLook = (looked = false) => askedOnce(this.db, () => look(looked));
+      const look = (looked: boolean) => {
         beenLooked ||= looked;
         const now = Date.now();
         const textUntil = waited && this.textUntil(message);
@@ -1643,11 +1661,12 @@ export class Messenger extends EventEmitter {
    * One pass of the follower: settles in-flight messages by evidence and expires held messages past their time.
    * After a restart, a message still `accepted` (its dispatch never recorded) is looked for, never redispatched.
    * `to`: only what is on its way to this session is asked about, and nothing is expired: for a caller whose next step
-   * depends on what its own client has started on, between two passes.
+   * depends on what its own client has started on, between two passes. `only`: of these messages alone.
    */
-  follow(now = Date.now(), to?: { agent: string; sessionId: string }): number {
+  follow(now = Date.now(), to?: { agent: string; sessionId: string }, only?: string[]): number {
     let settled = 0;
-    const its = (m: { to: { agent: string; sessionId: string } }) => !to || (m.to.agent === to.agent && m.to.sessionId === to.sessionId);
+    const its = (m: { id: string; to: { agent: string; sessionId: string } }) =>
+      !to || (m.to.agent === to.agent && m.to.sessionId === to.sessionId && (!only || only.includes(m.id)));
     if (!to)
       for (const m of this.journal.heldExpired(now)) {
         this.expire(m, now);

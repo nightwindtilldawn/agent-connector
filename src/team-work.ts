@@ -876,6 +876,18 @@ export class TeamWork {
         });
   }
 
+  /**
+   * Whether each blocked task waits in a circle, worked out anew from what is recorded now. The ledger keeps it with
+   * the blocker, and an answer recorded since the last pass can have broken a circle or closed one.
+   */
+  circles(): void {
+    if (!this.host.automatic) return;
+    const tasks = this.db
+      .prepare("SELECT DISTINCT b.task FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.state = 'current'")
+      .all() as Array<{ task: string }>;
+    for (const { task } of tasks) followCircle(this.db, task, this.underReview);
+  }
+
   /** What became of a task's blockers is written before anything is asked, told or listed by them (src/team-blockers.ts). */
   private follow(t: TeamTask) {
     if (!this.host.automatic) return;

@@ -114,6 +114,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     access,
     policy: () => policy.get(),
     limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), teamRuns.limiter],
+    // What a message to a blocked worker is recorded as goes by the ledger at that moment (src/working-claims.ts).
+    writing: () => workClaims.teamWriting(),
   });
   // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
   // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
@@ -268,7 +270,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         const replies = integrations.get(agent)?.replies;
         return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
       },
-      heard: (to) => messenger.follow(Date.now(), to),
+      heard: (to, only) => messenger.follow(Date.now(), to, only),
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),

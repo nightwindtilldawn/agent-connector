@@ -326,7 +326,7 @@ test("the worker reports the same blocker again right after its client started o
     assert.deepEqual([stands(s, run), grounds(s)], [[["o stands"], 1, 1, ["answered"]], [1]]);
   }));
 
-test("with Team off, or for a session that never reported a blocker, a report asks the journal nothing", () =>
+test("with Team off, or while no worker of a run waits, a change to the ledger asks the journal nothing", () =>
   within(async (s) => {
     const { ids } = await s.planned([task("one")]);
     await s.quiet();
@@ -336,14 +336,14 @@ test("with Team off, or for a session that never reported a blocker, a report as
     s.during.queued = false;
     s.starts(first as string);
     await s.call(WORKER, "report_progress", { claim, note: "Going on." });
-    assert.equal(stateOf(s, first as string), "queued", "it reported no blocker: the pass will hear of it");
+    assert.equal(stateOf(s, first as string), "queued", "nobody waits: the pass will hear of it");
     await says(s, claim, SERVER);
-    assert.equal(stateOf(s, first as string), "queued", "nor before its first one, which nothing came before");
+    assert.equal(stateOf(s, first as string), "queued", "nor before the first blocker, which nothing came before");
     await says(s, claim, SERVER);
-    assert.equal(stateOf(s, first as string), "observed");
+    assert.equal(stateOf(s, first as string), "observed", "a worker waits: every change to the ledger asks first");
     const second = await withClient(s, "And this.");
-    s.starts(second);
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
+    s.starts(second);
     await s.call(WORKER, "report_progress", { claim, note: "Still here." });
     assert.equal(stateOf(s, second), "queued", "Team is off: the pass will hear of it");
   }));

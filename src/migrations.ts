@@ -3074,13 +3074,16 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- started, or of which nobody can tell whether it arrived, has told nobody yet, and one that fails never did. It
         -- is written in the statement that records the start, as an answer by message is. So a telling, once recorded,
         -- is never taken away, and nothing that was decided by the count of them has to be put right afterwards.
+        -- What the wake-up went for is what it recorded of itself when it left (team_wakes.causes), not what its
+        -- causes say now: when the owner replaces the leader they wait again for the next one, and the leader the
+        -- wake-up went to was told all the same, whether the engine hears of the start before that or after.
         CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON agent_messages
           WHEN NEW.state IN ${STARTED} AND OLD.state NOT IN ${STARTED} AND EXISTS (SELECT 1 FROM team_wakes WHERE message = NEW.id) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
             SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'told', 'wake:' || w.id, NEW.updated_at
               FROM team_wakes w JOIN team_blockers b ON b.run = w.run AND b.state = 'current'
              WHERE w.message = NEW.id AND b.task IN (SELECT task FROM team_ruled_tasks)
-               AND b.subject IN (SELECT subject FROM team_wake_causes WHERE wake = w.id AND state = 'sent' AND reason = 'task-blocked');
+               AND b.subject IN (SELECT json_extract(c.value, '$.subject') FROM json_each(w.causes) c WHERE json_extract(c.value, '$.reason') = 'task-blocked');
         END;
         -- The tellings: each stands from when it was recorded.
         CREATE VIEW team_blockers_tellings AS SELECT f.* FROM team_blockers_facts f WHERE f.kind = 'told' AND f.state = 'stands';

@@ -17,6 +17,7 @@
 // hasn't ended and the project's team setting is on: src/team-work.ts decides it, inside these same transactions.
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
+import { askBefore, askFirst } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { RevocationObserver } from "./messaging/access.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./messaging/principal.ts";
@@ -226,8 +227,11 @@ export interface ClaimDeps {
     offered?: (agent: string, tool: string) => unknown;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
-    /** The journal asks what became of the messages that are on their way to one session, as its own pass does for all. */
-    heard?: (to: { agent: string; sessionId: string }) => unknown;
+    /**
+     * The journal asks what became of the messages that are on their way to one session, as its own pass does for
+     * all. `only`: of these messages and no other of the session's.
+     */
+    heard?: (to: { agent: string; sessionId: string }, only?: string[]) => unknown;
     failed?: (error: unknown) => void;
   };
   /**
@@ -812,6 +816,9 @@ export class WorkClaims {
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
+    // Whoever begins a write in which a run's tasks may be advanced asks first: this module, the owner's edit of a
+    // task, the owner's acts on a run and on a plan (src/transaction.ts).
+    askBefore(this.db, () => this.hearTeam());
     this.state.transaction(() => this.recordRoles());
   }
 
@@ -1756,7 +1763,6 @@ export class WorkClaims {
     caller: AgentCaller,
     args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; blockedOn?: unknown; proposal?: unknown; report?: unknown },
   ): AgentOutcome {
-    this.hearReplies(caller);
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
       // Existing claim holders pass holding() independently of any role. A transient
@@ -1860,7 +1866,6 @@ export class WorkClaims {
    * else, declines that offer: an offer carries no text, so declining one takes none.
    */
   release(caller: AgentCaller, args: { claim?: unknown; reason?: unknown; offer?: unknown }): AgentOutcome {
-    this.hearReplies(caller);
     return this.agentWrite(caller, "release", args, (at, project) => {
       if (args.offer !== undefined) {
         if (args.claim !== undefined || args.reason !== undefined)
@@ -3013,37 +3018,54 @@ export class WorkClaims {
   private readonly handing = new Set<string>();
 
   /**
-   * Before a session's own call that reports on a blocker of its own, or ends its claim: what the channel says at this
-   * moment of the owner's replies on their way to it. So a blocker that comes back after the client started on the
-   * answer came back after an answer, also when no pass has run since. A plain read of the channel; never throws.
+   * What the engine can know now is taken in before anything is decided by it.
+   *
+   * Whose a blocker is goes by tellings and answers, and each counts once its client has started on it. The engine
+   * learns of a start at its pass, which runs when it runs. So before every change to the ledger, and before a message
+   * is written, the journal and the channel are asked about everything that is on its way in the runs where a worker
+   * waits: the wake-ups that went for a blocker, to whichever session (one that led the run before as well), the messages to the
+   * sessions that wait, and the owner's replies. Then which tasks wait in a circle is worked out anew. What a report,
+   * the owner taking a claim away, another leader or a message is judged by is then what had happened by that moment,
+   * whenever the pass last ran.
+   *
+   * With Team off, or while no worker of a run waits, this is one read and nothing more. Never throws.
    */
-  private hearReplies(caller: AgentCaller) {
+  private hearTeam() {
+    if (this.hearing || this.db.isTransaction) return;
+    this.hearing = true;
     try {
-      // A message counts as an answer, and a wake-up as having told the leader, once its client started on it, and
-      // the journal learns that at its pass. So a session that has reported a blocker on a task in a team run has the
-      // journal asked first: about the wake-ups to the leaders of those runs, then about its own messages, in the
-      // order they were written. What its report is judged by is then what is on record at that moment, whenever
-      // the pass last ran. Nobody else has that: with Team off, or for a session that reported no blocker, a call
-      // reads nothing more than it did.
-      const key = sessionKey(caller.principal);
-      const leaders = this.db
+      const sessions = this.db
         .prepare(
-          `SELECT DISTINCT d.session FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task JOIN team_runs r ON r.id = rt.run
-             LEFT JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE b.session = ?`,
+          `WITH runs AS (SELECT DISTINCT rt.run FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.state = 'current')
+           SELECT w.recipient AS session, 0 AS later, m.id AS message FROM runs JOIN team_wakes w ON w.run = runs.run JOIN agent_messages m ON m.id = w.message
+            WHERE m.state NOT IN ('observed', 'retrieved', 'failed', 'denied', 'expired')
+              AND EXISTS (SELECT 1 FROM json_each(w.causes) c WHERE json_extract(c.value, '$.reason') = 'task-blocked')
+           UNION SELECT b.session, 1, NULL FROM runs JOIN team_ruled_tasks rt ON rt.run = runs.run JOIN team_blockers b ON b.task = rt.task AND b.state = 'current'
+           ORDER BY later`,
         )
-        .all(key) as Array<{ session: string | null }>;
-      const asked = new Set<string>();
-      for (const session of [...leaders.map((l) => l.session), ...(leaders.length ? [key] : [])]) {
-        if (!session || asked.has(session)) continue;
-        asked.add(session);
+        .all() as Array<{ session: string; message: string | null }>;
+      if (!sessions.length) return;
+      // Of a session that was sent a wake-up, that wake-up alone: its other messages are the journal's own pass's, and
+      // one heard of here would look like a sign that the session is at work just now. Of one that waits, all.
+      const asks = new Map<string, string[] | undefined>();
+      for (const { session, message } of sessions)
+        asks.set(session, message === null ? undefined : asks.has(session) && !asks.get(session) ? undefined : [...(asks.get(session) ?? []), message]);
+      for (const [session, only] of asks) {
         const at = session.indexOf(":");
-        if (at > 0) this.deps.teamWork?.heard?.({ agent: session.slice(0, at), sessionId: session.slice(at + 1) });
+        if (at > 0) this.deps.teamWork?.heard?.({ agent: session.slice(0, at), sessionId: session.slice(at + 1) }, only);
       }
-      const to = `reply:${sessionKey(caller.principal)}:`;
-      for (const { ref, receipt } of unsettledReplies(this.db)) if (ref.startsWith(to)) this.followReply(ref, receipt);
+      this.followReplies();
+      this.team.circles();
     } catch (error) {
       this.deps.teamWork?.failed?.(error);
+    } finally {
+      this.hearing = false;
     }
+  }
+  private hearing = false;
+  /** Before a message to a session is written (the messenger's `writing`): what it is recorded as goes by the ledger at that moment. */
+  teamWriting(): void {
+    this.hearTeam();
   }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followReplies() {
@@ -3453,6 +3475,8 @@ export class WorkClaims {
    * after. Not so for that try's own transaction: what it holds back waits for the next pass, or the next decision.
    */
   private tx<T>(fn: () => T, { asks = true } = {}): T {
+    // Before `changed` is reset: what is heard can be a change of its own. The ledger's transaction is told not to ask again.
+    askFirst(this.db);
     this.changed = false;
     let failure: unknown;
     let failed = false;
@@ -3483,7 +3507,7 @@ export class WorkClaims {
         this.placements = undefined;
         this.projectsNow = undefined;
       }
-    });
+    }, true);
     if (this.changed) this.deps.onChange?.();
     if (failed) throw failure;
     if (asks) this.readSoon();
