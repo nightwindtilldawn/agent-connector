@@ -104,7 +104,6 @@ interface PlaceRow {
   evidence: string;
   waits: PlaceWait | null;
   prior: string | null;
-  emptied: string | null;
   approved: number;
   state: "waiting" | "placed" | "ended";
   reason: string | null;
@@ -345,12 +344,6 @@ export class Organizer {
           ? "The project has no room for another workstream."
           : "Its name is taken now. Place the session by hand, or decline this.";
       to = made.stream;
-      // Others that wait for the same new workstream wait for this one now.
-      for (const other of scene.waiting.values())
-        if (other.id !== row.id && other.create_name !== null && initiativeKey(other.create_name) === initiativeKey(row.create_name)) {
-          this.run("UPDATE session_places SET workstream = ?, create_name = NULL, create_purpose = NULL WHERE id = ?", to, other.id);
-          Object.assign(other, { workstream: to, create_name: null, create_purpose: null });
-        }
     }
     if (!to || !scene.streams.get(to)?.active) return "That workstream isn't there any more.";
     this.place(scene, row.session, to, { ground: row.ground, why: row.why, author: authorOf(row) }, owner, true);
@@ -362,7 +355,7 @@ export class Organizer {
     this.end(scene, row, "undone");
     const before = !all && row.prior ? this.one<PlaceRow>("SELECT * FROM session_places WHERE id = ?", row.prior) : undefined;
     if (before?.reason === "moved" && before.workstream) {
-      if (row.emptied === before.workstream && this.untouched(before.workstream, true)) this.bringBack(scene, before.workstream, owner);
+      if (this.untouched(before.workstream, true)) this.bringBack(scene, before.workstream, owner);
       if (scene.streams.get(before.workstream)?.active && !this.pinned(scene, row.session))
         this.insert(scene, row.session, before.workstream, { ground: before.ground, why: before.why, author: authorOf(before) }, null, !!before.approved);
     }
@@ -387,6 +380,11 @@ export class Organizer {
   /** Refuses a call its caller may not make now: before anything else, and again before a stored answer is repeated. */
   again(caller: AgentCaller, project: string | null, args: Record<string, unknown>): void {
     this.open(project);
+    if (!this.within(caller, project as string))
+      throw new ClaimError(
+        "scope-unavailable",
+        "Agent Connector can't verify that this session's folder is in this project now. Nothing was changed. Try again later.",
+      );
     const me = sessionKey(caller.principal);
     const { entries, merge } = asked(args);
     if ((merge.length || entries.some((e) => e.session !== null && e.session !== me)) && !this.deps.claims().leadsProject(caller, project as string))
@@ -433,10 +431,15 @@ export class Organizer {
       const same = made.get(initiativeKey(name) as string);
       if (same) return { ...base, ...this.outcome(scene, key, this.settle(scene, key, same, g, caller.principal)) };
       // One that waits for the owner is offered like one that is there. Asking for exactly its name joins it.
-      const wanted = suggestions([...scene.waiting.values()].filter((w) => w.session !== key));
+      const wanted = this.suggested(
+        scene,
+        [...scene.waiting.values()].filter((w) => w.session !== key),
+      );
       const joins = wanted.some((s) => initiativeKey(s.name) === initiativeKey(name));
       const worked = new Map<string, number>();
-      for (const w of scene.worked.get(key) ?? []) if (w.stream) worked.set(w.stream, (worked.get(w.stream) ?? 0) + 1);
+      // Who holds a task the leader could review isn't told, not by counting it here either.
+      for (const w of scene.worked.get(key) ?? [])
+        if (w.stream && (key === me || !visible?.anonymous.has(w.task))) worked.set(w.stream, (worked.get(w.stream) ?? 0) + 1);
       const alike = related(
         { name, purpose: e.to.create.purpose || purpose, refs: references(name, e.to.create.purpose, purpose, known.title) },
         [
@@ -464,43 +467,51 @@ export class Organizer {
   /** The stored answer with the names and purposes as agents may read them now. */
   present(caller: AgentCaller, outcome: AgentOutcome): AgentOutcome {
     if (!outcome.ok || !Array.isArray(outcome.results)) return outcome;
-    const rows = outcome.results as Array<{ outcome: string; related?: Related[] }>;
-    if (!rows.some((r) => r.outcome === "choose" || r.outcome === "noted")) return outcome;
-    const [streams, asked] = this.deps
-      .claims()
-      .inProject(caller, (project) => [
-        this.choices(this.streams(project)),
-        suggestions(this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state = 'waiting' ORDER BY seq", project)),
-      ]) ?? [[], []];
-    const visible = new Set(streams.map((s) => s.id));
+    const rows = outcome.results as Array<{ outcome: string; workstream?: string; related?: Related[] }>;
+    const nothing = { all: new Map<string, Stream>(), asked: [] as Suggestion[] };
+    const { all, asked } =
+      this.deps.claims().inProject(caller, (project) => {
+        if (!this.within(caller, project)) return nothing;
+        const streams = this.streams(project);
+        const waiting = this.all<PlaceRow>("SELECT * FROM session_places WHERE project = ? AND state = 'waiting' ORDER BY seq", project);
+        return { all: streams, asked: this.suggested({ project, streams }, waiting) };
+      }) ?? nothing;
+    const shown = (id: string) => !!all.get(id)?.active && !all.get(id)?.hidden;
     const now = (r: Related): object[] => {
-      if (!r.suggested) return visible.has(r.id) ? [r] : [];
+      if (!r.suggested) return shown(r.id) ? [r] : [];
       const { id, ...rest } = r;
       const s = asked.find((x) => x.id === id);
       return s ? [{ name: s.name, ...rest }] : [];
     };
     return {
       ...outcome,
-      results: rows.map((r) => ({ ...r, ...(r.related && { related: r.related.flatMap(now) }) })),
-      workstreams: streams,
-      ...suggestedPart(asked),
+      results: rows.map(({ workstream, related, ...r }) => ({
+        ...r,
+        ...(workstream !== undefined && shown(workstream) && { workstream }),
+        ...(related && { related: related.flatMap(now) }),
+      })),
+      ...(rows.some((r) => r.outcome === "choose" || r.outcome === "noted") && { workstreams: this.choices(all), ...suggestedPart(asked) }),
     };
   }
 
   /** team_overview: the leader's page of its project, at most 40 sessions of it, those that need a word first. */
   overview(caller: AgentCaller, cursor: unknown) {
-    const from = cursor === undefined ? 0 : Number(cursor);
-    if (!Number.isSafeInteger(from) || from < 0) throw invalid("cursor is what the page before answered as next.");
+    const from = typeof cursor === "string" ? /^([01])\.(\d+)\.(.+)$/.exec(cursor) : null;
+    if (cursor !== undefined && !from) throw invalid("cursor is what the page before answered as next.");
+    // The next page begins after the last session of the one before, not at a count: those the leader said something
+    // of meanwhile are no longer among the first, and a count would pass over as many others.
+    const after: At | null = from && [Number(from[1]), Number(from[2]), from[3]];
     const found = this.deps.claims().inProject(caller, (project, at) => {
       this.open(project);
-      if (!this.deps.claims().leadsProject(caller, project)) throw notLeader();
+      if (!this.within(caller, project) || !this.deps.claims().leadsProject(caller, project)) throw notLeader();
       const scene = this.scene(project, at);
       const visible = this.visibility(scene, caller);
       const here = [...scene.sessions.values()].filter((s) => this.shownHere(scene, s));
       const shown = here.filter((s) => visible.shows(s));
       const due = new Set(shown.filter((s) => this.due(scene, s, visible)).map((s) => s.key));
-      shown.sort((a, b) => Number(due.has(b.key)) - Number(due.has(a.key)) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.key < b.key ? -1 : 1));
-      const page = shown.slice(from, from + ORGANIZE_LIMITS.batch);
+      const listedAt = (s: Known): At => [Number(due.has(s.key)), Math.trunc(s.updatedAt ?? 0), s.key];
+      const rest = shown.sort((a, b) => listOrder(listedAt(a), listedAt(b))).filter((s) => !after || listOrder(listedAt(s), after) > 0);
+      const page = rest.slice(0, ORGANIZE_LIMITS.batch);
       const rows = this.describe(scene, page, this.roles(scene), visible.anonymous);
       const led = this.one<{ id: string }>("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended'", project)?.id;
       const ownRun = new Set(led ? this.all<{ task: string }>("SELECT task FROM team_run_tasks WHERE run = ?", led).map((t) => t.task) : []);
@@ -511,12 +522,12 @@ export class Organizer {
           .filter((s) => !s.hiddenFromAgents)
           .slice(0, ORGANIZE_LIMITS.choices)
           .map(({ hiddenFromAgents: _hidden, ...s }) => s),
-        ...suggestedPart(suggestions([...scene.waiting.values()])),
+        ...suggestedPart(this.suggested(scene, [...scene.waiting.values()])),
         sessions: rows.map((row, i) => this.forLeader(scene, page[i], row, due.has(row.session), ownRun)),
         total: shown.length,
         needWord: due.size,
         notShown: here.length - shown.length,
-        next: from + page.length < shown.length ? String(from + page.length) : null,
+        next: page.length < rest.length ? listedAt(page.at(-1) as Known).join(".") : null,
       };
     });
     if (!found) throw organizeOff();
@@ -529,7 +540,7 @@ export class Organizer {
     // A blocker of its own run's task is read in list_tasks, which answers the wake-up it raised (ADR 0007).
     const blocked = row.tasks.some((t) => t.column === "blocked" && ownRun.has(t.id));
     const wait = scene.waiting.get(row.session);
-    const waitsFor = wait && (seen(wait.workstream) ? { workstream: wait.workstream } : suggestions([wait]).map(({ name }) => ({ create: name }))[0]);
+    const waitsFor = wait && (seen(wait.workstream) ? { workstream: wait.workstream } : this.suggested(scene, [wait]).map(({ name }) => ({ create: name }))[0]);
     return {
       session: row.session,
       agent: row.agent,
@@ -554,7 +565,7 @@ export class Organizer {
 
   /** For list_tasks: a word to a session that nothing places, or to a leader some sessions wait for. Null: nothing to say. */
   asks(caller: AgentCaller): Record<string, unknown> | null {
-    const project = this.deps.claims().inProject(caller, (p) => (this.identified(p) ? p : null));
+    const project = this.deps.claims().inProject(caller, (p) => (this.identified(p) && this.within(caller, p) ? p : null));
     if (!project || !this.deps.offered(caller.integration, "organize_sessions")) return null;
     const leads = this.deps.claims().leadsProject(caller, project);
     return this.writing(() => {
@@ -574,7 +585,7 @@ export class Organizer {
       return {
         thisSession: "Nothing says which workstream this session belongs to. Call organize_sessions once you know.",
         workstreams: this.choices(scene.streams),
-        ...suggestedPart(suggestions([...scene.waiting.values()])),
+        ...suggestedPart(this.suggested(scene, [...scene.waiting.values()])),
       };
     }, false);
   }
@@ -683,7 +694,7 @@ export class Organizer {
 
   /** What becomes of one answer or finding, in the order of the ADR's rules ("What happens to an answer"). */
   private settle(scene: Scene, key: string, to: string, g: Ground, actor: Principal): Settled {
-    if (this.pinned(scene, key) || this.barred(key, to)) return "kept";
+    if (this.pinned(scene, key) || this.barred(scene, key, scene.streams.get(to)?.name, to)) return "kept";
     const known = scene.sessions.get(key) as Known;
     const digest = this.digest(scene, known);
     const place = scene.places.get(key);
@@ -722,8 +733,11 @@ export class Organizer {
 
   /** The same for a workstream that doesn't exist yet. */
   private create(scene: Scene, key: string, wanted: { name: string; purpose: string }, g: Ground, actor: Principal): Settled {
-    if (this.pinned(scene, key) || this.barred(key, null, wanted.name)) return "kept";
-    if (scene.policy === "suggest") return this.wait(scene, key, wanted, g, "suggest");
+    if (this.pinned(scene, key) || this.barred(scene, key, wanted.name)) return "kept";
+    if (scene.policy === "suggest") {
+      const name = initiativeKey(wanted.name) as string;
+      return this.wait(scene, key, wanted, g, !this.clearedAs(scene.project, name) && this.nameHeld(scene, name) ? "name" : "suggest");
+    }
     const place = scene.places.get(key);
     if (place && STRONG[place.ground] && place.evidence === this.digest(scene, scene.sessions.get(key) as Known))
       return this.wait(scene, key, wanted, g, "same-evidence");
@@ -735,17 +749,15 @@ export class Organizer {
   /** Makes a workstream, or brings back one organization had cleared away. The owner's own approval passes the limit and the trust. */
   private make(scene: Scene, name: string, purpose: string, author: Author, actor: Principal): { stream: string } | { waits: PlaceWait } {
     const owner = actor.kind === "user";
-    const key = initiativeKey(name);
-    const cleared = this.all<{ workstream: string; name: string }>(
-      "SELECT workstream, name FROM organized_workstreams WHERE project = ? AND cleared = 1",
-      scene.project,
-    ).find((o) => initiativeKey(o.name) === key && this.untouched(o.workstream, true));
-    if (!cleared && this.nameHeld(scene, key as string)) return { waits: "name" };
+    const key = initiativeKey(name) as string;
+    const cleared = this.clearedAs(scene.project, key);
+    if (!cleared && this.nameHeld(scene, key)) return { waits: "name" };
     if (!owner && (author.kind !== "session" || !meetsTrust(author.trust, "corroborated"))) return { waits: "trust" };
     if (cleared) {
-      this.bringBack(scene, cleared.workstream, actor);
-      if (purpose) this.describeStream(scene, cleared.workstream, purpose);
-      return { stream: cleared.workstream };
+      this.bringBack(scene, cleared, actor);
+      if (purpose) this.describeStream(scene, cleared, purpose);
+      this.waitFor(scene, key, cleared);
+      return { stream: cleared };
     }
     const today = this.one<{ n: number }>(
       "SELECT count(*) AS n FROM organized_workstreams WHERE project = ? AND approved = 0 AND at > ?",
@@ -769,8 +781,18 @@ export class Organizer {
       scene.at,
     );
     this.describeStream(scene, stream, purpose);
+    this.waitFor(scene, key, stream);
     this.bump();
     return { stream };
+  }
+
+  /** Whoever waited for a workstream of this name waits for the one there is now. */
+  private waitFor(scene: Scene, key: string, stream: string) {
+    for (const w of scene.waiting.values())
+      if (w.create_name !== null && initiativeKey(w.create_name) === key) {
+        this.run("UPDATE session_places SET workstream = ?, create_name = NULL, create_purpose = NULL WHERE id = ?", stream, w.id);
+        Object.assign(w, { workstream: stream, create_name: null, create_purpose: null });
+      }
   }
 
   private describeStream(scene: Scene, stream: string, purpose: string) {
@@ -785,8 +807,29 @@ export class Organizer {
     (scene.streams.get(stream) as Stream).purpose = purpose;
   }
 
+  /** The workstreams sessions asked for that aren't made yet, each once. One whose name agents can't know is held isn't said. */
+  private suggested(of: Pick<Scene, "project" | "streams">, waiting: readonly PlaceRow[]): Suggestion[] {
+    const found = new Map<string, Suggestion | null>();
+    for (const w of [...waiting].sort((a, b) => a.seq - b.seq)) {
+      const key = w.create_name === null ? null : initiativeKey(w.create_name);
+      if (!key || found.has(key)) continue;
+      const held = !this.clearedAs(of.project, key) && this.nameHeld(of, key);
+      found.set(key, held ? null : { id: w.id, name: w.create_name as string, purpose: w.create_purpose ?? "", suggested: true });
+    }
+    return [...found.values()].filter((s) => s !== null);
+  }
+
+  /** The workstream of this name that organization cleared away itself, if the owner hasn't touched it: the name is free for it. */
+  private clearedAs(project: string, key: string): string | null {
+    const made = this.all<{ workstream: string; name: string }>(
+      "SELECT workstream, name FROM organized_workstreams WHERE project = ? AND cleared = 1",
+      project,
+    );
+    return made.find((o) => initiativeKey(o.name) === key && this.untouched(o.workstream, true))?.workstream ?? null;
+  }
+
   /** Whether a name can't be given without the owner: agents can't see what has or had it, or a waiting plan asks for it. */
-  private nameHeld(scene: Scene, key: string): boolean {
+  private nameHeld(scene: Pick<Scene, "project" | "streams">, key: string): boolean {
     if ([...scene.streams.values()].some((s) => initiativeKey(s.name) === key)) return true;
     if (this.deps.workstreams.nameUsed(scene.project, key)) return true;
     return this.all<{ name: string | null }>(
@@ -827,7 +870,7 @@ export class Organizer {
     if (waiting) this.end(scene, waiting, "replaced");
     const row = this.insert(scene, key, to, g, was?.id ?? null, approved);
     this.audit.record(actor, "organize-place", row.id, was ? "moved" : "placed", g.ground, scene.at);
-    if (was && this.clear(scene, was.workstream as string, actor)) this.run("UPDATE session_places SET emptied = ? WHERE id = ?", was.workstream, row.id);
+    if (was) this.clear(scene, was.workstream as string, actor);
   }
 
   private insert(scene: Scene, key: string, to: string, g: Ground, prior: string | null, approved: boolean): PlaceRow {
@@ -845,6 +888,14 @@ export class Organizer {
     more: { waits?: PlaceWait; prior?: string | null; approved?: boolean },
   ): PlaceRow {
     const id = randomUUID();
+    // A session is organized in one project. One whose folder became another's leaves what it had in the first.
+    this.run(
+      "UPDATE session_places SET state = 'ended', reason = 'moved', ended_at = ? WHERE session = ? AND project <> ? AND (state = 'waiting' OR state = ?)",
+      scene.at,
+      session,
+      scene.project,
+      state,
+    );
     this.run(
       `INSERT INTO session_places(id, project, session, workstream, create_name, create_purpose, ground, author, why, evidence, waits, prior, approved, state, at, placed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -887,8 +938,9 @@ export class Organizer {
   }
 
   private bringBack(scene: Scene, stream: string, actor: Principal) {
-    this.deps.workstreams.organizeWithin(scene.at, actor).restore(stream);
+    // First, so that what restores it isn't taken for the owner (the trigger organized_workstreams_kept).
     this.run("UPDATE organized_workstreams SET cleared = 0 WHERE workstream = ?", stream);
+    this.deps.workstreams.organizeWithin(scene.at, actor).restore(stream);
     (scene.streams.get(stream) as Stream).active = true;
     this.bump();
   }
@@ -898,7 +950,7 @@ export class Organizer {
     if (this.deps.workstreams.ownerUsed(stream)) return false;
     return !!this.one(
       `SELECT 1 FROM organized_workstreams o JOIN workstreams w ON w.id = o.workstream LEFT JOIN team_workstream_notes n ON n.workstream = w.id
-        WHERE o.workstream = ? AND o.cleared = ? AND w.state = ? AND w.name = o.name AND coalesce(n.purpose, '') = o.purpose AND coalesce(n.hidden, 0) = 0
+        WHERE o.workstream = ? AND o.kept = 0 AND o.cleared = ? AND w.state = ? AND w.name = o.name AND coalesce(n.purpose, '') = o.purpose AND coalesce(n.hidden, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.scope = w.id)
           AND NOT EXISTS (SELECT 1 FROM work_task_scopes s WHERE s.scope = w.id)
           AND NOT EXISTS (SELECT 1 FROM team_plans p WHERE p.workstream = w.id OR json_extract(p.proposal, '$.workstream.existing') = w.id)`,
@@ -911,15 +963,20 @@ export class Organizer {
   /** The owner's own choice, or a verified checkout: nothing automatic goes over either. */
   private pinned = (scene: Scene, key: string) => scene.choices.has(key) || scene.matches.has(key);
 
-  /** Whether the owner took this session out of this workstream, or declined it there: never tried again by itself. */
-  private barred(key: string, to: string | null, name?: string): boolean {
-    if (to !== null)
-      return !!this.one("SELECT 1 FROM session_places WHERE session = ? AND workstream = ? AND reason IN ('undone', 'declined') LIMIT 1", key, to);
-    return this.all<{ name: string | null }>(
-      `SELECT coalesce(p.create_name, w.name) AS name FROM session_places p LEFT JOIN workstreams w ON w.id = p.workstream
-        WHERE p.session = ? AND p.reason IN ('undone', 'declined')`,
+  /**
+   * Whether the owner took this session out of this workstream, or declined it there: never tried again by itself. One
+   * declined before it was made is known by its name, whoever makes it later.
+   */
+  private barred(scene: Scene, key: string, name: string | undefined, to?: string): boolean {
+    return this.all<{ workstream: string | null; asked: string | null; name: string | null }>(
+      `SELECT p.workstream, p.create_name AS asked, w.name FROM session_places p LEFT JOIN workstreams w ON w.id = p.workstream
+        WHERE p.session = ? AND p.project = ? AND p.reason IN ('undone', 'declined')`,
       key,
-    ).some((r) => r.name !== null && initiativeKey(r.name) === initiativeKey(name));
+      scene.project,
+    ).some((r) => {
+      const refused = to === undefined ? (r.asked ?? r.name) : r.asked;
+      return (to !== undefined && r.workstream === to) || (refused !== null && initiativeKey(refused) === initiativeKey(name));
+    });
   }
 
   private moved(key: string, to: string): boolean {
@@ -961,6 +1018,12 @@ export class Organizer {
       throw new ClaimError("scope-unavailable", "Agent Connector can't verify this project's folder now. Nothing was changed. Try again later.");
   }
 
+  /** Whether the caller's folder is this project's and no other's, as far as can be told: a project's names are told to nobody else. */
+  private within(caller: AgentCaller, project: string): boolean {
+    const { workspace } = caller.principal;
+    return !!workspace && this.deps.onlyProject(workspace) === project;
+  }
+
   private same(project: string): boolean {
     const stored = this.one<{ organize_identity: string | null }>(
       "SELECT organize_identity FROM work_project_settings WHERE project = ?",
@@ -976,10 +1039,15 @@ export class Organizer {
     if (this.deps.claims().projectIdentity(project) === null) return false;
     const at = this.clock();
     this.run("UPDATE work_project_settings SET organize = 'off', updated_at = ? WHERE project = ?", at, project);
+    this.replaced(project, at);
+    return false;
+  }
+
+  /** Ends a project's automatic places once another folder stands at its path, in the transaction of whoever found that out. */
+  replaced(project: string, at: number): void {
     this.run("UPDATE session_places SET state = 'ended', reason = 'folder', ended_at = ? WHERE project = ? AND state <> 'ended'", at, project);
     this.audit.record({ kind: "system", component: "organize" }, "organize-off", project, "off", "Another folder is at the project's path.", at);
     this.bump();
-    return false;
   }
 
   // ---- what an agent may see ----
@@ -1504,16 +1572,17 @@ const ident = (value: unknown, field: string) => {
   return value;
 };
 
-/** The workstreams sessions asked for that aren't made yet, each once. One whose name agents can't know is held isn't said. */
-function suggestions(waiting: readonly PlaceRow[]): Array<{ id: string; name: string; purpose: string; suggested: true }> {
-  const found = new Map<string, { id: string; name: string; purpose: string; suggested: true }>();
-  for (const w of [...waiting].sort((a, b) => a.seq - b.seq)) {
-    const key = w.create_name === null || w.waits === "name" ? null : initiativeKey(w.create_name);
-    if (key && !found.has(key)) found.set(key, { id: w.id, name: w.create_name as string, purpose: w.create_purpose ?? "", suggested: true });
-  }
-  return [...found.values()];
+/** Where a session stands in the leader's list: those that need a word first, then the newest. */
+type At = [due: number, updatedAt: number, key: string];
+const listOrder = (a: At, b: At) => b[0] - a[0] || b[1] - a[1] || (a[2] < b[2] ? -1 : Number(a[2] > b[2]));
+
+interface Suggestion {
+  id: string;
+  name: string;
+  purpose: string;
+  suggested: true;
 }
-const suggestedPart = (asked: ReturnType<typeof suggestions>) =>
+const suggestedPart = (asked: readonly Suggestion[]) =>
   asked.length ? { suggested: asked.slice(0, ORGANIZE_LIMITS.choices).map(({ name, purpose }) => ({ name, purpose })) } : {};
 
 function asked(args: Record<string, unknown>): { entries: Asked[]; merge: Array<{ from: string; into: string }> } {

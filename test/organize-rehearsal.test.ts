@@ -75,7 +75,7 @@ rehearse("Auto: every session that belongs somewhere is there, with no act of th
     undefined,
     w.organizer.places().places,
   );
-  for (const s of v.sessions.filter((x) => x.place.id !== null)) assert.equal(page.placementOf(s.session).stream, s.place.workstream, s.session);
+  for (const s of v.sessions) assert.equal(page.placementOf(s.session).stream ?? null, s.place.workstream, s.session);
 
   // Everything automatic can be taken back at once, and is not tried again.
   const undone = w.organizer.decide({ project: w.project, action: "undo", ids: "all", revision });

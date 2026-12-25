@@ -233,6 +233,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     organization: {
       answer: (caller, project, args, at) => organizer.answer(caller, project, args, at),
       again: (caller, project, args) => organizer.again(caller, project, args),
+      replaced: (project, at) => organizer.replaced(project, at),
     },
     scopeIdentity: (project) => nativeRoot(projects, project),
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),

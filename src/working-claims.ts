@@ -206,6 +206,8 @@ export interface ClaimDeps {
   organization?: {
     answer(caller: AgentCaller, project: string | null, args: Record<string, unknown>, at: number): AgentOutcome;
     again(caller: AgentCaller, project: string | null, args: Record<string, unknown>): void;
+    /** Another folder stands at the project's path. */
+    replaced(project: string, at: number): void;
   };
   /**
    * Team runs (src/team-runs.ts), told inside this module's transaction when the owner replaces a designation, so a
@@ -3483,6 +3485,7 @@ export class WorkClaims {
     if (!this.db.isTransaction) throw Error("Scope suspension requires a transaction");
     const at = this.clock();
     if (!onlyScope) this.db.prepare("UPDATE work_project_settings SET organize = 'off' WHERE project = ? AND organize <> 'off'").run(project);
+    if (!onlyScope && reason === "identity-changed") this.deps.organization?.replaced(project, at);
     for (const d of this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND scope<>'' AND state='live'", project))
       if (!onlyScope || d.scope === onlyScope) {
         this.db.prepare("INSERT INTO work_scope_endings VALUES (?,?,?)").run(d.id, reason, at);

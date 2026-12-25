@@ -1,11 +1,11 @@
 // Session organization in the composed engine (docs/adr/0008-session-organization.md): what agents say, what the
 // records show, what the owner decides, and what the Workbench and Team are then given. No session is started.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { type OrganizedSession, type OrganizeMode, PLAN_SCHEMA } from "../src/api-types.ts";
-import { engine, idOf, LEAD, OTHER, task, WORKER, WORKER2 } from "./team-engine.ts";
+import { engine, idOf, LEAD, OTHER, REVIEWS, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function world(organize: OrganizeMode = "auto") {
   const s = await engine();
@@ -399,14 +399,19 @@ run("more than forty sessions come in pages, and the leader works through them a
   for (let i = 0; i < 45; i++) await w.appears(`old${i}`, { title: `Old ${i}` });
   const a = w.owner("Alpha");
   const first = await w.overview();
-  assert.deepEqual([first.sessions.length, first.total, first.next], [40, 51, "40"]);
+  assert.deepEqual([first.sessions.length, first.total], [40, 51]);
   assert.equal((await w.overview(first.next)).sessions.length, 11);
+  assert.equal((await w.ask(LEAD, "team_overview", { cursor: "40" })).code, "invalid");
+  // It says something of a page before it asks for the next: those are then no longer among the first, and none is passed over.
   let calls = 0;
-  for (let page = first; page.needWord && calls < 5; page = await w.overview(), calls++)
-    await w.call(LEAD, "organize_sessions", {
-      sessions: page.sessions.filter((x: any) => x.needsWord).map((x: any) => ({ session: x.session, purpose: "Old work", workstream: { existing: a } })),
-    });
-  assert.equal(calls, 2);
+  for (let page = first; ; page = await w.overview(page.next)) {
+    const due = page.sessions.filter((x: any) => x.needsWord);
+    if (!due.length) break;
+    calls++;
+    await w.call(LEAD, "organize_sessions", { sessions: due.map((x: any) => ({ session: x.session, purpose: "Old work", workstream: { existing: a } })) });
+    if (!page.next) break;
+  }
+  assert.deepEqual([calls, (await w.overview()).needWord], [2, 0]);
   assert.equal(w.view().sessions.filter((x) => x.place.workstream === a).length, 51);
 });
 
@@ -487,6 +492,147 @@ run("a pull request that one workstream cites places a session; one that two cit
   assert.deepEqual([w.at(one), w.of(one).place.by, w.at(two)], ["Alpha", "reference", null]);
   // A weak place gives way to a word on the same evidence.
   assert.equal((await w.call(LEAD, "organize_sessions", { sessions: [{ session: one, workstream: { existing: b } }] })).results[0].outcome, "placed");
+});
+
+run("a workstream the owner brought back is the owner's: organization neither clears it away nor opens it again", async (w) => {
+  const a = w.owner("Alpha");
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  const id = w.id("Printing");
+  await w.says(OTHER, { purpose: "Alpha now", workstream: { existing: a } });
+  assert.deepEqual(w.names(), ["Alpha"], "left empty, it was cleared away");
+  w.act({ action: "restore", workstream: id });
+  await w.says(WORKER, { purpose: "Paper", workstream: { existing: id } });
+  await w.says(WORKER, { purpose: "Alpha too", workstream: { existing: a } });
+  assert.deepEqual(w.names().sort(), ["Alpha", "Printing"], "empty again, and still there");
+  w.act({ action: "archive", workstream: id });
+  assert.equal((await w.says(WORKER2, w.make("Printing", "Paper"))).outcome, "waiting");
+  assert.deepEqual(w.names(), ["Alpha"]);
+});
+
+run("after a merge each session can be put back by itself, in any order", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  await w.says(WORKER, w.make("Inkjet", "Ink"));
+  await w.says(WORKER2, { purpose: "Ink too", workstream: { existing: w.id("Inkjet") } });
+  await w.call(LEAD, "organize_sessions", { merge: [{ from: w.id("Inkjet"), into: w.id("Printing") }] });
+  assert.deepEqual([w.names(), w.at(WORKER), w.at(WORKER2)], [["Printing"], "Printing", "Printing"]);
+  for (const session of [WORKER, WORKER2]) {
+    assert.equal(w.organizer.decide({ project: w.project, action: "undo", ids: [w.of(session).place.id] }).done, 1);
+    assert.equal(w.at(session), "Inkjet");
+  }
+});
+
+run(
+  "a declined workstream stays declined for that session, whoever makes one of its name later",
+  async (w) => {
+    await w.says(OTHER, w.make("Docs", "The manual"));
+    w.organizer.decide({ project: w.project, action: "decline", ids: w.view().waiting.map((x) => x.id) });
+    w.workClaims.setSettings(w.project, { organize: "auto" });
+    await w.says(WORKER, w.make("Docs", "The manual"));
+    assert.equal((await w.says(OTHER, { purpose: "The manual", workstream: { existing: w.id("Docs") } })).outcome, "kept");
+    await w.leaves(OTHER, await w.works(OTHER, w.id("Docs")));
+    w.pass_();
+    assert.deepEqual([w.at(OTHER), w.at(WORKER)], [null, "Docs"]);
+  },
+  "suggest",
+);
+
+run("who holds a task the leader could review isn't told by what looks related either", async (w) => {
+  const a = w.owner("Alpha");
+  await w.leaves(OTHER, await w.works(OTHER, a));
+  const says = { session: OTHER, purpose: "Something else", workstream: { create: { name: "Gardening" } } };
+  await w.workClaims.designate(w.project, LEAD, REVIEWS);
+  const [answer] = (await w.call(LEAD, "organize_sessions", { sessions: [says] })).results;
+  assert.deepEqual([answer.outcome, answer.related], ["placed", undefined]);
+});
+
+run("a session whose folder can't be told for certain is given none of a project's names", async (w) => {
+  w.owner("Alpha");
+  const nested = join(w.folder, "nested");
+  mkdirSync(nested);
+  writeFileSync(join(nested, ".git"), "gitdir: ../gone\n");
+  const from = (name: string, args: object = {}) =>
+    w.tools.get(name)!.run({
+      principal: { ...w.principal(OTHER), workspace: nested },
+      integration: "test",
+      args,
+      idempotencyKey: name,
+      meta: undefined,
+      grantExpiresAt: 0,
+    } as never) as Promise<any>;
+  const said = await from("organize_sessions", { sessions: [{ purpose: "Alpha things" }] });
+  assert.deepEqual([said.ok, said.workstreams], [false, undefined]);
+  assert.equal((await from("list_tasks")).organization, undefined);
+});
+
+run("a repeated answer names no place that was hidden since", async (w) => {
+  const a = w.owner("Alpha");
+  const call = () =>
+    w.tools.get("organize_sessions")!.run({
+      principal: w.principal(OTHER),
+      integration: "test",
+      args: { sessions: [{ purpose: "Alpha work", workstream: { existing: a } }] },
+      idempotencyKey: "same",
+      meta: undefined,
+      grantExpiresAt: 0,
+    } as never) as Promise<any>;
+  assert.deepEqual((await call()).results, [{ outcome: "placed", workstream: a }]);
+  w.hide(a);
+  assert.deepEqual((await call()).results, [{ outcome: "placed" }]);
+});
+
+run(
+  "in Suggest too, a name an agent can't know is held is suggested to nobody, also when it is hidden later",
+  async (w) => {
+    w.hide(w.owner("Secret launch"));
+    assert.equal((await w.says(OTHER, w.make("Secret launch", "The launch"))).outcome, "waiting");
+    assert.deepEqual([(await w.overview()).suggested, w.view().waiting[0].waits], [undefined, "name"]);
+    await w.says(WORKER, w.make("Garden party", "Cake"));
+    assert.equal((await w.overview()).suggested.length, 1);
+    w.hide(w.owner("Garden party"));
+    assert.equal((await w.overview()).suggested, undefined);
+  },
+  "suggest",
+);
+
+run(
+  "suggest, then auto: two that waited for the same new workstream both go there",
+  async (w) => {
+    await w.says(OTHER, w.make("Docs", "The manual"));
+    await w.says(WORKER, { purpose: "The manual", workstream: { create: { name: "docs" } } });
+    w.workClaims.setSettings(w.project, { organize: "auto" });
+    w.pass_();
+    assert.deepEqual([w.at(OTHER), w.at(WORKER), w.names(), w.view().waiting], ["Docs", "Docs", ["Docs"], []]);
+  },
+  "suggest",
+);
+
+run("a session whose folder became a project of its own leaves what it had, and is organized there", async (w) => {
+  const cwd = join(w.folder, "part");
+  const session = await w.appears("part", { cwd, title: "See PR #9" });
+  await w.call(LEAD, "organize_sessions", { sessions: [{ session, purpose: "Parts", workstream: { existing: w.owner("Alpha") } }] });
+  assert.equal(w.at(session), "Alpha");
+  const own = w.projects.register(cwd);
+  assert.ok(own.ok);
+  w.workClaims.setSettings(own.root, { mode: "ask", team: "ask", organize: "auto" });
+  w.act({ action: "create", project: own.root, name: "Work of PR #9" });
+  w.pass_();
+  const place = w.organizer.view(own.root).sessions.find((x) => x.session === session)?.place;
+  assert.equal(place?.by, "reference");
+  assert.deepEqual(
+    w.organizer
+      .places()
+      .places.filter((p) => p.session === session)
+      .map((p) => p.project),
+    [own.root],
+  );
+});
+
+run("another folder at the project's path ends its places, whoever finds that out first", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  w.db.exec("BEGIN");
+  w.workClaims.suspendProject(w.project, "identity-changed");
+  w.db.exec("COMMIT");
+  assert.deepEqual([w.workClaims.settings(w.project).organize, w.organizer.places().places, w.view().recent[0].ended], ["off", [], "folder"]);
 });
 
 run("malformed calls are refused whole", async (w) => {

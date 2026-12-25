@@ -92,7 +92,7 @@ export function organizeTools(claims: WorkClaims, organizer: Organizer): AgentTo
       guidance: "If you lead the project's Team, use team_overview to see its sessions before you plan, and when list_tasks says that sessions need a word.",
       inputSchema: {
         type: "object",
-        properties: { cursor: { type: "string", maxLength: 12, description: "next, from the page before." } },
+        properties: { cursor: { type: "string", maxLength: 200, description: "next, from the page before." } },
         additionalProperties: false,
       },
       requiredTrust: "corroborated",
