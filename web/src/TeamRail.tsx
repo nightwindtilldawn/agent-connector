@@ -35,7 +35,7 @@ export function TeamRail({
   onNewStream?: () => void;
   /** Opens what leaders can read of the workstreams. */
   onRead?: () => void;
-  /** Room for one control of the session-organization work, in the column's header. */
+  /** The control that opens session organization, in the column's header. */
   organize?: ReactNode;
 }) {
   const streams = useId();

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { Organization, OrganizationRequest, OrganizeMode, ProjectWorkSettings } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedBy, WAITS, waitingGroups } from "./session-places.ts";
-import { Actions, Badge, Button, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
+import { Actions, Badge, Button, Card, CardHelp, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { useDraft } from "./Workstreams.tsx";
 
@@ -91,12 +91,11 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
 export function useOrganizing(changes: EventTarget) {
   const [busy, setBusy] = useState(false);
   const [said, say] = useState<string[]>([]);
-  const decide = async (request: OrganizationRequest) => {
+  const act = async (run: () => Promise<unknown>) => {
     setBusy(true);
     say([]);
     try {
-      const { result } = await api.organize(request);
-      say([...new Set(result.skipped.map((s) => s.reason))]);
+      await run();
     } catch (error) {
       say([error instanceof Error ? error.message : "It couldn't be done."]);
     } finally {
@@ -104,7 +103,12 @@ export function useOrganizing(changes: EventTarget) {
       changes.dispatchEvent(new Event("change"));
     }
   };
-  return { busy, said, decide };
+  const decide = (request: OrganizationRequest) =>
+    act(async () => {
+      const { result } = await api.organize(request);
+      say([...new Set(result.skipped.map((s) => s.reason))]);
+    });
+  return { busy, said, decide, act };
 }
 
 /** The same, for a page that reads the project's organization itself. */
@@ -149,9 +153,8 @@ export function OrganizationPanel({
         const ids = g.rows.map((r) => r.id);
         const subject = ids.join(" ");
         return (
-          <section key={g.key} className="organizedGroup" aria-label={g.name}>
-            <strong>{g.name}</strong> {!g.workstream && <Badge>New workstream</Badge>}
-            {g.purpose && <p>{g.purpose}</p>}
+          <Card key={g.key} title={g.name} status={<Badge tone="warning">{g.workstream ? "Suggested place" : "New workstream"}</Badge>}>
+            {g.purpose && <CardHelp>{g.purpose}</CardHelp>}
             <ul>
               {g.rows.map((r) => (
                 <li key={r.id}>
@@ -170,7 +173,7 @@ export function OrganizationPanel({
                 Decline
               </Button>
             </Actions>
-          </section>
+          </Card>
         );
       })}
       {part !== "waiting" && now.recent.length > 0 && (

@@ -175,11 +175,6 @@ type Props = {
   onProject?: (id: string) => void;
   /** Creates a workstream in this project. It rejects with why it couldn't. Left out where one can't be created now. */
   createWorkstream?: (name: string) => Promise<void>;
-  /**
-   * Room for what the session-organization work supplies itself: one control in the left column's header, and one
-   * entry in the list of what needs the owner.
-   */
-  slots?: { organize?: ReactNode; decision?: ReactNode };
 };
 
 type Tab = "talk" | "plan" | "tasks";
@@ -284,7 +279,6 @@ export function TeamPage({
   projects = [project],
   onProject = () => {},
   createWorkstream,
-  slots,
 }: Props) {
   const [load, show] = useState<TeamLoad>();
   // What this browser keeps of the room: the filter, what was read, and the overview's width. The project chosen is the host's.
@@ -415,6 +409,7 @@ export function TeamPage({
     return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
   }, []);
   const organizing = useOrganizing(changes);
+  const setting = useOrganizing(changes);
   const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
   const again = (
     <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
@@ -564,12 +559,12 @@ export function TeamPage({
         onNewStream={createWorkstream && !sample ? () => setSheet("new-stream") : undefined}
         onRead={() => setSheet("read")}
         organize={
-          slots?.organize ??
-          (!sample && typeof settings?.organize === "string" && (
+          !sample &&
+          typeof settings?.organize === "string" && (
             <PressButton size="sm" variant="quiet" subject="organize" onPress={() => setSheet("organize")}>
               Session organization: {ORGANIZE_SETTING[settings.organize].label}
             </PressButton>
-          ))
+          )
         }
       />
       <main className="team-main">
@@ -793,7 +788,7 @@ export function TeamPage({
           ))}
         <section aria-label="Needs you">
           <h2>{waiting.length + questions ? `Needs you (${waiting.length + questions})` : "Needs you"}</h2>
-          {waiting.length + questions === 0 && !organizing.said.length && !slots?.decision ? (
+          {waiting.length + questions === 0 && !organizing.said.length ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
@@ -814,7 +809,6 @@ export function TeamPage({
                 </div>
               ))}
               {asked && <OrganizationPanel now={asked} part="waiting" {...organizing} {...places} />}
-              {slots?.decision}
             </div>
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
@@ -832,14 +826,9 @@ export function TeamPage({
       </Dialog>
       <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
         <div className="ui-stack">
-          <OrganizeSetting
-            project={project.id}
-            settings={settings}
-            act={(run) => {
-              void run().finally(() => changes.dispatchEvent(new Event("change")));
-            }}
-          />
-          {organization && <OrganizationPanel now={organization} part="placed" {...organizing} {...places} />}
+          <OrganizeSetting project={project.id} settings={settings} act={(run) => void setting.act(run)} />
+          {setting.said.length > 0 && <Notice tone="warning">{setting.said.join(" ")}</Notice>}
+          {organization && <OrganizationPanel now={organization} part="placed" {...setting} said={[]} {...places} />}
         </div>
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>

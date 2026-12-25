@@ -30,6 +30,18 @@ The first of these that says something decides, in the Workbench and in Team ali
 4. its automatic place
 5. its folder's project
 
+## In the Team room
+
+With organization on, the Team room lists every workstream of the project and every session that is in one, also a session that never had a run, a role or a task. Such a session is marked "Independent", with what it is for. Each session has one row, under the workstream it is shown in everywhere else. The other workstreams it works in or reviews are named on that row. A closed session in no workstream is left to the Workbench.
+
+What independent sessions report about their tasks joins the conversation. The workstream filter covers it too. Reports of another run stay with that run.
+
+What waits for you is in the overview under "Needs you", one card for each workstream. "Session organization" at the top of the left column opens the setting and the places made lately, each with its undo.
+
+With organization off, and no place of its own standing, the room is what the run, the roles and the tasks make it.
+
+A project still has one open run at a time, and a plan starts in one workstream. That limits what Team *executes*, not what is organized: sessions are placed in as many workstreams as there are, before, during and after a run.
+
 ## What an automatic place rests on
 
 | Ground | What it means |
@@ -83,6 +95,7 @@ Both are offered only while some project has organization on, and only to integr
 | The two tools | `src/organize-tools.ts` |
 | Storage | migration 45 |
 | The panel, the setting and their words | `web/src/SessionOrganization.tsx`, `web/src/session-places.ts` |
+| The Team room's sessions and updates | `web/src/team-organized.ts` |
 
 An integration's sessions appear in the leader's list when it declares `teamOverview`, and it gets the tools it names in `tools` (`src/messaging/integration.ts`). Nothing in the shared code names a provider.
 
@@ -101,6 +114,8 @@ Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/wo
 | In a wrong one | 0 at the end, 1 on the way | 0 |
 | Double workstreams | 0 at the end, 2 on the way | 0 |
 | What the owner had to do | nothing | one approval for each of 5 workstreams, then 1 more |
+
+`test/team-organized.test.ts` serves the same project and checks that the Team room, the Workbench and the engine have every session in the same place, before and after an approval and an undo.
 
 What the agents say is written in the test. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
 
