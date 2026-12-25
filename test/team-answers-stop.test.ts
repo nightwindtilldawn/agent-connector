@@ -441,3 +441,57 @@ test("a blocker reported again while the owner's reply is on its way isn't the o
     );
     assert.equal(s.teamRuns.run(run)!.state, "running");
   }));
+
+// The channel says the client started on the reply, and no pass has read that yet (round 14). The worker's own report
+// reads the channel's word first, so a blocker that comes back then came back after an answer.
+for (const [word, owners] of [
+  ["started", true],
+  ["taken", false],
+  ["refused", false],
+] as const)
+  test(`the worker repeats its blocker while its channel says ${word} of the owner's reply and no pass has read it: ${owners ? "the blocker is the owner's" : "it isn't the owner's"}`, () =>
+    within(async (s) => {
+      const { run, claim } = await blocked(s);
+      s.teamRuns.setLimit(run, s.teamRuns.run(run)!.turnsUsed + 2);
+      const now = () => [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")];
+      const id = await queued(s);
+      s.replied.set(id, "taken");
+      if (word !== "taken") s.replied.set(id, word);
+      await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+      await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
+      const fate = word === "started" ? "stands" : word === "refused" ? "failed" : "sent";
+      assert.deepEqual([answers(s), now()], [[`o ${fate} reply`], owners ? [1, 1, 1] : [0, 0, 1]], "in the call that reports it");
+      const turns = s.teamRuns.run(run)!.turnsUsed;
+      await passes(s, 4);
+      await restarted(s);
+      await passes(s, 4);
+      assert.deepEqual([answers(s), now()], [[`o ${fate} reply`], owners ? [1, 1, 1] : [0, 0, 1]]);
+      assert.equal(s.teamRuns.run(run)!.turnsUsed, turns, "nobody is woken meanwhile");
+      await s.say(LEAD, WORKER);
+      assert.deepEqual(
+        now(),
+        owners ? [1, 1, 1] : [0, 0, 0],
+        owners ? "the leader's answer doesn't unblock the worker" : "the leader's answer unblocks the worker",
+      );
+      await passes(s, 4);
+      // The leader's message is a turn. An answer that unblocks the worker wakes it, which is one more.
+      assert.equal(s.teamRuns.run(run)!.turnsUsed, turns + (owners ? 1 : 2));
+    }));
+
+test("what a reply's delivery says is taken once: a second word, with another id, changes nothing", () =>
+  within(async (s) => {
+    await blocked(s);
+    const told = s.workClaims.replying(WORKER)!;
+    s.replied.set("first", "waiting");
+    s.replied.set("second", "started");
+    told("first");
+    told("second");
+    await passes(s, 2);
+    assert.deepEqual(
+      s.db
+        .prepare("SELECT state, receipt FROM team_blockers_facts WHERE kind = 'answer'")
+        .all()
+        .map((f) => ({ ...f })),
+      [{ state: "sent", receipt: "first" }],
+    );
+  }));

@@ -148,12 +148,12 @@ export async function within(play: (stage: Stage) => Promise<void>) {
 }
 
 /** After the leader's answer nothing of the blocker is left, whatever became of the owner's reply before. */
-export async function leaderUnblocks({ s }: Stage, what: string) {
+export async function leaderUnblocks({ s }: Stage, what: string, owners = false) {
   await s.say(LEAD, WORKER);
   assert.deepEqual(
     [count(s, "team_blockers_waiting"), count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners")],
-    [0, 0, 0],
-    `${what}: the leader's answer unblocks the worker`,
+    owners ? [1, 1, 1] : [0, 0, 0],
+    owners ? `${what}: the blocker is the owner's, and the leader's answer doesn't unblock the worker` : `${what}: the leader's answer unblocks the worker`,
   );
 }
 
@@ -202,14 +202,17 @@ export async function plays(stage: Stage, row: Row) {
   if (row.path.at(-1) === "taken" || row.path.length === 0) await at("final");
   await stage.passes();
   const end = ends(row);
-  // A reply that stands answers the report it was written after. One the worker made since still waits.
+  // A reply that stands answers the report it was written after. One the worker made since still waits. Made after the
+  // channel said that the client started on the reply, it came back after an answer: the call that reports it reads
+  // the channel's word first, also when no pass has, and the blocker is the owner's.
   const answered = end === "stands" && row.again === null;
-  const expected = answered ? [was[0]! + 1, was[1]! + 1, 0, 0, 0] : was;
+  const back = end === "stands" && row.again === "final";
+  const expected = answered ? [was[0]! + 1, was[1]! + 1, 0, 0, 0] : back ? [was[0]!, was[1]!, 1, 1, 1] : was;
   assert.deepEqual([stage.fact(), stage.counted()], [[end], expected]);
   // Read again, as often as the engine passes: nothing more comes of the same file.
   await stage.passes(2);
   assert.deepEqual([stage.fact(), stage.counted()], [[end], expected], "after two more passes");
-  await leaderUnblocks(stage, nameOf(row));
+  await leaderUnblocks(stage, nameOf(row), back);
 }
 
 /** Codex's two sequences of round 13 (agent-connector-team-notes, m0-m8-round13.md), each a row of the table. */

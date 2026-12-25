@@ -1754,6 +1754,7 @@ export class WorkClaims {
     caller: AgentCaller,
     args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; blockedOn?: unknown; proposal?: unknown; report?: unknown },
   ): AgentOutcome {
+    this.hearReplies(caller);
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
       // Existing claim holders pass holding() independently of any role. A transient
@@ -1857,6 +1858,7 @@ export class WorkClaims {
    * else, declines that offer: an offer carries no text, so declining one takes none.
    */
   release(caller: AgentCaller, args: { claim?: unknown; reason?: unknown; offer?: unknown }): AgentOutcome {
+    this.hearReplies(caller);
     return this.agentWrite(caller, "release", args, (at, project) => {
       if (args.offer !== undefined) {
         if (args.claim !== undefined || args.reason !== undefined)
@@ -2996,7 +2998,7 @@ export class WorkClaims {
     if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
     this.handing.add(ref);
     return (id) => {
-      this.handing.delete(ref);
+      if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
       if (id === undefined) replyFailed(this.db, ref);
       else {
         replyReceipt(this.db, ref, id);
@@ -3008,6 +3010,19 @@ export class WorkClaims {
   /** The replies this engine is handing over right now: recorded, and their channel hasn't answered yet. */
   private readonly handing = new Set<string>();
 
+  /**
+   * Before a session's own call that reports on a blocker of its own, or ends its claim: what the channel says at this
+   * moment of the owner's replies on their way to it. So a blocker that comes back after the client started on the
+   * answer came back after an answer, also when no pass has run since. A plain read of the channel; never throws.
+   */
+  private hearReplies(caller: AgentCaller) {
+    try {
+      const to = `reply:${sessionKey(caller.principal)}:`;
+      for (const { ref, receipt } of unsettledReplies(this.db)) if (ref.startsWith(to)) this.followReply(ref, receipt);
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+    }
+  }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followReplies() {
     for (const { ref, receipt } of unsettledReplies(this.db)) this.followReply(ref, receipt);
