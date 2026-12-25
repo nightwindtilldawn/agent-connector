@@ -3,6 +3,7 @@
 // engine gives it (SessionView.project), and its workstream comes from the owner's placement, the engine's verified
 // match or the board's records, in that order.
 import type {
+  AutomaticPlace,
   Board,
   BoardTask,
   ReviewView,
@@ -12,6 +13,7 @@ import type {
   RequestView as PendingRequest,
   WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
+import { placeOf } from "../../src/session-place.ts";
 import { DEFAULT_GROUP, groupKey } from "../../src/browser-grouping.ts";
 import { matchesProposal, readableNotes } from "./report-view.ts";
 import { projectName } from "./api.ts";
@@ -34,8 +36,10 @@ export interface Layout {
 }
 /** Where a top session is shown: a workstream ("" for a chosen Unassigned), else a project's general group, else Unassigned. */
 export interface Placement {
-  /** What decided it: the owner, a verified checkout, current work, the session's folder, board records, or nothing. */
-  source: "choice" | "match" | "work" | "initiative" | "folder" | "records" | "none";
+  /** What decided it: the owner, a verified checkout, current work, session organization, the folder, board records, or nothing. */
+  source: "choice" | "match" | "work" | "automatic" | "initiative" | "folder" | "records" | "none";
+  /** The place session organization gave it, which can be undone. */
+  automatic?: AutomaticPlace;
   origin?: "owner" | "join";
   stream?: string;
   project?: string;
@@ -72,6 +76,8 @@ export function workspace(
   /** Projects the owner keeps guidelines for, which stay reachable whatever else is known of them. */
   guided: string[] = [],
   initiative?: { revision: number; associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[] },
+  /** What session organization placed by itself (docs/adr/0008-session-organization.md). */
+  organized: readonly AutomaticPlace[] = [],
 ) {
   // An engine from before roles gives none.
   const designations = board.designations ?? [];
@@ -208,6 +214,7 @@ export function workspace(
   const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
   const choices = new Map((shared?.sessions ?? []).flatMap((c) => (c.applies ? [[c.session, c.target] as const] : [])));
   const associations = new Map((shared && initiative?.revision === shared.revision ? initiative.associations : []).map((a) => [a.session, a]));
+  const automatics = new Map((shared ? organized : []).map((p) => [p.session, p]));
   const matches = new Map((shared?.matches ?? []).flatMap((m) => (m.applies ? [[m.session, m.workstream] as const] : [])));
   /** The owner's own choice for a top session, or undefined: it is placed automatically. */
   const choiceOf = (key: string): SessionTarget | undefined => {
@@ -219,21 +226,32 @@ export function workspace(
   /** The workstream the engine verified a top session's checkout for. The owner's choice comes first. */
   const matchOf = (key: string) => matches.get(key);
   /**
-   * Where a top session is shown, and by what: the owner's placement, else the engine's verified match, else the one
-   * workstream of its current claims and reviews, else a project's general group. Current work in several workstreams
-   * names none, and so does work that has ended. The project is where the engine places the session, else the one
-   * project of its board records and live designations. Null as the choice: as if the owner had made none.
+   * Where a top session is shown, and by what: the order of src/session-place.ts, which Team asks too. The project is
+   * where the engine places the session, else the one project of its board records and live designations. An automatic
+   * place holds in that project only, and in a workstream that is there. Null as the choice: as if the owner had made none.
    */
   const placementOf = (key: string, choice: SessionTarget | null | undefined = choiceOf(key)): Placement => {
-    if (choice)
-      return choice.kind === "general"
-        ? { source: "choice", project: choice.project }
-        : { source: "choice", stream: choice.kind === "workstream" ? choice.workstream : "" };
-    const match = matchOf(key);
-    if (match) return { source: "match", stream: match };
-    const stream = only([...(assignments.get(key) ?? [])].map((t) => t.stream));
-    if (stream) return { source: "work", stream };
     const home = people.get(key)?.project;
+    const designated = designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
+    const names = [...(recorded.get(key) ?? []), ...designated];
+    const now = [...(assignments.get(key) ?? [])];
+    const unplaced = (t: Task) => t.stream === defaultStream(t.project ?? "");
+    const automatic = automatics.get(key);
+    const holds =
+      automatic &&
+      (home ?? only(names)) === automatic.project &&
+      streams.some((s) => s.id === automatic.workstream && s.project === automatic.project && !s.archived);
+    const place = placeOf({
+      choice,
+      match: matchOf(key),
+      work: now.map((t) => (unplaced(t) ? null : t.stream)),
+      unplaced: only(now.filter(unplaced).map((t) => t.stream)),
+      automatic: holds ? automatic.workstream : undefined,
+      home,
+      recorded: names,
+    });
+    if (place.source === "automatic") return { ...place, source: "automatic", automatic };
+    if (place.source !== "folder") return place;
     const fact = associations.get(key);
     const subject = people.get(key);
     if (
@@ -246,10 +264,7 @@ export function workspace(
       streams.some((s) => s.id === fact.stream && s.project === home && !s.archived)
     )
       return { source: "initiative", stream: fact.stream, origin: fact.origin };
-    if (home) return { source: "folder", project: home };
-    const designated = designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
-    const project = only([...(recorded.get(key) ?? []), ...designated]);
-    return project ? { source: "records", project } : { source: "none" };
+    return place;
   };
   /**
    * What is known of a top session's place once the owner's choice is cleared. Only the engine can say, as it clears it,

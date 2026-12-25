@@ -1152,6 +1152,59 @@ export class Workstreams {
     };
   }
 
+  /** The snapshot, inside a caller's transaction or in one of its own. */
+  now(): WorkstreamsSnapshot {
+    return this.db.isTransaction ? this.view() : this.snapshot();
+  }
+
+  /**
+   * The same for session organization (src/organize.ts): a workstream made for a session, cleared away once it is empty,
+   * or brought back, by the paths and checks of the owner's own actions and never recorded as the owner's: `actor` is
+   * the session or the engine that did it. Whether a workstream may be cleared is the caller's to have checked.
+   */
+  organizeWithin(
+    at: number,
+    actor: Parameters<AuditLog["record"]>[0],
+  ): { create(project: string, name: string): string; archive(workstream: string): void; restore(workstream: string): void } {
+    if (!this.db.isTransaction) throw new Error("organizeWithin is called inside the caller's write transaction.");
+    const act = (action: "create" | "archive" | "restore", fields: Record<string, unknown>) => {
+      const next = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision + 1;
+      const done = this.plan(action, fields)(next, at, () => "");
+      this.audit.record(actor, `workstream-${action}`, done?.subject ?? null, `revision ${next}`, "Session organization", at);
+      this.run("UPDATE workstream_revision SET revision = ?", next);
+      return done;
+    };
+    return {
+      create: (project, name) => act("create", { project, name })!.workstream as string,
+      archive: (workstream) => void act("archive", { workstream }),
+      restore: (workstream) => void act("restore", { workstream }),
+    };
+  }
+
+  /** Goes up with every change of the organization: a cheap way to know that nothing changed. */
+  revision(): number {
+    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+  }
+
+  /** Whether the owner ever placed a task or a session in a workstream, or bound a checkout to it. */
+  ownerUsed(workstream: string): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_task_placements WHERE workstream = ?1 UNION ALL SELECT 1 FROM workstream_session_choices WHERE workstream = ?1
+        UNION ALL SELECT 1 FROM workstream_bindings WHERE workstream = ?1 LIMIT 1`,
+      workstream,
+    );
+  }
+
+  /** Whether any workstream of a project, other than `except`, has this name's key, or had it: hidden, archived and renamed ones too. */
+  nameUsed(project: string, key: string, except = ""): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? AND w.id <> ? LIMIT 1`,
+      project,
+      key,
+      except,
+    );
+  }
+
   /**
    * Why the owner's create would refuse this name in this project now, or null: the create's own checks, read
    * without writing anything. For the card of a plan that proposes a new workstream (src/team-plans.ts).

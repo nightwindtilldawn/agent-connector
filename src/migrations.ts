@@ -3218,6 +3218,104 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    // Session organization (docs/adr/0008-session-organization.md, src/organize.ts). Display only: nothing that decides
+    // access, work, messages or money reads these tables.
+    version: 45,
+    description: "Session organization: automatic places, purposes and the workstreams organization made",
+    up(db) {
+      // How a place ends in the statement of its cause, however that statement is made.
+      const end = (where: string, reason: string, at: string) => `
+          UPDATE session_places SET state = 'ended', reason = '${reason}', ended_at = ${at} WHERE state <> 'ended' AND ${where};
+          UPDATE organize_revision SET revision = revision + 1;`;
+      db.exec(`
+        ALTER TABLE work_project_settings ADD COLUMN organize TEXT NOT NULL DEFAULT 'off' CHECK (organize IN ('off', 'suggest', 'auto'));
+        ALTER TABLE work_project_settings ADD COLUMN organize_identity TEXT; -- the folder it was turned on for
+        CREATE TABLE organize_revision (one INTEGER PRIMARY KEY CHECK (one = 1), revision INTEGER NOT NULL);
+        INSERT INTO organize_revision VALUES (1, 0);
+        CREATE TABLE session_places (
+          seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL, session TEXT NOT NULL,
+          workstream TEXT, create_name TEXT, create_purpose TEXT, -- a workstream that exists, or one that waits to be made
+          ground TEXT NOT NULL CHECK (ground IN ('records', 'session', 'lead', 'reference', 'worktree')),
+          author TEXT NOT NULL CHECK (json_valid(author)), -- the session whose word it is, or the engine
+          why TEXT NOT NULL, evidence TEXT NOT NULL, -- what was known then: the same evidence never moves a session twice
+          tasks TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tasks)), -- those a place from records was made from
+          waits TEXT CHECK (waits IS NULL OR waits IN ('suggest', 'same-evidence', 'returned', 'name', 'limit', 'trust')),
+          prior TEXT, -- the place it replaced
+          approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+          state TEXT NOT NULL CHECK (state IN ('waiting', 'placed', 'ended')),
+          reason TEXT CHECK (reason IS NULL OR reason IN ('moved', 'replaced', 'undone', 'declined', 'reassigned', 'owner', 'checkout', 'archived', 'off', 'folder')),
+          at INTEGER NOT NULL, placed_at INTEGER, ended_at INTEGER,
+          CHECK ((workstream IS NULL) <> (create_name IS NULL)),
+          CHECK (state <> 'placed' OR (workstream IS NOT NULL AND placed_at IS NOT NULL)),
+          CHECK ((state = 'ended') = (reason IS NOT NULL)), CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+          CHECK (state <> 'waiting' OR waits IS NOT NULL)
+        );
+        CREATE UNIQUE INDEX session_places_one ON session_places(session) WHERE state = 'placed';
+        CREATE UNIQUE INDEX session_places_one_waiting ON session_places(session) WHERE state = 'waiting';
+        CREATE INDEX session_places_project ON session_places(project, state);
+        CREATE INDEX session_places_session ON session_places(session, workstream);
+        CREATE TRIGGER session_places_in BEFORE INSERT ON session_places WHEN NEW.state = 'placed'
+          AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.project = NEW.project AND w.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'A session is placed in an active workstream of its own project.'); END;
+        CREATE TRIGGER session_places_into BEFORE UPDATE ON session_places WHEN NEW.state = 'placed'
+          AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.project = NEW.project AND w.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'A session is placed in an active workstream of its own project.'); END;
+        CREATE TRIGGER session_places_ended BEFORE UPDATE ON session_places WHEN OLD.state = 'ended'
+          BEGIN SELECT RAISE(ABORT, 'A place that ended is history.'); END;
+        CREATE TRIGGER session_places_kept BEFORE DELETE ON session_places
+          BEGIN SELECT RAISE(ABORT, 'The history of places is kept.'); END;
+        -- The owner's choice and a checkout match come first, and an archived workstream holds nobody.
+        CREATE TRIGGER session_places_owner AFTER INSERT ON workstream_session_choices
+          WHEN NEW.target <> 'automatic' AND EXISTS (SELECT 1 FROM session_places p WHERE p.session = NEW.session AND p.state <> 'ended')
+          BEGIN${end("session = NEW.session", "owner", "NEW.at")}
+        END;
+        CREATE TRIGGER session_places_checkout AFTER INSERT ON workstream_session_matches
+          WHEN EXISTS (SELECT 1 FROM session_places p WHERE p.session = NEW.session AND p.state <> 'ended')
+          BEGIN${end("session = NEW.session", "checkout", "NEW.at")}
+        END;
+        CREATE TRIGGER session_places_archived AFTER UPDATE OF state ON workstreams
+          WHEN NEW.state = 'archived' AND OLD.state <> 'archived'
+            AND EXISTS (SELECT 1 FROM session_places p WHERE p.workstream = NEW.id AND p.state <> 'ended')
+          BEGIN${end("workstream = NEW.id", "archived", "coalesce(NEW.archived_at, unixepoch() * 1000)")}
+        END;
+        -- Organization is a part of Team: it goes off in the statement that turns Team or agent claims off.
+        CREATE TRIGGER work_project_settings_organize_needs_team AFTER UPDATE ON work_project_settings
+          WHEN NEW.organize <> 'off' AND (NEW.team = 'off' OR NEW.mode = 'off')
+          BEGIN UPDATE work_project_settings SET organize = 'off' WHERE project = NEW.project; END;
+        CREATE TRIGGER work_project_settings_organize_team_first BEFORE INSERT ON work_project_settings
+          WHEN NEW.organize <> 'off' AND (NEW.team = 'off' OR NEW.mode = 'off')
+          BEGIN SELECT RAISE(ABORT, 'Session organization is a part of Team, which is off in this project.'); END;
+        CREATE TRIGGER work_project_settings_organize_off AFTER UPDATE OF organize ON work_project_settings
+          WHEN NEW.organize = 'off' AND OLD.organize <> 'off'
+            AND EXISTS (SELECT 1 FROM session_places p WHERE p.project = NEW.project AND p.state = 'waiting')
+          BEGIN${end("project = NEW.project AND state = 'waiting'", "off", "unixepoch() * 1000")}
+        END;
+        CREATE TABLE session_purposes (
+          session TEXT NOT NULL, by TEXT NOT NULL CHECK (by IN ('session', 'lead')), project TEXT NOT NULL,
+          purpose TEXT NOT NULL CHECK (length(purpose) <= 200 AND instr(purpose, char(10)) = 0 AND instr(purpose, char(13)) = 0),
+          also TEXT NOT NULL DEFAULT '[]' CHECK (json_type(also) = 'array'), -- workstreams it says it also takes part in
+          evidence TEXT NOT NULL, author TEXT NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY (session, by)
+        ) WITHOUT ROWID;
+        CREATE TABLE session_reminders (session TEXT NOT NULL, about TEXT NOT NULL CHECK (about IN ('own', 'project')),
+          evidence TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (session, about)) WITHOUT ROWID;
+        -- The workstreams organization made, as it made them: one the owner has put nothing in can be cleared away again.
+        CREATE TABLE organized_workstreams (
+          workstream TEXT PRIMARY KEY REFERENCES workstreams(id), project TEXT NOT NULL, name TEXT NOT NULL, purpose TEXT NOT NULL,
+          author TEXT NOT NULL CHECK (json_valid(author)), approved INTEGER NOT NULL CHECK (approved IN (0, 1)),
+          cleared INTEGER NOT NULL DEFAULT 0 CHECK (cleared IN (0, 1)), -- organization archived it itself, once it was empty
+          kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1)), -- the owner restored it since: theirs to archive from then on
+          at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TRIGGER organized_workstreams_kept AFTER UPDATE OF state ON workstreams
+          WHEN NEW.state = 'active' AND OLD.state <> 'active' AND EXISTS (SELECT 1 FROM organized_workstreams o WHERE o.workstream = NEW.id)
+          BEGIN UPDATE organized_workstreams SET cleared = 0, kept = 1 WHERE workstream = NEW.id; END;
+        CREATE TABLE organize_calls (session TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX organize_calls_session ON organize_calls(session, at);
+      `);
+    },
+  },
 ];
 
 /**
@@ -3265,6 +3363,9 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["agent_project_folders", "root"],
   ["initiative_incarnations", "root"],
   ["knowledge_enrollments", "root"],
+  ["organized_workstreams", "project"],
+  ["session_places", "project"],
+  ["session_purposes", "project"],
   ["team_runs", "project"],
   ["work_claim_requests", "project"],
   ["work_claims", "project"],

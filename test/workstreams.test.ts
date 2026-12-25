@@ -1047,7 +1047,7 @@ test("the organization decides nothing: only the composition root and the owner'
     );
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
-  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["compose.ts", "server.ts"]);
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["compose.ts", "organize.ts", "server.ts"]);
   const tables = /\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches|imports|import_groups|import_entries|batches)\b/;
   assert.deepEqual(naming(tables).sort(), ["migrations.ts", "workstreams.ts"]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
@@ -1076,6 +1076,19 @@ test("the organization decides nothing: only the composition root and the owner'
     ["./api-types.ts"],
   );
   assert.doesNotMatch(key, /\bimport\(|\brequire\(|\bfetch\(/);
+  // Session organization (docs/adr/0008-session-organization.md) is for display as well: the composition root builds it,
+  // the owner's routes and its two tools reach it, and list_tasks may carry its reminder. Only it names its tables,
+  // beside the store of the setting and of the calls it counts.
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*organize\.ts"/).sort(), ["compose.ts", "organize-tools.ts", "server.ts", "working-claims-tools.ts"]);
+  assert.deepEqual(naming(/\b(session_places|session_purposes|session_reminders|organized_workstreams)\b/).sort(), ["migrations.ts", "organize.ts"]);
+  assert.deepEqual(naming(/\b(organize_calls|organize_identity)\b/).sort(), ["migrations.ts", "organize.ts", "working-claims.ts"]);
+  // It starts and sends nothing: no messenger, wake-up, turn, billing or launcher is within its reach.
+  for (const file of ["organize.ts", "organize-tools.ts", "organize-evidence.ts", "session-place.ts"])
+    assert.doesNotMatch(
+      sources.find(([name]) => name === file)![1],
+      /from "[^"]*(messenger|wakes|turns|billing|launch|delivery|knowledge)[^"]*"|\bfetch\(|\bimport\(/,
+      file,
+    );
   // The projection reads the ledger. Only the owner organization service consumes it.
   assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-evidence\.ts"/), ["workstreams.ts"]);
   const projection = sources.find(([name]) => name === "grouping-evidence.ts")![1];
@@ -1084,7 +1097,7 @@ test("the organization decides nothing: only the composition root and the owner'
   assert.doesNotMatch(sources.find(([name]) => name === "grouping-source.ts")![1], /^import |\bimport\(|\brequire\(|\bfetch\(/m);
   // The checkout verifier (W2) is for display too: the composition root builds it, the organization takes its types,
   // and all it imports is the engine's own placement of folders.
-  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["compose.ts", "workstreams.ts"]);
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["compose.ts", "organize.ts", "workstreams.ts"]);
   const verifier = sources.find(([name]) => name === "workstream-checkouts.ts")![1];
   const reads = [...verifier.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(reads, ["./messaging/projects.ts"]);

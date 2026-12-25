@@ -335,6 +335,22 @@ export const api = {
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
   /** Team for a project: off, or ask (docs/team.md). */
   setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
+  setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),
+  /** A project's workstreams and sessions as they are organized, what waits for the owner, and what changed lately. */
+  organization: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").Organization>("/api/v1/working-state/organization?" + new URLSearchParams({ project }), signal),
+  /** Every automatic place. An engine from before session organization has no such route. */
+  automaticPlaces: (signal?: AbortSignal) => get<import("../../src/api-types.ts").AutomaticPlaces>("/api/v1/working-state/organization", signal),
+  organize: (request: import("../../src/api-types.ts").OrganizationRequest) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").OrganizationResult }>("/api/v1/working-state/organization", request),
+  /** What sessions sent about a project's tasks, in a run or not. */
+  projectUpdates: (project: string, limit: number, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").ProjectUpdates>(
+      "/api/v1/working-state/runs/updates?" + new URLSearchParams({ project, limit: String(limit) }),
+      signal,
+    ),
   /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
   teamRuns: (project: string, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),

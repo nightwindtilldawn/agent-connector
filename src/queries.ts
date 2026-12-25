@@ -1,4 +1,5 @@
 // What the workbench asks of the ledger.
+import { listedBy } from "./session-place.ts";
 import { readText } from "./files.ts";
 import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
 import { planReports } from "./plan-reports.ts";
@@ -35,7 +36,27 @@ function totals(row: any): TokenTotals {
 
 const openIfReachable = (state: SessionView["state"], reachable: boolean) => (state === "closed" && reachable ? "idle" : state);
 
-/** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
+/** Whether a session of the ledger runs, waits or is closed now, and takes messages: as `listSessions` shows it. */
+export function presence(
+  integrations: Integrations,
+  s: { key: string; agent: string; id: string; file: string | null; updatedAt: number | null; client: string | null },
+  claude: Map<string, ClaudeProcess>,
+  waiting: Set<string>,
+  reachable: Set<string>,
+): { state: SessionView["state"]; reachable: boolean } {
+  const integration = integrations.get(s.agent);
+  const observed = integration?.workbench?.state?.(s.id, s.file, s.updatedAt as number, claude, s.client as never);
+  const state = observed ?? (s.updatedAt && Date.now() - s.updatedAt < RECENT_MS ? "running" : "closed");
+  return {
+    state: waiting.has(s.key) ? "waiting" : openIfReachable(state, reachable.has(s.key)),
+    reachable: reachable.has(s.key) || (integration?.replies?.canQueue?.() ?? false),
+  };
+}
+
+/**
+ * `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. `beyond`: those that are listed past the
+ * limit too, however old they are (Organizer.listed).
+ */
 export function listSessions(
   db: Db,
   integrations: Integrations,
@@ -44,20 +65,22 @@ export function listSessions(
   limit = 300,
   reachable: Set<string> = new Set(),
   key?: string,
+  beyond: readonly string[] = [],
 ): SessionView[] {
   // A link can point outside the sidebar's most recent page. Restrict the SQL
   // before limiting rows, then apply the same visibility and live-state rules.
   // The page's sessions are chosen first, so only their calls are added up, not the whole ledger's.
   const keys = key === undefined ? [] : [key];
+  const organized = new Set(key === undefined ? beyond : []);
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
        WHERE s.key IN (
          SELECT key FROM sessions WHERE updated_at IS NOT NULL ${key === undefined ? "" : "AND key = ?"} ORDER BY updated_at DESC, key LIMIT ?
-       )
+       ) OR (s.updated_at IS NOT NULL AND s.key IN (SELECT value FROM json_each(?)))
        GROUP BY s.key ORDER BY s.updated_at DESC, s.key`,
     )
-    .all(...keys, limit) as any[];
+    .all(...keys, limit, JSON.stringify([...organized])) as any[];
   // A session's model is the one that wrote most of its output; the first by name when two wrote the same.
   const topModel = db.prepare(
     "SELECT model, SUM(output) AS written FROM events WHERE session = ? AND model <> 'Unknown' GROUP BY model ORDER BY written DESC, model LIMIT 1",
@@ -97,6 +120,8 @@ export function listSessions(
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
   const external: SessionView[] = [];
+  const inLedger = new Set(rows.map((r) => r.key));
+  const outside = [...organized].filter((k) => !inLedger.has(k));
   let indexed: ReturnType<Db["prepare"]> | undefined;
   for (const { id, workbench } of integrations.all()) {
     if (key !== undefined && !key.startsWith(id + ":")) continue;
@@ -128,7 +153,8 @@ export function listSessions(
       });
     }
     if (!workbench?.list) continue;
-    for (const s of workbench.list(limit, key?.slice(id.length + 1))) {
+    const list = (most: number, one?: string) => workbench.list?.(most, one) ?? [];
+    for (const s of key === undefined ? listedBy(id, list, limit, outside) : list(limit, key.slice(id.length + 1))) {
       if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
       external.push({
         ...s,
@@ -139,7 +165,7 @@ export function listSessions(
   }
   return [...fromLedger, ...external]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .slice(0, limit)
+    .filter((s, i) => i < limit || organized.has(s.key))
     .map((s) => ({ ...s, reply: integrations.get(s.agent)?.workbench?.footer?.(s), openIn: openIn(s.agent, s.sessionId) }));
 }
 

@@ -11,6 +11,8 @@ import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
 import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
+import { OrganizeSetting } from "./SessionOrganization.tsx";
+import { ORGANIZE_SETTING } from "./session-places.ts";
 import { TeamSetting, teamSupported, useOpenRun } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
 
@@ -142,6 +144,12 @@ export function ProjectSettings({
               <dd>{TEAM_SETTING[settings.team].label}</dd>
             </>
           )}
+          {settings?.organize !== undefined && settings.organize !== "off" && (
+            <>
+              <dt>Session organization</dt>
+              <dd>{ORGANIZE_SETTING[settings.organize].label}</dd>
+            </>
+          )}
         </dl>
         {mode === "off" ? (
           <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
@@ -160,6 +168,7 @@ export function ProjectSettings({
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
           {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
+          <OrganizeSetting project={id} settings={settings} act={act} />
         </details>
       </section>
       <section>
