@@ -15,6 +15,8 @@ import {
   TEAM_LIMITS,
   WORKSTREAM_NAME_LIMIT,
   type BoardColumn,
+  type AutomaticPlace,
+  type AutomaticPlaces,
   type Organization,
   type OrganizationResult,
   type OrganizedSession,
@@ -254,6 +256,23 @@ export class Organizer {
           })),
         recent: this.recent(project).filter((c) => visible(c.session)),
         moreSessions: shown.length - listed.size,
+      };
+    });
+  }
+
+  /** Every automatic place that stands, of all projects, and how many suggestions wait in each. */
+  places(visible: (session: string) => boolean = () => true): AutomaticPlaces {
+    return this.reading(() => {
+      const waiting = new Map<string, number>();
+      for (const w of this.all<{ project: string; session: string }>("SELECT project, session FROM session_places WHERE state = 'waiting' ORDER BY seq"))
+        if (visible(w.session)) waiting.set(w.project, (waiting.get(w.project) ?? 0) + 1);
+      return {
+        schema: ORGANIZATION_SCHEMA,
+        revision: this.revision(),
+        places: this.all<AutomaticPlace>(
+          "SELECT id, session, project, workstream, ground AS by, why, placed_at AS at FROM session_places WHERE state = 'placed' ORDER BY seq",
+        ).filter((p) => visible(p.session)),
+        waiting: [...waiting].map(([project, count]) => ({ project, count })),
       };
     });
   }

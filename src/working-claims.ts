@@ -50,6 +50,7 @@ import {
   type LeaderUntold,
   type OverseenTask,
   type ProgressReport,
+  type ProjectUpdates,
   type ProjectWorkSettings,
   type ProposalView,
   type ReportedEvidence,
@@ -3278,7 +3279,7 @@ export class WorkClaims {
   }
 
   /** What the run's sessions sent about its tasks, for the owner's page: the newest, oldest first, and how many came before. */
-  projectUpdates(project: string, limit: number): Omit<TeamUpdates, "run"> & { project: string } {
+  projectUpdates(project: string, limit: number): ProjectUpdates {
     const { run: _run, ...updates } = updatesOf(this.db, { project }, limit, (task, revision) => this.criteriaAt(task, revision));
     return { project, ...updates };
   }

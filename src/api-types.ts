@@ -1678,6 +1678,8 @@ export interface TeamUpdates {
   updates: TeamUpdate[];
   more: number;
 }
+/** The same for all of a project's tasks, in a run or not: `?project=` instead of `?run=`. */
+export type ProjectUpdates = Omit<TeamUpdates, "run"> & { project: string };
 
 /**
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
@@ -2252,6 +2254,24 @@ export interface Organization {
   recent: PlaceChange[];
   /** Sessions of the project beyond those listed. */
   moreSessions: number;
+}
+/** An automatic place that stands, whatever its project's setting is now. */
+export interface AutomaticPlace {
+  id: string;
+  session: string;
+  project: string;
+  workstream: string;
+  by: PlaceGround;
+  why: string;
+  at: number;
+}
+/** GET /api/v1/working-state/organization without a project: the automatic places of all, for the Workbench's grouping. */
+export interface AutomaticPlaces {
+  schema: typeof ORGANIZATION_SCHEMA;
+  revision: number;
+  places: AutomaticPlace[];
+  /** How many suggestions wait for the owner in each project that has any. */
+  waiting: Array<{ project: string; count: number }>;
 }
 /** POST /api/v1/working-state/organization */
 export type OrganizationRequest =

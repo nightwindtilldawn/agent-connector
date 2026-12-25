@@ -734,12 +734,8 @@ export function startServer({
           // word on what waits or was placed. Placing by hand stays with the workstreams.
           if (organizer && path === "/api/v1/working-state/organization" && method === "GET") {
             const project = url.searchParams.get("project");
-            if (!project) return json(res, 400, { error: "Name a project." });
-            return json(
-              res,
-              200,
-              organizer.view(project, (key) => desktopOwner || !desktopSession(key)),
-            );
+            const visible = (key: string) => desktopOwner || !desktopSession(key);
+            return json(res, 200, project ? organizer.view(project, visible) : organizer.places(visible));
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
             try {

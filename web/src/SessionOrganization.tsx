@@ -1,0 +1,200 @@
+// Session organization for one project (docs/adr/0008-session-organization.md): the setting, what waits for the owner,
+// and what was placed lately, each with its undo. Project details and Team show the same panel. The engine decides
+// everything; this only asks it, and says what it answered.
+import { useEffect, useState } from "react";
+import type { Organization, OrganizationRequest, OrganizeMode, ProjectWorkSettings } from "../../src/api-types.ts";
+import { api } from "./api.ts";
+import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedBy, WAITS, waitingGroups } from "./session-places.ts";
+import { Actions, Badge, Button, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
+import { watchQuery } from "./watchQuery.ts";
+import { useDraft } from "./Workstreams.tsx";
+
+/** Shown with Team on, and only by an engine that keeps the setting. */
+export function OrganizeSetting({
+  project,
+  settings,
+  act,
+}: {
+  project: string;
+  settings: ProjectWorkSettings | undefined;
+  act: (run: () => Promise<unknown>) => void;
+}) {
+  const saved = settings?.organize ?? "off";
+  const [draft, choose] = useDraft(saved);
+  const next = draft as OrganizeMode;
+  if (typeof settings?.organize !== "string" || settings.team === "off") return null;
+  return (
+    <>
+      <Select
+        label="Session organization"
+        value={next}
+        help={next === saved ? ORGANIZE_SETTING[saved].says : undefined}
+        onChange={(e) => choose(e.target.value)}
+      >
+        {(Object.keys(ORGANIZE_SETTING) as OrganizeMode[]).map((m) => (
+          <option key={m} value={m}>
+            {ORGANIZE_SETTING[m].label}
+          </option>
+        ))}
+      </Select>
+      {next !== saved && (
+        <Notice
+          tone={next === "off" ? "warning" : "info"}
+          title={`Not changed yet · ${ORGANIZE_SETTING[saved].label} to ${ORGANIZE_SETTING[next].label}`}
+          actions={
+            <Actions>
+              <Button variant="primary" subject={`${project}:${next}`} onClick={() => act(() => api.setProjectOrganize(project, next))}>
+                Change to {ORGANIZE_SETTING[next].label}
+              </Button>
+              <Button subject={`${project}:${saved}`} onClick={() => choose(saved)}>
+                Keep {ORGANIZE_SETTING[saved].label}
+              </Button>
+            </Actions>
+          }
+        >
+          {organizeEffects(next, settings.mode).map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </Notice>
+      )}
+    </>
+  );
+}
+
+interface Shown {
+  nameOf: (session: string) => string;
+  /** Shows a session. */
+  open: (session: string) => void;
+}
+
+export function SessionOrganization({ project, changes, ...shown }: Shown & { project: string; changes: EventTarget }) {
+  const [now, show] = useState<Organization | null>(null);
+  const [failed, fail] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [said, say] = useState<string[]>([]);
+  useEffect(() => {
+    show(null);
+    say([]);
+    return watchQuery(
+      changes,
+      (signal) => api.organization(project, signal),
+      (answer) => {
+        show(answer);
+        fail(false);
+      },
+      () => fail(true),
+    );
+  }, [project, changes]);
+  if (!now) return failed ? <Notice tone="warning">How sessions are organized couldn't be read. It is tried again at the next change.</Notice> : null;
+
+  async function decide(request: OrganizationRequest) {
+    setBusy(true);
+    say([]);
+    try {
+      const { result } = await api.organize(request);
+      say([...new Set(result.skipped.map((s) => s.reason))]);
+    } catch (error) {
+      say([error instanceof Error ? error.message : "It couldn't be done."]);
+    } finally {
+      setBusy(false);
+      changes.dispatchEvent(new Event("change"));
+    }
+  }
+  return <OrganizationPanel now={now} busy={busy} said={said} decide={decide} {...shown} />;
+}
+
+/** The same, for a page that reads the project's organization itself. */
+export function OrganizationPanel({
+  now,
+  busy,
+  said,
+  decide,
+  nameOf,
+  open,
+}: Shown & {
+  now: Organization;
+  busy: boolean;
+  /** What the last decision couldn't do, in words. */
+  said: string[];
+  decide: (request: OrganizationRequest) => Promise<unknown>;
+}) {
+  const { project } = now;
+  const groups = waitingGroups(now);
+  const standing = now.recent.filter((c) => !c.ended);
+  if (now.policy === "off" && !groups.length && !now.recent.length) return null;
+  const name = (id: string) => now.workstreams.find((w) => w.id === id)?.name ?? "an archived workstream";
+  const session = (key: string) => (
+    <Button variant="quiet" size="sm" onClick={() => open(key)}>
+      {nameOf(key)}
+    </Button>
+  );
+  const has = coverage(now);
+  return (
+    <div className="organized">
+      <p>
+        {has.placed} of {has.sessions} sessions are in a workstream
+        {has.automatic > 0 && <>, {has.automatic} of them placed automatically</>}.
+      </p>
+      {said.length > 0 && <Notice tone="warning">{said.join(" ")}</Notice>}
+      {groups.map((g) => {
+        const ids = g.rows.map((r) => r.id);
+        const subject = ids.join(" ");
+        return (
+          <section key={g.key} className="organizedGroup" aria-label={g.name}>
+            <strong>{g.name}</strong> {!g.workstream && <Badge>New workstream</Badge>}
+            {g.purpose && <p>{g.purpose}</p>}
+            <ul>
+              {g.rows.map((r) => (
+                <li key={r.id}>
+                  {session(r.session)}
+                  <small>
+                    {r.why} {r.waits !== "suggest" && WAITS[r.waits]}
+                  </small>
+                </li>
+              ))}
+            </ul>
+            <Actions>
+              <Button variant="primary" size="sm" busy={busy} subject={subject} onClick={() => void decide({ project, action: "approve", ids })}>
+                {g.workstream ? "Place" : "Create and place"}
+              </Button>
+              <Button size="sm" busy={busy} subject={subject} onClick={() => void decide({ project, action: "decline", ids })}>
+                Decline
+              </Button>
+            </Actions>
+          </section>
+        );
+      })}
+      {now.recent.length > 0 && (
+        <Disclosure summary="Placed automatically" meta={String(now.recent.length)}>
+          <ul>
+            {now.recent.map((c) => (
+              <li key={c.id}>
+                {session(c.session)}
+                <small>
+                  {c.from ? `${name(c.from)} → ${name(c.to)}` : name(c.to)}
+                  {c.approved && " · you approved it"}
+                  {c.ended ? ` · ${endedAs(c)}` : ` · ${placedBy({ by: c.by, why: "" })}`}
+                </small>
+                {!c.ended && (
+                  <Button size="sm" busy={busy} subject={c.id} onClick={() => void decide({ project, action: "undo", ids: [c.id] })}>
+                    Undo
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {standing.length > 1 && (
+            <Confirm
+              label="Undo all"
+              size="sm"
+              disabled={busy}
+              subject={`${project}:${now.revision}`}
+              question="Every automatic place in this project is taken back, and none of these workstreams is given to those sessions again by itself. What you placed stays."
+              onConfirm={() => decide({ project, action: "undo", ids: "all", revision: now.revision })}
+            />
+          )}
+        </Disclosure>
+      )}
+    </div>
+  );
+}
