@@ -1195,12 +1195,13 @@ export class Workstreams {
     );
   }
 
-  /** Whether any workstream of a project has this name's key, or had it: hidden, archived and renamed ones too. */
-  nameUsed(project: string, key: string): boolean {
+  /** Whether any workstream of a project, other than `except`, has this name's key, or had it: hidden, archived and renamed ones too. */
+  nameUsed(project: string, key: string, except = ""): boolean {
     return !!this.one(
-      `SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? LIMIT 1`,
+      `SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? AND w.id <> ? LIMIT 1`,
       project,
       key,
+      except,
     );
   }
 

@@ -92,7 +92,7 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
     say([]);
     try {
       const { result } = await api.organize(request);
-      say([...new Set(result.skipped.map((s) => s.reason))]);
+      say([...new Set([...result.skipped.map((s) => s.reason), ...result.notes])]);
     } catch (error) {
       say([error instanceof Error ? error.message : "It couldn't be done."]);
     } finally {
@@ -120,7 +120,6 @@ export function OrganizationPanel({
 }) {
   const { project } = now;
   const groups = waitingGroups(now);
-  const standing = now.recent.filter((c) => !c.ended);
   if (now.policy === "off" && !groups.length && !now.recent.length) return null;
   const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
   const session = (key: string) => (
@@ -183,7 +182,7 @@ export function OrganizationPanel({
               </li>
             ))}
           </ul>
-          {standing.length > 1 && (
+          {now.standing > 1 && (
             <Confirm
               label="Undo all"
               size="sm"

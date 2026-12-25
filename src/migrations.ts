@@ -3308,7 +3308,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           at INTEGER NOT NULL
         ) WITHOUT ROWID;
         CREATE TRIGGER organized_workstreams_kept AFTER UPDATE OF state ON workstreams
-          WHEN NEW.state = 'active' AND OLD.state <> 'active' AND EXISTS (SELECT 1 FROM organized_workstreams o WHERE o.workstream = NEW.id AND o.cleared = 1)
+          WHEN NEW.state = 'active' AND OLD.state <> 'active' AND EXISTS (SELECT 1 FROM organized_workstreams o WHERE o.workstream = NEW.id)
           BEGIN UPDATE organized_workstreams SET cleared = 0, kept = 1 WHERE workstream = NEW.id; END;
         CREATE TABLE organize_calls (session TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX organize_calls_session ON organize_calls(session, at);

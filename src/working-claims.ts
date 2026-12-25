@@ -1492,10 +1492,18 @@ export class WorkClaims {
     return !!this.deps.organization && !!this.row("SELECT 1 FROM work_project_settings WHERE organize <> 'off' LIMIT 1");
   }
 
+  /** Whether the sessions of this folder's project are organized: its project is told for certain. */
+  private organizesFrom(workspace: string | null): boolean {
+    const on = (project: string | null | undefined) => !!project && this.settings(project).organize !== "off";
+    return on(this.deps.projectOf(workspace)) && on(this.projectNow(workspace));
+  }
+
   /** organize_sessions, one agent write: identity, access, grant, replay and record are those of a task's. */
   organizeSessions(caller: AgentCaller, args: Record<string, unknown>): AgentOutcome {
     const organization = this.deps.organization;
-    if (!organization) return refusal(organizeOff());
+    // As with propose_plan: the tool is offered to every session while any project is organized. Where the caller's
+    // isn't, or can't be told, the call is no task write: nothing is settled, counted or recorded for it.
+    if (!organization || !this.organizesFrom(caller.principal.workspace)) return refusal(organizeOff());
     return this.agentWrite(caller, "organize", args, (at, project) => organization.answer(caller, project, args, at));
   }
 
@@ -2039,7 +2047,7 @@ export class WorkClaims {
    * holds, or because its identity doesn't meet the trust the tool needs (src/messaging/agent-api.ts). Like any
    * refusal it is recorded and charged, and its request id keeps the refusal, so a retry with it later gets the same
    * answer. A proposal from a project with Team off, or one that can't be told, is no task write there, refused here
-   * or in proposePlan.
+   * or in proposePlan. The same goes for organize_sessions where sessions aren't organized.
    */
   dispatchRefused(
     caller: Pick<AgentCaller, "principal" | "integration" | "request">,
@@ -2048,6 +2056,7 @@ export class WorkClaims {
     why: "access" | "identity" = "access",
   ) {
     if (operation === "propose" && !this.proposesFrom(caller.principal.workspace)) return;
+    if (operation === "organize" && !this.organizesFrom(caller.principal.workspace)) return;
     const at = this.clock();
     this.tx(() => {
       this.settleDue(at);

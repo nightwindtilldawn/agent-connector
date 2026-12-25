@@ -2252,6 +2252,8 @@ export interface Organization {
   sessions: OrganizedSession[];
   waiting: WaitingPlace[];
   recent: PlaceChange[];
+  /** Every automatic place that stands, also those `recent` and `sessions` no longer have. */
+  standing: number;
   /** Sessions of the project beyond those listed. */
   moreSessions: number;
 }
@@ -2282,4 +2284,6 @@ export interface OrganizationResult {
   done: number;
   /** What wasn't done, and why, in words for the owner. */
   skipped: Array<{ id: string; reason: string }>;
+  /** What the owner should know of what was done. */
+  notes: string[];
 }
