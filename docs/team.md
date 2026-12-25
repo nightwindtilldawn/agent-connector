@@ -390,8 +390,8 @@ A test makes generated histories of a run (`test/team-owes-histories.test.ts`) a
 
 A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. What counts as acting:
 
-- a message to it from the session that leads the run at that moment, that was sent after the report and has reached it. One that is held for approval counts once it is approved, and a reply that waits for `get_replies` or for the end of the worker's turn counts once it is handed over. Until then the leader isn't told of that blocker, and the owner isn't shown it as unanswered: the answer comes by itself;
-- anything Agent Connector sends it for the owner after the report, such as a reply written in the app, once it was handed over;
+- a message to it from the session that leads the run at that moment, that was written after the report, once the worker's client has started on it or the worker fetched it. One that is held for approval, waits for `get_replies` or for the end of the worker's turn, or is with the client and not started is no answer yet. While such a message is on its way the leader isn't told of that blocker, and the owner isn't shown it as unanswered: the answer comes by itself;
+- anything Agent Connector sends it for the owner after the report, such as a reply written in the app, once the worker's client has started on it;
 - a new revision of the task that the owner has approved;
 - the task named in `blockedOn` becoming done after the report;
 - the owner declining the claim's proposal.
@@ -413,7 +413,9 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 **The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
 
 - it comes back after the owner answered it, or after the leader was told of it and answered; or
-- the leader was told of two others since the owner last answered. Only those it was really told of count: a wake-up counts once the leader's client started on it. The worker's report asks the journal about the wake-ups to its leader first.
+- the leader was told of two others that were reported after the one the owner last answered. Only those it was really told of count: a wake-up counts once the leader's client started on it. The worker's report asks the journal about the wake-ups to its leader first.
+
+Both go by the numbers of the reports in the ledger, not by which of a telling and an answer the engine happened to record first (`toldOf` and `settledOnce` in `src/team-blockers.ts`). A telling of the blocker the owner answered takes nothing from the allowance that answer began. A leader was told of a blocker it answered if it was told of that report or of one before.
 
 From then on every blocker of the task at that revision is the owner's, whoever leads the run and whoever holds the task, and the leader's messages no longer count as an answer. Only the owner's answer or another approved revision ends that. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in.
 

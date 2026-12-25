@@ -909,6 +909,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team (draft, switched off): whose a blocker is no longer depends on the order the engine heard of a wake-up and an answer in. The leader's allowance counts blockers reported after the one the owner answered last, and a leader's answer goes with a telling of the same report, whichever was recorded first. Before, a telling recorded after the owner's answer to the same blocker used up part of the new allowance.
 - Team (draft, switched off): the owner's reply from the app that its session's client starts on after the session reported again answers nothing. Before, it was placed after everything recorded so far and so ended an escalation made for a later report, and began the leader's allowance of two blockers anew.
 - Team (draft, switched off): a wake-up tells the leader of a blocker once the leader's client has started on it, the rule an answer by message follows. Before, a wake-up that was only with the client counted, and a blocker that became the owner's by that count stayed so when the client then refused the wake-up.
 - Team (draft, switched off): a verdict given after its run was stopped is no longer described as advice from before the review setting. That is said only where the level recorded with the verdict shows it.

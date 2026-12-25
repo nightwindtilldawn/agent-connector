@@ -681,6 +681,71 @@ test("a wake-up its leader's client started on told the leader, also when only t
     assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
   }));
 
+// Codex round 20: the leader's client starts on the wake-up for a blocker and the worker's client on the owner's answer
+// to it, and the engine hears of the two from different places. Which it recorded first decided whether the telling
+// took from the allowance the answer began. Whose a blocker is goes by the reports, so the order makes no difference.
+for (const [route, send] of [
+  ["the app's reply box", (s: Setup) => queued(s, () => s.say("owner", WORKER))],
+  ["messaging", (s: Setup) => queued(s, () => s.writes(WORKER))],
+] as const)
+  for (const first of ["the owner's answer", "the leader's wake-up", "both by the worker's next report"] as const)
+    test(`the owner's answer through ${route} and the leader's wake-up for the same blocker, both started on, ${first} heard of first: the telling takes nothing from the allowance`, () =>
+      within(async (s) => {
+        const { run, claim } = await held(s, false);
+        await blocked(s, claim, A);
+        const id = await send(s);
+        await s.tick();
+        const wake = lastTo(s, LEAD);
+        assert.deepEqual([sent(s, LEAD).at(-1), s.messenger.journal.get(wake)?.state], [["task-blocked"], "queued"]);
+        // Both clients have started. Nothing has asked yet.
+        s.starts(wake);
+        if (s.replied.has(id)) s.replied.set(id, "started");
+        else s.starts(id);
+        const [leader, worker] = [LEAD, WORKER].map((session) => ({ agent: "test", sessionId: session.slice("test:".length) }));
+        if (first === "the owner's answer") {
+          s.workClaims.sweep();
+          s.messenger.follow(Date.now(), worker);
+          s.messenger.follow(Date.now(), leader);
+        } else if (first === "the leader's wake-up") {
+          s.messenger.follow(Date.now(), leader);
+          s.messenger.follow(Date.now(), worker);
+          s.workClaims.sweep();
+        }
+        await blocked(s, claim, B);
+        assert.deepEqual(
+          s.db
+            .prepare("SELECT kind FROM team_blockers_facts WHERE kind IN ('told', 'answer') AND state = 'stands' ORDER BY kind")
+            .all()
+            .map((f) => f.kind),
+          ["answer", "told"],
+        );
+        await s.turn(LEAD, s.read);
+        await blocked(s, claim, C);
+        // The second since the owner's answer, not the third: it is still its leader's, and the leader's answer counts.
+        assert.equal(Number(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE kind = 'escalated'").get()!.n), 0);
+        await s.restart();
+        await s.say(LEAD, WORKER);
+        await s.restart();
+        for (let i = 0; i < 3; i++) await s.tick();
+        assert.deepEqual([asked(s, run).includes("work-open"), listed(s, run)], [true, [["one", null, null]]]);
+      }));
+
+for (const first of ["the leader's answer", "the leader's wake-up"] as const)
+  test(`the leader's answer and its wake-up for the same blocker, both started on, ${first} heard of first: it was told of what it answered, and what comes back is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.tick();
+      const wake = lastTo(s, LEAD);
+      const id = await queued(s, () => s.say(LEAD, WORKER));
+      s.starts(wake);
+      s.starts(id);
+      const [leader, worker] = [LEAD, WORKER].map((session) => ({ agent: "test", sessionId: session.slice("test:".length) }));
+      for (const to of first === "the leader's answer" ? [worker, leader] : [leader, worker]) s.messenger.follow(Date.now(), to);
+      await blocked(s, claim, A);
+      assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    }));
+
 test("a recorded answer keeps its place and time, and so does a reply once it stands", () =>
   within(async (s) => {
     const { claim } = await held(s, false);
@@ -1046,11 +1111,18 @@ interface Waits {
 /** The owner's last answer that stands: what was the owner's before it no longer is, and the leader is told again. */
 const ownerAt = (e: Entry) => e.facts.findLastIndex((f) => f.what === "answer" && f.owner && f.stands);
 const isOwners = (e: Entry) => e.facts.some((f, i) => f.what === "owner's" && i > ownerAt(e));
-const toldSince = (e: Entry) => new Set(e.facts.filter((f, i) => f.what === "told" && f.stands && i > ownerAt(e)).map((f) => f.key));
-/** Whether an answer didn't settle it if it comes back: the owner's, or a leader's that had been told of it. */
+/**
+ * What the leader was told of that was reported after the report the owner answered last. By the reports, never by
+ * which of a telling and an answer was heard of first: the model hears of them in an order of its own (`arrivals`).
+ */
+const toldSince = (e: Entry) => {
+  const answered = Math.max(0, ...e.facts.filter((f) => f.what === "answer" && f.owner && f.stands).map((f) => f.report ?? 0));
+  return new Set(e.facts.filter((f) => f.what === "told" && f.stands && (f.report ?? 0) > answered).map((f) => f.key));
+};
+/** Whether an answer didn't settle it if it comes back: the owner's, or a leader's that was told of that report or one before. */
 const settled = (e: Entry, key: string) => {
   const mine = e.facts.slice(e.anew.get(key) ?? 0).filter((f) => f.key === key && f.stands);
-  return mine.some((f, i) => f.what === "answer" && (f.owner || mine.slice(0, i).some((t) => t.what === "told")));
+  return mine.some((f) => f.what === "answer" && (f.owner || mine.some((t) => t.what === "told" && (t.report ?? 0) <= (f.report ?? 0))));
 };
 
 test("in generated histories every open blocker is on its way to the leader, waits for the leader's answer, or is on the owner's list", async () => {
@@ -1090,7 +1162,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
       const approved = (key: string) => s.workClaims.runTasks(run).find((t) => t.key === key)!.approvedRevision;
       const done = (key: string) => s.workingState.task(ids[key]!)!.status === "done";
       const tell = (key: string, w: Waits, id: string) => {
-        w.entry.facts.push({ what: "told", id, stands: true, key: w.key });
+        w.entry.facts.push({ what: "told", id, stands: true, key: w.key, report: w.report });
         told.push({ who: `${leader} ${key} ${w.revision} ${w.key}`, at: Date.now(), id });
       };
       const fails = (id: string) => {
@@ -1175,8 +1247,14 @@ test("in generated histories every open blocker is on its way to the leader, wai
       };
       /** What the journal has heard since: a turn of the recipient took the message, and a pass or its own report asked. */
       const arrivals = () => {
-        starts();
-        for (const id of [...pending.keys()]) if (s.messenger.journal.get(id)?.state === "observed") arrive(id);
+        // The engine hears of the leader's wake-ups and of the answers in an order of its own. The model takes either
+        // order, by the history's own dice: whose a blocker is must not depend on it.
+        const answered = () => {
+          for (const id of [...pending.keys()]) if (s.messenger.journal.get(id)?.state === "observed") arrive(id);
+        };
+        const order = next() < 0.5 ? [starts, answered] : [answered, starts];
+        saw(order[0] === starts ? "tellings heard first" : "answers heard first");
+        for (const hear of order) hear();
       };
       const answers = (key: string, id: string | null, owner: boolean) => {
         if (id === null) return;

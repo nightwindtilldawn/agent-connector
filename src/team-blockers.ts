@@ -88,24 +88,37 @@ const openOf = (db: Db, task: string) => db.prepare("SELECT * FROM team_blockers
 const escalated = (db: Db, task: string, revision: number): boolean =>
   db.prepare("SELECT 1 FROM team_blockers_owners WHERE task = ? AND revision = ?").get(task, revision) !== undefined;
 
-/** The blockers of a task its leader was told of since the owner answered last: the leader's allowance counts these. */
+/**
+ * The blockers of a task its leader was told of that were reported after the one the owner answered last: the leader's
+ * allowance counts these.
+ *
+ * What came before what is told by the reports, which the ledger numbers, and never by the order the engine learned of
+ * a telling and an answer in. The leader's client starts on a wake-up, the worker's client starts on the owner's
+ * answer, and the engine hears of the two from different places in an order of its own. So a telling of the blocker
+ * the owner answered, or of one before it, takes nothing from the allowance that answer began, whichever was recorded
+ * first.
+ */
 const toldOf = (db: Db, task: string, revision: number): number[] =>
   (
     db
       .prepare(
-        `SELECT DISTINCT blocker FROM team_blockers_tellings WHERE task = ?1 AND revision = ?2 AND id > (
-           SELECT coalesce(max(id), 0) FROM team_blockers_facts WHERE task = ?1 AND revision = ?2 AND kind = 'answer' AND how IN ('o', 'd') AND state = 'stands')`,
+        `SELECT DISTINCT blocker FROM team_blockers_tellings WHERE task = ?1 AND revision = ?2 AND report > (
+           SELECT coalesce(max(report), 0) FROM team_blockers_facts WHERE task = ?1 AND revision = ?2 AND kind = 'answer' AND how IN ('o', 'd') AND state = 'stands')`,
       )
       .all(task, revision) as Array<{ blocker: number }>
   ).map((r) => Number(r.blocker));
 
-/** The answers to a blocker by the owner, or by a leader that had been told of it, by their ids: if it comes back, they didn't settle it. */
+/**
+ * The answers to a blocker by the owner, or by a leader that had been told of it, by their ids: if it comes back, they
+ * didn't settle it. A leader had been told of it if it was told of the report its answer was to, or of one before:
+ * again by the reports and not by which of the two the engine recorded first.
+ */
 const settledOnce = (db: Db, row: BlockerRow): number[] =>
   (
     db
       .prepare(
         `SELECT a.id FROM team_blockers_facts a WHERE a.blocker = ?1 AND a.kind = 'answer' AND a.state = 'stands' AND a.report > ?2 AND (a.how <> 'm'
-           OR EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = ?1 AND t.report > ?2 AND t.id < a.id)) ORDER BY a.id`,
+           OR EXISTS (SELECT 1 FROM team_blockers_tellings t WHERE t.blocker = ?1 AND t.report > ?2 AND t.report <= a.report)) ORDER BY a.id`,
       )
       .all(row.id, row.anew) as Array<{ id: number }>
   ).map((a) => Number(a.id));
