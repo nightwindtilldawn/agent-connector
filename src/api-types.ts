@@ -1678,7 +1678,7 @@ export interface TeamUpdates {
   updates: TeamUpdate[];
   more: number;
 }
-/** The same for all of a project's tasks, in a run or not: `?project=` instead of `?run=`. */
+/** The same for a project's tasks that no run has or had, as independent sessions report on: `?project=` instead of `?run=`. */
 export type ProjectUpdates = Omit<TeamUpdates, "run"> & { project: string };
 
 /**

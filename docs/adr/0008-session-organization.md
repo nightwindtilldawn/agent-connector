@@ -22,7 +22,7 @@ One more per-project setting, `organize`, beside `team`: `off` (the default), `s
 |---|---|---|
 | `web/src/team-view.ts`, `streamRows` | The Team filter's rows are the workstreams of the run's tasks and its plan | A workstream with no task in the run has no row. The new answer gives every active workstream |
 | `web/src/team-compose.ts`, `inRun`, `candidates` | The sessions Team names are those of the run, the holders of roles and those listed as open now | An independent or closed session isn't there. The new answer has every top session of the project |
-| `src/team-updates.ts` | The conversation's updates are those of one run's tasks | Read for the project too, with the same shape |
+| `src/team-updates.ts` | The conversation's updates are those of one run's tasks | Read for the project too, for the tasks no run has or had, with the same shape |
 | `web/src/workspace.ts`, `placementOf` | Owner's choice, verified checkout, the one workstream of live work, the A5 slot, folder | Kept. The automatic place takes the A5 slot. The order becomes one shared function, so the Workbench and Team can't disagree |
 | Workstreams W1 to W6 | Names, revision, archive, owner choices, checkout matches, audit | Reused. The owner's choice and a checkout match end an automatic place by trigger |
 | Suggest grouping (#161) | The owner starts it, picks rows, undoes them. Needs every task in one workstream and no live work | Kept as it is. Its evidence idea (tasks held, reviews never decide) is the one used here |
@@ -40,7 +40,7 @@ One owner route answers it, whatever `organize` is set to: `GET /api/v1/working-
 
 Without a project, the same route answers every automatic place that stands. The Workbench groups its sessions with that.
 
-`POST` to it is the owner's word: `approve` or `decline` what waits, and `undo` places, by the ids shown. What can't be done any more is left out and said. `GET /api/v1/working-state/runs/updates` takes `?project=` in place of `?run=` for the updates of all of a project's tasks.
+`POST` to it is the owner's word: `approve` or `decline` what waits, and `undo` places, by the ids shown. What can't be done any more is left out and said. `GET /api/v1/working-state/runs/updates` takes `?project=` in place of `?run=` for the updates of the project's tasks that no run has or had.
 
 A session's project is where the Workbench shows it (`src/session-projects.ts`), so a session whose worktree was removed is still there. That is for the owner's eyes only: what an agent sees is decided more strictly (next section). A desktop-only source is answered to the desktop app only, as in the session list.
 
@@ -157,7 +157,7 @@ The order, the same in the Workbench and in Team:
 1. the owner's choice, General and Unassigned included; 2. a verified checkout; 3. the one workstream of live work; 4. the automatic place; 5. the folder's project.
 
 - An automatic place is never stored as the owner's choice. When the owner places the session or a checkout matches it, the automatic place ends in that same statement.
-- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. When organization archived the workstream it left, because it was empty by then, the undo restores it first. If another workstream has its name by then, or the project is full, the place is taken back all the same and the owner is told. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
+- **Undo** takes back exactly the place it names. After a move the session goes back to where it was, if that place could stand now. When organization archived the workstream it left, because it was empty by then, the undo restores it first. Where it can't go back, the place is taken back all the same and the owner is told why: the owner had declined it there, something else has the name or asks for it, the project is full, or the session left the project. If the session was placed anew since, the undo leaves it out and says so. "Undo all" ends every automatic place of the project and brings none back.
 - An undone or declined place isn't tried again (rule 2 above). A new workstream that was declined is known by its name, whoever makes one of that name later.
 - **Archiving a workstream** ends the automatic places in it. Its sessions can be placed elsewhere.
 - Every step stays in the history. The audit log names the session, the leader or the engine that acted, never the owner.

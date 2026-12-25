@@ -6,7 +6,7 @@
 // The board and the run's answer are read at different moments. What a task's buttons act on (its proposal and
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
-import { conversationUpdates, organizes } from "./team-organized.ts";
+import { organizes } from "./team-organized.ts";
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
@@ -323,10 +323,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
   const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
   const sent = answers.updates !== null && answers.updates.run === run?.id ? answers.updates : null;
-  // What independent sessions sent is part of the team's conversation where their places are organized.
-  const inRuns = new Set(answers.runs.runs.flatMap((r) => r.tasks.map((t) => t.task)));
-  const updates = conversationUpdates(run, sent, answers.projectUpdates, inRuns);
-  const independent = updates.before.map((u) => updateOf(u, streamOf(u.task)));
+  // What independent sessions sent is part of the team's conversation where their places are organized. It has its own
+  // order in the ledger, and stands among the run's lines by its times.
+  const independent = (answers.projectUpdates?.updates ?? []).map((u) => updateOf(u, streamOf(u.task)));
   if (run) {
     work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
     for (const p of plans) {
@@ -335,7 +334,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
         work.push(line(`plan:${p.id}:decided`, p.decidedAt, `plan-${p.state}`));
     }
     // The last plan is the approved one, if any is: whatever was sent of its tasks came after it.
-    for (const u of updates.during) work.push(updateOf(u, streamOf(u.task)));
+    for (const u of sent?.updates ?? []) work.push(updateOf(u, streamOf(u.task)));
     if (run.state === "paused" && run.pausedAt !== null) state.push(line("paused", run.pausedAt, "paused"));
     if (run.endedAt !== null) state.push(line("ended", run.endedAt, "ended"));
     // Each leader's words for the time it led, by the engine's own record of it. An engine without one can't say whose
@@ -386,7 +385,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
   }
-  const conversation = oneConversation(oneConversation(past, before, independent), work, state, leads, after);
+  const talked = oneConversation(oneConversation(past, before), work, state, leads, after);
+  // The earlier of the two begins: nothing stands before the first line of all.
+  const conversation = oneConversation(...[talked, independent].sort((a, b) => (a[0]?.at ?? 0) - (b[0]?.at ?? 0)));
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
@@ -514,7 +515,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     earlier,
     conversation,
     organization: organized,
-    moreUpdates: run ? (sent?.more ?? null) : (answers.projectUpdates?.more ?? 0),
+    moreUpdates: run && !sent ? null : (sent?.more ?? 0) + (answers.projectUpdates?.more ?? 0),
     loops,
     moreLoops: cutLoops === true || cutLoops?.includes(project) === true,
     permissions,

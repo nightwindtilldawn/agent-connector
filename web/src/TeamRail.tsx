@@ -3,7 +3,7 @@
 // (web/src/team-room.ts), whose shape a later organization answer can fill without this column changing.
 import { type ReactNode, useId, useState } from "react";
 import type { RoomPlace } from "./team-room.ts";
-import { presenceName, type Roster } from "./team-roster.ts";
+import { presenceName, type Roster, type RosterSession } from "./team-roster.ts";
 import { PressIcon } from "./TeamParts.tsx";
 import { PressButton } from "./TeamParts.tsx";
 import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
@@ -45,6 +45,7 @@ export function TeamRail({
   // A project can have hundreds of past sessions: a group begins with the first of them, and the rest is a press away.
   const [whole, showWhole] = useState<ReadonlySet<string>>(new Set());
   const streamName = (id: string) => roster.workstreams.find((w) => w.id === id)?.name ?? id;
+  const does = (s: RosterSession) => [s.role, s.activity, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ");
   return (
     <aside className="team-rail" aria-label="Team organization">
       <div className="team-rail-head">
@@ -109,8 +110,8 @@ export function TeamRail({
                     {s.leader && <LeaderIcon />}
                   </>
                 }
-                help={[s.role, s.activity, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ")}
-                title={`${s.name}\n${s.role} · ${s.activity}`}
+                help={does(s)}
+                title={`${s.name}\n${does(s)}`}
                 selected={place.session === s.session}
                 onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
                 end={

@@ -170,7 +170,7 @@ export interface TeamAnswers {
   updates: TeamUpdates | null;
   /** Where the project's sessions are organized, or null from an engine without it (docs/session-organization.md). */
   organization?: Organization | null;
-  /** What was sent about all of the project's tasks. Read only where organization has a say. */
+  /** What was sent about the project's tasks that no run has or had. Read only where organization has a say. */
   projectUpdates?: ProjectUpdates | null;
   /** The run's sessions that the workbench's own list doesn't have, each looked up by itself: that list holds only the newest. */
   unlisted: ListedSession[];

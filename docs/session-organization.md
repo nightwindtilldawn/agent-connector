@@ -99,7 +99,7 @@ Both are offered only while some project has organization on, and only to integr
 
 An integration's sessions appear in the leader's list when it declares `teamOverview`, and it gets the tools it names in `tools` (`src/messaging/integration.ts`). Nothing in the shared code names a provider.
 
-Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/working-state/runs/updates?project=`. Shapes are in `src/api-types.ts`.
+Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/working-state/runs/updates?project=` for what was sent about the tasks no run has or had. Shapes are in `src/api-types.ts`.
 
 ## Looking at it
 

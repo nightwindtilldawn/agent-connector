@@ -447,7 +447,7 @@ export function TeamPage({
   // What session organization asks: every question, or those about the workstream that is shown.
   const organization = data.organization ?? null;
   const asked = organization && { ...organization, waiting: organization.waiting.filter((p) => shown === null || p.workstream === shown) };
-  const questions = asked ? waitingGroups(asked).length : 0;
+  const owed = waiting.length + (asked ? waitingGroups(asked).length : 0);
   const settings = sample ? undefined : context.board.projects.find((p) => p.project === project.id);
   const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
   const shared: Shared = {
@@ -645,13 +645,13 @@ export function TeamPage({
                 }}
               />
               <PressIcon
-                label={sideShown ? "Hide the overview" : waiting.length ? `Show the overview: ${waiting.length} need you` : "Show the overview"}
+                label={sideShown ? "Hide the overview" : owed ? `Show the overview: ${owed} need you` : "Show the overview"}
                 icon={<PanelIcon />}
                 aria-expanded={sideShown}
                 subject={sideShown ? "side-hide" : "side-show"}
                 onPress={() => (sideInline ? keep((now) => ({ ...now, side: !now.side })) : setDrawer(drawer === "side" ? null : "side"))}
               />
-              {!sideShown && waiting.length > 0 && <Badge tone="warning">{waiting.length}</Badge>}
+              {!sideShown && owed > 0 && <Badge tone="warning">{owed}</Badge>}
             </span>
           </div>
         </header>
@@ -794,8 +794,8 @@ export function TeamPage({
             </Notice>
           ))}
         <section aria-label="Needs you">
-          <h2>{waiting.length + questions ? `Needs you (${waiting.length + questions})` : "Needs you"}</h2>
-          {waiting.length + questions === 0 && !organizing.said.length ? (
+          <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
+          {owed === 0 && !organizing.said.length ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">

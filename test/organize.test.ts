@@ -526,7 +526,26 @@ run("an undo is done also where the workstream before can't come back, and says 
   w.owner("Printing");
   const undone = w.organizer.decide({ project: w.project, action: "undo", ids: [w.of(OTHER).place.id] });
   assert.deepEqual([undone.done, undone.skipped, w.at(OTHER)], [1, [], null]);
-  assert.match(undone.notes.join(), /"Printing", where the session was before, stays archived: another workstream has its name now/);
+  assert.match(undone.notes.join(), /"Printing", where the session was before, stays archived: something else has its name now/);
+});
+
+run("an undo puts nobody back where the owner declined them, or over a plan that waits for the name", async (w) => {
+  const [a, b] = [w.owner("Alpha"), w.owner("Beta")];
+  await w.says(OTHER, { purpose: "Alpha", workstream: { existing: a } });
+  await w.says(OTHER, { purpose: "Beta", workstream: { existing: b } });
+  assert.equal((await w.says(OTHER, { purpose: "Alpha again", workstream: { existing: a } })).outcome, "waiting");
+  w.organizer.decide({ project: w.project, action: "decline", ids: w.view().waiting.map((x) => x.id) });
+  const undo = (session: string) => w.organizer.decide({ project: w.project, action: "undo", ids: [w.of(session).place.id] });
+  assert.match(undo(OTHER).notes.join(), /isn't put back in "Alpha": you had taken it out of there, or declined it/);
+  assert.equal(w.at(OTHER), null);
+
+  await w.says(WORKER, w.make("Printing", "Paper"));
+  await w.says(WORKER, { purpose: "Beta", workstream: { existing: b } });
+  const plan = { schema: PLAN_SCHEMA, workstream: { create: { name: "PRINTING", purpose: "Paper" } }, tasks: [task("one")] };
+  await w.call(LEAD, "propose_plan", { run: w.start(), designation: w.leader, plan });
+  const undone = undo(WORKER);
+  assert.deepEqual([undone.done, w.at(WORKER), w.names().sort()], [1, null, ["Alpha", "Beta"]]);
+  assert.match(undone.notes.join(), /something else has its name now, or asks for it/);
 });
 
 run("a name organization cleared away isn't given back over a plan that waits for it, or a hidden workstream that has it", async (w) => {
@@ -597,6 +616,25 @@ run("a repeated answer about another session counts no work whose holder is secr
   assert.equal((await asks()).results[0].related[0].tasks, 1);
   await w.workClaims.designate(w.project, LEAD, REVIEWS);
   assert.deepEqual((await asks()).results[0].related, []);
+
+  // One shared word doesn't make it related by itself, so it isn't given as a reason that is left either.
+  w.workClaims.removeDesignation(
+    w.db.prepare("SELECT id FROM work_designations WHERE session = ? AND id <> ? AND state = 'live'").get(LEAD, w.leader)!.id as string,
+  );
+  w.teamPlans.describeWorkstream(a, { purpose: "Colour printing for every large customer" });
+  const weak = () =>
+    repeat("weak", { sessions: [{ session: OTHER, purpose: "Fold printing paper into small birds", workstream: { create: { name: "Gardening" } } }] });
+  assert.deepEqual((await weak()).results[0].related, [{ id: a, sameName: false, words: ["printing"], refs: [], tasks: 1 }]);
+  await w.workClaims.designate(w.project, LEAD, REVIEWS);
+  assert.deepEqual((await weak()).results[0].related, []);
+
+  // Nor is anything said of a session that is another project's since: as if it were asked now.
+  const cwd = join(w.folder, "part");
+  const session = await w.appears("part", { cwd, title: "Parts" });
+  const moved = () => repeat("moved", { sessions: [{ session, purpose: "Parts", workstream: { existing: a } }] }).then((x) => x.results);
+  assert.deepEqual(await moved(), [{ session, outcome: "placed", workstream: a }]);
+  assert.ok(w.projects.register(cwd).ok);
+  assert.deepEqual(await moved(), [{ session, outcome: "kept" }]);
 
   await w.says(WORKER, w.make("Printing", "Paper"));
   await w.says(WORKER2, w.make("Inkjet", "Ink"));
@@ -706,6 +744,61 @@ run("what a session is asked in its new project isn't undone by the leader of th
   assert.deepEqual(waits(), [session]);
   await w.call(LEAD, "organize_sessions", { merge: [{ from: before, into: w.id("Printing") }] });
   assert.deepEqual(waits(), [session]);
+});
+
+run("an undo in a project that a session left leaves what its new project asks", async (w) => {
+  const cwd = join(w.folder, "part");
+  const session = await w.appears("part", { cwd, title: "See PR #9" });
+  const puts = (to: string) => w.call(LEAD, "organize_sessions", { sessions: [{ session, purpose: `Now ${to}`, workstream: { existing: w.owner(to) } }] });
+  await puts("Alpha");
+  w.db.prepare("UPDATE sessions SET title = 'Beta work, see PR #9' WHERE key = ?").run(session);
+  await puts("Beta");
+  assert.equal(w.at(session), "Beta");
+  const { id } = w.of(session).place;
+  w.workClaims.setSettings(w.project, { organize: "off" });
+  const own = w.projects.register(cwd);
+  assert.ok(own.ok);
+  w.workClaims.setSettings(own.root, { mode: "ask", team: "ask", organize: "suggest" });
+  w.act({ action: "create", project: own.root, name: "Work of PR #9" });
+  w.pass_();
+  const waits = () => w.organizer.view(own.root).waiting.map((x) => x.session);
+  assert.deepEqual(waits(), [session]);
+  const undone = w.organizer.decide({ project: w.project, action: "undo", ids: [id as string] });
+  assert.match(undone.notes.join(), /isn't in this project any more/);
+  assert.deepEqual([waits(), w.organizer.places().places], [[session], []]);
+});
+
+run("organization turned on again for another folder at the same path keeps none of the first one's places", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  w.workClaims.setSettings(w.project, { organize: "off" });
+  w.db.prepare("UPDATE work_project_settings SET organize_identity = 'another folder' WHERE project = ?").run(w.project);
+  assert.equal(w.organizer.places().places.length, 1);
+  w.workClaims.setSettings(w.project, { organize: "auto" });
+  assert.deepEqual([w.organizer.places().places, w.view().recent[0].ended, w.workClaims.settings(w.project).organize], [[], "folder", "auto"]);
+  // For the same folder they stay.
+  await w.says(WORKER, w.make("Inkjet", "Ink"));
+  w.workClaims.setSettings(w.project, { organize: "off" });
+  w.workClaims.setSettings(w.project, { organize: "auto" });
+  assert.equal(w.at(WORKER), "Inkjet");
+});
+
+run("in a very large project the listed sessions are first those in a workstream, however old they are", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  await w.says(WORKER, { purpose: "Paper", workstream: { existing: w.id("Printing") } });
+  w.db.prepare("UPDATE sessions SET updated_at = 1 WHERE key = ?").run(OTHER);
+  const columns = w.db
+    .prepare("SELECT name FROM pragma_table_info('sessions')")
+    .all()
+    .map((c) => c.name as string);
+  const like = w.db.prepare("SELECT * FROM sessions WHERE key = ?").get(OTHER)!;
+  const put = w.db.prepare(`INSERT INTO sessions(${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  for (let i = 0; i < 520; i++) {
+    const own: Record<string, unknown> = { key: `test:past${i}`, session_id: `past${i}`, updated_at: 1000 + i, title: `Past ${i}`, file: null };
+    put.run(...columns.map((c) => (own[c] === undefined ? like[c] : own[c]) as string));
+  }
+  const { sessions, moreSessions } = w.view();
+  assert.deepEqual([sessions.length, moreSessions], [500, 26]);
+  assert.deepEqual([w.at(OTHER), w.at(WORKER)], ["Printing", "Printing"]);
 });
 
 run(

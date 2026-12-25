@@ -1,13 +1,11 @@
 // Session organization in the Team room (docs/adr/0008-session-organization.md): where the engine says each session of
-// the project is, for the left column, and what independent sessions sent, for the conversation. It works out no place
-// of its own. Plain data, no React, tested from Node.
-import type { Organization, OrganizedSession, ProjectUpdates, TeamUpdate, TeamUpdates } from "../../src/api-types.ts";
+// the project is, for the left column. It works out no place of its own. Plain data, no React, tested from Node.
+import type { Organization, OrganizedSession } from "../../src/api-types.ts";
 import { waitingGroups } from "./session-places.ts";
 import { type Presence, presenceName, type RosterInput, type RosterSession, type RosterWorkstream } from "./team-roster.ts";
 
 /** Whether organization has a say in this project: it is on, or something it placed still stands. */
-export const organizes = (org: Organization | null | undefined): org is Organization =>
-  !!org && (org.policy !== "off" || org.sessions.some((s) => s.place.id !== null));
+export const organizes = (org: Organization | null | undefined): org is Organization => !!org && (org.policy !== "off" || org.standing > 0);
 
 /** A session with no part in any run or role: its place and its purpose are all there is to say of it. */
 export const INDEPENDENT = "Independent";
@@ -45,16 +43,25 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
     const own = parts.get(s.session);
     if (!own && !s.place.workstream && s.state === "closed") return [];
     const state = own?.state ?? PRESENCE[s.state] ?? "open";
-    const doing = s.tasks.find((t) => t.as === "work");
-    const reviewing = s.tasks.find((t) => t.as === "review");
-    // What it does, in the engine's or its own words: a blocker, a task, a review, or what it is for.
+    const works = (...columns: string[]) => s.tasks.find((t) => t.as === "work" && columns.includes(t.column))?.title;
+    const [doing, blocked, next] = [works("in_progress"), works("blocked"), works("ready", "waiting")];
+    const reviewing = s.tasks.find((t) => t.as === "review")?.title;
+    // What it does, in the engine's or its own words: a blocker, a task, a review, what it is to do, or what it is for.
     const does = s.blocker
       ? `Blocked: ${s.blocker}`
       : doing
-        ? `Working on “${doing.title}”`
-        : reviewing
-          ? `Reviewing “${reviewing.title}”`
-          : (s.purpose ?? undefined);
+        ? `Working on “${doing}”`
+        : blocked
+          ? `Blocked on “${blocked}”`
+          : reviewing
+            ? `Reviewing “${reviewing}”`
+            : next
+              ? `Has “${next}” to do`
+              : (s.purpose ?? undefined);
+    // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
+    const also = new Map(s.also.map((a) => [a.workstream, a.as]));
+    for (const a of own?.also ?? []) if (!also.has(a.workstream)) also.set(a.workstream, a.as);
+    if (own?.place.workstream && !also.has(own.place.workstream)) also.set(own.place.workstream, own.tasks.some((t) => t.as === "review") ? "review" : "work");
     return [
       {
         session: s.session,
@@ -67,7 +74,9 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
         activity: own && own.activity !== presenceName(own.state) ? own.activity : (does ?? own?.activity ?? ""),
         place: { workstream: s.place.workstream },
         whole: own?.whole ?? s.roles.some((r) => r.workstream === null),
-        also: s.also.filter((a) => a.workstream !== s.place.workstream && workstreams.some((w) => w.id === a.workstream)),
+        also: [...also].flatMap(([workstream, as]) =>
+          workstream !== s.place.workstream && workstreams.some((w) => w.id === workstream) ? [{ workstream, as }] : [],
+        ),
         tasks: own?.tasks.length ? own.tasks : s.tasks,
       },
     ];
@@ -78,22 +87,4 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
     all: { ...base.all, needs: base.all.needs + waitingGroups(org).length },
     sessions: [...sessions, ...base.sessions.filter((s) => !listed.has(s.session))],
   };
-}
-
-/**
- * The updates the conversation shows, in the ledger's order: the run's, and those of tasks that no run has. Another
- * run's stay with that run. Both lists hold the newest, so what the project's doesn't have is older than all of it.
- */
-export function conversationUpdates(
-  run: { id: string; startedAt: number } | null,
-  sent: TeamUpdates | null,
-  project: ProjectUpdates | null | undefined,
-  inRuns: ReadonlySet<string>,
-): { before: TeamUpdate[]; during: TeamUpdate[] } {
-  const own = run && sent?.run === run.id ? sent.updates : [];
-  if (!project) return { before: [], during: own };
-  const [mine, there] = [new Set(own.map((u) => u.id)), new Set(project.updates.map((u) => u.id))];
-  const all = [...own.filter((u) => !there.has(u.id)), ...project.updates.filter((u) => mine.has(u.id) || !inRuns.has(u.task))];
-  const early = (u: TeamUpdate) => !mine.has(u.id) && (!run || u.at < run.startedAt);
-  return { before: all.filter(early), during: all.filter((u) => !early(u)) };
 }
