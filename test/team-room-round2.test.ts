@@ -20,6 +20,8 @@ import { unsaved } from "../web/src/team-unsaved.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 
 const LEAD = "claude:sample-lead";
+/** A message as the room sends it: to a session, as the leader of project p1 outside a run. */
+const written = (session: string, text: string) => ({ session, text, leading: { project: "p1", run: null } });
 const DOCS = "claude:sample-docs";
 const ROOM = "../web/src/team-room.ts";
 
@@ -118,7 +120,13 @@ test("B2: once the page changed who leads and its next read wasn't answered, not
       sending = now;
     },
   );
-  assert.deepEqual(outgoing(recipient(data, fresh()), " Go ahead "), { session: LEAD, text: "Go ahead" }, "on current data a message goes to the leader");
+  // With each message goes as what its session is written to: the leader of the run that is open.
+  const leading = { project: data.project, run: data.run!.id };
+  assert.deepEqual(
+    outgoing(recipient(data, fresh()), " Go ahead "),
+    { session: LEAD, text: "Go ahead", leading },
+    "on current data a message goes to the leader",
+  );
   const choose = leaderOptions(data).find((o) => o.session === DOCS)?.action;
   assert.ok(choose);
   assert.equal(await sender.press("choose-leader", choose), true, "the engine made the change");
@@ -145,7 +153,7 @@ test("B2: once the page changed who leads and its next read wasn't answered, not
   tell({ type: "read", from: currency.wrote });
   assert.equal(fresh(), "current");
   const now = { ...data, leader: { ...data.leader!, session: DOCS } };
-  assert.deepEqual(outgoing(recipient(now, fresh()), "Go ahead"), { session: DOCS, text: "Go ahead" });
+  assert.deepEqual(outgoing(recipient(now, fresh()), "Go ahead"), { session: DOCS, text: "Go ahead", leading });
   assert.equal(await sender.press("pause-all", pause), true);
   assert.deepEqual(made, [choose, pause]);
 
@@ -305,7 +313,7 @@ test("B6: a message whose answer was lost may have been sent: it is never called
     status: async () => ({ state: "waiting" as const }),
     now: () => data.conversation.at(-1)!.at + 1000,
   });
-  assert.equal(await lost.send("p1", LEAD, "Merge it when the checks pass."), false);
+  assert.equal(await lost.send("p1", written(LEAD, "Merge it when the checks pass.")), false);
   const [message] = lost.read("p1");
   assert.deepEqual([message.state, message.reason, taken.length], ["unknown", LOST_ANSWER, 1]);
   assert.doesNotMatch(sentNote(message), /Not sent/);
@@ -339,7 +347,7 @@ test("B6: a message whose answer was lost may have been sent: it is never called
     reply: () => Promise.reject(Object.assign(new Error("The session is closed."), { status: 409 })),
     status: async () => ({ state: "waiting" as const }),
   });
-  await refusing.send("p1", LEAD, "Hello");
+  await refusing.send("p1", written(LEAD, "Hello"));
   const [refused] = refusing.read("p1");
   assert.deepEqual([refused.state, sentNote(refused)], ["failed", "Not sent: The session is closed."]);
   assert.equal((sendAgain(data, refused) as { confirm?: string | null }).confirm, null);
@@ -349,11 +357,11 @@ test("B6: a message whose answer was lost may have been sent: it is never called
     reply: () => Promise.reject(Object.assign(new Error("/api/sessions/x/reply: 500"), { status: 500 })),
     status: async () => ({ state: "waiting" as const }),
   });
-  await broken.send("p1", LEAD, "Hello");
+  await broken.send("p1", written(LEAD, "Hello"));
   assert.equal(broken.read("p1")[0].state, "unknown");
   // An answer that says the message was taken, and can't be read: taken, and not followed.
   const unread = sentStore({ storage: memory(), reply: async () => ({}) as { id: string }, status: async () => ({ state: "waiting" as const }) });
-  assert.equal(await unread.send("p1", LEAD, "Hello"), true);
+  assert.equal(await unread.send("p1", written(LEAD, "Hello")), true);
   assert.deepEqual([unread.read("p1")[0].state, unread.read("p1")[0].reason], ["unknown", UNREAD_ANSWER]);
 
   // An answer that doesn't come: after a while the message is of unknown outcome, and the composer is free again.
@@ -373,7 +381,7 @@ test("B6: a message whose answer was lost may have been sent: it is never called
       };
     },
   } as Parameters<typeof sentStore>[0]);
-  const waiting = slow.send("p1", LEAD, "Hello");
+  const waiting = slow.send("p1", written(LEAD, "Hello"));
   assert.deepEqual(
     slow.read("p1").map((m) => m.state),
     ["sending"],

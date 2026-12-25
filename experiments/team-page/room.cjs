@@ -560,9 +560,10 @@ app
     // ---- what the second review found, pressed as it was reproduced there ----
     // The page's requests are watched, and some are made to go wrong as a network or an engine would make them.
     await room("");
-    await run(`(() => { const real = window.fetch; const on = (window.r2 = { posts: [], lose: false, deaf: false, refuse: false, release: null, slow: false, designate: null, late: false, boards: [], room: false });
+    await run(`(() => { const real = window.fetch; const on = (window.r2 = { posts: [], lose: false, deaf: false, refuse: false, release: null, slow: false, designate: null, late: false, boards: [], room: false, bodies: [] });
       window.fetch = async (input, init) => { const url = String(input); const method = init?.method ?? "GET";
         if (method === "POST") on.posts.push(url);
+        if (method === "POST" && /\\/reply$/.test(url)) on.bodies.push(String(init.body));
         // A change of leader stays on its way until it is let through.
         if (on.slow && method === "POST" && url.endsWith("/api/v1/working-state/designations")) await new Promise((go) => (on.designate = go));
         // The room's own read asks for its runs and for the board in one go. Any other read of the board is the
@@ -734,7 +735,7 @@ app
     await wait(says("Line 3 since then", ".team-talk"), "a read answered while the change is on its way");
     check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "The read during the change wasn't answered from before it");
     check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", "While a change of leader is on its way, Send is ready for the leader from before");
-    check(await run(says("Reading the team again after your change…", ".team-compose")), "While a change of leader is on its way, the composer doesn't say why it waits");
+    check(await run(says("Reading the team again…", ".team-compose")), "While a change of leader is on its way, the composer doesn't say why it waits");
     await enter();
     await press("mouseDown");
     await press("mouseUp");
@@ -771,6 +772,45 @@ app
     check(urls.length === replied + 1 && urls.at(-1) === sent[1], `After the run the message went to ${urls.at(-1)}, not to the leader that was just chosen`);
     check(urls.at(-1) !== toDocs[0], "After the run the message went to the leader from before");
     await run(`window.r2.late = false; for (const go of window.r2.boards.splice(0)) go(); void 0`);
+
+    // ---- what the fourth review found: the room is drawn again while a change of leader is on its way ----
+    // The owner chooses another leader, looks at the tasks before the engine answered, and comes back. The room that
+    // is drawn then reads who led before. Nothing is sent by it until the change was answered and read.
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "Round 4 begins with another leader than the one it expects");
+    replied = (await posts("/reply")).length;
+    await type(composer, "Written before I looked elsewhere.", "the composer");
+    await run(`window.r2.slow = true; void 0`);
+    await click(leaderButton, "the leader's menu");
+    await click(item("Docs and reviews"), "another session to lead, by a request that stays on its way");
+    await wait(`window.r2.designate`, "the change of leader on its way");
+    await click(`document.querySelector('[aria-label="Task workspace"]')`, "the task workspace, in the app's navigation");
+    await wait(`!document.querySelector(".team")`, "the Team room taken off the page");
+    await click(`document.querySelector('[aria-label="Team"]')`, "Team, in the app's navigation");
+    await wait(`document.querySelector(".team[data-state]") && ${leaderButton}`, "the Team room, drawn again");
+    check(await run(`${leaderButton}.textContent.includes("Lead the login work")`), "The room that was drawn again didn't read who led before the change");
+    check((await run(`${composer}.value`)) === "Written before I looked elsewhere.", "What was typed was lost with the room");
+    check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", "A room drawn while a change of leader is on its way has Send ready for the leader from before");
+    check(await run(says("Reading the team again…", ".team-compose")), "A room drawn while a change of leader is on its way doesn't say why it waits");
+    await enter();
+    await press("mouseDown");
+    await press("mouseUp");
+    await sleep(600);
+    check((await posts("/reply")).length === replied, "From a room drawn while a change of leader was on its way, a message went to the leader from before");
+    await shot("real-leader-changing-redrawn-light-1440x900");
+    // The change is answered to the page that is gone. The room on the page reads again all the same.
+    await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
+    await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room that is drawn now read again");
+    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader, in the room drawn again");
+    await enter();
+    await wait(`${mine("Written before I looked elsewhere.")}?.dataset.state === "started"`, "the message, delivered to the new leader from the room drawn again");
+    urls = await posts("/reply");
+    check(urls.length === replied + 1 && urls.at(-1) === toDocs[0], `From the room drawn again the message went to ${urls.at(-1)}`);
+    // Every message says as what its session is written to, which the engine holds it to.
+    const last = JSON.parse(await run(`window.r2.bodies.at(-1)`));
+    check(
+      last.text === "Written before I looked elsewhere." && typeof last.leading?.project === "string" && last.leading.run === null && Object.keys(last).length === 2,
+      `The message didn't say as what its session is written to: ${JSON.stringify(last)}`,
+    );
     w.webContents.debugger.detach();
 
     if (failures.length) {

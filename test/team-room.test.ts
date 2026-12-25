@@ -599,13 +599,22 @@ test("a sent message's record: each step the engine reports, kept for the projec
 });
 
 test("the composer writes to whoever leads now, and says why it can't and what to do about it", () => {
-  const ready = recipient(teamSample("run"));
-  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", blocked: null, held: null });
-  // It doesn't need a run: the leader can be written to before one and after one.
-  for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) assert.deepEqual(recipient(teamSample(state)), ready, state);
+  const run = teamSample("run");
+  const ready = recipient(run);
+  // As what the session is written to goes with it: the leader of the open run.
+  const inRun = { project: run.project, run: run.run!.id };
+  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", leading: inRun, blocked: null, held: null });
+  // It doesn't need a run: the leader can be written to before one and after one, as the project's leader then.
+  for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) {
+    const sample = teamSample(state);
+    const open = sample.run !== null && sample.run.state !== "ended";
+    assert.equal(open, state !== "no-run" && state !== "ended", state);
+    assert.deepEqual(recipient(sample), { ...ready, leading: { project: sample.project, run: open ? sample.run!.id : null } }, state);
+  }
   assert.deepEqual(recipient(teamSample("no-leader")), {
     session: null,
     name: "the leader",
+    leading: inRun,
     blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" },
     held: null,
   });

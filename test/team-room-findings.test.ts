@@ -16,6 +16,8 @@ import { teamSample } from "../web/src/team-sample.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 
 const LEAD = "claude:sample-lead";
+/** A message as the room sends it: to a session, as the leader of project p1 outside a run. */
+const written = (session: string, text: string) => ({ session, text, leading: { project: "p1", run: null } });
 const AUTH = "codex:sample-auth";
 const DOCS = "claude:sample-docs";
 
@@ -119,7 +121,7 @@ test("B2: a send that outlives the composer is recorded all the same, and a reco
   // The composer is drawn and the owner sends. The reply is slow.
   let drawn = 0;
   const leave = page.subscribe(() => drawn++);
-  const sending = page.send("p1", LEAD, "Hello");
+  const sending = page.send("p1", written(LEAD, "Hello"));
   assert.deepEqual([page.read("p1").map((m) => m.state), busy(page), drawn], [["sending"], true, 1]);
   // The owner goes to another page: the composer is taken away while the message is on its way.
   leave();
@@ -159,7 +161,7 @@ test("B2: a send that outlives the composer is recorded all the same, and a reco
     ["sending"],
   );
   // And the new page sends: the old record doesn't stand in its way.
-  const again = next.send("p1", LEAD, "Hello again");
+  const again = next.send("p1", written(LEAD, "Hello again"));
   answer({ id: "reply-2" });
   assert.equal(await again, true);
   assert.deepEqual(
@@ -179,7 +181,7 @@ test("B2: a send that outlives the composer is recorded all the same, and a reco
   // engine's own answer, with its status, as the app's delivery rejects with it (ApiWriteError in web/src/api.ts).
   const refusal = Object.assign(new Error("The session is closed."), { status: 409 });
   const refusing = sentStore({ ...deps, storage: () => storage(), reply: () => Promise.reject(refusal) });
-  assert.equal(await refusing.send("p1", LEAD, "Hello"), false);
+  assert.equal(await refusing.send("p1", written(LEAD, "Hello")), false);
   assert.deepEqual([refusing.read("p1")[0].state, refusing.read("p1")[0].reason, busy(refusing)], ["failed", "The session is closed.", false]);
 
   // The composer reads the record and never holds it: what was sent can't be lost with a component.
@@ -203,7 +205,13 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   const data = teamSample("run");
   const failed = { session: LEAD };
   // While the session it was written to still leads, the button says where it goes.
-  assert.deepEqual(sendAgain(data, failed), { session: LEAD, label: "Send again to Claude Code · Lead the login work", confirm: null });
+  assert.deepEqual(sendAgain(data, failed), {
+    session: LEAD,
+    label: "Send again to Claude Code · Lead the login work",
+    confirm: null,
+    // As the leader of the run that is open now: the engine holds the message to that.
+    leading: { project: data.project, run: data.run!.id },
+  });
   // Another session leads now: nothing is sent to the former leader, and nothing to the new one unseen.
   const changed = { ...data, leader: { ...data.leader!, session: DOCS } };
   const after = sendAgain(changed, failed);
@@ -217,11 +225,15 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   assert.ok(none.session === null && /doesn't lead now\. Edit it to send it to whoever leads next\.$/.test(none.why));
   const closed = sendAgain(teamSample("leader-closed"), failed);
   assert.ok(closed.session === null && /is closed/.test(closed.why));
-  // The page sends again through the same rule, at the moment of the press.
+  // The page sends again through the same rule, at the moment of the press, by how current the window says it is, and
+  // with as what the session is written to now.
   assert.match(
     source("TeamPage.tsx"),
-    /const go = sendAgain\(data, m, freshOf\(currencyNow\.current\)\);\s+if \(go\.session === null\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\.session, m\.text\);/,
+    /const go = sendAgain\(data, m, room\.fresh\(\)\);\s+if \(go\.session === null\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(\{ session: go\.session, text: m\.text, leading: go\.leading \}\);/,
   );
+  // And the composer asks who it writes to at the moment of the press too.
+  assert.match(source("TeamComposer.tsx"), /const go = outgoing\(toNow\(\), draft\);/);
+  assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => recipient\(data, fresh === "stale" \? fresh : room\.fresh\(\)\)\}/);
 });
 
 test("B4: two sessions with one title are told apart in the leader's menu, and a menu is moved until all of it is in the window", async () => {

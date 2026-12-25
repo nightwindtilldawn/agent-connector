@@ -748,6 +748,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
       createElement(TeamComposer, {
         data,
         to: recipient(data, fresh),
+        toNow: () => recipient(data, fresh),
         sent: [],
         send: async () => true,
         draft: "Go ahead with the merge.",
@@ -775,7 +776,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
   // Between the page's own change and the read after it: the same, without a way to ask again, which is under way.
   const reading = composer("reading");
   assert.match(send(reading), /aria-disabled="true"/);
-  assert.match(written(reading), /Reading the team again after your change…$/);
+  assert.match(written(reading), /Reading the team again…$/);
   assert.doesNotMatch(written(reading), /Try again/);
 
   // A message that wasn't delivered: sending it again is offered on current data only.
@@ -830,6 +831,7 @@ test("a long name shared by two sessions is drawn with what tells them apart out
       createElement(TeamComposer, {
         data: led,
         to: recipient(led),
+        toNow: () => recipient(led),
         sent: [],
         send: async () => true,
         draft: "",

@@ -249,6 +249,55 @@ export function mayPlan(db: Db, designation: string): boolean {
   return !!d && leads(d);
 }
 
+/** What a message "for the session that leads this project" names: the project, and the run it was written in (null: outside a run). */
+export interface Leading {
+  project: string;
+  run: string | null;
+}
+
+/** Why a message that was meant for a project's leader isn't delivered: what the route answers, and with which status. */
+export interface LeadingRefusal {
+  status: 400 | 409;
+  code: "invalid" | "team-off" | "not-leading" | "run-changed";
+  error: string;
+}
+
+/**
+ * The condition the Team room puts on a message it sends (docs/team.md, "The Team room"): "this is for the session
+ * that leads `project`, in `run` or outside a run". Null when `session` is where that project's Team messages go at
+ * this moment, by `messagesTo`; else what the message is refused with. It only narrows what is delivered: whoever may
+ * send the message may send it without the condition, and a condition that holds gives nothing more.
+ *
+ * `leading` is whatever the request held. Exactly `{ project, run }` is read, a project as the ledger names one and a
+ * run's id or null: anything else is refused as invalid, never guessed at. Without Team in this engine, and with
+ * Team off in the project, nobody leads it: refused.
+ */
+export function leadingRefusal(runs: Pick<TeamRuns, "messagesTo"> | undefined, leading: unknown, session: string): LeadingRefusal | null {
+  const named = leading !== null && typeof leading === "object" && !Array.isArray(leading) ? (leading as Record<string, unknown>) : null;
+  const { project, run } = named ?? {};
+  if (
+    !named ||
+    Object.keys(named).length !== 2 ||
+    !Object.hasOwn(named, "project") ||
+    !Object.hasOwn(named, "run") ||
+    typeof project !== "string" ||
+    !project.trim() ||
+    project.length > 1024 ||
+    (run !== null && (typeof run !== "string" || !run || run.length > 200))
+  )
+    return { status: 400, code: "invalid", error: "`leading` must be exactly a project and a run: { project: string, run: string or null }." };
+  const now = runs?.messagesTo(project) ?? null;
+  if (!now) return { status: 409, code: "team-off", error: "Team is off in this project, so nobody leads it. Nothing was sent." };
+  if (now.session !== session) return { status: 409, code: "not-leading", error: "That session no longer leads this project's team. Nothing was sent." };
+  if (now.run !== run)
+    return {
+      status: 409,
+      code: "run-changed",
+      error: run === null ? "A run has started since this was written. Nothing was sent." : "The run this was written in is no longer open. Nothing was sent.",
+    };
+  return null;
+}
+
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
@@ -641,6 +690,34 @@ export class TeamRuns {
   openRun(project: string): TeamRun | null {
     const r = this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined;
     return r ? runOf(this.db, r) : null;
+  }
+
+  /**
+   * The session the owner's messages to a project's team go to at this moment, and the open run they are written in
+   * (`run` null: outside a run). `session` null: nobody leads now. Null: Team is off in the project.
+   *
+   * The rule is the one the Team room shows its leader by (composeTeam in web/src/team-compose.ts), so that what the
+   * room shows and what the reply route accepts can't be two answers: while a run is open, the session of the
+   * designation that leads it, live and a leader's of any kind (`leaderOf`), a workstream's included; with no open
+   * run, the session of the project's own leader, the oldest live designation for the whole project that grants
+   * offering or proposing, in the order the board lists them.
+   *
+   * It is not `WorkClaims.leadsProject`, and isn't meant to be. That one answers for a session that calls a tool:
+   * whether one of its own designations for the whole project lets it oversee at that call's trust, whatever run is
+   * open. This one has no caller and no trust to ask about: the owner writes to a session, not as one. They differ in
+   * three places. During a run that a workstream's leader leads, the owner's messages go to that leader, which doesn't
+   * lead the project; the project's leader does, and isn't written to. A leader appointed before Team (it offers, and
+   * neither proposes nor oversees) is who the room writes to outside a run, and leads nothing by `leadsProject`. And a
+   * leader whose calls aren't identified well enough to oversee just now is still where the owner's words go.
+   */
+  messagesTo(project: string): { run: string | null; session: string | null } | null {
+    if (this.deps.settings(project).team === "off") return null;
+    const run = this.openRun(project);
+    if (run) return { run: run.id, session: run.leaderSession };
+    const live = this.db
+      .prepare("SELECT * FROM work_designations WHERE project = ? AND scope = '' AND state = 'live' ORDER BY created_at, id")
+      .all(project) as unknown as DesignationRow[];
+    return { run: null, session: live.find((d) => grants(d, "offer") || leads(d))?.session ?? null };
   }
 
   /** Runs, newest first: one project's, or every project's. Which began last is told by their history, never by a time: a clock can be set back. */

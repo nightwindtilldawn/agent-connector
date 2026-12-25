@@ -5,7 +5,7 @@
 // It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
-import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -15,21 +15,13 @@ import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
 import {
   brief,
-  CURRENT,
-  type Currency,
-  type CurrencyEvent,
-  currencyStep,
   feed,
   feedEnd,
   type FeedItem,
   type Fresh,
   freshOf,
   leaderOptions,
-  type Making,
-  makeStream,
   NO_FILTER,
-  NOT_CURRENT,
-  NOT_MAKING,
   partIn,
   placeOf,
   readRoom,
@@ -47,8 +39,8 @@ import {
   withPlace,
   writeRoom,
 } from "./team-room.ts";
-import { IDLE, oneAtATime, type Sending, whenCurrent } from "./team-sending.ts";
-import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
+import { loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
+import { room } from "./team-window.ts";
 import {
   aboutTask,
   absentParts,
@@ -317,33 +309,27 @@ export function TeamPage({
   const [draft = "", setDraft] = useUnsaved<string>(`message:${sampleState() === null ? project.id : "sample"}`);
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
-  const [sending, setSending] = useState<Sending>(IDLE);
-  // How current what is shown is (team-room.ts): what this page changed, and what it has read since. Kept in a ref
-  // too, for what happens between two drawings: a press, and the start of a read.
-  const [currency, setCurrency] = useState<Currency>(CURRENT);
-  const currencyNow = useRef<Currency>(CURRENT);
-  const tell = useCallback((e: CurrencyEvent) => {
-    currencyNow.current = currencyStep(currencyNow.current, e);
-    setCurrency(currencyNow.current);
-  }, []);
+  // What outlasts this drawing of the room is the window's, and only read here (web/src/team-window.ts): how current
+  // what is shown is, the change that is under way and those that weren't made, and a workstream that is being
+  // created. The room is drawn anew for another project and when the owner comes back from another view, and a change
+  // sent before that is still on its way after it. A press asks the window itself, at that moment.
+  const here = sampleState() === null ? project.id : "sample";
+  const currency = useSyncExternalStore(room.subscribe, room.currency, room.currency);
+  const sending = useSyncExternalStore(
+    room.subscribe,
+    () => room.sending(here),
+    () => room.sending(here),
+  );
+  const making = useSyncExternalStore(
+    room.subscribe,
+    () => room.making(here),
+    () => room.making(here),
+  );
   // A page that shows an earlier answer because the last read failed is stale, whoever says so.
   const fresh = freshOf({ ...currency, failed: currency.failed || (load?.state === "ready" && load.stale === true) });
-  const [sender] = useState(() =>
-    oneAtATime(
-      // By data that isn't current nothing is changed: the leader, the run or the task it was pressed for may be another by now.
-      whenCurrent(
-        act,
-        () => freshOf(currencyNow.current) === "current",
-        (phase) => tell({ type: "write", phase }),
-        NOT_CURRENT,
-      ),
-      setSending,
-    ),
-  );
-  // The form that makes a workstream. What is typed is kept while the page is away, and a save outlasts the dialog:
-  // whether it worked is said also when the dialog was closed meanwhile.
-  const [streamDraft = "", setStreamDraft, streamSaved] = useUnsaved<string>(`new-stream:${sampleState() === null ? project.id : "sample"}`);
-  const [making, setMaking] = useState<Making>(NOT_MAKING);
+  // The form that makes a workstream. What is typed is kept while the page is away, and a save outlasts the dialog
+  // and this drawing of the room: whether it worked is said also when either was closed meanwhile.
+  const [streamDraft = "", setStreamDraft, streamSaved] = useUnsaved<string>(`new-stream:${here}`);
   // Where the reasons of changes that weren't made are shown now. One whose control is gone is said at the top instead.
   const [placed, setPlaced] = useState<readonly string[]>([]);
   const [refresh] = useState(() => new EventTarget());
@@ -404,28 +390,36 @@ export function TeamPage({
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));
     changes.addEventListener("change", again);
+    // This drawing shows nothing that was read yet, whatever one before it had read. And whenever a change of this
+    // window's is answered, by whichever drawing sent it, the team is read again.
+    const reads = room.open();
+    const heard = room.onOutdated(again);
     const stop = watchQuery(
       refresh,
       async (signal) => {
-        // What this page had changed when the read began: only a read begun after a change is known to show it.
-        const from = currencyNow.current.wrote;
-        return { next: await loadTeam(project.id, AbortSignal.any([signal, AbortSignal.timeout(READ_PATIENCE)]), undefined, asks.current), from };
+        // What the window had changed when the read began: only a read begun after a change is known to show it.
+        const told = reads.begin();
+        try {
+          return { next: await loadTeam(project.id, AbortSignal.any([signal, AbortSignal.timeout(READ_PATIENCE)]), undefined, asks.current), told };
+        } catch (error) {
+          told(false);
+          throw error;
+        }
       },
       // A read that fails keeps what the page last showed, the owner's unsaved text included, and says so.
-      ({ next, from }) => {
-        tell(next.state === "failed" ? { type: "read-failed" } : { type: "read", from });
+      ({ next, told }) => {
+        told(next.state !== "failed");
         show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next));
       },
-      () => {
-        tell({ type: "read-failed" });
-        show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" }));
-      },
+      () => show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" })),
     );
     return () => {
       changes.removeEventListener("change", again);
+      heard();
+      reads.close();
       stop();
     };
-  }, [changes, project.id, refresh, tell]);
+  }, [changes, project.id, refresh]);
   // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself.
   useEffect(() => {
     if (fresh !== "stale") return;
@@ -436,11 +430,11 @@ export function TeamPage({
   /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
     async (id: string, action: TeamAction) => {
-      const done = await sender.press(id, action);
+      const done = await room.press(here, id, action);
       refresh.dispatchEvent(new Event("change"));
       return done;
     },
-    [refresh, sender],
+    [refresh, here],
   );
   const place_ = useCallback((id: string) => {
     setPlaced((ids) => [...ids, id]);
@@ -531,7 +525,7 @@ export function TeamPage({
     const [create, typed] = [createWorkstream, streamDraft];
     if (!create || making.busy || !typed.trim()) return;
     // What was typed stays where it is until the workstream exists: a save that fails loses nothing, and says why.
-    if (!(await makeStream(typed, create, setMaking))) return;
+    if (!(await room.make(here, typed, create))) return;
     streamSaved(typed);
     setSheet((now) => (now === "new-stream" ? null : now));
   };
@@ -704,7 +698,7 @@ export function TeamPage({
                 tone={r.message === SAMPLE_ONLY ? "info" : "danger"}
                 title={task ? `Not done, for “${task}”` : "Your last change wasn't made"}
                 actions={
-                  <PressButton size="sm" subject={r.id} onPress={() => sender.dismiss(r.id)}>
+                  <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
                     OK
                   </PressButton>
                 }
@@ -732,7 +726,7 @@ export function TeamPage({
                   <PressButton size="sm" variant="primary" subject="new-stream" onPress={() => setSheet("new-stream")}>
                     Open the form
                   </PressButton>
-                  <PressButton size="sm" subject="new-stream-ok" onPress={() => setMaking((now) => ({ ...now, why: null }))}>
+                  <PressButton size="sm" subject="new-stream-ok" onPress={() => room.madeKnown(here)}>
                     OK
                   </PressButton>
                 </>
@@ -788,10 +782,10 @@ export function TeamPage({
                 // Only to the session it was written to, and only while that is who the composer writes to by data
                 // that is current: the button named it, and a leader chosen since is never sent an earlier leader's
                 // message from here.
-                const go = sendAgain(data, m, freshOf(currencyNow.current));
+                const go = sendAgain(data, m, room.fresh());
                 if (go.session === null) return;
                 mail.dismiss(m.id);
-                mail.send(go.session, m.text);
+                mail.send({ session: go.session, text: m.text, leading: go.leading });
               }}
               dismiss={(m) => mail.dismiss(m.id)}
               takeBack={(m) => {
@@ -813,6 +807,7 @@ export function TeamPage({
           <TeamComposer
             data={data}
             to={to}
+            toNow={() => recipient(data, fresh === "stale" ? fresh : room.fresh())}
             sent={mail.sent}
             send={mail.send}
             draft={draft}
@@ -908,7 +903,7 @@ export function TeamPage({
           name={streamDraft}
           setName={(next) => {
             setStreamDraft(next || undefined);
-            if (making.why !== null) setMaking((now) => ({ ...now, why: null }));
+            room.madeKnown(here);
           }}
           busy={making.busy}
           why={making.why}

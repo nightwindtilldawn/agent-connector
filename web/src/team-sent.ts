@@ -3,7 +3,21 @@
 // composer never sends again. So the record and the browser's copy of it are changed here, by whoever is still
 // listening or by nobody, and the composer only reads it (web/src/TeamComposer.tsx). The rules are in
 // web/src/team-room.ts; this module adds the one thing they can't have: what is in flight in this page.
-import { followed, LOST_ANSWER, readSent, type SentEvent, type SentMessage, sentStep, settled, SLOW_ANSWER, UNREAD_ANSWER, writeSent } from "./team-room.ts";
+import {
+  followed,
+  type Leading,
+  LOST_ANSWER,
+  NOT_LEADING,
+  type Outgoing,
+  readSent,
+  type SentEvent,
+  type SentMessage,
+  sentStep,
+  settled,
+  SLOW_ANSWER,
+  UNREAD_ANSWER,
+  writeSent,
+} from "./team-room.ts";
 
 type Kept = Pick<Storage, "getItem" | "setItem">;
 
@@ -13,9 +27,15 @@ export interface SentStoreDeps {
   /**
    * The app's own delivery (api.reply) and its word on one (api.replyStatus). A request the engine answered with a
    * refusal rejects with that answer's `status` (400 to 499): only then is it known that nothing was sent. A status
-   * that isn't known is refused with `status: 404`.
+   * that isn't known is refused with `status: 404`. `leading` goes with every message: as what the session is written
+   * to, which the engine holds the message to.
    */
-  reply: (session: string, text: string) => Promise<{ id: string }>;
+  reply: (session: string, text: string, leading: Leading) => Promise<{ id: string }>;
+  /**
+   * Told when the engine refused a message because its session doesn't lead as the room said (`NOT_LEADING`): what
+   * the room shows is behind, and has to be read again before anything else is sent by it.
+   */
+  outdated?: () => void;
   status: (session: string, id: string) => Promise<{ state: "waiting" | "taken" | "started" | "refused"; reason?: string }>;
   now?: () => number;
   /** How long a send's answer is waited for before the message is said to be of unknown outcome, and the composer is free again. */
@@ -28,7 +48,7 @@ export interface SentStoreDeps {
 export const SEND_PATIENCE = 20_000;
 
 /** Whether a failed request was answered by the engine with a refusal: the one failure after which nothing was sent for sure. */
-const refused = (error: unknown): error is { status: number; message?: unknown } => {
+const refused = (error: unknown): error is { status: number; message?: unknown; code?: unknown } => {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" && status >= 400 && status < 500;
 };
@@ -38,7 +58,7 @@ export interface SentStore {
   read(project: string): readonly SentMessage[];
   subscribe(listener: () => void): () => void;
   /** Sends one message and records what became of it, whether or not anything still listens. True when the engine took it. */
-  send(project: string, session: string, text: string): Promise<boolean>;
+  send(project: string, message: Outgoing): Promise<boolean>;
   /** Asks the engine once about each delivery that is still followed. True when one of them began. */
   check(project: string): Promise<boolean>;
   dismiss(project: string, id: string): void;
@@ -79,7 +99,7 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async send(project, session, text) {
+    async send(project, { session, text, leading }) {
       const local = `local:${now()}:${++made}`;
       inFlight.add(local);
       apply(project, { type: "send", local, session, text, at: now() });
@@ -87,7 +107,7 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       // comes after all, the message gets it.
       const enough = after(deps.patience ?? SEND_PATIENCE, () => apply(project, { type: "unanswered", local, reason: SLOW_ANSWER }));
       try {
-        const id = (await deps.reply(session, text))?.id;
+        const id = (await deps.reply(session, text, leading))?.id;
         // Taken, by the engine's own answer. Without the delivery's id nothing more can be asked about it.
         if (typeof id === "string" && id) apply(project, { type: "accepted", local, id });
         else apply(project, { type: "unanswered", local, reason: UNREAD_ANSWER });
@@ -95,9 +115,11 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       } catch (error) {
         // Only the engine's own refusal says that nothing was sent. A request that failed any other way may have
         // reached it: the connection can break after the engine took the message, and before its answer was read.
-        if (refused(error))
+        if (refused(error)) {
           apply(project, { type: "failed", local, reason: typeof error.message === "string" && error.message ? error.message : "Agent Connector refused it." });
-        else apply(project, { type: "unanswered", local, reason: LOST_ANSWER });
+          // The room was behind: it reads again, and until then nothing more is sent by what it shows.
+          if (typeof error.code === "string" && NOT_LEADING.includes(error.code)) deps.outdated?.();
+        } else apply(project, { type: "unanswered", local, reason: LOST_ANSWER });
         return false;
       } finally {
         enough();
