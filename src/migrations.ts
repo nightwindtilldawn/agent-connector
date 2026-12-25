@@ -3141,6 +3141,21 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           UPDATE team_blockers_facts SET state = 'failed'
            WHERE ref = 'message:' || NEW.id AND state = 'stands' AND task IN (SELECT task FROM team_ruled_tasks);
         END;
+        -- An owner's answer that stood let a leader's message in as an answer to what was the owner's. When it turns
+        -- out never to have arrived, by whatever route, the blocker is the owner's again, and so each leader's answer
+        -- recorded after it falls with it: one that an escalation whose ground holds came before, with no owner's
+        -- answer in between that still stands. A leader's answer to a blocker that wasn't the owner's stays.
+        CREATE TRIGGER team_blockers_answer_fell AFTER UPDATE OF state ON team_blockers_facts
+          WHEN NEW.state = 'failed' AND OLD.state = 'stands' AND NEW.kind = 'answer' AND NEW.how IN ('o', 'd') BEGIN
+          UPDATE team_blockers_facts SET state = 'failed'
+           WHERE kind = 'answer' AND how = 'm' AND state = 'stands' AND task = NEW.task AND revision = NEW.revision AND id > NEW.id
+             AND task IN (SELECT task FROM team_ruled_tasks)
+             AND EXISTS (SELECT 1 FROM team_blockers_facts e WHERE e.kind = 'escalated' AND e.state = 'stands' AND e.task = NEW.task AND e.revision = NEW.revision
+               AND e.id < team_blockers_facts.id
+               AND (e.ground IS NULL OR EXISTS (SELECT 1 FROM json_each(e.ground) g JOIN team_blockers_facts a ON a.id = g.value WHERE a.state = 'stands'))
+               AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd')
+                 AND o.state = 'stands' AND o.id > e.id AND o.id < team_blockers_facts.id));
+        END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.
         CREATE TRIGGER team_wakes_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN

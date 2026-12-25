@@ -156,3 +156,87 @@ test("with Team switched off in between, a message that never arrived changes no
     assert.equal(rows(), before);
     assert.deepEqual(answers(s), ["o stands"]);
   }));
+
+// A leader's message is no answer to a blocker that is the owner's. While the owner's message is with the worker's
+// client its answer stands, the blocker isn't the owner's, and the leader's message is let in as an answer. If the
+// owner's message then never arrived, the blocker is the owner's again, and what was let in only because of that
+// answer falls with it: the worker waits as before, nobody wakes it, and the owner is shown the blocker.
+/** A blocker that is the owner's for good: the third one of its task, after its leader was told of two. */
+async function owners(s: Setup) {
+  const c = await blocked(s);
+  await says(s, c.claim, "The test server is down.");
+  await s.quiet();
+  await says(s, c.claim, "The disk is full.");
+  assert.deepEqual([count(s, "team_blockers_owners"), grounds(s), listed(s, c.run)], [1, [null], ["answered"]]);
+  return c;
+}
+/** What is recorded, whose the blocker is, whether the worker waits, and what the owner's list says. */
+const stands = (s: Setup, run: string) => [answers(s), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting"), listed(s, run)];
+/** What a worker that goes on would move: the wake-ups to it, and the run's turns. */
+const moved = (s: Setup, run: string) => [count(s, `team_wakes WHERE recipient = '${WORKER}'`), s.teamRuns.run(run)!.turnsUsed];
+async function restarted(s: Setup) {
+  await s.stop().catch(() => {});
+  await s.restart();
+  await s.timers();
+}
+
+test("the leader's message that came while the owner's was with the client: once the owner's never arrived it is no answer either, and the worker isn't woken, also after a restart", () =>
+  within(async (s) => {
+    const { run } = await owners(s);
+    const { id } = await s.writes(WORKER);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(stands(s, run), [["o stands", "m stands"], 0, 0, [null]]);
+    becomes(s, id as string, "failed");
+    const now = [["o failed", "m failed"], 1, 1, ["answered"]];
+    assert.deepEqual(stands(s, run), now);
+    const was = moved(s, run);
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.deepEqual([stands(s, run), moved(s, run)], [now, was]);
+    await restarted(s);
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.deepEqual([stands(s, run), moved(s, run)], [now, was]);
+  }));
+
+test("the owner's message never arrived, and then the leader's message comes: it is no answer to what is the owner's", () =>
+  within(async (s) => {
+    const { run } = await owners(s);
+    const { id } = await s.writes(WORKER);
+    becomes(s, id as string, "failed");
+    await s.say(LEAD, WORKER);
+    const now = [["o failed"], 1, 1, ["answered"]];
+    assert.deepEqual(stands(s, run), now);
+    const was = moved(s, run);
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.deepEqual([stands(s, run), moved(s, run)], [now, was]);
+  }));
+
+test("the owner's message stays: the leader's answer after it stands", () =>
+  within(async (s) => {
+    const { run } = await owners(s);
+    const { id } = await s.writes(WORKER);
+    await s.say(LEAD, WORKER);
+    becomes(s, id as string, "observed");
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.deepEqual(stands(s, run), [["o stands", "m stands"], 0, 0, [null]]);
+  }));
+
+test("a blocker that wasn't the owner's: the leader's answer stays when the owner's message never arrived", () =>
+  within(async (s) => {
+    const { run } = await blocked(s);
+    const { id } = await s.writes(WORKER);
+    await s.say(LEAD, WORKER);
+    becomes(s, id as string, "failed");
+    assert.deepEqual(stands(s, run), [["o failed", "m stands"], 0, 0, [null]]);
+  }));
+
+test("two messages of the owner's before the leader's: its answer stays while one of them stands, and falls with the last", () =>
+  within(async (s) => {
+    const { run } = await owners(s);
+    const first = (await s.writes(WORKER)).id as string;
+    const second = (await s.writes(WORKER, "And this.")).id as string;
+    await s.say(LEAD, WORKER);
+    becomes(s, first, "failed");
+    assert.deepEqual(stands(s, run), [["o failed", "o stands", "m stands"], 0, 0, [null]]);
+    becomes(s, second, "expired");
+    assert.deepEqual(stands(s, run), [["o failed", "o failed", "m failed"], 1, 1, ["answered"]]);
+  }));

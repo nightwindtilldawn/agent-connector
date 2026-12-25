@@ -218,7 +218,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
   outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
   what is named is let through and everything else is refused, except for a written list with reasons.
-- **Team: a blocker stays the owner's only while the answer it came back after stands.** The owner's message that was with a worker's client when the worker reported the same blocker again, and then turned out never to have arrived, left the blocker the owner's for good, and its leader's answer no longer counted. Now that falls with the answer, and the leader's answer unblocks the worker.
+- **Team: a blocker stays the owner's only while the answer it came back after stands.** The owner's message that was with a worker's client when the worker reported the same blocker again, and then turned out never to have arrived, left the blocker the owner's for good, and its leader's answer no longer counted. Now that falls with the answer, and the leader's answer unblocks the worker. And a leader's message that was let in as an answer only because the owner's stood falls with it too: the blocker is the owner's again, the worker isn't woken and the owner is shown it.
 - **Team: nothing is written with Team off, and the owner's answer survives a restart.** A message to a worker that
   had reported a blocker was still noted after Team was switched off or its run had ended. Now nothing of Team's is
   written then, and a test plays every ordinary act after a run to hold that. The owner's answer to a blocker was lost
