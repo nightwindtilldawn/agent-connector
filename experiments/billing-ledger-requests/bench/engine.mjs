@@ -31,7 +31,39 @@ let jitter = [],
   maxInflight = 0,
   cpu = process.cpuUsage(),
   expected = performance.now() + 20,
-  serial = 0;
+  serial = 0,
+  resetAt = performance.now(),
+  taken = null;
+// The measured interval is kept by this process's own clock: figures are reset at `startAt` and read at `endAt` by
+// timers here, not when a request from the runner happens to be handled. A timer fires late while the event loop is
+// blocked, so what the figures really cover is reported with them: the span, and how late each end was.
+function reset() {
+  jitter = [];
+  writes = [];
+  writeBusy = 0;
+  maxInflight = 0;
+  loop.reset();
+  cpu = process.cpuUsage();
+  resetAt = performance.now();
+  if (service) service.depth.max = service.depth.refused = 0;
+}
+function read() {
+  const used = process.cpuUsage(cpu);
+  return {
+    recovered,
+    spanMs: performance.now() - resetAt,
+    loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
+    jitter: summary(jitter.slice()),
+    writes: summary(writes.slice()),
+    writeBusy,
+    maxInflight,
+    depth: service ? { ...service.depth } : null,
+    cpuMs: (used.user + used.system) / 1000,
+    rssMb: process.memoryUsage().rss / 2 ** 20,
+    main: { ...stats },
+    writer: null,
+  };
+}
 // Streaming: a 20 ms tick to subscribers. Its lateness is what a watching person would see.
 setInterval(() => {
   const now = performance.now();
@@ -67,31 +99,27 @@ const server = createServer((req, res) => {
       streamed.push(1);
       return send({});
     }
-    if (req.url === "/reset") {
-      jitter = [];
-      writes = [];
-      writeBusy = 0;
-      maxInflight = 0;
-      loop.reset();
-      cpu = process.cpuUsage();
-      if (service) service.depth.max = service.depth.refused = 0;
+    if (req.url === "/window") {
+      const { startAt, endAt } = JSON.parse(body);
+      taken = null;
+      setTimeout(() => {
+        const lateMs = Date.now() - startAt;
+        reset();
+        setTimeout(
+          async () => {
+            const figures = { ...read(), window: { resetLateMs: lateMs, readLateMs: Date.now() - endAt } };
+            figures.writer = service ? await service.stats() : null;
+            taken = figures;
+          },
+          Math.max(0, endAt - Date.now()),
+        );
+      }, Math.max(0, startAt - Date.now()));
       return send({});
     }
     if (req.url === "/stats") {
-      const used = process.cpuUsage(cpu);
-      return send({
-        recovered,
-        loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
-        jitter: summary(jitter),
-        writes: summary(writes),
-        writeBusy,
-        maxInflight,
-        depth: service?.depth ?? null,
-        cpuMs: (used.user + used.system) / 1000,
-        rssMb: process.memoryUsage().rss / 2 ** 20,
-        main: { ...stats },
-        writer: service ? await service.stats() : null,
-      });
+      // After a window: what was read at its cutoff. Otherwise the figures since this process started.
+      if (taken) return send(taken);
+      return send({ ...read(), writer: service ? await service.stats() : null });
     }
     if (!service) return send({ ok: false, reason: "no service" });
     maxInflight = Math.max(maxInflight, ++inflight);

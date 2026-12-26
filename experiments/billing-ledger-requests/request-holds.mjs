@@ -27,16 +27,31 @@ export function open(file, { busyMs = 0, relaxedSync = false } = {}) {
 export const EXACT = Object.freeze({ close: false });
 export const CLOSE = Object.freeze({ close: true });
 
-/** Runs `fn` with this connection's commits synced to disk, whatever the connection's own setting. Not inside a transaction. */
+/**
+ * Runs `fn` with this connection's commits synced to disk, whatever the connection's own setting.
+ * `fn` is synchronous and finishes its own transactions. It cannot be called inside a transaction, because the
+ * setting cannot change there. A transaction that `fn` leaves open, by throwing or by returning, is rolled back
+ * here, so the connection always gets its own setting back.
+ */
 export function synced(db, fn) {
+  if (db.isTransaction) throw Error("synced: not inside a transaction");
   const before = Number(db.prepare("PRAGMA synchronous").get().synchronous);
-  if (before === 2) return fn();
-  db.exec("PRAGMA synchronous = FULL");
+  if (before !== 2) db.exec("PRAGMA synchronous = FULL");
+  const restore = () => {
+    const open = db.isTransaction;
+    if (open) db.exec("ROLLBACK");
+    if (before !== 2) db.exec(`PRAGMA synchronous = ${before}`);
+    return open;
+  };
+  let result;
   try {
-    return fn();
-  } finally {
-    db.exec(`PRAGMA synchronous = ${before}`);
+    result = fn();
+  } catch (error) {
+    restore();
+    throw error;
   }
+  if (restore()) throw Error("synced: the function left a transaction open; it was rolled back");
+  return result;
 }
 
 /** What a migration would add. One row per forwarded attempt; the task row stays the only monthly reservation. */
@@ -213,9 +228,16 @@ export function missing(db, task, attempt, now = Date.now(), policy = EXACT) {
 export function report(db, { task, attempt, receipt, cents, owner = "?" }, now = Date.now()) {
   if (!task || !attempt || !receipt || !amount(cents)) return { ok: false, reason: "invalid" };
   return tx(db, () => {
-    const used = db.prepare("SELECT task, attempt, charged FROM billing_requests WHERE receipt=?1 OR (task=?2 AND attempt=?3)").all(receipt, task, attempt);
+    // Everything the ledger knows under this attempt or this receipt. A replay is exactly one settled row that
+    // matches in all four: task, attempt, receipt and amount. Anything else that is found is a conflict: another
+    // receipt for the attempt, the receipt on another attempt, another amount, or an attempt that is held and has
+    // to be settled, not reported.
+    const used = db
+      .prepare("SELECT task, attempt, state, receipt, charged FROM billing_requests WHERE receipt=?1 OR (task=?2 AND attempt=?3)")
+      .all(receipt, task, attempt);
     if (used.length) {
-      const same = used.length === 1 && used[0].task === task && used[0].attempt === attempt && Number(used[0].charged) === cents;
+      const [u] = used;
+      const same = used.length === 1 && u.state === "settled" && u.task === task && u.attempt === attempt && u.receipt === receipt && u.charged !== null && Number(u.charged) === cents;
       if (!same) {
         pause(db, task);
         audit(db, "conflict", task, attempt + " receipt", now);

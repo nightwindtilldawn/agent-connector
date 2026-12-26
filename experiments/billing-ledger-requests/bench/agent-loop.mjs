@@ -11,7 +11,8 @@ const retryable = (r) => !r.ok && (r.reason === "busy" || r.reason === "unavaila
 
 /**
  * Window rules:
- * - a scheduled slot that is already a whole period late is skipped and counted as missed, never run late;
+ * - a scheduled slot that is already a whole period late is skipped and counted as missed, never run late. That is
+ *   checked before waiting for the slot and again after waking, because a wait can oversleep;
  * - the cutoff is checked before every request, so nothing starts at or after `endAt`;
  * - latency runs from the slot's scheduled time (from the call, when there is no schedule) to the answer;
  * - an answer at or after the cutoff is counted as late, apart from answers inside the window;
@@ -50,6 +51,11 @@ export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
         continue;
       }
       await wait(Math.max(0, scheduled - now()));
+      // The wait itself can oversleep by a whole period. Then this slot is missed too, and the next one is looked at.
+      if (now() >= scheduled + w.periodMs) {
+        out.missed += size;
+        continue;
+      }
     }
     if (now() >= m.endAt) {
       if (w.periodMs) out.missed += size;

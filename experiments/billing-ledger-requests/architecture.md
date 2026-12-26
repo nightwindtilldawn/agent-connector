@@ -1,6 +1,6 @@
 # Who writes the Billing Ledger: three architectures measured
 
-Status: **recommendation from offline experiments**, revision 3 (2026-12-21), after two rounds of independent review. Checked again on 26 December 2026 after merging `main` at `7a52d42d` (ledger schema 45): all tests pass and a short run of the benchmark agrees with the tables. The 88 runs below are those of 21 December at `eb1398f` and were not repeated. Nothing here is approved or built. No production billing code changed. Every ledger was disposable, every amount synthetic, every connection loopback. No provider, key, account or paid request was involved.
+Status: **recommendation from offline experiments**, revision 3 (2026-12-21), after two rounds of independent review. Checked again on 26 December 2026 after merging `main` at `7a52d42d` (ledger schema 45): all tests pass and a short run of the benchmark agrees with the tables. The 88 runs below are those of 21 December at `eb1398f` and were not repeated. A third review that day corrected two rules of the benchmark's runner; what that means for these 88 runs is said under [how the load is counted](#the-three-configurations). Nothing here is approved or built. No production billing code changed. Every ledger was disposable, every amount synthetic, every connection loopback. No provider, key, account or paid request was involved.
 
 Follows [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228) (single-process probe) and feeds the billing decision in [#202](https://github.com/nightwindtilldawn/agent-connector/pull/202). The request-hold table and its rules are in the [README](README.md).
 
@@ -41,10 +41,10 @@ The Engine stand-in does what the real one does meanwhile: serves an API call ev
 How the load is counted. These rules are tested on a virtual clock in [architectures.test.mjs](architectures.test.mjs):
 
 - **Target** is what the schedule asks for. **Started** is requests begun inside the four-second window. **Accepted** and **refused** are answers that arrived inside it. A request begun inside and answered after the cutoff is **late** and in neither. **Missed** is scheduled and never begun.
-- The cutoff is checked before every request, so nothing starts at or after it. A slot that is already a whole period late is skipped and counted as missed, never run late.
+- The cutoff is checked before every request, so nothing starts at or after it. A slot that is already a whole period late is skipped and counted as missed, never run late. In the 88 runs this was checked before waiting for a slot and not again after waking, so a wait that overslept a whole period would have run its slot late. An agent does nothing else while it waits, so that takes a stall of its whole process for 200 ms, or for a second in a burst. Whether one happened in those runs is not recorded. The runner now checks after waking too.
 - Latency runs from the slot's scheduled instant to the answer, so waiting behind earlier requests of the same burst is included. On this machine a timer alone is up to 16 ms late, which is the floor of every scheduled figure. Overload has no schedule; there latency runs from the call.
 - Every hold is settled whatever the time. Settlements begun after the cutoff are drain and are in no figure.
-- The Engine's event-loop, CPU and write figures are reset at the start and read at the cutoff, so they cover the measured interval only.
+- The Engine's event-loop, CPU and write figures cover about the measured interval, not exactly it. In the 88 runs the runner asked for the reset and for the read over HTTP, and the Engine answered when it got to them. In the reviewer's check of one slow configuration the reset was answered 61 ms after the start and the read 215 ms after the cutoff, so some early work can be missing from those figures and some drain included. The runner now has the Engine reset and read by its own timers and record the span covered, and the runs in [close-budget.md](close-budget.md) use that. The counts of started, accepted, refused, late and missed requests are kept by the agents and are not affected.
 - Each request's task, ceiling, charge and duplication come from a hash of the agent's seed and the request number, so every configuration sees the same trace whatever it refuses. Across all 88 runs: 58,584 requests started, 9.2% to a shared task, 5.4% of accepted requests re-sent, 4.7% of receipts re-sent. 18 re-sent messages got a retryable refusal (busy, unavailable or a dropped connection, not broken down) and are counted apart from replays.
 - A slow disk is simulated by holding the write lock an extra 5 or 20 ms on every commit. Every writer pays it, in every configuration, and the run fails if any writer reports a different delay.
 
@@ -121,7 +121,7 @@ With every writer paying the delay, no configuration keeps the schedule with one
 
 One hundred agents on the real disk:
 
-| Workload | | Started /s | Accepted /s | Refused /s | Missed /s | P50 / P95 / P99 ms | Loop max ms | Queue max | Engine CPU, ms of 4,000 |
+| Workload | | Started /s | Accepted /s | Refused /s | Missed /s | P50 / P95 / P99 ms | Loop max ms | Queue max | Engine CPU, ms of about 4,000 |
 |---|---|---:|---:|---:|---:|---|---:|---:|---:|
 | Burst | Main | 260 | 198 | 54 | 240 | 1,068 / 1,752 / 2,035 | 768 | 0 | 843 |
 | Burst | Main, shared commits | 500 | 343 | 157 | 0 | 56 / 124 / 138 | 22 | 128 | 625 |
@@ -168,7 +168,7 @@ With direct writers the probe was itself stuck behind the lock: in 4 of six runs
 
 - The Engine used 133 to 160 MB on the main thread and 155 to 218 MB with the worker.
 - Each agent process used about 130 MB in every configuration, because each loads the same code.
-- At 2,620 accepted a second the Engine process used 2,782 ms of CPU in the 4,000 ms measured interval. The worker form used 2,563 ms across both threads at 2,171 a second. Process CPU time on Windows moves in steps of about 16 ms, so small rows read as zero.
+- At 2,620 accepted a second the Engine process used 2,782 ms of CPU in a measured interval of about 4,000 ms. The worker form used 2,563 ms across both threads at 2,171 a second. Process CPU time on Windows moves in steps of about 16 ms, so small rows read as zero.
 
 ## Saturation points
 
@@ -186,7 +186,7 @@ For scale only: one hundred agents making one model request every two seconds wo
 
 Every one of the 88 runs ended with the ledger checked: one hold per forwarded request, no hold left unsettled, no charge above its ceiling, no task over its reservation, and every duplicate answered as a replay or given a retryable refusal and counted as such. The benchmark's tasks are inserted directly, so it does not test the monthly limit. That is enforced where tasks are opened, and tested through the real `Billing` in [processes.test.mjs](processes.test.mjs).
 
-[architectures.test.mjs](architectures.test.mjs) has 23 cases and [processes.test.mjs](processes.test.mjs) 24. [close-budget.test.mjs](close-budget.test.mjs) adds 10 for the looser rules.
+[architectures.test.mjs](architectures.test.mjs) has 25 cases and [processes.test.mjs](processes.test.mjs) 24. [close-budget.test.mjs](close-budget.test.mjs) adds 12 for the looser rules.
 
 | Case | Result, both single-writer forms |
 |---|---|

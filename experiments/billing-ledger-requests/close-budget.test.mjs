@@ -168,6 +168,61 @@ test("the sync setting is the connection's, and a synced write restores it", (t)
   assert.equal(mode(relaxed.db), 1);
 });
 
+test("a synced write that leaves a transaction open, by throwing or by returning, is rolled back and the setting restored (review of #232)", (t) => {
+  const l = ledger(t, { relaxedSync: true });
+  l.task("t", 100);
+  const mode = () => Number(l.db.prepare("PRAGMA synchronous").get().synchronous);
+  const insert = () => l.db.prepare("INSERT INTO billing_requests(task,attempt,fingerprint,ceiling,owner,opened,state) VALUES('t','x','f',1,'o',0,'held')").run();
+  assert.throws(
+    () =>
+      synced(l.db, () => {
+        l.db.exec("BEGIN IMMEDIATE");
+        insert();
+        throw Error("mid-transaction");
+      }),
+    /mid-transaction/,
+  );
+  assert.deepEqual([mode(), l.db.isTransaction, exposure(l.db, "t").open], [1, false, 0]);
+  assert.throws(
+    () =>
+      synced(l.db, () => {
+        l.db.exec("BEGIN IMMEDIATE");
+        insert();
+      }),
+    /left a transaction open/,
+  );
+  assert.deepEqual([mode(), l.db.isTransaction, exposure(l.db, "t").open], [1, false, 0]);
+  // It cannot run inside a transaction, where the setting cannot change.
+  l.db.exec("BEGIN IMMEDIATE");
+  assert.throws(() => synced(l.db, () => 1), /not inside a transaction/);
+  l.db.exec("ROLLBACK");
+  assert.equal(mode(), 1);
+});
+
+test("report-after: a second receipt for a reported attempt, and a report for a held attempt, are conflicts (review of #232)", (t) => {
+  const l = ledger(t);
+  l.task("t", 100);
+  assert.ok(report(l.db, { task: "t", attempt: "a", receipt: "r1", cents: 30 }).ok);
+  // The same attempt and amount under another receipt is not a replay: the receipt is part of what was recorded.
+  assert.deepEqual(report(l.db, { task: "t", attempt: "a", receipt: "r2", cents: 30 }), { ok: false, reason: "conflict" });
+  assert.equal(paused(l), true);
+  assert.equal(exposure(l.db, "t").counted, 30);
+  assert.equal(Number(l.db.prepare("SELECT COUNT(*) n FROM billing_requests WHERE receipt='r2'").get().n), 0);
+  // The true repeat is still a replay, and says the task may not go on, since it is paused now.
+  assert.deepEqual(report(l.db, { task: "t", attempt: "a", receipt: "r1", cents: 30 }), { ok: true, replayed: true, go: false });
+
+  // An attempt that is held has no charge. Reporting it, with zero or any amount, must not read as a replay
+  // and must not leave it looking settled: it is settled through its hold.
+  const h = ledger(t);
+  h.task("t", 100);
+  assert.ok(admit(h.db, request("held", 20)).ok);
+  for (const cents of [0, 20]) assert.deepEqual(report(h.db, { task: "t", attempt: "held", receipt: "r" + cents, cents }), { ok: false, reason: "conflict" });
+  assert.deepEqual(exposure(h.db, "t"), { exposure: 20, counted: 0, open: 1 });
+  assert.equal(paused(h), true);
+  assert.ok(settle(h.db, { task: "t", attempt: "held", receipt: "r-held", cents: 7 }).ok);
+  assert.deepEqual(exposure(h.db, "t"), { exposure: 7, counted: 7, open: 0 });
+});
+
 test("report-after: one row per receipt, a repeat is a replay, a different amount is a conflict, and the threshold says stop", (t) => {
   const l = ledger(t);
   l.task("t", 100); // stops at 80

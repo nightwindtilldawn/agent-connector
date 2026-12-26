@@ -369,6 +369,50 @@ test("benchmark window: nothing starts at or after the cutoff, late answers are 
   assert.ok(out.drainMs > 0);
 });
 
+test("benchmark window (review of #232): a wait that oversleeps a whole period misses that slot and does not run it late", async () => {
+  // Slots at 0, 200 and 400, cutoff at 600. The wait for the slot at 200 wakes at 420.
+  let time = 1000;
+  const starts = [];
+  const wait = async (ms) => void (time += time === 1000 && ms === 200 ? 420 : ms);
+  const call = async (m) => (m.op === "admit" && starts.push(time - 1000), { ok: true });
+  const m = { startAt: 1000, endAt: 1600, seed: 9, own: "t", shared: "t", workload: { periodMs: 200 } };
+  const out = await agentLoop({ call, post: async () => ({}), wait, m, name: "a", now: () => time });
+  assert.deepEqual(starts, [0, 420]);
+  assert.deepEqual([out.started, out.missed], [2, 1]);
+});
+
+test("benchmark window (review of #232): the Engine resets and reads its figures by its own clock and reports the span", async (t) => {
+  const l = ledger(t);
+  l.task("t", 1e9);
+  const e = await l.engine("main");
+  const post = (path, body) =>
+    new Promise((resolve) => {
+      const req = http.request({ host: "127.0.0.1", port: e.port, path, method: "POST" }, (res) => {
+        let text = "";
+        res.on("data", (c) => (text += c));
+        res.on("end", () => resolve(JSON.parse(text)));
+      });
+      req.end(JSON.stringify(body));
+    });
+  // Work before the window must not be in its figures: the reset is the Engine's, at the start.
+  for (let i = 0; i < 5; i++) assert.ok((await e.op({ op: "admit", request: request("before" + i, 1) })).ok);
+  const startAt = Date.now() + 150,
+    endAt = startAt + 400;
+  await post("/window", { startAt, endAt });
+  await wait(Math.max(0, startAt + 100 - Date.now()));
+  for (let i = 0; i < 3; i++) assert.ok((await e.op({ op: "admit", request: request("inside" + i, 1) })).ok);
+  await wait(Math.max(0, endAt + 150 - Date.now()));
+  // Work after the cutoff must not be in them either, however late the runner asks.
+  for (let i = 0; i < 7; i++) assert.ok((await e.op({ op: "admit", request: request("after" + i, 1) })).ok);
+  const s = await e.stats();
+  assert.equal(s.main.tx >= 8, true); // the connection's own counter is never reset: 5 before and 3 inside, at least
+  assert.equal(s.maxInflight, 1);
+  assert.ok(s.spanMs >= 395 && s.spanMs < 650, String(s.spanMs));
+  assert.ok(s.window.resetLateMs >= 0 && s.window.resetLateMs < 250 && s.window.readLateMs >= 0 && s.window.readLateMs < 250, JSON.stringify(s.window));
+  // The same figures again: a later request reads what was taken at the cutoff.
+  assert.equal((await e.stats()).spanMs, s.spanMs);
+});
+
 test("benchmark window: a slot already a whole period late is skipped and counted, not run late", async () => {
   const clock = virtual();
   const call = async () => (clock.block(450), { ok: true });

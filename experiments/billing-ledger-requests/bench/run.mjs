@@ -76,9 +76,11 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     const pings = [],
       cancels = [];
     let cancelFailed = 0;
-    // The Engine's own figures cover exactly the measured interval: reset at the start, read at the cutoff, before any drain.
+    // The Engine resets its own figures at the start and reads them at the cutoff, by its own timers, and reports the
+    // span they really cover (engineWindowMs). The runs of 21 December in results.json were made before this: there
+    // the runner asked for the reset and the read over HTTP, and the Engine answered when it got to them.
+    await get(port, "/window", "POST", JSON.stringify({ startAt, endAt }));
     await wait(Math.max(0, startAt - Date.now()));
-    await get(port, "/reset", "POST");
     for (let i = 0; Date.now() < endAt; i++) {
       let started = performance.now();
       await get(port, "/ping");
@@ -95,7 +97,13 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       }
       await wait(25);
     }
-    const engineStats = JSON.parse(await get(port, "/stats"));
+    let engineStats = JSON.parse(await get(port, "/stats"));
+    // The read is taken by the Engine's timer at the cutoff. A blocked event loop can delay it past this request.
+    for (let tries = 0; !engineStats.window && tries < 200; tries++) {
+      await wait(25);
+      engineStats = JSON.parse(await get(port, "/stats"));
+    }
+    if (!engineStats.window) throw Error("The Engine never read its figures at the cutoff.");
     const out = await results;
     const sorted = (k) => out.flatMap((r) => r[k]).sort((a, b) => a - b);
     const okMs = sorted("okMs"),
@@ -155,7 +163,9 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
         busyErrors: writers.reduce((n, w) => n + w.busy, 0) + engineStats.main.busy,
       },
       fairness: { slowestAgentCycles: cycles[0], medianCycles: pct(cycles, 50), worstAgentP95Ms: round(agentP95.at(-1) ?? 0, 2), medianAgentP95Ms: round(pct(agentP95, 50), 2) },
-      // Engine CPU is for the measured interval only. Agent CPU includes each agent's drain.
+      // What the Engine's figures cover: from its reset to its read, with how late each was against the window.
+      engineWindowMs: { span: round(engineStats.spanMs), resetLate: round(engineStats.window.resetLateMs), readLate: round(engineStats.window.readLateMs) },
+      // Engine CPU is for that span. Agent CPU includes each agent's drain.
       cpuMs: { engine: round(engineStats.cpuMs, 0), agents: round(sum("cpuMs"), 0) },
       rssMb: { engine: round(engineStats.rssMb, 0), agents: round(sum("rssMb"), 0) },
       correct,
