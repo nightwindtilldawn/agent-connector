@@ -254,12 +254,12 @@ app
     same(writes, ['POST /api/v1/working-state/projects {"mode":"ask"}', 'POST /api/v1/working-state/projects {"team":"ask"}'], "what the whole setup wrote");
     same(await ask({ step: "saved" }), after({ rows: 1, first: { ...start.first, mode: "ask", team: "ask" } }), "what the whole setup saved");
     await wait(`document.querySelector(".team-leader-name")?.textContent.includes("Choose a leader")`, "Choose a leader, where nobody leads");
-    // Nobody leads: the message field and the control named Send are there, and neither can be used.
+    // Nobody leads: the message field and "Message leader" are there, and neither can be used.
     same(
-      await run(`(() => { const send = document.querySelector('.team-compose [aria-label="Send"]'); const field = document.querySelector(".team-compose textarea");
+      await run(`(() => { const send = [...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Message leader"); const field = document.querySelector(".team-compose textarea");
         return [Boolean(send), send?.disabled || send?.getAttribute("aria-disabled") === "true", Boolean(field), field?.disabled]; })()`),
       [true, true, true, true],
-      "with no leader: Send and the message field, each there and disabled",
+      "with no leader: Message leader and the message field, each there and disabled",
     );
     await pictures("room-no-leader");
 

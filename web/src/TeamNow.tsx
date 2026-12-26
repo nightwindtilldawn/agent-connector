@@ -8,7 +8,7 @@ import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
 import type { SentMessage } from "./team-room.ts";
-import type { Need } from "./team-view.ts";
+import { type Need, runOpen } from "./team-view.ts";
 import { NameOf, PressButton, PressIcon } from "./TeamParts.tsx";
 import { Badge, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
 
@@ -61,6 +61,8 @@ export function TeamNow({
   const doing = activityLine(data, sent, now, current);
   const work = assignments(data, sent);
   const { decision, open } = work;
+  // Nobody leads and no run is open: the header says both, and there is nobody to say more of.
+  if (!doing && !decision && !runOpen(data)) return null;
   return (
     <section className="team-now" aria-label="What the leader is doing and who has work">
       {doing && (

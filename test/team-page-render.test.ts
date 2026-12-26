@@ -1010,3 +1010,30 @@ test("with Team on nowhere, the room's address reads nothing that this browser k
     else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });
+
+test("the strip over the composer is there once somebody leads or a run is open, and says nothing where neither is so", async () => {
+  const { TeamNow } = await vite.ssrLoadModule("/src/TeamNow.tsx");
+  const strip = (data: TeamPageData) =>
+    written(
+      renderToStaticMarkup(
+        createElement(TeamNow, {
+          data,
+          sent: [],
+          current: true,
+          fixed: data.at,
+          list: "open",
+          narrow: false,
+          seePlan() {},
+          seeNeed() {},
+          seeTask() {},
+          seeTasks() {},
+        }),
+      ),
+    );
+  const quiet = teamSample("no-run");
+  assert.match(strip(quiet), /No activity details available/);
+  assert.match(strip(quiet), /No Team run \| · No Team assignments/);
+  assert.equal(strip({ ...quiet, leader: null }), "");
+  // Nobody leads an open run: that is the owner's to settle, and is said.
+  assert.match(strip(teamSample("no-leader")), /Needs you: /);
+});
