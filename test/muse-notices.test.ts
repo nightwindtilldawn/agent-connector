@@ -7,7 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
 import { scriptedMuseSession, type MuseMode } from "../src/messaging/integrations/muse-session.ts";
 import { Requests } from "../src/requests.ts";
-import { musePeer } from "./fixtures/muse-peer.ts";
+import { editApproval, musePeer } from "./fixtures/muse-peer.ts";
 
 const model = "muse-test-1";
 // The notification names the 1.5 reference returned (docs/muse.md, rule 19). The test keeps its own copy,
@@ -274,8 +274,7 @@ test("the six status and usage notices change nothing an owner, a peer or the ho
 
 const attempts: Record<string, (f: Session) => unknown> = {
   "a tool item": (f) => f.peer.startItem("toolCall", { tool: "shell" }),
-  "an approval request": (f) =>
-    f.peer.approval({ approvalId: "a", requirementId: { approvalId: "a", sourceIndex: 0 }, choices: [{ choiceId: "y", kind: "allowOnce" }] }),
+  "an approval request": (f) => f.peer.approval(editApproval({}, "x")),
   "a user input request": (f) => f.peer.request("userInput/request", { sessionId: f.peer.sessionId() }),
 };
 for (const [what, act] of Object.entries(attempts)) {
