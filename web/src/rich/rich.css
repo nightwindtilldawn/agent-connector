@@ -116,8 +116,10 @@
 .rich-chart[hidden] { display: none; }
 .rich-chart { padding: var(--space-1) var(--space-3) var(--space-3); font-size: var(--font-size-sm); }
 .rich-plot { position: relative; }
-.rich-plot svg { display: block; max-width: 100%; font-family: var(--font-ui); font-size: 11.5px; }
+.rich-plot svg { display: block; max-width: 100%; height: auto; font-family: var(--font-ui); font-size: 11.5px; /* measured in measure.ts */ }
 .rich-plot text { fill: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
+/* A name above its bar crosses the grid: the lines stop short of it. */
+.rich-plot .rich-name { stroke: var(--color-bg-surface); stroke-width: 4px; stroke-linejoin: round; paint-order: stroke; }
 .rich-grid { stroke: var(--color-border-subtle); shape-rendering: crispEdges; }
 .rich-grid[data-base] { stroke: var(--color-border-control); }
 .rich-cross { stroke: var(--color-border-control); }

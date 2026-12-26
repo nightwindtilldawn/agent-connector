@@ -4,13 +4,15 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../ui/index.ts";
 import { axisNumbers, type ChartSpec, chartNumber, extent, share, ticks } from "./chart-spec.ts";
 import { Figure } from "./Figure.tsx";
+import { cut, named, wide } from "./measure.ts";
 
 const colour = (i: number) => `var(--rich-series-${i + 1})`;
 const HEIGHT = 240;
 const PAD = { top: 10, right: 12, bottom: 26 };
-/** About how wide a text of the chart's size is: enough to leave room for it. */
-const wide = (text: string) => text.length * 6.4;
-const cut = (text: string, room: number) => (wide(text) <= room ? text : `${text.slice(0, Math.max(1, Math.floor(room / 6.4) - 1))}…`);
+/** Narrower than this a chart is drawn as if it were this wide, and made smaller. */
+const NARROWEST = 220;
+/** The line a name takes when it stands above its bar. */
+const NAME = 17;
 
 /** A bar with its far end rounded and its foot square on the baseline. */
 function barPath(x: number, y: number, w: number, h: number, end: "up" | "down" | "right" | "left"): string {
@@ -28,18 +30,25 @@ interface Drawing {
 }
 
 /** Bars, lines and areas: labels along one side, values along the other. */
-function Plot({ spec, width, at }: Drawing) {
+function Plot({ spec, width: room, at }: Drawing) {
+  const width = Math.max(room, NARROWEST);
   const [low, high] = extent(spec);
   const scale = ticks(low, high, spec.kind !== "line");
   const [from, to] = [scale[0], scale[scale.length - 1]];
   const said = axisNumbers(scale, spec.unit);
   const n = spec.labels.length;
   const sideways = spec.horizontal;
-  const names = sideways ? Math.min(width * 0.36, Math.max(...spec.labels.map(wide)) + 10) : 0;
-  const left = sideways ? names : Math.max(...said.map(wide)) + 10;
-  const across = Math.max(40, width - left - PAD.right);
+  const longest = Math.max(...spec.labels.map(wide));
+  const numbers = said.map(wide);
+  // Names stand beside sideways bars while they leave the bars most of the width, and otherwise above them, whole.
+  const above = sideways && longest + 10 > width * 0.4;
+  const middling = !sideways && spec.kind !== "bar";
+  const ends = middling ? Math.min(48, longest / 2) : 0;
+  const left = sideways ? Math.max(above ? 0 : longest + 10, numbers[0] / 2 + 2) : Math.max(Math.max(...numbers) + 10, ends);
+  const right = Math.max(PAD.right, sideways ? numbers[numbers.length - 1] / 2 + 2 : ends);
+  const across = Math.max(40, width - left - right);
   const thick = sideways ? Math.max(26, (spec.stacked ? 1 : spec.series.length) * 14 + 12) : 0;
-  const down = sideways ? n * thick : HEIGHT - PAD.top - PAD.bottom;
+  const down = sideways ? n * (thick + (above ? NAME : 0)) : HEIGHT - PAD.top - PAD.bottom;
   const height = down + PAD.top + PAD.bottom;
   const band = (sideways ? down : across) / n;
   const value = (v: number) => ((v - from) / (to - from)) * (sideways ? across : down);
@@ -47,16 +56,19 @@ function Plot({ spec, width, at }: Drawing) {
   const x = (v: number) => left + value(v);
   const middle = (i: number) => (spec.kind === "bar" ? left + band * (i + 0.5) : left + (n === 1 ? across / 2 : (across * i) / (n - 1)));
   // Labels that would touch are left out evenly; the table has them all.
-  const room = spec.kind === "bar" ? band : across / Math.max(1, n - 1);
-  const every = sideways ? 1 : Math.max(1, Math.ceil((Math.min(96, Math.max(...spec.labels.map(wide))) + 10) / room));
+  const each = spec.kind === "bar" ? band : across / Math.max(1, n - 1);
+  const every = sideways ? 1 : Math.max(1, Math.ceil((Math.min(96, longest) + 10) / each));
+  const numbered = sideways ? named(scale.map(x), numbers) : scale.map(() => true);
 
   const grid = scale.map((t, i) =>
     sideways ? (
       <g key={t}>
         <line className="rich-grid" data-base={t === 0 || undefined} x1={x(t)} x2={x(t)} y1={PAD.top} y2={PAD.top + down} />
-        <text x={x(t)} y={height - 8} textAnchor="middle">
-          {said[i]}
-        </text>
+        {numbered[i] && (
+          <text x={x(t)} y={height - 8} textAnchor="middle">
+            {said[i]}
+          </text>
+        )}
       </g>
     ) : (
       <g key={t}>
@@ -71,11 +83,12 @@ function Plot({ spec, width, at }: Drawing) {
   const marks: ReactNode[] = [];
   if (spec.kind === "bar") {
     const groups = spec.stacked ? 1 : spec.series.length;
-    const size = Math.max(1, Math.min(24, (band * 0.72) / groups - (groups > 1 ? 2 : 0)));
+    const size = Math.max(1, Math.min(24, ((sideways ? thick : band) * 0.72) / groups - (groups > 1 ? 2 : 0)));
     const step = size + (groups > 1 ? 2 : 0);
     for (let i = 0; i < n; i++) {
       let sum = 0;
-      const start = (sideways ? PAD.top : left) + band * (i + 0.5) - (step * groups - (groups > 1 ? 2 : 0)) / 2;
+      const centre = above ? PAD.top + band * i + NAME + thick / 2 : (sideways ? PAD.top : left) + band * (i + 0.5);
+      const start = centre - (step * groups - (groups > 1 ? 2 : 0)) / 2;
       // The stack's last part that shows is the one with the rounded end.
       const top = spec.series.reduce((found, s, k) => ((s.values[i] ?? 0) > 0 ? k : found), -1);
       for (const [k, s] of spec.series.entries()) {
@@ -137,15 +150,21 @@ function Plot({ spec, width, at }: Drawing) {
     }
   }
   return (
-    <svg width={width} height={height} role="img" aria-label={described(spec)}>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={described(spec)}>
       {grid}
       {at !== null && spec.kind !== "bar" && <line className="rich-cross" x1={middle(at)} x2={middle(at)} y1={PAD.top} y2={PAD.top + down} />}
       {marks}
       {spec.labels.map((label, i) =>
         sideways ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: a label is its place on the axis, and two may read the same
-          <text key={i} className="rich-name" x={left - 8} y={PAD.top + band * (i + 0.5) + 4} textAnchor="end">
-            {cut(label, names - 10)}
+          <text
+            // biome-ignore lint/suspicious/noArrayIndexKey: a label is its place on the axis, and two may read the same
+            key={i}
+            className="rich-name"
+            x={above ? 2 : left - 8}
+            y={PAD.top + band * i + (above ? NAME - 5 : band / 2 + 4)}
+            textAnchor={above ? "start" : "end"}
+          >
+            {cut(label, above ? width - 4 : left - 8)}
           </text>
         ) : (
           i % every === 0 && (
@@ -154,9 +173,9 @@ function Plot({ spec, width, at }: Drawing) {
               key={i}
               x={middle(i)}
               y={height - 8}
-              textAnchor={spec.kind !== "bar" && n > 1 ? (i === 0 ? "start" : i === n - 1 ? "end" : "middle") : "middle"}
+              textAnchor="middle"
             >
-              {cut(label, Math.max(room * every - 8, 24))}
+              {cut(label, Math.max(16, Math.min(each * every - 8, 2 * middle(i), 2 * (width - middle(i)))))}
             </text>
           )
         ),

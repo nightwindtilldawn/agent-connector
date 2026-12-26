@@ -22,11 +22,40 @@ export interface ChartSpec {
 
 export const CHART_LIMITS = { source: 50_000, series: 8, points: 400, bars: 60, slices: 8, name: 120 } as const;
 
+/** A number with the text it was written as. JSON.parse alone makes 9007199254740993 another number, and 1e-400 none. */
+class Written {
+  readonly source: string;
+  readonly value: number;
+  constructor(source: string, value: number) {
+    this.source = source;
+    this.value = value;
+  }
+  /** Whether the page's number is the one that was written. */
+  get kept() {
+    return decimal(this.source) === decimal(String(this.value));
+  }
+}
+/** A decimal's digits and power of ten, the same for every way to write it: 1.50, 1.5 and 15e-1. */
+function decimal(source: string): string | null {
+  const [, whole, part = "", power = "0"] = /^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(source) ?? [];
+  if (whole === undefined) return null;
+  const digits = whole + part;
+  let [from, to] = [0, digits.length];
+  while (from < to && digits[from] === "0") from++;
+  while (to > from && digits[to - 1] === "0") to--;
+  return from === to ? "0" : `${digits.slice(from, to)}e${Number(power) - part.length + digits.length - to}`;
+}
+const parse = (source: string): unknown =>
+  JSON.parse(source, (_key, value, context?: { source?: string }) =>
+    typeof value === "number" ? new Written(context?.source ?? String(value), value) : value,
+  );
+const said = (x: unknown) => (x instanceof Written ? x.source : x);
+
 type Json = Record<string, unknown>;
-const object = (x: unknown): Json => (x !== null && typeof x === "object" && !Array.isArray(x) ? (x as Json) : {});
+const object = (x: unknown): Json => (x !== null && typeof x === "object" && !Array.isArray(x) && !(x instanceof Written) ? (x as Json) : {});
 const text = (x: unknown): string | null => (typeof x === "string" && x.trim() ? x.trim().slice(0, CHART_LIMITS.name) : null);
 const label = (x: unknown): string =>
-  (Array.isArray(x) ? x.join(" ") : typeof x === "string" || typeof x === "number" ? String(x) : "").slice(0, CHART_LIMITS.name);
+  (Array.isArray(x) ? x.map(said).join(" ") : typeof said(x) === "string" ? String(said(x)) : "").slice(0, CHART_LIMITS.name);
 
 const KINDS = new Map<unknown, ChartKind>(Object.entries({ bar: "bar", column: "bar", line: "line", area: "area", pie: "pie", doughnut: "pie", donut: "pie" }));
 const kindOf = (x: unknown) => (typeof x === "string" ? KINDS.get(x.toLowerCase()) : undefined);
@@ -35,7 +64,7 @@ export function chartSpec(source: string): { spec: ChartSpec } | { why: string }
   if (source.length > CHART_LIMITS.source) return { why: "It is too long." };
   let read: unknown;
   try {
-    read = JSON.parse(source);
+    read = parse(source);
   } catch {
     return { why: "It isn't valid JSON." };
   }
@@ -58,14 +87,17 @@ export function chartSpec(source: string): { spec: ChartSpec } | { why: string }
   for (const [i, one] of sets.entries()) {
     const set = object(one);
     if (set.type !== undefined && kindOf(set.type) !== kind) return { why: "It mixes kinds of chart." };
-    scalesUsed.x.add(set.xAxisID ?? "x");
-    scalesUsed.y.add(set.yAxisID ?? "y");
-    stacks.add(set.stack);
-    const values = Array.isArray(set.data) ? set.data : Array.isArray(set.values) ? set.values : null;
-    if (values?.length !== labels.length) return { why: "A series doesn't have one value for each label." };
-    if (!values.every((v) => v === null || (typeof v === "number" && Number.isFinite(v)))) return { why: "A value isn't a number." };
+    scalesUsed.x.add(said(set.xAxisID) ?? "x");
+    scalesUsed.y.add(said(set.yAxisID) ?? "y");
+    stacks.add(said(set.stack));
+    const written = Array.isArray(set.data) ? set.data : Array.isArray(set.values) ? set.values : null;
+    if (written?.length !== labels.length) return { why: "A series doesn't have one value for each label." };
+    if (!written.every((v) => v === null || v instanceof Written)) return { why: "A value isn't a number." };
+    // Said as another number, two that differ could read the same.
+    if (written.some((v) => v?.kept === false)) return { why: "A value has more digits than can be kept exactly, or is too large or too small." };
+    const values = written.map((v) => v?.value ?? null);
     if (values.some((v) => v && (Math.abs(v) > 1e100 || Math.abs(v) < 1e-100))) return { why: "A value is too large or too small to draw." };
-    series.push({ name: text(set.label) ?? text(set.name) ?? `Series ${i + 1}`, values: values as Array<number | null> });
+    series.push({ name: text(set.label) ?? text(set.name) ?? `Series ${i + 1}`, values });
   }
   // Two scales on one picture suggest a relation the numbers don't have.
   if (scalesUsed.x.size > 1 || scalesUsed.y.size > 1) return { why: "It uses two scales." };

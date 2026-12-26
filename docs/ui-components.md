@@ -262,7 +262,7 @@ It draws headings (an answer's first level is the page's third), nested and numb
     "series": [{ "name": "Before", "values": [38, 41] }, { "name": "After", "values": [12, null] }] }
   ```
 
-  `type` is `bar`, `line`, `area` or `pie`; `stacked` and `horizontal` (bars) are optional; `null` is a missing value. Values are said exactly as given. A chart that would mislead is refused: two scales, mixed kinds, a pie with a missing or negative value, more than 8 series.
+  `type` is `bar`, `line`, `area` or `pie`; `stacked` and `horizontal` (bars) are optional; `null` is a missing value. Values are said exactly as given. A chart that would mislead is refused: two scales, mixed kinds, a pie with a missing or negative value, a number with more digits than the page can keep, more than 8 series.
 
 A block that can't be drawn is shown as code with the reason. One whose end isn't written yet is code until it is complete.
 

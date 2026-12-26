@@ -9,6 +9,7 @@ import { createServer } from "vite";
 import { REPORT_SCHEMA } from "../src/api-types.ts";
 import { axisNumbers, chartNumber, chartSpec, extent, share, ticks } from "../web/src/rich/chart-spec.ts";
 import { teamSample } from "../web/src/team-sample.ts";
+import { cut, named, wide } from "../web/src/rich/measure.ts";
 import { parseInline, parseMarkdown, webAddress } from "../web/src/rich/parse.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
@@ -179,6 +180,43 @@ test("the Team plan that waits for approval is drawn, and is there to the letter
   assert.ok(plain.includes(`<dd>${objective}</dd>`), "the objective, to the letter");
   assert.ok(plain.includes(`<dd>${purpose}</dd>`), "the purpose, to the letter");
   assert.match(plain, />Approve</);
+});
+
+test("a chart's numbers are the ones written, or it isn't drawn", () => {
+  // As text: written as numbers here, they would be rounded before the page reads them.
+  const read = (...values: string[]) => chartSpec(`{"type":"bar","labels":[${values.map((_, i) => i)}],"series":[{"values":[${values}]}]}`);
+  for (const lost of ["9007199254740993", "1e-400", "1e400", "0.1000000000000000055", "-9007199254740993"]) {
+    const answer = read("0", lost);
+    assert.ok("why" in answer && /more digits than can be kept/.test(answer.why), lost);
+    assert.ok(draw(`\`\`\`chart\n{"type":"bar","labels":["a"],"series":[{"values":[${lost}]}]}\n\`\`\``).includes(lost), `${lost} is still there to read`);
+  }
+  for (const kept of ["9007199254740992", "1.50", "15e-1", "0.1", "-0", "0.0", "1E+3", "1e21", "123456789012345680000", "0.30000000000000004", "2.5e-7"]) {
+    const answer = read(kept);
+    assert.ok("spec" in answer, kept);
+    assert.equal(answer.spec.series[0].values[0], Number(kept));
+  }
+  // A label is said as it is written too.
+  const labels = chartSpec('{"type":"bar","labels":[2026,1.50,9007199254740993],"series":[{"values":[1,2,3]}]}');
+  assert.deepEqual("spec" in labels && labels.spec.labels, ["2026", "1.50", "9007199254740993"]);
+});
+
+test("a chart's names and numbers have room, whatever the width", () => {
+  assert.equal(cut("A", wide("A")), "A");
+  assert.match(cut("Payment gateway", 40), /^P.*…$/);
+  // Evenly from the first to the last, never one over another.
+  assert.deepEqual(named([0, 50, 100, 150, 200], [20, 20, 20, 20, 20]), [true, true, true, true, true]);
+  assert.deepEqual(named([0, 50, 100, 150, 200], [60, 60, 60, 60, 60]), [true, false, true, false, true]);
+  assert.deepEqual(named([0, 50, 100, 150], [60, 60, 60, 60]), [true, false, false, true]);
+  assert.deepEqual(named([0, 10], [60, 60]), [false, true]);
+  // As first drawn, before the page has measured it: short names are whole, and long ones stand above their bars.
+  const bars = (labels: string[]) =>
+    draw(
+      `\`\`\`chart\n${JSON.stringify({ type: "bar", horizontal: true, unit: " s", labels, series: [{ values: labels.map((_, i) => (i + 1) / 1000) }] })}\n\`\`\``,
+    );
+  const short = bars(["A", "B"]);
+  for (const name of ["A", "B"]) assert.match(short, new RegExp(`text-anchor="end">${name}</text>`, "i"));
+  const long = "The payment gateway of the shop in the other country, with its retries";
+  assert.match(bars([long, "B"]), new RegExp(`class="rich-name" x="2"[^>]*>${long}</text>`));
 });
 
 test("every view of an agent's words draws them, and what the owner approves to the letter is there as written", async () => {
