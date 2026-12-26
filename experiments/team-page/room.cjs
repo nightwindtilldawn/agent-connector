@@ -83,6 +83,13 @@ app
       await sleep(120);
     };
 
+    /** A key as the keyboard sends it, to whatever has the focus. */
+    const tap = async (keyCode, char) => {
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode });
+      if (char) w.webContents.sendInputEvent({ type: "char", keyCode: char });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode });
+      await sleep(150);
+    };
     const zoom = async (factor) => {
       w.webContents.setZoomFactor(factor);
       await sleep(120);
@@ -111,15 +118,19 @@ app
     const enter = (shift = false) => run(`${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: ${shift}, bubbles: true, cancelable: true })); void 0`);
     const scroller = `document.querySelector(".team-scroll")`;
     /**
-     * What can be seen. `clear`: the most rows in one piece where the conversation is drawn alone, across its whole
-     * width. `mixed`: words of it that are in its box and drawn with something else. `box`: how high that box says it is.
+     * What can be seen now, with nothing scrolled for it. `clear`: the most rows in one piece where the conversation is
+     * drawn alone, across all of the width its words can take. `mixed`: words of it that are in its box and drawn with
+     * something else. `box`: how high that box says it is. The button that goes to the end counts as something else;
+     * only in a room that isn't short may it lie on words, under the least that is clear.
      */
     const inSight = () =>
       run(`(() => {
         const feed = document.querySelector(".team-scroll"), b = feed.getBoundingClientRect(), H = innerHeight;
         const others = ".team-now, .team-compose, .team-main-head, .team-top, .topbar";
         const alone = (x, y) => { const there = document.elementsFromPoint(x, y); return feed.contains(there[0]) && !there.some((el) => el.closest(others)); };
-        const xs = [0.04, 0.25, 0.5, 0.75, 0.96].map((f) => b.left + f * feed.clientWidth);
+        const wide = feed.clientWidth - parseFloat(getComputedStyle(feed).paddingRight);
+        const xs = [0.04, 0.25, 0.5, 0.75, 0.99].map((f) => b.left + f * wide);
+        const short = Boolean(document.querySelector(".team[data-short]"));
         let clear = 0;
         for (let y = 0, piece = 0; y < H; y++) {
           piece = xs.every((x) => alone(x, y + 0.5)) ? piece + 1 : 0;
@@ -134,7 +145,7 @@ app
           for (const r of range.getClientRects()) {
             const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
             if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) || x < 0 || x > innerWidth) continue;
-            if (!alone(x, y) && !document.elementFromPoint(x, y)?.closest(".team-latest")) mixed.push(n.nodeValue.trim().slice(0, 40));
+            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest"))) mixed.push(n.nodeValue.trim().slice(0, 40));
           }
         }
         return { clear, mixed, box: Math.round(b.height) };
@@ -183,7 +194,7 @@ app
     }
     // Short windows, and what can be seen of the conversation in them (short.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "short") {
-      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES });
+      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, tap, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES });
       return done();
     }
     // Between workstreams, each with a conversation of its own (threads.cjs).

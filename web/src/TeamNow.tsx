@@ -85,9 +85,13 @@ export function TeamNow({
       {decision.plan ? "Review the plan" : "See it"}
     </PressButton>
   );
+  // Always the last of the section, under the same key: a press on it changes what stands before it, and the keyboard
+  // stays on it.
   const opens = short && (
     <PressIcon
+      key="opens"
       size="sm"
+      className="team-now-opens"
       label={whole ? "Show one line of it" : "Show all of it"}
       icon={whole ? <ChevronDownIcon /> : <ChevronRightIcon />}
       aria-expanded={whole}
@@ -95,7 +99,8 @@ export function TeamNow({
       onPress={() => setWhole(!whole)}
     />
   );
-  // One line, with the same words: how the leader stands and what waits for the owner first, since the end may be cut.
+  // One line, with the same words: how the leader stands and what waits for the owner first, since the end may be cut,
+  // and whose message the activity belongs to before the activity itself.
   if (short && !whole) {
     const waits = decision && (decision.plan ? work.says : `Needs you: ${decision.text}`);
     return (
@@ -106,7 +111,9 @@ export function TeamNow({
             <NameOf data={data} session={doing.session} />
           </b>
         )}
-        <p className="team-now-text">{[doing?.state, waits, ...(doing?.seen ?? []), !waits && `${work.run}, ${work.says}`].filter(Boolean).join("\u00a0· ")}</p>
+        <p className="team-now-text">
+          {[doing?.state, waits, doing?.brief, ...(doing?.seen ?? []), !waits && `${work.run}, ${work.says}`].filter(Boolean).join("\u00a0· ")}
+        </p>
         {decide}
         {opens}
       </section>
@@ -166,7 +173,6 @@ export function TeamNow({
           />
         </p>
         {decide}
-        {opens}
       </div>
       {open.length > 0 && list !== "none" && (
         <Disclosure summary="Who has what" meta={open.length === 1 ? "1 task not finished" : `${open.length} tasks not finished`} open={list === "open"}>
@@ -197,6 +203,7 @@ export function TeamNow({
           )}
         </Disclosure>
       )}
+      {opens}
     </section>
   );
 }

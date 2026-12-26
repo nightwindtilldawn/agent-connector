@@ -186,6 +186,19 @@ const steps = {
     world.changed();
   },
   "threads-refuse": ({ on }) => world.refusesReplies("lead", on),
+  /** Another window archives a workstream, or restores it. */
+  "threads-archive": ({ name, action }) => {
+    const { revision, workstreams } = world.streams.snapshot();
+    const { id } = workstreams.find((w) => w.name === name);
+    world.streams.apply({ action, expectedRevision: revision, workstream: id });
+    world.changed();
+  },
+  /** Another window starts a run with the session that leads the project ("run-ends" ends it). */
+  "threads-run": async ({ goal }) => {
+    const { designations } = await world.call("lead", "list_tasks");
+    world.runs.start(world.project, { goal, leader: designations[0].id });
+    world.changed();
+  },
   "feedback-runs": () => world.runs.list(world.project).length,
   "feedback-claims": async () => {
     const claim = await accept("auth", "reset");

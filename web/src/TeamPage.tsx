@@ -43,6 +43,7 @@ import {
   seenIn,
   type SentMessage,
   sendAgain,
+  unsentIn,
   sentNote,
   SIDE_WIDTH,
   undelivered,
@@ -265,9 +266,12 @@ const sizeOf = (el: Element) => `${el.clientWidth}x${el.clientHeight}`;
 
 /**
  * Whether the room is short now, measured like its columns. At any height, where the parts of the middle column don't
- * fit with the least of the conversation that is always kept, the column scrolls as a whole (team.css). It opens at its
- * end, where the conversation, the strip and the composer are together, and stays there while a draft, a notice or a
- * status grows, until the owner scrolls up to the header.
+ * fit with the least of the conversation that is always kept, the column scrolls as a whole (team.css), and the
+ * conversation holds still in the window: when a notice, the strip or a draft changes its height, the column scrolls
+ * by what that moved the conversation. An owner who reads back keeps the line they are at. Else, when it opens, when the
+ * window changes and when something comes to stand over the conversation, all of the conversation is in view, with a
+ * notice over it if there is one, or with as much of the strip and the composer under it as there is room for. Only
+ * while the owner writes and the draft grows does the column go to its end, where the field and the way to send are.
  */
 function useShort(room: HTMLElement | null): boolean {
   const [short, set] = useState(false);
@@ -282,22 +286,46 @@ function useShort(room: HTMLElement | null): boolean {
   useLayoutEffect(() => {
     const main = room?.querySelector(".team-main");
     if (!main) return;
-    let atEnd = true;
-    let size = "";
-    const follow = () => {
-      if (atEnd) main.scrollTop = main.scrollHeight;
-      size = sizeOf(main);
+    /** Where the conversation begins in what is shown of the column, or null before there is one. */
+    let held: number | null = null;
+    let was = { size: "", top: 0, foot: 0, all: "" };
+    const now = () => {
+      const feed = main.querySelector<HTMLElement>(":scope > .team-scroll-wrap");
+      const foot = main.querySelector<HTMLElement>(":scope > .team-compose");
+      const top = feed?.offsetTop ?? 0;
+      return { feed, foot, top, size: sizeOf(main), all: `${sizeOf(main)} ${main.scrollHeight} ${top}` };
     };
-    // Only at the size it had: a scroll that comes with another size is the browser's (Scroller).
+    const settle = () => {
+      const { feed, foot, top, size, all } = now();
+      if (!feed) return;
+      const scroll = feed.querySelector(".team-scroll");
+      const readsBack = !!scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= 48;
+      const writes = !!foot?.contains(document.activeElement) && foot.offsetHeight !== was.foot && held !== null;
+      if (writes) main.scrollTop = main.scrollHeight;
+      else if (held === null || (!readsBack && (size !== was.size || top !== was.top)))
+        main.scrollTop = main.querySelector(":scope > .team-top .ui-notice") ? top + feed.offsetHeight - main.clientHeight : top;
+      else main.scrollTop = top - held;
+      held = top - main.scrollTop;
+      was = { size, top, foot: foot?.offsetHeight ?? 0, all };
+    };
+    // A scroll that comes with other heights than those it was settled at isn't the owner's, and is settled next.
     const moved = () => {
-      if (size === sizeOf(main)) atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 2;
+      const { feed, top, all } = now();
+      if (feed && all === was.all) held = top - main.scrollTop;
     };
-    follow();
-    const watch = new ResizeObserver(follow);
-    for (const part of [main, ...main.children]) watch.observe(part);
+    const sizes = new ResizeObserver(settle);
+    const watch = () => {
+      sizes.disconnect();
+      for (const part of [main, ...main.children]) sizes.observe(part);
+    };
+    settle();
+    watch();
+    const parts = new MutationObserver(watch);
+    parts.observe(main, { childList: true });
     main.addEventListener("scroll", moved);
     return () => {
-      watch.disconnect();
+      sizes.disconnect();
+      parts.disconnect();
       main.removeEventListener("scroll", moved);
     };
   }, [room]);
@@ -309,7 +337,20 @@ function useShort(room: HTMLElement | null): boolean {
  * back: a line that arrives then moves nothing, and a button says that there is more and goes to it. It opens at
  * the mark of what is new, or at the end.
  */
-function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: number; onEnd: () => void; children: ReactNode }) {
+function Scroller({
+  stamp,
+  unread,
+  short,
+  onEnd,
+  children,
+}: {
+  stamp: string;
+  unread: number;
+  /** In a short room the button has a place of its own beside the conversation, and is its icon. */
+  short: boolean;
+  onEnd: () => void;
+  children: ReactNode;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const opened = useRef(false);
@@ -359,6 +400,8 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
       watch.disconnect();
     };
   }, []);
+  const latest = unread > 0 ? `${unread} new · Jump to latest` : "Jump to latest";
+  const toLatest = () => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
   return (
     <div className="team-scroll-wrap">
       <div className="team-scroll" ref={box} onScroll={measure}>
@@ -366,14 +409,13 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
       </div>
       {away && (
         <div className="team-latest">
-          <PressButton
-            size="sm"
-            icon={<ChevronDownIcon />}
-            subject="latest"
-            onPress={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
-          >
-            {unread > 0 ? `${unread} new · Jump to latest` : "Jump to latest"}
-          </PressButton>
+          {short ? (
+            <PressIcon size="sm" label={latest} icon={<ChevronDownIcon />} subject="latest" onPress={toLatest} />
+          ) : (
+            <PressButton size="sm" icon={<ChevronDownIcon />} subject="latest" onPress={toLatest}>
+              {latest}
+            </PressButton>
+          )}
         </div>
       )}
     </div>
@@ -491,8 +533,16 @@ export function TeamPage({
         ? composeTeam(load.answers, { ...context, project: project.id })
         : null;
   const rows = data ? streamRows(data) : [];
-  const team = data ? roster(data) : null;
-  const shown = team?.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
+  const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
+  // An archived workstream with unsent words in it is listed, and stays open until the owner leaves it: when its draft
+  // was cleared or went out, what is typed next isn't another conversation's.
+  const unsent = data ? unsentIn(data, (stream) => unsaved.get(messageKey(here, stream)), mail.sent) : null;
+  const [stays, setStays] = useState<string | null>(null);
+  const holds = place.stream !== null && (place.stream === stays || unsent?.has(place.stream)) ? place.stream : null;
+  if (holds !== stays) setStays(holds);
+  const team = data ? roster(data, new Set([...(unsent ?? []), ...(holds === null ? [] : [holds])])) : null;
+  const canOpen = (stream: string | null) => stream === null || !!team?.workstreams.some((w) => w.id === stream) || rows.some((r) => r.id === stream);
+  const shown = canOpen(place.stream) ? place.stream : null;
   const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
@@ -566,7 +616,6 @@ export function TeamPage({
     setPlaced((ids) => [...ids, id]);
     return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
   }, []);
-  const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
   const again = (
     <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
       Try again
@@ -966,6 +1015,7 @@ export function TeamPage({
         </div>
         {tab === "talk" ? (
           <Scroller
+            short={short}
             key={JSON.stringify([shown, only])}
             stamp={`${items.length}:${items.at(-1)?.id}`}
             unread={unreadCount(items, Math.max(seen, seenAtOpen))}
@@ -997,10 +1047,13 @@ export function TeamPage({
                 mail.send(go);
               }}
               dismiss={(m) => mail.dismiss(m.id)}
+              canEdit={(m) => canOpen(m.stream ?? null)}
               takeBack={(m) => {
-                mail.dismiss(m.id);
-                // Editing a failed thread send from All must restore it to that thread's draft.
+                // Editing a failed thread send from All must restore it to that thread's draft. Where that can't be
+                // shown, the record stays: it has the only copy of the words.
                 const stream = m.stream ?? null;
+                if (!canOpen(stream)) return;
+                mail.dismiss(m.id);
                 const key = messageKey(here, stream);
                 const previous = unsaved.get(key) as string | undefined;
                 const next = previous?.trim() ? `${previous.trimEnd()}\n${m.text}` : m.text;
@@ -1598,6 +1651,7 @@ export function Conversation({
   seePlan,
   again,
   takeBack,
+  canEdit = () => true,
   dismiss,
   openSession,
   asGoal,
@@ -1622,6 +1676,8 @@ export function Conversation({
    */
   again?: (message: SentMessage, drawn: Again) => void;
   takeBack?: (message: SentMessage) => void;
+  /** Whether the conversation a message was written in can be shown, so that it can be taken back there. */
+  canEdit?: (message: SentMessage) => boolean;
   /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
   dismiss?: (message: SentMessage) => void;
   /** Opens the own conversation of whoever a message was written to. */
@@ -1691,7 +1747,7 @@ export function Conversation({
         const thread = filter === null && "stream" in i && i.stream ? ` · ${streamName(data, i.stream)}` : "";
         if (i.kind === "owner") {
           const failed = i.sent ? undelivered(i.sent) : false;
-          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest);
+          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest, i.id);
           // Where sending it again would go, said on the button; or why it isn't offered.
           const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
           // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
@@ -1737,6 +1793,9 @@ export function Conversation({
                 </FieldMessage>
               )}
               {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
+              {i.sent && failed && takeBack && !canEdit(i.sent) && (
+                <FieldMessage tone="info">Its workstream isn't in this project any more, so it can't be edited there. Its words stay here.</FieldMessage>
+              )}
               {i.sent && failed && (again || takeBack) && (
                 <Actions align="end">
                   {again &&
@@ -1762,7 +1821,7 @@ export function Conversation({
                       It arrived: remove this
                     </PressButton>
                   )}
-                  {takeBack && (
+                  {takeBack && canEdit(i.sent) && (
                     <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", i.sent.id, i.sent.text])} onPress={() => i.sent && takeBack(i.sent)}>
                       Edit it
                     </PressButton>

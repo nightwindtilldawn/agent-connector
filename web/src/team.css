@@ -66,7 +66,7 @@
 
 /* ---- the conversation's column ---- */
 /* Where its parts need more than there is, the column scrolls as a whole (useShort in TeamPage.tsx keeps it at its end). */
-.team-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden auto; }
+.team-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden auto; overflow-anchor: none; }
 .team-main-head {
   flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
   min-height: 56px; padding: var(--space-2) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
@@ -88,8 +88,9 @@
 .team-top:not(:empty) { padding-top: var(--space-3); }
 .team-filter { display: flex; flex-direction: column; gap: var(--space-2); }
 .team-filter .team-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
-/* The least of the conversation that is always there. The strip gives way first and scrolls in itself; nothing is ever drawn over it. */
-.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; min-height: 122px; }
+/* The least of the conversation that is always there: 120px, over the button that goes to its end. The strip gives way
+   first and scrolls in itself; nothing else is ever drawn over it. */
+.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; min-height: 162px; }
 .team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
 .team .team-scroll > * { max-width: 860px; margin-inline: auto; }
 .team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
@@ -169,7 +170,7 @@
 .team:not([data-rail="inline"]) .team-leader-menu { max-width: 180px; }
 .team:not([data-rail="inline"]) .team-now { width: calc(100% - 2 * var(--space-3)); }
 /* A draft gives way to the conversation as well, and scrolls in its own field. */
-.team .ui-composer textarea { max-height: min(240px, 34vh, max(66px, calc(100vh - 460px))); }
+.team .ui-composer textarea { max-height: min(240px, 34vh, max(60px, calc(100vh - 460px))); }
 
 /* ---- a short room ---- */
 /* The page measures the room's height too (isShort in team-view.ts). Header and strip take a line each, and no part
@@ -183,8 +184,13 @@
 .team[data-short] .team-main-tools > .ui-menu { flex: 1 1 60px; max-width: clamp(140px, calc(100vw - 1020px), 260px); }
 .team[data-short] .team-leader-menu { max-width: 100%; }
 .team[data-short] .team-top:not(:empty) { padding-top: var(--space-1); }
-.team[data-short] .team-scroll { overscroll-behavior: auto; padding-block: var(--space-2); }
+/* The button that goes to the end stands beside the conversation here, left of its scrollbar, and never over its words. */
+.team[data-short] .team-scroll-wrap { min-height: 122px; }
+.team[data-short] .team-scroll { overscroll-behavior: auto; padding-block: var(--space-2); padding-inline-end: calc(var(--space-8) + var(--space-2)); }
+.team[data-short] .team-latest { left: auto; right: 18px; bottom: var(--space-2); }
 .team[data-short] .team-now { flex: none; max-height: none; margin-block-end: var(--space-1); padding-block: var(--space-0-5); }
+.team[data-short] .team-now:not(.team-now--line) { position: relative; padding-inline-end: calc(var(--space-8) + var(--space-3)); }
+.team[data-short] .team-now:not(.team-now--line) > .team-now-opens { position: absolute; top: var(--space-0-5); right: var(--space-3); }
 .team[data-short] .team-now--line { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 0; }
 .team-now--line > :is(.ui-button, .ui-icon-button, .ui-status-dot) { flex: none; }
 .team-now--line > .team-now-who { flex: 0 1 auto; max-width: 35%; }

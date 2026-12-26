@@ -4,7 +4,7 @@
 // can see of the conversation: the rows of pixels where it is drawn and no other part of the room is, over it or under
 // it. The size of its box says nothing of that, and what is on top isn't enough: the conversation has no ground of its
 // own, so a strip under it shows through its words. Every session is made up (test/team-page-world.ts).
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, tap, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES }) => {
   /** The window, its zoom, and what that leaves in CSS pixels. The first two are the audit's. */
   const SHORT = [
     [1280, 720, 2],
@@ -29,19 +29,36 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
     run(`(() => { const el = ${code}; if (!el) return false; const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return r.height > 0 && r.top >= -1 && r.bottom <= innerHeight + 1 && (el.contains(top) || top?.contains(el)); })()`);
   const send = `document.querySelector(".team-compose .ui-composer-acts > :last-child")`;
-  const toEnd = () => run(`(() => { const el = document.querySelector(".team-scroll"); el.scrollTop = el.scrollHeight; })()`);
-  /**
-   * `whole`: the conversation and the way to write are both there without scrolling anything but the conversation.
-   * `still`: so is the header, and the middle column has nothing to scroll.
-   */
-  const readable = async (name, where, { whole = true, still = false } = {}) => {
-    await toEnd();
-    await sleep(120);
-    if (!whole) await run(`document.querySelector(".team-scroll-wrap").scrollIntoView({ block: "nearest" })`);
+  const ends = () => run(`(() => { const el = document.querySelector(".team-scroll"); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`);
+  const latest = `document.querySelector(".team-latest button")`;
+  const column = () => run(`document.querySelector(".team-main").scrollTop`);
+  /** What can be seen as things stand: at least the floor, and no words of the conversation under or over anything. */
+  const clearly = async (name, where) => {
     const { clear, mixed, box } = await inSight();
     console.log(`Short: ${name}, ${where}: ${clear}px of the conversation can be seen (its box: ${box}px)${mixed.length ? `, and words of it run into something else: ${mixed.slice(0, 3).join(" | ")}` : ""}`);
     check(clear >= FLOOR, `${name}, ${where}: ${clear}px of the conversation can be seen`);
     check(!mixed.length, `${name}, ${where}: words of the conversation run into something else: ${mixed.slice(0, 4).join(" | ")}`);
+  };
+  /**
+   * As the room opened: nothing is scrolled before it is measured. Then an owner who reads back, with the button that
+   * goes to the end. `whole`: the way to write is there without scrolling anything but the conversation. `still`: so is
+   * the header, and the middle column has nothing to scroll.
+   */
+  const readable = async (name, where, { whole = true, still = false } = {}) => {
+    // It opens at its end, or at the mark of what is new since the owner last read.
+    check((await ends()) || (await run(`Boolean(document.querySelector(".team-divider--unread"))`)), `${name}, ${where}: the conversation didn't open at its end`);
+    await clearly(name, where);
+    if (await run(`(() => { const el = document.querySelector(".team-scroll"); if (el.scrollHeight - el.clientHeight < 160) return false; el.scrollTop = el.scrollHeight - el.clientHeight - 150; return true; })()`)) {
+      const stood = await column();
+      await wait(`Boolean(${latest})`, `Jump to latest, ${name}, ${where}`);
+      await sleep(80);
+      await clearly(`${name}, reading back`, where);
+      check((await column()) === stood, `${name}, ${where}: reading back scrolled the column`);
+      check(await pressable(latest), `${name}, ${where}: "Jump to latest" can't be pressed`);
+      await click(latest, "Jump to latest");
+      await wait(`!${latest}`, `the end of the conversation, ${name}, ${where}`);
+      await run(`(() => { const el = document.querySelector(".team-scroll"); el.scrollTop = el.scrollHeight; })()`);
+    }
     const heading = await run(`(() => { const h = document.querySelector(".team-main-title h1"), r = h.getBoundingClientRect(), b = h.parentElement.getBoundingClientRect(); return r.top >= b.bottom - 1 ? 0 : Math.round(Math.min(r.right, b.right) - r.left); })()`);
     check(heading === 0 || heading >= 60, `${name}, ${where}: ${heading}px of the heading are left`);
     // What stands over the conversation is a notice with its button, or whose conversation this is: never a sliver of it.
@@ -75,6 +92,12 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
       }
   };
 
+  /** The engine stops answering what the room reads, until the page is loaded again. */
+  const deaf = async () => {
+    await run(`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input).includes("/api/v1/working-state/runs") ? Promise.reject(new TypeError("Failed to fetch")) : real(input, init)); })()`);
+    await ask({ step: "feedback-working" });
+  };
+
   await open({ web: "this", replies: true });
   await ask({ step: "short-plan" });
   await room("");
@@ -83,30 +106,48 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
   // ---- one line that opens, and the conversation stays where it was read ----
   const [ZOOMED, SMALL] = SHORT;
   const line = (n) => `[...document.querySelectorAll(".team-talk > li")].find((l) => l.textContent.includes("Answer ${n}:"))`;
-  const top = (n) => run(`Math.round(${line(n)}.getBoundingClientRect().top - document.querySelector(".team-scroll").getBoundingClientRect().top)`);
-  const ends = () => run(`(() => { const el = document.querySelector(".team-scroll"); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`);
-  await at(ZOOMED);
-  await wait(`Boolean(document.querySelector(".team[data-short]"))`, "the short room");
-  check(await ends(), "The conversation opened away from its end");
-  await click(labelled("Show all of it", now), "Show all of it");
-  await wait(says("Last activity", now), "the whole strip");
-  await sleep(150);
-  check(await ends(), "Opening the strip left the end of the conversation out of sight");
-  await readable("strip-open", "640x360", { whole: false });
-  await shot("short-strip-open-640x360");
-  await click(labelled("Show one line of it", now), "Show one line of it");
-  await wait(`Boolean(document.querySelector(".team-now--line"))`, "the strip in one line again");
-  // Reading back: the line at the top stays there while the strip opens and closes, and while the window changes.
-  await run(`${line(3)}.scrollIntoView({ block: "start" })`);
-  await sleep(150);
-  const before = await top(3);
-  await click(labelled("Show all of it", now), "Show all of it, while reading back");
-  await sleep(150);
-  check(Math.abs((await top(3)) - before) <= 1, `Opening the strip moved the line that was read by ${(await top(3)) - before}px`);
-  await click(labelled("Show one line of it", now), "Show one line of it");
-  await size([1280, 640]);
-  await sleep(200);
-  check(Math.abs((await top(3)) - before) <= 1, `A lower window moved the line that was read by ${(await top(3)) - before}px`);
+  /** Where a line is in the window: what the owner's eyes are on, whatever scrolled. */
+  const top = (n) => run(`Math.round(${line(n)}.getBoundingClientRect().top)`);
+  const focused = () => run(`document.activeElement?.closest(".team-now") ? document.activeElement.getAttribute("aria-label") : document.activeElement?.tagName`);
+  for (const window of [ZOOMED, SMALL])
+    for (const back of [false, true]) {
+      await zoom(1);
+      await size([1440, 900]);
+      await room("");
+      const where = `${await at(window)}${back ? ", reading back" : ""}`;
+      await wait(`Boolean(document.querySelector(".team[data-short]"))`, "the short room");
+      await sleep(200);
+      check(await ends(), `${where}: the conversation opened away from its end`);
+      if (back) await run(`${line(3)}.scrollIntoView({ block: "start" })`);
+      await run(`document.querySelector(".team-main").scrollTop = 0`);
+      await sleep(150);
+      const before = await top(3);
+      // With the keyboard, which stays on the button both times.
+      await run(`${labelled("Show all of it", now)}.focus()`);
+      await tap("Enter", "\r");
+      await wait(says("Last activity", now), "the whole strip");
+      await sleep(150);
+      check((await focused()) === "Show one line of it", `${where}: after opening the strip the keyboard is on ${await focused()}`);
+      await clearly("strip-open", where);
+      if (back) check(Math.abs((await top(3)) - before) <= 1, `${where}: opening the strip moved the line that was read by ${(await top(3)) - before}px`);
+      else check(await ends(), `${where}: opening the strip left the end of the conversation out of sight`);
+      await shot(`short-strip-open${back ? "-back" : ""}-${where.split(",")[0]}`);
+      await tap("Enter", "\r");
+      await wait(`Boolean(document.querySelector(".team-now--line"))`, "the strip in one line again");
+      await sleep(150);
+      check((await focused()) === "Show all of it", `${where}: after closing the strip the keyboard is on ${await focused()}`);
+      await clearly("strip-closed", where);
+      if (back) check(Math.abs((await top(3)) - before) <= 1, `${where}: closing the strip moved the line that was read by ${(await top(3)) - before}px`);
+      if (!back) continue;
+      // A lower window, and then a notice that comes while the owner reads.
+      await size([window[0], window[1] - 40]);
+      await sleep(200);
+      check(Math.abs((await top(3)) - before) <= 1, `${where}: a lower window moved the line that was read by ${(await top(3)) - before}px`);
+      await deaf();
+      await wait(says("Team not updated", ".team-top"), "the notice");
+      await sleep(200);
+      check(Math.abs((await top(3)) - before) <= 1, `${where}: a notice moved the line that was read by ${(await top(3)) - before}px`);
+    }
 
   // ---- the owner's own part in it: the plan, the overview with its pause and stop, and who leads ----
   for (const window of [ZOOMED, SMALL]) {
@@ -145,6 +186,19 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
   // ---- a long draft, and text that is still being composed ----
   const LONG = Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of what I want to say about signing up.`).join("\n");
   await each("long-draft", says("Awaiting your approval", now), { whole: false, prepare: () => type(composer, LONG, "the composer") });
+  for (const window of [ZOOMED, SMALL]) {
+    await zoom(1);
+    await size([1440, 900]);
+    await room("");
+    await type(composer, "", "the composer");
+    const where = await at(window);
+    await run(`${composer}.focus()`);
+    await type(composer, LONG.split("\n").slice(0, 6).join("\n"), "the composer");
+    await sleep(200);
+    await clearly("six-lines", where);
+    for (const [what, code] of [["the field", composer], ["the button that sends", send]]) check(await pressable(code), `six lines, ${where}: ${what} went out of the window while the owner wrote`);
+    await shot(`short-six-lines-${where}`);
+  }
   await zoom(1);
   await size([1440, 900]);
   await room("");
@@ -191,10 +245,6 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
   await type(composer, "", "the composer");
 
   // ---- the engine doesn't answer: the notice is there, and so is the conversation ----
-  const deaf = async () => {
-    await run(`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input).includes("/api/v1/working-state/runs") ? Promise.reject(new TypeError("Failed to fetch")) : real(input, init)); })()`);
-    await ask({ step: "feedback-working" });
-  };
   await each("not-updated", says("Team not updated", ".team-top"), { whole: false, prepare: deaf });
   await each("lower-not-updated", says("Team not updated", ".team-top"), { whole: false, windows: [...LOWER, [760, 560, 1], [1280, 515, 1]], prepare: deaf });
 };

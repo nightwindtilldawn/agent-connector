@@ -135,6 +135,23 @@ export const roomProject = (prefs: RoomPrefs, projects: ReadonlyArray<{ id: stri
 
 // ---- who is in the team ----
 
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * The workstreams that hold words of the owner's nobody was sent: a draft in the field, or a message that didn't go
+ * through or of which that isn't known. Such a one stays in the left column when it is archived, in another window or
+ * by a leader: its draft can be reached nowhere else, and "Edit it" takes a message back to where it was written.
+ */
+export const unsentIn = (data: TeamPageData, draftOf: (stream: string) => unknown, sent: readonly SentMessage[]): ReadonlySet<string> =>
+  new Set(
+    data.workstreams
+      .map((w) => w.id)
+      .filter((id) => {
+        const draft = draftOf(id);
+        return (typeof draft === "string" && draft.trim() !== "") || sent.some((m) => m.stream === id && undelivered(m));
+      }),
+  );
+
 const presence = (s: TeamSession): Presence =>
   s.open === null ? "unknown" : !s.open ? "closed" : s.working ? "running" : s.state === "running" ? "silent" : "open";
 
@@ -145,16 +162,17 @@ const presence = (s: TeamSession): Presence =>
  * closed; an open session the engine places in the project is listed too, as someone who could be given a part. Its
  * primary workstream is the one its role is for, else the one of the task it works on, else of one it reviews, else of
  * one it was offered. A leader of the whole project belongs to no single workstream. An archived workstream is listed
- * while the run still has something in it, as the filter always listed it.
+ * while the run still has something in it, as the filter always listed it, and while it is one of `kept`: the owner
+ * wrote something there that isn't sent (`unsentIn`).
  */
-export function rosterInput(data: TeamPageData): RosterInput {
+export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
   const live = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
   // A task that was claimed is said to be worked on once its session has reported on it, as in its own row.
   const reported = (id: string) => live.some((t) => t.id === id && hasReported(data, t));
   const workstreams = data.workstreams
-    .filter((w) => !w.archived || row(w.id) !== undefined)
+    .filter((w) => !w.archived || row(w.id) !== undefined || kept.has(w.id))
     .map((w): RosterWorkstream => {
       const tasks = live.filter((t) => t.workstream === w.id);
       const counted = row(w.id);
@@ -261,8 +279,8 @@ export function rosterInput(data: TeamPageData): RosterInput {
 }
 
 /** The left column for the page as it stands now: the adapter (web/src/team-roster.ts), fed from the page's own data. */
-export function roster(data: TeamPageData): Roster {
-  const input = rosterInput(data);
+export function roster(data: TeamPageData, kept?: ReadonlySet<string>): Roster {
+  const input = rosterInput(data, kept);
   return rosterOf(
     data.organization ? organizedInput(input, data.organization, (s) => ({ name: sessionName(data, s), ...sessionParts(data, s) }), data.outside) : input,
   );

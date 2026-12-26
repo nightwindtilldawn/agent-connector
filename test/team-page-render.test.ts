@@ -1100,10 +1100,14 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
     const first = [doing?.state, waits ?? undefined].filter(Boolean).join("\u00a0· ");
     assert.ok(words.startsWith(first), `${state}: ${words}`);
     if (!waits) assert.ok(words.endsWith(says), `${state}: ${words}`);
+    // Whose message the activity belongs to comes before the activity: the end may be cut, and then neither is shown.
+    if (doing) assert.ok(words.indexOf(doing.brief) > 0 && words.indexOf(doing.brief) < words.indexOf(doing.seen[0]), `${state}: ${words}`);
     // The button that goes to the decision is whole beside it, and another opens the strip.
     assert.equal(/>(Review the plan|See it)<\/button>/.test(line), decision !== null, state);
     assert.match(line, /<button[^>]*aria-label="Show all of it"[^>]*>/, state);
     assert.match(line, /aria-expanded="false"/, state);
+    // The last of the section either way, so a press leaves the button where it was and the keyboard on it.
+    for (const html of [line, all]) assert.equal(/aria-expanded="[^"]+"(?:(?!<button).)*<\/section>$/.test(html), html === line, state);
   }
   // Under the field, the hint is only read aloud. Why nothing can be sent is shown as before.
   const composer = (state: "run" | "no-leader", shortRoom: boolean) => {

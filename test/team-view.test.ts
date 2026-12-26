@@ -648,9 +648,16 @@ test("in a short room the conversation keeps its least, and nothing that stands 
       .split("}")
       .find((r) => r.split("{")[0].trim() === selector)
       ?.split("{")[1] ?? "";
+  // The button that goes to the end lies on the feed, 36px of it, and has room under the least. In a short room it
+  // stands beside the words, in a margin that is always kept for it, so nothing is laid out anew when it comes.
+  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 156, "the least, and the button under it");
+  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team[data-short] .team-scroll-wrap"))?.[1]) >= 120, "the least in a short room");
+  assert.match(rule(".team[data-short] .team-scroll"), /padding-inline-end: calc\(var\(--space-8\) \+ var\(--space-2\)\);/);
+  assert.match(rule(".team[data-short] .team-latest"), /left: auto;/);
+  // The page keeps the conversation where it is in the window itself (useShort), and the browser doesn't do it as well.
+  assert.match(rule(".team-main"), /overflow-anchor: none;/);
   // What experiments/team-page/short.cjs measures on the page rests on these: the least of the feed is its frame's,
   // the feed's own padding can't hold it open past that, and the strip shrinks before anything else does.
-  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 120, "the conversation's least");
   assert.match(rule(".team-scroll"), /min-height: 0;/);
   assert.match(rule(".team-now"), /flex: 0 [1-9]\d* auto;/);
   assert.match(rule(".team-now"), /overflow-y: auto;/);

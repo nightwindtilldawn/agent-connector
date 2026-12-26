@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activityLine, assignments, deliveryOf, lastSeen } from "../web/src/team-activity.ts";
 import { messageKey, unsaved, usedDraft } from "../web/src/team-unsaved.ts";
-import { leaderTalk } from "../web/src/team-compose.ts";
+import { leaderTalk, ledSince } from "../web/src/team-compose.ts";
 import {
   againAs,
   feed,
@@ -12,12 +12,14 @@ import {
   readRoom,
   readTo,
   recipient,
+  roster,
   seenElsewhere,
   seenIn,
   sendAgain,
   sendOn,
   sentIn,
   type SentMessage,
+  unsentIn,
   writeRoom,
 } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
@@ -219,12 +221,19 @@ test("the leader's work for a message of another conversation is said to be that
     return (shown: string | null, only: string | null = null, more: SentMessage[] = []) =>
       activityLine(data, sentIn([m, ...more], shown, only), 6, true, shown, [m, ...more])!.about;
   };
+  const waits = { id: "w", session, stream: b, state: "taken" as const, text: "Later", at: 3 };
   const inA = on(a);
   assert.match(inA(a), /^Since your message from [^a-z]+ reached it$/);
+  // The same in a few words, for the strip of one line.
+  const brief = (shown: string | null) =>
+    activityLine(data, sentIn([{ ...waits, state: "started" }], shown, null), 6, true, shown, [
+      { id: "m", session, state: "started", text: "Same words", at: 1, stream: a },
+    ])!.brief;
+  assert.match(brief(a), /^Since your message from [^a-z]+$/);
+  assert.equal(brief(b), `Since your message in ${name(a)}`);
   for (const about of [inA(b), inA(null), inA(null, "another session")])
     assert.ok(about.startsWith("Since your message from") && about.endsWith(` in ${name(a)} reached it`), about);
   // One that waits in the conversation that is shown comes first there, and changes nothing in the others.
-  const waits = { id: "w", session, stream: b, state: "taken" as const, text: "Later", at: 3 };
   assert.match(inA(b, null, [waits]), /^Not tied to your message/);
   assert.match(inA(a, null, [waits]), /^Since your message from [^a-z]+ reached it$/);
   const inAll = on(undefined);
@@ -233,4 +242,89 @@ test("the leader's work for a message of another conversation is said to be that
   // Something nobody sent from the room is still nobody's message.
   data.conversation = [{ id: `talk:${session}:q`, at: 2, kind: "to-leader", session, text: "Something else" }];
   assert.equal(activityLine(data, [], 6, true, b, [waits])!.about, "Session activity, not tied to a message of yours");
+});
+
+test("a turn that goes on across the start or the end of a run still answers the message it began with", async () => {
+  const data = teamSample("no-run");
+  const threads = await threadIndex(data.workstreams);
+  const items = [
+    { role: "user" as const, id: "q", at: 10, text: await threadMessage(a, "Review my checkout.") },
+    { role: "assistant" as const, id: "early", at: 20, text: "Let me look." },
+    { role: "assistant" as const, id: "r", at: 60, text: "It is fine." },
+    { role: "user" as const, id: "next", at: 70, text: "And the rest?" },
+    { role: "assistant" as const, id: "rest", at: 80, text: "That too." },
+  ];
+  const said = (since: number, until: number | null, led?: number) =>
+    leaderTalk(items, "s", since, until, threads, led).map((e) => [e.kind, "text" in e && e.text, "workstream" in e ? e.workstream : undefined]);
+  // The run began at 50, while the same leader was on the message: the message stays before it, its answer keeps its thread.
+  assert.deepEqual(said(50, null, 0), [
+    ["leader-said", "It is fine.", a],
+    ["to-leader", "And the rest?", undefined],
+    ["leader-said", "That too.", undefined],
+  ]);
+  // Another led between, so what was asked before isn't this leader's to answer.
+  assert.deepEqual(said(50, null, 30)[0], ["leader-said", "It is fine.", undefined]);
+  assert.deepEqual(said(50, null)[0], ["leader-said", "It is fine.", undefined]);
+  // Another user line before the start ends the thread there as well, also one that Agent Connector wrote or that has no text.
+  for (const text of ["Something else", "[Agent Connector · automated]", ""]) {
+    const between = [...items.slice(0, 2), { role: "user" as const, id: "x", at: 40, text }, ...items.slice(2)];
+    assert.equal(
+      leaderTalk(between, "s", 50, null, threads, 0).find((e) => e.id === "talk:s:r" && "workstream" in e),
+      undefined,
+      text,
+    );
+  }
+});
+
+test("a session has led since the last other leader, by the run's record during a run and the project's designation outside it", () => {
+  const span = (session: string, from: number, until: number | null) => ({ designation: `${session}${from}`, session, from, until });
+  const led = (session: string | null, from: number, until: number | null) => ({ session, from, until });
+  const never = Number.NEGATIVE_INFINITY;
+  // The project's leader starts a run it leads itself: nobody came between.
+  const one = { startedAt: 50, endedAt: null, leaders: [led("s", 50, null)] };
+  assert.equal(ledSince([span("s", 0, null)], [one], "s", 50), never);
+  // Appointed again, with a moment in between: still the same leader.
+  assert.equal(ledSince([span("s", 0, 20), span("s", 21, null)], [one], "s", 50), never);
+  // Another led the project before, until this session was appointed.
+  assert.equal(ledSince([span("o", 0, 30), span("s", 30, null)], [one], "s", 50), 30);
+  // The run was given to this session, and the project had another leader until it began.
+  assert.equal(ledSince([span("o", 0, null)], [one], "s", 50), 50);
+  // Another led a part of this run, or an earlier one; a run that kept no record was led by somebody unknown.
+  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 50, endedAt: null, leaders: [led("o", 50, 60), led("s", 60, null)] }], "s", 60), 60);
+  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 10, endedAt: 25, leaders: [led("o", 10, null)] }, one], "s", 50), 25);
+  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 10, endedAt: 25 }, one], "s", 50), 25);
+  // During the run the project's own designation leads nothing, so it isn't somebody who came between.
+  assert.equal(ledSince([span("s", 0, 30), span("o", 55, null)], [{ ...one, endedAt: 90 }], "s", 90), never);
+});
+
+test("an answer to the message before isn't an answer to one that waited behind it", () => {
+  const data = teamSample("no-run");
+  const session = data.leader!.session;
+  const m = { id: "q2", session, stream: a, state: "started" as const, text: "And the second?", at: 3 };
+  const line = (id: string, at: number, text: string) => ({ id, at, kind: "to-leader" as const, session, workstream: a, text });
+  const reply = (id: string, at: number) => ({ id, at, kind: "leader-said" as const, session, workstream: a, text: "Reply" });
+  // Written while the first was worked on, and in the log only after that one's answer.
+  data.conversation = [line("l1", 1, "The first"), reply("r1", 4), line("l2", 5, m.text)];
+  const item = feed(data, filter(a), [m]).find((i) => i.kind === "owner" && i.sent?.id === "q2")!;
+  assert.equal(deliveryOf(data, m, true, item.id)?.text, "Delivered. No reply visible here yet.");
+  data.conversation = [...data.conversation, reply("r2", 6)];
+  assert.equal(deliveryOf(data, m, true, item.id), null);
+});
+
+test("an archived workstream stays within reach while it holds words of the owner's that weren't sent", () => {
+  const base = teamSample("no-run");
+  const data = { ...base, tasks: [], workstreams: base.workstreams.map((w) => (w.id === a ? { ...w, archived: true } : w)) };
+  const listed = (drafts: Record<string, string>, sent: SentMessage[] = []) =>
+    roster(
+      data,
+      unsentIn(data, (stream) => drafts[stream], sent),
+    ).workstreams.some((w) => w.id === a);
+  assert.equal(listed({}), false);
+  assert.equal(listed({ [a]: "  " }), false);
+  assert.equal(listed({ [b]: "elsewhere" }), false);
+  assert.equal(listed({ [a]: "Half a sentence" }), true);
+  const m = { id: "m", session: base.leader!.session, stream: a, text: "Refund", at: 1 };
+  for (const state of ["failed", "refused", "unknown"] as const) assert.equal(listed({}, [{ ...m, state }]), true, state);
+  for (const state of ["sending", "waiting", "taken", "started"] as const) assert.equal(listed({}, [{ ...m, state }]), false, state);
+  assert.equal(listed({}, [{ ...m, stream: b, state: "failed" }]), false);
 });

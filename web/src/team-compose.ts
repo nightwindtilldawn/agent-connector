@@ -135,6 +135,10 @@ const framed = (text: string) => transcriptFrame(text) !== null || text.trimStar
  * a client can hold another agent's message as plain text (test/fixtures/peer-plan.ts), as it holds the owner's. What
  * it said between tool calls, its tool calls, and what Agent Connector put there are left out: the leader's
  * conversation has them all.
+ *
+ * `led`: since when it has led with nobody else between, which is `since` or earlier. A turn that goes on across the
+ * start of a run, or the end of one, still answers the message it began with, so what it says belongs to that
+ * message's workstream. The message itself is shown where it was written.
  */
 export function leaderTalk(
   items: readonly ConversationItem[],
@@ -142,6 +146,7 @@ export function leaderTalk(
   since: number,
   until: number | null,
   threads?: TeamAnswers["threads"],
+  led = since,
 ): TeamEntry[] {
   const out: TeamEntry[] = [];
   let workstream: string | undefined;
@@ -154,14 +159,13 @@ export function leaderTalk(
     // Even a framed, empty or undated user turn ends the previous thread.
     if (item.role === "user") {
       close();
-      workstream = undefined;
+      const asked = item.at !== undefined && item.at >= led && (until === null || item.at < until) && !framed(item.text ?? "");
+      workstream = asked ? readThread(item.text ?? "", threads).workstream : undefined;
     }
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
     if (item.role === "user") {
       if (framed(item.text)) continue;
-      const line = readThread(item.text, threads);
-      workstream = line.workstream;
-      out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, ...line, session });
+      out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, ...readThread(item.text, threads), session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
       last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text, ...(workstream && { workstream }) };
   }
@@ -229,6 +233,34 @@ export function projectLeaders(board: Pick<Board, "designations">, project: stri
     .filter((d) => d.project === project && (grants(d, OFFER) || grants(d, LEAD)))
     .map((d) => ({ designation: d.id, session: d.session, from: d.createdAt, until: d.state === "live" ? null : (d.endedAt ?? d.createdAt) }))
     .sort((a, b) => a.from - b.from);
+}
+
+/** A run as far as who led it, by its own record. An earlier engine keeps none. */
+type RunLeaders = { startedAt: number; endedAt: number | null; leaders?: readonly { session: string | null; from: number; until: number | null }[] };
+
+/**
+ * Since when a session had led at `at` with no other leader between. During a run its own record says who led, and a
+ * run whose record names nobody was led by somebody unknown; outside every run it is the project's designation. A
+ * moment in which nobody led, such as between two appointments of the same session, changes nobody's conversation.
+ */
+export function ledSince(led: readonly ProjectLeader[], runs: readonly RunLeaders[], session: string, at: number): number {
+  let since = Number.NEGATIVE_INFINITY;
+  const other = (who: string | null, from: number, until: number | null) => {
+    if (who !== session && from < at && (until === null || until > from)) since = Math.max(since, Math.min(until ?? at, at));
+  };
+  for (const r of runs) for (const l of r.leaders ?? [{ session: null, from: r.startedAt, until: null }]) other(l.session, l.from, l.until ?? r.endedAt);
+  for (const l of led) {
+    // The parts of its time that no run covers: during one, the project's designation leads nothing.
+    let from = l.from;
+    const until = l.until ?? at;
+    for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
+      if (r.startedAt >= until || (r.endedAt !== null && r.endedAt <= from)) continue;
+      if (r.startedAt > from) other(l.session, from, r.startedAt);
+      from = Math.max(from, r.endedAt ?? until);
+    }
+    if (from < until) other(l.session, from, until);
+  }
+  return since;
 }
 
 /** Every session that holds a role in a project now. */
@@ -377,6 +409,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const work: TeamEntry[] = [];
   const state: TeamEntry[] = [];
   const leads: TeamEntry[] = [];
+  const ledProject = projectLeaders(board, project);
+  const said = (items: readonly ConversationItem[], session: string, from: number, until: number | null) =>
+    leaderTalk(items, session, from, until, answers.threads, ledSince(ledProject, answers.runs.runs, session, from));
   // The plans of the run that is shown, and of no other: approving one creates its tasks in its own run.
   const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
   const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
@@ -405,7 +440,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       const first = talk?.items.find((x) => x.at !== undefined)?.at;
       const why = l.session === null ? "unkept" : !talk ? "unread" : talk.cut && (first === undefined || first > l.from) ? "cut" : null;
       if (why) leads.push({ kind: "missing", id: `leader:${i}:missing`, at: l.from, of: l.session, why });
-      if (talk && l.session !== null) leads.push(...leaderTalk(talk.items, l.session, l.from, l.until, answers.threads));
+      if (talk && l.session !== null) leads.push(...said(talk.items, l.session, l.from, l.until));
       // The next leader and the run's end each have a line of their own.
       if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
@@ -427,10 +462,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     }
   };
   const duringRun = (at: number) => answers.runs.runs.some((r) => at >= r.startedAt && (r.endedAt === null || at < r.endedAt));
-  const ledProject = projectLeaders(board, project);
   for (const [i, l] of ledProject.entries()) {
     const talk = answers.talks[l.session];
-    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until, answers.threads).filter((e) => !duringRun(e.at)));
+    if (talk) between(said(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at)));
     // The same session appointed again is no change of leader, and a change during a run is in that run's record.
     const last = ledProject[i - 1];
     if (last && last.session !== l.session && !duringRun(l.from)) between([{ kind: "leader-changed", id: `led:${l.designation}`, at: l.from, to: l.session }]);
@@ -441,7 +475,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
     for (const l of r.leaders ?? []) {
       const talk = l.session === null ? null : answers.talks[l.session];
-      if (talk && l.session !== null) between(leaderTalk(talk.items, l.session, l.from, l.until ?? r.endedAt, answers.threads));
+      if (talk && l.session !== null) between(said(talk.items, l.session, l.from, l.until ?? r.endedAt));
     }
   }
   before.sort((a, b) => a.at - b.at);

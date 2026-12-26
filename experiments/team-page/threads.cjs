@@ -87,6 +87,13 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   check(new RegExp(`Since your message from [\\d:]+ [AP]M in ${SHOP} reached it`).test(await strip()), `${APP}, while the leader works on the message sent in ${SHOP}: "${await strip()}"`);
   check((await mine()).length === 0, `${APP} shows a message sent in ${SHOP}`);
   await both("working-elsewhere", APP, says("Running tests", now));
+  // The strip of one line, in a short room: the activity never without whose message it belongs to.
+  await size([1080, 480]);
+  await wait(`Boolean(document.querySelector(".team-now--line"))`, "the strip in one line");
+  const oneLine = await run(`document.querySelector(".team-now-text").textContent`);
+  check(oneLine.includes(`Since your message in ${SHOP}`) && oneLine.indexOf(SHOP) < oneLine.indexOf("Last activity"), `The one line in ${APP} doesn't say whose activity it is: "${oneLine}"`);
+  await shot(`threads-one-line-${THEMES[0]}-1080x480`);
+  await size(AT[0]);
 
   // ---- the same words in the other conversation, held behind that turn ----
   await ask({ step: "feedback-hold" });
@@ -153,7 +160,59 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await shot(`threads-refused-all-${THEMES[0]}-1440x900`);
   await click(button("Edit it", talk), "Edit it, from all of them");
   await wait(`${composer}.value.includes("refund page") && ${composer}.placeholder.includes(${JSON.stringify(SHOP)})`, `the words back in ${SHOP}`);
+  // Its workstream is archived in another window: it stays within reach for as long as it has the owner's unsent words.
+  const keep = "A draft for all of them.";
+  await send("Check the refund page once more, please.");
+  await wait(`Boolean(${button("Edit it", talk)})`, "a second refused message");
+  await go(ALL);
+  await type(composer, keep, "the composer");
+  await ask({ step: "threads-archive", name: SHOP, action: "archive" });
+  await wait(says("archived", ".team-rail"), `${SHOP}, archived and still listed`);
+  await click(button("Edit it", talk), "Edit it, once its workstream is archived");
+  await wait(`${composer}.value.includes("once more, please") && ${composer}.placeholder.includes(${JSON.stringify(SHOP)})`, `the words back in ${SHOP}, which is archived`);
+  await shot(`threads-archived-${THEMES[0]}-1440x900`);
+  await go(ALL);
+  check((await run(`${composer}.value`)) === keep, `${ALL} lost its own draft to a message of ${SHOP}: "${await run(`${composer}.value`)}"`);
+  await go(SHOP);
+  // Cleared, it stays open until the owner leaves it: what is typed next isn't another conversation's.
+  await type(composer, "", "the composer");
+  await ask({ step: "feedback-working" });
+  await sleep(300);
+  check(await run(`${composer}.placeholder.includes(${JSON.stringify(SHOP)})`), `${SHOP} closed under the owner's hands once its draft was cleared`);
+  await go(ALL);
+  await wait(`!${row(SHOP)}`, `${SHOP}, archived with nothing unsent in it, out of the list`);
+  await type(composer, "", "the composer");
+  await ask({ step: "threads-archive", name: SHOP, action: "restore" });
+  await wait(row(SHOP), `${SHOP}, restored`);
   await ask({ step: "threads-refuse", on: false });
+
+  // ---- a run starts while the leader is on a message: its answer still belongs to that message's conversation ----
+  await go(SHOP);
+  await send("Review my checkout.");
+  await wait(says("Delivered. No reply visible here yet.", talk), "the message, delivered before the run");
+  await ask({ step: "feedback-tests" });
+  await ask({ step: "threads-run", goal: "Something for the whole project." });
+  await wait(says("Planning.", now), "the run, open");
+  await ask({ step: "threads-answer", text: "Checkout inspection finished." });
+  await wait(says("Checkout inspection finished.", talk), `the answer in ${SHOP}, given after the run began`);
+  check(!(await feed()).includes("No reply visible"), `${SHOP} has the answer from the run's time and says there is none`);
+  await go(APP);
+  check(!(await feed()).includes("Checkout inspection finished."), `${APP} shows an answer to ${SHOP}`);
+  await go(ALL);
+  const inspected = await run(`[...document.querySelectorAll("${talk} > li")].find((l) => l.textContent.includes("Checkout inspection finished."))?.textContent ?? ""`);
+  check(inspected.includes(` · ${SHOP}`), `${ALL} doesn't say which conversation the answer is in: "${inspected}"`);
+  await shot(`threads-run-between-${THEMES[0]}-1440x900`);
+  // And the other way round: asked during the run, answered after its end.
+  await go(APP);
+  await send("And the camera?");
+  await wait(says("And the camera?", talk), "a message during the run");
+  await wait(says("Delivered. No reply visible here yet.", talk), "that message, delivered");
+  await ask({ step: "run-ends" });
+  await wait(`!(${says("Planning.", now)})`, "the run, ended");
+  await ask({ step: "threads-answer", text: "The camera works too." });
+  await wait(says("The camera works too.", talk), `the answer in ${APP}, given after the run ended`);
+  await go(SHOP);
+  check(!(await feed()).includes("The camera works too."), `${SHOP} shows an answer to ${APP}`);
 
   // ---- a goal from a draft: the run is the project's, and only that draft is used up ----
   await watch();
@@ -162,14 +221,15 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await type(composer, "Ship the receipt.", "the composer");
   await go(SHOP);
   const goal = field("Goal", "dialog[open]");
+  const ran = await ask({ step: "feedback-runs" });
   await click(button("Start a team run…", ".team-compose"), "Start a team run");
   await wait(`${goal}?.value === "Ship the receipt."`, "the form with the draft as its goal");
   await click(labelled("Close", "dialog[open]"), "Close");
   await sleep(400);
-  check((await posted()).length === 0 && (await ask({ step: "feedback-runs" })) === 0, `Opening and closing the form sent ${JSON.stringify(await posted())}`);
+  check((await posted()).length === 0 && (await ask({ step: "feedback-runs" })) === ran, `Opening and closing the form sent ${JSON.stringify(await posted())}`);
   // Opened again from another conversation, and started there.
   await go(ALL);
-  await click(button("Start a run…", ".team-side"), "Start a run, in the overview");
+  await click(button("Start another run…", ".team-side"), "Start a run, in the overview");
   await wait(`${goal}?.value === "Ship the receipt."`, "the goal that was kept");
   await click(button("Start run", "dialog[open]"), "Start run");
   await wait(says("Planning. Nobody is assigned until you approve a plan", now), "planning, with nobody assigned");
