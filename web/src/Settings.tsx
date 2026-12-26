@@ -680,7 +680,7 @@ function Agents({
       if (version > launcherShown.current) {
         launcherShown.current = version;
         setLaunchers(result.launchers);
-        setReleases(result.releases ?? []);
+        setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
       if (strict && launcherShown.current < version) throw e;

@@ -17,7 +17,7 @@ no engine registration or settings switch. It rejects file-backed ledgers.
 1. The desktop owner opens an existing indexed conversation. Paired browsers cannot list, open,
    send to or inspect receipts for scripted sessions. The normal read-only history keeps its existing visibility.
 2. The fixture requires an explicit Provider Managed override on `antigravity-desktop` and current
-   authorization for that session. The experimental ACP route uses `antigravity`. Neither row
+   authorization for that session. The CLI route uses `antigravity-cli`. Neither row
    authorizes the other. The integration ID `antigravity` continues to identify Desktop history.
    No quota or compatibility result grants authority.
 3. The engine refuses busy or unknown state and hands off one prompt synchronously with a fresh ID.

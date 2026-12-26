@@ -15,6 +15,7 @@ import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
+import { antigravityIntegration } from "../src/messaging/integrations/antigravity.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { sendMessageTool } from "../src/messaging/messaging-tools.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
@@ -111,6 +112,7 @@ async function setup(t: TestContext) {
       projects = new Projects(db),
       access = new AgentAccess(db),
       integrations = new Integrations({ billing: new Billing(db), ownerOf: () => undefined });
+    integrations.register(antigravityIntegration());
     const policy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false });
     const messenger = new Messenger(db, integrations, { projects, access, policy });
     const tools = new AgentTools()
@@ -150,7 +152,7 @@ async function setup(t: TestContext) {
       assert.equal(res.status, status, path + " " + (value.error ?? ""));
       return value;
     };
-    const list = async () => (await request(launch)).releases[0];
+    const list = async () => (await request(launch)).releaseLists[0];
     const active = async () => (await request(launch)).launchers[0];
     async function payProvider(provider: string) {
       await request(billing, { provider, rule: providerRule, acceptProviderBilling: true, revision: (await request(billing)).revision });
@@ -169,7 +171,7 @@ async function setup(t: TestContext) {
     };
     async function open(id: string, collaboration = false) {
       await select(id);
-      await payProvider("antigravity");
+      await payProvider("antigravity-cli");
       await trust(collaboration);
       const { key } = await start();
       const path = "/api/sessions/" + encodeURIComponent(key);
@@ -202,8 +204,9 @@ test("an owner conversation needs a review, billing, trust and a start, then run
   const f = await setup(t);
   const { id } = await f.review("owner");
   const e = await f.engine();
+  assert.equal((await e.request(launch)).releases, undefined);
   const shown = await e.list();
-  assert.equal(shown.provider, "Antigravity");
+  assert.equal(shown.provider, "Antigravity CLI");
   assert.equal(shown.catalog, "antigravity-releases.json");
   assert.deepEqual(
     shown.choices.map((c: { mode: string; qualified: boolean }) => [c.mode, c.qualified]),
@@ -213,10 +216,23 @@ test("an owner conversation needs a review, billing, trust and a start, then run
       ["collaboration", false],
     ],
   );
+  const rows = async () =>
+    (await e.request(billing)).providers
+      .filter((p: { id: string }) => p.id.startsWith("antigravity"))
+      .map((p: { id: string; name: string; providerManaged: boolean }) => [p.id, p.name, p.providerManaged]);
+  const desktop = ["antigravity", "Antigravity Desktop", false];
+  assert.deepEqual(await rows(), [desktop]);
   await e.select(id);
+  const providers = await rows();
+  assert.deepEqual(providers[0], desktop);
+  assert.equal(providers.length, 2);
+  assert.equal(providers[1][0], "antigravity-cli");
+  assert.match(providers[1][1], /^Antigravity CLI/);
+  assert.equal(providers[1][2], true);
+  await e.request(billing, { provider: "antigravity", rule: providerRule, acceptProviderBilling: true, revision: (await e.request(billing)).revision }, 409);
   assert.match((await e.active()).profile.disclosure, /cannot see which account/);
   await e.start(409);
-  await e.payProvider("antigravity");
+  await e.payProvider("antigravity-cli");
   await e.start(409);
   assert.deepEqual(f.log(), [], "nothing starts before every approval");
   await e.select(null);
@@ -273,7 +289,7 @@ test("coding shows each edit and command on a card and does nothing that was dec
   // Withdrawing the billing choice while a card waits also ends the session.
   await s.send("run");
   const card = await s.card();
-  await e.request(billing, { provider: "antigravity", rule: null, revision: (await e.request(billing)).revision });
+  await e.request(billing, { provider: "antigravity-cli", rule: null, revision: (await e.request(billing)).revision });
   await s.decide(card, "allow", 409);
   await eventually(async () => (await e.request("/api/requests")).length === 0);
   await eventually(async () => (await s.state()) === "closed");
@@ -392,7 +408,7 @@ test("a signed-out client starts no turn and says why", windows, async (t) => {
   writeFileSync(join(f.home, "signed-out"), "");
   const e = await f.engine();
   await e.select(id);
-  await e.payProvider("antigravity");
+  await e.payProvider("antigravity-cli");
   await e.trust();
   await e.start(409);
   assert.deepEqual(f.log(), ["initialize", "session/new"]);

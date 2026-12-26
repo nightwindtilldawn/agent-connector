@@ -481,7 +481,11 @@ export function startServer({
               const installed = releases.active();
               if (installed) views.push({ ...installed.view(true), native: releases.status() });
             }
-            return json(res, 200, { launchers: views, ...(desktopOwner && nativeReleases.length > 0 && { releases: nativeReleases.map((r) => r.view()) }) });
+            if (!desktopOwner || !nativeReleases.length) return json(res, 200, { launchers: views });
+            const releaseLists = nativeReleases.map((r) => r.view());
+            // A page open during an engine upgrade still expects one object in releases.
+            const releases = releaseLists[nativeReleases.findIndex((r) => r.legacy)];
+            return json(res, 200, { launchers: views, releaseLists, releases });
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/release") {
             if (!desktopOwner) return json(res, 403, { error: "Select a native release in the desktop app." });

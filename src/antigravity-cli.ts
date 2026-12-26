@@ -107,7 +107,7 @@ export async function measureAntigravity(raw: unknown, dataDir = config.dataDir,
 }
 
 export const antigravityPolicy: NativePolicy = Object.freeze({
-  name: "Antigravity",
+  name: "Antigravity CLI",
   ...ANTIGRAVITY_CLI,
   catalog: "antigravity-releases.json",
   catalogSchema: "antigravity-releases/1",

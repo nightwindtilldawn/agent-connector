@@ -317,7 +317,7 @@ async function review() {
   };
   await reviewSitting({
     client: "Antigravity CLI",
-    place: "Settings > Agents > Antigravity",
+    place: "Settings > Agents > Antigravity CLI",
     policy: antigravityPolicy,
     kinds: KINDS,
     asked: named,
@@ -364,8 +364,9 @@ async function review() {
     },
     billing: "Accepts Provider Managed charges per turn and the client's own retries. Charges not checked in this review.",
     next() {
-      console.log("\nNext, in Agent Connector: Settings > Usage & Billing > Antigravity: Provider Managed. Then Settings > Agents >");
-      console.log("Antigravity: choose the release for the session type, trust this installation, and start the session.");
+      console.log("\nNext, choose the reviewed release and session type in Settings > Agents > Antigravity CLI.");
+      console.log("Then open Settings > Usage & Billing > Antigravity CLI and review the Provider Managed charges.");
+      console.log("If you accept them, save the override. Return to Agents to trust and start this session.");
     },
   });
 }

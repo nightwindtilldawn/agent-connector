@@ -19,7 +19,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - **Antigravity CLI sessions over ACP.** Conversations, coding and collaboration through `agy acp`, each reviewed on its
-  own and opened from **Settings → Agents → Antigravity**. Every edit and command is a card for one action. A message that
+  own and opened from **Settings → Agents → Antigravity CLI**. Every edit and command is a card for one action. A message that
   arrives during a turn waits in Connector and starts the next turn, so it never steers the running one. A message to
   another agent goes out only when it matches the call the owner approved. Antigravity
   Desktop stays connected for its history. Checked offline only: see [Antigravity CLI sessions](docs/antigravity-cli.md)

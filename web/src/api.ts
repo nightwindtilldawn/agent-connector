@@ -460,9 +460,11 @@ export const api = {
   createNative: (token: string, id: string, name: string, model?: string, review?: string) =>
     post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name, model, review }),
   launchers: () =>
-    get<{ launchers: import("../../src/api-types.ts").LauncherView[]; releases?: import("../../src/api-types.ts").NativeReleaseView[] }>(
-      "/api/v1/workbench/launchers",
-    ),
+    get<{
+      launchers: import("../../src/api-types.ts").LauncherView[];
+      releases?: import("../../src/api-types.ts").NativeReleaseView;
+      releaseLists?: import("../../src/api-types.ts").NativeReleaseView[];
+    }>("/api/v1/workbench/launchers"),
   selectRelease: (revision: string, id: string | null) => post<{ ok: true }>("/api/v1/workbench/launchers/release", { revision, id }),
   changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),

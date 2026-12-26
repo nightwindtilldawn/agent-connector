@@ -168,8 +168,9 @@ async function review() {
     covers,
     billing: "Accepts Provider Managed charges per turn and a resend after a dropped connection. Charges not checked in this review.",
     next() {
-      console.log("\nNext, in Agent Connector: Settings > Usage & Billing > Grok: Provider Managed. Then Settings > Agents >");
-      console.log("Grok Build: choose the release for the session type, trust this installation, and start the session.");
+      console.log("\nNext, choose the reviewed release and session type in Settings > Agents > Grok Build.");
+      console.log("Then review Provider Managed charges in Settings > Usage & Billing > Grok.");
+      console.log("If you accept them, save the override. Return to Agents to trust and start this session.");
     },
   });
   process.exit(0);
