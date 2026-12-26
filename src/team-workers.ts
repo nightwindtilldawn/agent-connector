@@ -169,9 +169,14 @@ export class TeamWorkers {
     }
   }
 
-  /** The owner's displayed selection also guards an A → B → A change before the permission is saved. */
-  private selection(info: ReturnType<TeamWorkers["scope"]>) {
-    return hash([info.binding, info.epoch, info.agent, info.reviewer]);
+  /** Assigning a session without a designation doesn't change the scope epoch. Bind the owner's
+   * selection to this task's append-only history as well, including a change back to the same name. */
+  private selection({ run, task }: Pick<Scope, "run" | "task">, info: ReturnType<TeamWorkers["scope"]>) {
+    const assignment = this.db
+      .prepare(`SELECT max(seq) AS generation FROM team_run_events
+      WHERE run=? AND action IN ('set-agent','set-reviewer') AND json_extract(detail,'$.task')=?`)
+      .get(run, task);
+    return hash([info.binding, info.epoch, info.agent, info.reviewer, assignment?.generation ?? 0]);
   }
 
   private async view(run: string) {
@@ -184,7 +189,7 @@ export class TeamWorkers {
       const scope = { run, task, revision, designation: r.leader };
       try {
         const info = this.scope(scope);
-        return [{ ...scope, ...info, binding: this.selection(info), candidates: candidates.filter((c) => this.possible(c.session, scope, project)) }];
+        return [{ ...scope, ...info, binding: this.selection(scope, info), candidates: candidates.filter((c) => this.possible(c.session, scope, project)) }];
       } catch {
         return [];
       }
@@ -245,7 +250,7 @@ export class TeamWorkers {
     const id = randomUUID();
     this.write(() => {
       const current = this.scope(input);
-      if (input.binding !== this.selection(current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
+      if (input.binding !== this.selection(input, current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
         return deny();
       if (input.reuse.some((s) => !candidates.some((c) => c.session === s) || !this.possible(s, input, project))) return deny();
       for (const item of leases) item.start.current();

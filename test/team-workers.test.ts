@@ -423,6 +423,43 @@ test("replacement consent is invalid after the named worker changes", async () =
   assert.equal((await s.view()).grants.length, 0);
 });
 
+test("an assignment round trip during the owner lookup invalidates earlier consent, even with unchanged names", async () => {
+  for (const role of ["agent", "reviewer"]) {
+    const s = await setup(true);
+    const before = (await s.view()).tasks[0];
+    s.status.during.list = () => {
+      s.status.during.list = undefined;
+      if (role === "agent") {
+        s.runs.setAgent(s.scope.task, "sample:new");
+        s.runs.setAgent(s.scope.task, before.agent);
+      } else {
+        s.runs.setReviewer(s.scope.task, "sample:review");
+        s.runs.setReviewer(s.scope.task, null);
+      }
+    };
+    await assert.rejects(
+      s.workers.owner({
+        action: "grant",
+        ...s.scope,
+        binding: before.binding,
+        replace: before.agent,
+        reuse: ["sample:existing"],
+        choices: [],
+        minutes: 15,
+        simultaneous: 1,
+        total: 1,
+      }),
+      /unavailable/,
+    );
+    const after = await s.view();
+    assert.equal(after.tasks[0].agent, before.agent);
+    assert.notEqual(after.tasks[0].binding, before.binding);
+    assert.equal(after.grants.length, 0);
+    assert.equal(s.runs.events(s.scope.run).filter((e) => e.action === "set-" + role && e.actor === "owner").length, 2);
+    assert.ok(await s.grant({ binding: after.tasks[0].binding }));
+  }
+});
+
 test("a named worker returning during recipient eligibility or the creation inventory prevents replacement", async () => {
   for (const type of ["offer", "create"]) {
     const s = await setup(true);
