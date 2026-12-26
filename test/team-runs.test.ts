@@ -1078,6 +1078,21 @@ test("workstream delivery keeps uncertain spend and the draining hold across res
   assert.equal(later.beta.dispatched.length, 0);
 });
 
+test("workstream delivery keeps the checkout reserved if evidence of a queued prompt vanishes", async () => {
+  const s = scoped();
+  const sent = await s.send(A1, toB2, "queued");
+  assert.equal(sent.state, "queued");
+  s.beta.evidence.set(sent.id!, "unknown");
+  s.messenger.follow();
+  assert.equal(s.messenger.journal.get(sent.id!)!.state, "uncertain");
+  assert.equal(s.turns()[sent.id!], "used");
+  s.runs.stop(s.b.id);
+  s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+  assert.equal(s.messenger.journal.get(sent.id!), undefined);
+  assert.equal(deliveryDraining(s.db, "beta:b2"), true);
+  assert.throws(() => s.b.start(), /Team session unavailable/);
+});
+
 test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold or exchange cannot follow a new membership", async () => {
   for (const outcome of ["accepted", "queued", "observed", "held"] as const) {
     const s = setup({ policy: { firstContactApproval: outcome === "held" } });

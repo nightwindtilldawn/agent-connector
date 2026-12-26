@@ -20,9 +20,11 @@ export function teamDeliverySchema(db: Db): void {
              WHERE b.message = NEW.message AND b.run = NEW.run AND m.run = b.run AND m.epoch = b.recipient_epoch))
       BEGIN SELECT RAISE(ABORT, 'A Team turn needs the original run and recipient.'); END;
     CREATE INDEX team_delivery_recipient ON team_delivery_bindings(recipient);
-    -- As with the turn record, an unresolved handoff can outlive retained journal text and metadata.
+    -- A missing receipt after queuing leaves a used turn. An interruption can leave a reserved turn.
+    -- The journal decides uncertainty in both cases, and the hold survives metadata retention.
     CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages
-      WHEN OLD.state <> 'uncertain' OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state = 'uncertain')
+      WHEN OLD.state NOT IN ('accepted','queued','uncertain')
+        OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned')
       BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
 
     -- Called by the membership guard, including for legacy and owner traffic already waiting in a native queue.
@@ -34,7 +36,7 @@ export function teamDeliverySchema(db: Db): void {
       WHERE m.state IN ('accepted','queued','uncertain') AND w.dismissed_at IS NULL
       UNION ALL
       SELECT b.recipient, b.run, b.message FROM team_delivery_bindings b
-      JOIN team_turns t ON t.message = b.message AND t.run = b.run AND t.state = 'uncertain'
+      JOIN team_turns t ON t.message = b.message AND t.run = b.run AND t.state <> 'returned'
       LEFT JOIN team_wakes w ON w.message = b.message
       WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL;
   `);
