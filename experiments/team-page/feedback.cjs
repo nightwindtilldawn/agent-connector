@@ -55,7 +55,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await watch();
   await type(composer, REQUEST, "the composer");
   await click(button("Message leader", ".team-compose"), "Message leader");
-  await wait(says("Delivered. Claude Code hasn't written anything since.", ".team-talk"), "the message, delivered");
+  await wait(says("Delivered. No reply visible here yet.", ".team-talk"), "the message, delivered");
   check((await posted()).length === 1, `One message made ${(await posted()).length} requests`);
   await ask({ step: "feedback-tests" });
   await wait(says("Running tests", now), "the step the leader is on");
@@ -74,13 +74,13 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await ask({ step: "feedback-hold" });
   await type(composer, "Also compare it with the page before this release.", "the composer");
   await click(button("Message leader", ".team-compose"), "Message leader");
-  const queued = `${says("Queued. It goes in when Claude Code's current turn ends.", ".team-talk")} && ${says("that one hasn't reached it yet", now)}`;
+  const queued = `${says("Queued. Not confirmed as delivered yet.", ".team-talk")} && ${says("Not tied to your message from", now)}`;
   await wait(queued, "the message, queued");
   await wait(`/Sent \\d+s ago\\./.test(document.querySelector(".team-line--newest").textContent)`, "how long it has waited");
   await both("queued", queued, () => ask({ step: "feedback-working" }));
   check(await run(`document.querySelector(".team-line--newest").textContent.includes("to Claude Code · Lead the login work")`), "The queued message doesn't say whom it was written to");
   await ask({ step: "feedback-let-in" });
-  await wait(says("Delivered. Claude Code hasn't written anything since.", ".team-talk"), "the message, delivered after the turn");
+  await wait(says("Delivered. No reply visible here yet.", ".team-talk"), "the message, delivered after the turn");
 
   // From the message to a run: opened and closed, nothing is sent.
   await watch();
@@ -104,6 +104,31 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await sleep(500);
   check((await posted()).length === 0 && (await runs()) === 0, `Opening and closing the form sent ${JSON.stringify(await posted())} and left ${await runs()} runs`);
   await type(composer, "", "the composer");
+  // A goal the owner typed is never lost to a message: not to the first, nor to one taken again after a change.
+  const kept = `[...document.querySelectorAll("dialog[open] .team-kept-goal")]`;
+  const texts = () => run(`${kept}.map((k) => k.textContent.match(/“(.*)”/)?.[1])`);
+  const beside = (text, name) => `[...(${kept}.find((k) => k.textContent.includes(${JSON.stringify(text)}))?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(name)})`;
+  const [A, C] = ["Ship the importer first.", "Assess the header alone."];
+  await click(button("Start a run…", ".team-side"), "Start a run, in the overview");
+  await type(goal, A, "the goal");
+  await click(labelled("Close", "dialog[open]"), "Close");
+  await click(asGoal, "Use as run goal");
+  await wait(`${goal}?.value === ${JSON.stringify(REQUEST)}`, "the message as the goal");
+  await type(goal, C, "the goal, changed");
+  check(await run(says("This goal was taken from your message to Claude Code", "dialog[open]")), "A goal that was changed is still said to be what was sent");
+  await click(labelled("Close", "dialog[open]"), "Close");
+  await click(asGoal, "Use as run goal, again");
+  await wait(`${goal}?.value === ${JSON.stringify(REQUEST)}`, "the message as the goal again");
+  check(JSON.stringify(await texts()) === JSON.stringify([A, C]), `The goals that are kept: ${JSON.stringify(await texts())}`);
+  await shot("feedback-goals-kept-light-1440x900");
+  await click(beside(A, "Put it back"), "Put it back");
+  await wait(`${goal}?.value === ${JSON.stringify(A)}`, "the first goal, put back");
+  check(JSON.stringify(await texts()) === JSON.stringify([C]), "Putting one goal back lost the other");
+  await click(beside(C, "Discard it"), "Discard it");
+  await wait(`${kept}.length === 0`, "nothing kept once it was discarded");
+  await type(goal, "", "the goal");
+  await click(labelled("Close", "dialog[open]"), "Close");
+  check((await posted()).length === 0 && (await runs()) === 0, "Keeping and putting back goals sent something");
 
   // Confirmed: a run, then a plan, then assignments, in that order.
   await click(asGoal, "Use as run goal");

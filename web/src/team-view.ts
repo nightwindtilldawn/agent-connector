@@ -1509,12 +1509,18 @@ const COLUMN: Record<TeamTask["column"], [string, Tone]> = {
 /**
  * Whether the session that holds a task has reported anything on it: the difference between a task that was claimed and
  * one that is worked on, by the engine's record. That its session is in a turn says nothing of which task it is on.
- * Where not every update of the run was read, one that isn't there can't be told from one that was never sent.
+ * Only a report that is there counts, and only one of that session's own: updates that weren't read, or what somebody
+ * who had the task before said of it, are no word of its. "Claimed" is true either way.
  */
-export const hasReported = (data: Pick<TeamPageData, "conversation" | "moreUpdates">, task: Pick<TeamTask, "id" | "holder" | "criteria">): boolean =>
-  data.moreUpdates !== 0 ||
-  task.criteria.some((c) => c.worker !== null) ||
-  data.conversation.some((e) => e.kind === "update" && e.task === task.id && e.session === task.holder);
+export function hasReported(data: Pick<TeamPageData, "conversation" | "taskStates">, task: Pick<TeamTask, "id" | "holder">): boolean {
+  if (task.holder === null) return false;
+  const work = workOf(data, task);
+  return (
+    work?.proposal?.by === task.holder ||
+    (work?.rubric.some((r) => r.latest?.session === task.holder) ?? false) ||
+    data.conversation.some((e) => e.kind === "update" && e.task === task.id && e.session === task.holder)
+  );
+}
 
 /** A task's state in a few words: what the board says, sharpened by a review, a wait for the owner or the run's rules. */
 export function taskState(data: TeamPageData, task: TeamTask): { label: string; tone: Tone } {
@@ -1538,7 +1544,7 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
     if (task.proposal) return { label: "In review", tone: "info" };
     if (task.column === "ready" && work?.phase === "offered") return { label: "Offered", tone: "info" };
     if (task.column === "ready" && work?.queued) return { label: "Waits for its session", tone: "neutral" };
-    if (task.column === "in_progress" && runOpen(data) && !hasReported(data, task)) return { label: "Claimed", tone: "info" };
+    if (task.column === "in_progress" && !hasReported(data, task)) return { label: "Claimed", tone: "info" };
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };

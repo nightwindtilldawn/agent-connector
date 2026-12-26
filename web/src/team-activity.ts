@@ -5,12 +5,12 @@
 // They are three separate answers, and none is worked out from another. A message that was delivered is no reply and no
 // task. A session that works is assigned nothing by that. An assignment is the run's own record, and there is none
 // before the owner approved a plan. What a session was seen doing is the newest line of its own log, with its time: it
-// is said in this page's words from the kind of step it was, never in the agent's, and never with a command or its
-// output. Silence is only ever told as the time since the last line.
+// is said in this page's words from the kind of step it was, never in the agent's, never with a command or its output,
+// and never as something that worked or failed. Silence is only ever told as the time since the last line.
 import type { TeamWake } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import type { TeamPageData, TeamSession, TeamTask } from "./team-contract.ts";
-import { matchSent, type SentMessage, sameText, undelivered } from "./team-room.ts";
+import { matchSent, type SentMessage, sameText, sentNote, undelivered } from "./team-room.ts";
 import {
   clock,
   heldAs,
@@ -27,8 +27,7 @@ import {
   type Tone,
   waitsAs,
 } from "./team-view.ts";
-import { type ToolView, viewTool } from "./toolView.ts";
-import { nodesOf, type Step } from "./transcriptModel.ts";
+import { viewTool } from "./toolView.ts";
 
 // ---- what a session was last seen doing ----
 
@@ -36,9 +35,9 @@ import { nodesOf, type Step } from "./transcriptModel.ts";
 export interface SeenActivity {
   session: string;
   at: number;
-  /** The step it is on by that line: a call without a result, in a log that records results. Null once there is none. */
+  /** The step it is on by that line: a call that nothing follows, in a log that records results. Null otherwise. */
   now: string | null;
-  /** What the line itself shows happened. True whatever came after it. */
+  /** What the line itself shows. True whatever came after it. */
   was: string;
   /** The line its turn began with, as an entry of the page's conversation is named: what was last written to it. */
   after: string | null;
@@ -47,70 +46,84 @@ export interface SeenActivity {
 const NAME_CHARS = 60;
 const named = (name: string | undefined, otherwise: string) => (!name ? otherwise : name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}…` : name);
 
-/**
- * One kind of step as it runs, as it was done, and as it ended with an error. Of a command only that it was one: its
- * words can hold anything. A file is named by its name alone.
- */
-function stepWords(v: ToolView): [runs: string, done: string, failed: string] {
-  switch (v.category) {
-    case "test":
-      return ["Running tests", "Ran tests", "A test run ended with an error"];
-    case "command":
-      return ["Running a command", "Ran a command", "A command ended with an error"];
-    case "edit": {
-      const file = named(v.path && v.target, "a file");
-      return [`Editing ${file}`, `Edited ${file}`, `An edit of ${file} ended with an error`];
-    }
-    case "read": {
-      const file = named(v.path && v.target, "a file");
-      return [`Reading ${file}`, `Read ${file}`, `Reading ${file} ended with an error`];
-    }
-    case "search":
-      return ["Searching files", "Searched files", "A search ended with an error"];
-    case "browser":
-      return ["Using the browser", "Used the browser", "A browser step ended with an error"];
-    case "web":
-      return ["Looking something up on the web", "Looked something up on the web", "A web lookup ended with an error"];
-    case "question":
-      return ["Asking you a question", "Asked you a question", "A question to you ended with an error"];
-    case "agent":
-      return v.label.startsWith("Use skill")
-        ? ["Using a skill", "Used a skill", "A skill ended with an error"]
-        : ["Running a subagent", "Ran a subagent", "A subagent ended with an error"];
-    case "wait":
-      return ["Waiting for a step of its own", "Waited for a step of its own", "A wait ended with an error"];
-    default: {
-      const tool = named(v.label, "a tool");
-      return [`Using a tool (${tool})`, `Used a tool (${tool})`, `A tool ended with an error (${tool})`];
-    }
+/** A command that is a test run and nothing else: from a folder or not, and with its output cut short or not. */
+const TEST_RUN =
+  /^(?:cd (?:"[^"]*"|'[^']*'|[^\s;&|]+) && )?(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?::[\w:-]+)?|(?:npx |pnpm exec |yarn )?(?:vitest|jest|mocha|playwright test)|node --test|(?:python3? -m )?pytest|(?:cargo|go|dotnet) test)(?: [^;&|<>`$()\n]*)?(?: 2>&1)?(?: ?\| ?(?:tail|head|grep|Select-Object|Select-String)\b[^;&|<>`$()\n]*)?$/i;
+/** With these the same program only tells of itself or of its tests. */
+const TELLS_ONLY = /\s(?:-h|--help|-v|--version|--list\S*|--collect-only|--co)(?:\s|$)/i;
+
+function commandOf(input: string | undefined): string {
+  try {
+    const value = JSON.parse(input ?? "");
+    const command = value?.command ?? value?.cmd;
+    // A shell that is given its command as an argument: ["bash", "-lc", "npm test"].
+    if (Array.isArray(command)) return command.length === 3 && /^-\w*c$/i.test(command[1]) ? String(command[2]).trim() : command.join(" ");
+    return typeof command === "string" ? command.trim() : "";
+  } catch {
+    return "";
   }
 }
-const began = (runs: string) => `Started ${runs[0].toLowerCase()}${runs.slice(1)}`;
-
-/** How far back the newest step's call is looked for from its result. */
-const LOOK_BACK = 60;
 
 /**
- * What a session's log shows it did last, or null where no line of it has a time. A call whose result isn't there is
- * what it is on; that is said only of a log that records results at all, since in another one no step ever ends.
+ * One call in a few words: what it does, and never that it did it. A log shows that a call was made and that something
+ * came back. Whether it worked is in the output's own words, which this page doesn't read for an answer. Of a command
+ * only that it was one, since its words can hold anything, or a test run where it is nothing else. A file is named by
+ * its name alone.
+ */
+function stepOf({ name, input }: NonNullable<ConversationItem["tool"]>): string {
+  // A script can hold any number of calls, and which of them it makes isn't in the log.
+  if ((name === "exec" || name === "js") && input?.match(/\btools\.\w+\(/g)?.length !== 1) return "running a script";
+  const v = viewTool(name, input);
+  const file = named(v.path && v.target, "a file");
+  switch (v.category) {
+    case "test":
+    case "command": {
+      const command = commandOf(input);
+      return TEST_RUN.test(command) && !TELLS_ONLY.test(command) ? "running tests" : "running a command";
+    }
+    case "edit":
+      return `editing ${file}`;
+    case "read":
+      return `reading ${file}`;
+    case "search":
+      return "searching files";
+    case "browser":
+      return "using the browser";
+    case "web":
+      return "looking something up on the web";
+    case "question":
+      return "asking you a question";
+    case "agent":
+      return v.label.startsWith("Use skill") ? "using a skill" : "running a subagent";
+    case "wait":
+      return "waiting for a step of its own";
+    default:
+      return `using a tool (${named(v.label, "not named")})`;
+  }
+}
+
+/**
+ * What a session's log shows it did last, or null where no line of it has a time. A step is the newest call since
+ * something was last said to the session, so an earlier turn's is never told as this one's. Results aren't matched to
+ * calls: several can be open at once, and the log doesn't say which one an output answers. So a step is said to be
+ * going on only while its call is the newest line there is, in a log that records results at all.
  */
 export function lastSeen(items: readonly ConversationItem[], session: string): SeenActivity | null {
   const end = items.findLastIndex((i) => i.at !== undefined);
   const last = items[end];
   if (last?.at === undefined) return null;
-  const heard = items.slice(0, end + 1).findLast((i) => i.role === "user");
-  const seen = { session, at: last.at, now: null, after: heard ? `talk:${session}:${heard.id}` : null };
+  const known = items.slice(0, end + 1);
+  const turn = known.findLastIndex((i) => i.role === "user");
+  const seen = { session, at: last.at, now: null, after: turn < 0 ? null : `talk:${session}:${known[turn].id}` };
   if (last.planEvent) return { ...seen, was: "Updated its own plan" };
   if (last.role === "user") return { ...seen, was: "Got a message" };
   if (last.role === "assistant" && !last.tool) return { ...seen, was: "Wrote a message" };
-  const steps = nodesOf(items.slice(Math.max(0, end + 1 - LOOK_BACK), end + 1), false, "default").findLast((n) => n.kind === "activity")?.steps ?? [];
-  const step: Step | undefined = steps.findLast((s) => !s.result) ?? steps.at(-1);
-  // A result whose call isn't among the lines that were read.
-  if (!step?.item.tool) return { ...seen, was: "Got the result of a step" };
-  const [runs, done, failed] = stepWords(viewTool(step.item.tool.name, step.item.tool.input));
-  if (step.result) return { ...seen, was: step.failed ? failed : done };
-  const records = items.some((i) => i.role === "tool" && !i.planEvent);
-  return { ...seen, now: records ? runs : null, was: began(runs) };
+  const call = known.slice(turn + 1).findLast((i) => i.role === "assistant" && i.tool);
+  // A result whose call isn't among this turn's lines.
+  if (!call?.tool) return { ...seen, was: "Got the result of a step" };
+  const step = stepOf(call.tool);
+  const goes = call === last && items.some((i) => i.role === "tool" && !i.planEvent);
+  return { ...seen, now: goes ? `${step[0].toUpperCase()}${step.slice(1)}` : null, was: `Last step: ${step}` };
 }
 
 /** Whole seconds, minutes, hours or days, the largest that fits: "18s", "3m", "2h", "4d". Never less than nothing. */
@@ -163,7 +176,7 @@ export function activityLine(data: TeamPageData, sent: readonly SentMessage[], n
   const quiet = age >= QUIET_AFTER_MS;
   const seen = [
     `Last activity ${elapsed(age)} ago${quiet ? `, at ${clock(line.at)}` : ""}`,
-    // What it is on is said only while its agent says that it works and the line is fresh. Later, only that it began.
+    // What it is on is said only while its agent says that it works and the line is fresh. Later, only which step was the last.
     current && s?.working && !quiet && line.now ? line.now : line.was,
   ];
   // A turn that has gone quiet is told as that, and as nothing else: it may be in a long step, or over.
@@ -174,7 +187,8 @@ export function activityLine(data: TeamPageData, sent: readonly SentMessage[], n
 /** What an activity has to do with the owner's messages, by the order of the session's own log and by nothing else. */
 function aboutOf(data: TeamPageData, session: string, sent: readonly SentMessage[]): string {
   const waits = sent.findLast((m) => m.session === session && (m.state === "sending" || m.state === "waiting" || m.state === "taken"));
-  if (waits) return `Not about your message from ${clock(waits.at)}: that one hasn't reached it yet`;
+  // How that message stands is said beside it, and not here again.
+  if (waits) return `Not tied to your message from ${clock(waits.at)}`;
   const after = data.seen?.session === session ? data.seen.after : null;
   const mine = after === null ? undefined : matchSent(data.conversation, sent).mine.get(after);
   return mine ? `Since your message from ${clock(mine.at)} reached it` : "Session activity, not tied to a message of yours";
@@ -190,18 +204,18 @@ export interface Delivery {
 }
 
 /**
- * How one message stands, for the line under it, or null where the feed's own words are enough. Queued isn't
- * delivered, and delivered is no answer. A message that was delivered says so under it only while it is the newest one
- * and its session has written nothing since.
+ * How one message stands, for the line under it, or null where the feed's own words are enough. Queued is only that:
+ * whether its session is in a turn, and that it will surely arrive, isn't known by it. Delivered is no answer. That
+ * there is none is said of this page alone, since a conversation can be one that isn't read here, and only under the
+ * newest message.
  */
 export function deliveryOf(data: TeamPageData, m: SentMessage, newest: boolean): Delivery | null {
-  const who = sessionOf(data, m.session)?.agentName ?? sessionName(data, m.session);
-  if (m.state === "sending") return { text: `Sending it to ${who}…`, tone: "info", since: null };
-  if (m.state === "waiting") return { text: `Sent, and not picked up by ${who} yet.`, tone: "info", since: m.at };
-  if (m.state === "taken") return { text: `Queued. It goes in when ${who}'s current turn ends.`, tone: "info", since: m.at };
+  if (m.state === "sending") return { text: sentNote(m), tone: "info", since: null };
+  if (m.state === "waiting") return { text: `Not picked up by ${sessionOf(data, m.session)?.agentName ?? "its session"} yet.`, tone: "info", since: m.at };
+  if (m.state === "taken") return { text: sentNote(m), tone: "info", since: m.at };
   if (undelivered(m) || !newest) return null;
   const answered = data.conversation.some((e) => e.kind === "leader-said" && e.session === m.session && e.at >= m.at);
-  return answered ? null : { text: `Delivered. ${who} hasn't written anything since.`, tone: "info", since: null };
+  return answered ? null : { text: "Delivered. No reply visible here yet.", tone: "info", since: null };
 }
 
 // ---- who has work ----
@@ -267,9 +281,12 @@ function planWaits(data: TeamPageData): string | null {
   const leader = leaderState(data);
   if (leader.note !== null) return leader.note;
   if (data.wakes === null) return "This version doesn't ask the leader for one by itself. Ask it in a message.";
+  // The newest: the engine lists them so.
   const asked = data.wakes.find((w: TeamWake) => w.recipient === data.leader?.session && w.causes.some((c) => c.reason === "plan-requested"));
   if (asked?.state === "waiting") return `The request for one waits: ${heldAs(data, asked)}.`;
-  if (asked && (asked.state === "sending" || asked.state === "sent")) return "It was asked for one, and hasn't read that yet.";
+  // Until its client took it, the engine can still hold it back.
+  if (asked?.state === "sending") return "The request for one is being sent.";
+  if (asked?.state === "sent") return "The request for one was handed over, and the leader isn't seen to have read it yet.";
   return null;
 }
 
@@ -326,30 +343,46 @@ function assignmentOf(data: TeamPageData, t: TeamTask): Assignment {
 
 // ---- from a message to a run ----
 
-/** Where the goal in the form that starts a run came from, and what the owner had typed there before it. */
+/** Where the goal in the form that starts a run was taken from. `message`: one that was sent. `draft`: what is in the composer and wasn't. */
 export interface GoalFrom {
-  /** `message`: one that was already sent. `draft`: what is in the composer and hasn't been. */
   kind: "message" | "draft";
   text: string;
-  before: string | null;
 }
 
-/**
- * The form's goal taken from the owner's own words. It starts nothing and sends nothing. A goal they had typed there
- * isn't lost to it: it is kept beside, to be put back. One that an earlier press put there, unchanged, is no such goal.
- */
-export function goalFrom(kind: GoalFrom["kind"], text: string, goal: string, last: GoalFrom | undefined): GoalFrom {
-  const typed = goal.trim() !== "" && goal !== last?.text && !sameText(goal, text);
-  return { kind, text, before: typed ? goal : goal === last?.text ? last.before : null };
-}
+/** What the owner typed as a goal themselves: not an empty field, nor words an earlier press put there unchanged. */
+const typedGoal = (goal: string, from: GoalFrom | undefined) => goal.trim() !== "" && goal !== from?.text;
+const keep = (kept: readonly string[], goal: string) => [...kept.filter((k) => !sameText(k, goal)), goal];
 
 /**
- * The message by which the leader may already be doing what the goal asks, or null: the one the goal was taken from, or
- * one with the same words. One that certainly wasn't delivered started nothing.
+ * The form's goal taken from the owner's own words. It starts nothing and sends nothing. What they had typed there
+ * isn't lost to it: it joins the goals that are kept, and each of those stays until they put it back or discard it.
  */
-export const alreadyAsked = (goal: string, from: GoalFrom | undefined, sent: readonly SentMessage[]): SentMessage | null =>
-  goal.trim() === ""
-    ? null
-    : (sent.findLast(
-        (m) => m.state !== "failed" && m.state !== "refused" && (sameText(m.text, goal.trim()) || (from?.kind === "message" && sameText(m.text, from.text))),
-      ) ?? null);
+export function goalFrom(
+  kind: GoalFrom["kind"],
+  text: string,
+  goal: string,
+  last: GoalFrom | undefined,
+  kept: readonly string[],
+): { from: GoalFrom; kept: string[] } {
+  return { from: { kind, text }, kept: typedGoal(goal, last) && !sameText(goal, text) ? keep(kept, goal) : [...kept] };
+}
+
+/** What is kept once one of them is put back: the others, and what was typed in its place. */
+export const keptAfter = (back: string, goal: string, last: GoalFrom | undefined, kept: readonly string[]): string[] => {
+  const others = kept.filter((k) => k !== back);
+  return typedGoal(goal, last) && !sameText(goal, back) ? keep(others, goal) : others;
+};
+
+/**
+ * The message by which the leader may already be doing what the goal asks, or null. `same`: it has the goal's own
+ * words. Otherwise the goal was taken from it and changed since, and how much of it is still asked for isn't known.
+ * One that certainly wasn't delivered started nothing.
+ */
+export function alreadyAsked(goal: string, from: GoalFrom | undefined, sent: readonly SentMessage[]): { message: SentMessage; same: boolean } | null {
+  if (goal.trim() === "") return null;
+  const by = (text: string) => sent.findLast((m) => m.state !== "failed" && m.state !== "refused" && sameText(m.text, text));
+  const same = by(goal.trim());
+  if (same) return { message: same, same: true };
+  const source = from?.kind === "message" ? by(from.text) : undefined;
+  return source ? { message: source, same: false } : null;
+}

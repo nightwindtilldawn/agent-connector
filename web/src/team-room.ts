@@ -135,8 +135,8 @@ export function rosterInput(data: TeamPageData): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
   const live = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
-  // In an open run a task that was claimed is said to be worked on once its session has reported on it, as in its own row.
-  const reported = (id: string) => !runOpen(data) || live.some((t) => t.id === id && hasReported(data, t));
+  // A task that was claimed is said to be worked on once its session has reported on it, as in its own row.
+  const reported = (id: string) => live.some((t) => t.id === id && hasReported(data, t));
   const workstreams = data.workstreams
     .filter((w) => !w.archived || row(w.id) !== undefined)
     .map((w): RosterWorkstream => {
@@ -366,7 +366,7 @@ export const followed = (sent: readonly SentMessage[]): SentMessage[] => sent.fi
 const SENT_NOTE: Record<SentMessage["state"], string> = {
   sending: "Sending…",
   waiting: "Sent. Waiting for the leader to pick it up…",
-  taken: "Queued. It goes in when the leader's current turn ends.",
+  taken: "Queued. Not confirmed as delivered yet.",
   started: "Delivered",
   refused: "Not delivered",
   failed: "Not sent",

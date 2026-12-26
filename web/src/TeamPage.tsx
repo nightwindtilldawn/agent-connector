@@ -11,7 +11,7 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
-import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom } from "./team-activity.ts";
+import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
@@ -349,6 +349,7 @@ export function TeamPage({
   const goalOf = load?.state === "sample" ? load.data.project : project.id;
   const [goal = "", setGoal] = useUnsaved<string>(goalKey(goalOf));
   const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
+  const [keptGoals = [], setKeptGoals] = useUnsaved<string[]>(goalKeptKey(goalOf));
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   // What outlasts this drawing of the room is the window's, and only read here (web/src/team-window.ts): how current
@@ -608,9 +609,10 @@ export function TeamPage({
   };
   /** Opens the form that starts a run with the owner's own words as its goal. Nothing is sent: the form's own button starts it. */
   const startFrom = (kind: GoalFrom["kind"], text: string) => {
-    const next = goalFrom(kind, text, goal, from);
-    setGoal(next.text);
-    setFrom(next);
+    const next = goalFrom(kind, text, goal, from, keptGoals);
+    setKeptGoals(next.kept.length ? next.kept : undefined);
+    setGoal(text);
+    setFrom(next.from);
     setSheet("start");
   };
   // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
@@ -2605,6 +2607,9 @@ export function RunStatus({
 
 const goalKey = (project: string) => `goal:${project}`;
 const goalFromKey = (project: string) => `goal-from:${project}`;
+/** Goals the owner typed that others took the place of. Each stays until they put it back or discard it. */
+const goalKeptKey = (project: string) => `goal-kept:${project}`;
+const KEPT_SHOWN = 120;
 
 export function StartRun({
   data,
@@ -2627,6 +2632,8 @@ export function StartRun({
   // are still there when the dialog around the form was closed, by them or to open something else, and opened again.
   const [goal = "", setGoal, savedGoal] = useUnsaved<string>(goalKey(data.project));
   const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(data.project));
+  const [kept = [], setKept] = useUnsaved<string[]>(goalKeptKey(data.project));
+  const keepOnly = (goals: string[]) => setKept(goals.length ? goals : undefined);
   const asked = alreadyAsked(goal, from, sent);
   const over = goal.trim().length - TEAM_LIMITS.goalChars;
   const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${data.project}`);
@@ -2658,27 +2665,38 @@ export function StartRun({
       />
       {asked && (
         <FieldMessage tone="warning">
-          You already sent this to {sessionName(data, asked.session)} at {clock(asked.at)}. It may be working on it, and a run with the same request can do that
-          work twice. Wait for its answer, or make the goal what is still to do.
+          {asked.same ? "You already sent this" : "This goal was taken from your message"} to {sessionName(data, asked.message.session)} at{" "}
+          {clock(asked.message.at)}. It may be working on that, and a run with the same request can do the work twice. Wait for its answer, or make the goal
+          what is still to do.
         </FieldMessage>
       )}
-      {from && from.before !== null && (
-        <div className="team-kept-goal">
-          <FieldMessage tone="info">The goal you had typed here is kept.</FieldMessage>
+      {kept.map((k) => (
+        <div className="team-kept-goal" key={k}>
+          <FieldMessage tone="info">Your earlier goal is kept: “{k.length > KEPT_SHOWN ? `${k.slice(0, KEPT_SHOWN - 1)}…` : k}”</FieldMessage>
           <PressButton
             size="sm"
             variant="quiet"
             disabled={busy}
-            subject={pressOn(data, ["goal-back", from.before])}
+            subject={pressOn(data, ["goal-back", k, goal])}
             onPress={() => {
-              setGoal(from.before ?? undefined);
+              keepOnly(keptAfter(k, goal, from, kept));
+              setGoal(k);
               setFrom(undefined);
             }}
           >
             Put it back
           </PressButton>
+          <PressButton
+            size="sm"
+            variant="quiet"
+            disabled={busy}
+            subject={pressOn(data, ["goal-drop", k])}
+            onPress={() => keepOnly(kept.filter((x) => x !== k))}
+          >
+            Discard it
+          </PressButton>
         </div>
-      )}
+      ))}
       {leaders.length > 0 && (
         <PickSelect label="Leader" pick={pick} options={keys} name={(k) => leaderLabel(data, leaders.find((l) => leaderKey(l) === k)!)} disabled={busy} />
       )}
@@ -2705,7 +2723,7 @@ export function StartRun({
           subject={pressOn(data, start, data.run?.id ?? null)}
           onPress={async () => {
             if (start && (await send("start", start))) {
-              // The run has what was entered: the next one starts from an empty form.
+              // The run has what was entered: the next one starts from an empty form. Goals that are kept still are.
               savedGoal(goal);
               setLimit(undefined);
               pick.forget();
