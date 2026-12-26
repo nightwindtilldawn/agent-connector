@@ -335,6 +335,8 @@ test("the reply footer blocks unverifiable composers while retaining offline not
     assert.match(footer("codex", false), /Codex isn&#x27;t installed/);
     assert.match(footer("deepseek", true), /Billing cannot be verified/);
     assert.match(footer("deepseek", false), /Not open in DeepSeek Harness/);
+    assert.match(footer("deepseek", false), /Replies stay disabled/);
+    assert.doesNotMatch(footer("deepseek", false), /open it there to reply/i);
     assert.match(footer("antigravity", true, "closed"), /Billing cannot be verified/);
     assert.match(footer("antigravity", false), /Antigravity reply helper is offline/);
     assert.match(footer("grok", false, "closed"), /Session ended · Grok CLI/);
