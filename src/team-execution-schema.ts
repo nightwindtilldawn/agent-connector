@@ -85,6 +85,14 @@ export function teamExecutionSchema(db: Db) {
             WHERE s.project=coalesce(l.project,r.project) AND s.team<>'off' AND s.mode<>'off'))
             AND NOT EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||NEW.id);
       END;
+    -- An acknowledgement may arrive either side of re-enabling. The same
+    -- retained hold follows the client to idle. No second journal hold appears.
+    CREATE TRIGGER team_retained_status AFTER UPDATE OF state ON agent_messages
+      WHEN NEW.state<>OLD.state AND EXISTS(SELECT 1 FROM team_active_handoffs WHERE id='retained:'||NEW.id)
+      BEGIN
+        UPDATE team_prompt_handoffs SET started=1,uncertain=0 WHERE id='retained:'||NEW.id AND NEW.state='observed';
+        DELETE FROM team_prompt_handoffs WHERE id='retained:'||NEW.id AND NEW.state IN ('failed','denied','expired');
+      END;
     -- The previous membership locates the owner who can reconcile a hold and
     -- tells us which project must wait to downgrade. It is never attribution.
     -- In particular, a turn record alone cannot prove its originating run.
@@ -163,13 +171,19 @@ export function teamExecutionSchema(db: Db) {
         UPDATE team_prompt_handoffs SET uncertain=1 WHERE project=NEW.project AND receipt IS NULL AND started=0
           AND (NEW.team='off' OR NEW.mode='off');
         INSERT OR IGNORE INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain,folder)
-          SELECT 'retained:'||m.id,l.project,m.to_agent||':'||m.to_session,NULL,coalesce(m.accepted_at,m.created_at),1,l.folder
-          FROM team_unbound_places l JOIN agent_messages m ON m.id=l.message
-          WHERE l.project=NEW.project AND (NEW.team='off' OR NEW.mode='off')
-            AND m.state IN ('accepted','queued','uncertain')
-            AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=m.id)
-            AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions x WHERE x.message=m.id);
+          SELECT 'retained:'||d.message,NEW.project,d.session,d.run,coalesce(t.handed_at,m.accepted_at,m.created_at),1,coalesce(t.folder,l.folder)
+          FROM team_delivery_draining d JOIN agent_messages m ON m.id=d.message
+          LEFT JOIN team_unbound_places l ON l.message=d.message
+          LEFT JOIN team_runs r ON r.id=d.run
+          LEFT JOIN team_turns t ON t.run=d.run AND t.message=d.message
+          WHERE coalesce(r.project,l.project)=NEW.project AND (NEW.team='off' OR NEW.mode='off')
+            AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=m.id);
         DELETE FROM team_unbound_places WHERE project=NEW.project AND (NEW.team='off' OR NEW.mode='off');
+        UPDATE team_prompt_handoffs SET started=1,uncertain=0
+          WHERE project=NEW.project AND NEW.team<>'off' AND NEW.mode<>'off'
+          AND id IN (SELECT 'retained:'||id FROM agent_messages WHERE state='observed');
+        DELETE FROM team_prompt_handoffs WHERE project=NEW.project AND NEW.team<>'off' AND NEW.mode<>'off'
+          AND id IN (SELECT 'retained:'||id FROM agent_messages WHERE state IN ('failed','denied','expired'));
       END;
     CREATE TRIGGER team_run_single BEFORE INSERT ON team_runs
       WHEN NEW.project NOT IN (SELECT project FROM team_parallel)

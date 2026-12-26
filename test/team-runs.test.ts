@@ -1217,8 +1217,74 @@ for (const route of ["plain", "legacy", "unplaced", "unknown before opt-in", "of
     s.db.close();
   });
 
+test("workstream delivery keeps a bound prompt busy across Team or claims Off until the client reports idle", async () => {
+  for (const toggle of ["team", "mode"] as const) {
+    const s = scoped();
+    const p = s.ids.P1;
+    const sent = await s.send(A1, toB2, "still working");
+    assert.equal(sent.state, "queued");
+    s.claims.setSettings(p, { [toggle]: "off", expectedRuns: [s.a.id, s.b.id, s.c.id] });
+    const holds = () => s.db.prepare("SELECT * FROM team_prompt_handoffs").all();
+    const frozen = holds();
+    s.beta.state.turn.b2 = true;
+    s.seen(s.beta, sent.id!);
+    await settleStarted(s.db, s.integrations);
+    assert.deepEqual(holds(), frozen);
+    assert.equal(s.count("SELECT count(*) n FROM team_draining WHERE session='beta:b2'"), 1);
+    s.claims.setSettings(p, { team: "ask", mode: "ask" });
+    s.claims.sweep();
+    await settleStarted(s.db, s.integrations);
+    const restart = () =>
+      s.runs.start(p, { scope: s.b.scope, leader: s.b.leader, goal: "new", epoch: s.runs.execution(p).targets.find((t) => t.scope === s.b.scope)!.epoch });
+    // Claims Off revokes designations. A fresh designation must still be
+    // unable to take the same busy session, even via a direct ledger insert.
+    if (toggle === "team") assert.throws(restart, { code: "participant-unavailable" });
+    else assert.throws(() => deliveryRun(s.db, p, "beta:b2"), /Team session unavailable/);
+    assert.deepEqual(s.used(), [0, 1, 0]);
+    s.beta.state.turn.b2 = false;
+    await settleStarted(s.db, s.integrations);
+    const fresh = toggle === "team" ? restart() : s.runs.run(deliveryRun(s.db, p, "beta:b2").id)!;
+    assert.equal(fresh.turnsUsed, 0);
+    assert.deepEqual(s.used(), [0, 1, 0]);
+    s.db.close();
+  }
+});
+
+test("workstream delivery has one lasting owner decision across Off before and after journal expiry", async () => {
+  for (const source of ["first", "previous", "bound"]) {
+    for (const expire of [false, true]) {
+      const s = scoped();
+      const p = s.ids.P1;
+      if (source === "previous") s.remove(s.b.id);
+      const to = source === "first" ? { agent: "beta", sessionId: "free" } : toB2;
+      const sent = await s.send(source === "bound" ? A1 : unassigned, to, "uncertain");
+      assert.equal(sent.state, "queued");
+      s.beta.evidence.set(sent.id!, "unknown");
+      s.messenger.follow();
+      s.claims.setSettings(p, { team: "off", expectedRuns: [s.a.id, s.b.id, s.c.id] });
+      if (expire) s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+      s.claims.setSettings(p, { team: "ask", mode: "ask" });
+      s.claims.sweep();
+      const held = s.runs.execution(p).unresolved!;
+      assert.equal(held.length, 1);
+      assert.equal(held[0].run, source === "bound" ? s.b.id : null);
+      await s.runs.resolveHandoff(p, held[0].id);
+      assert.equal(s.runs.execution(p).unresolved, undefined);
+      assert.equal(s.count("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff'"), 1);
+      const key = "beta:" + to.sessionId;
+      assert.equal(deliveryDraining(s.db, key), false);
+      await assert.rejects(s.runs.resolveHandoff(p, held[0].id), { code: "stale" });
+      if (!expire) s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+      assert.equal(deliveryDraining(s.db, key), false);
+      assert.deepEqual(s.used(), [0, source === "bound" ? 1 : 0, 0]);
+      assert.ok(deliveryRun(s.db, p, key));
+      s.db.close();
+    }
+  }
+});
+
 test("workstream delivery carries a pending legacy or owner prompt across opt-in through client idle or explicit reconciliation", async () => {
-  for (const source of ["owner", "ordinary", "upgrade"]) {
+  for (const source of ["owner", "ordinary", "upgrade", "known"]) {
     for (const result of ["observed", "expired"]) {
       const legacy = source === "upgrade";
       const db = legacy
@@ -1236,19 +1302,24 @@ test("workstream delivery carries a pending legacy or owner prompt across opt-in
       const s = setup({ db });
       const p = s.ids.P1;
       s.claims.setSettings(p, { team: "ask", mode: "ask" });
-      const id = legacy ? "pending" : (source === "owner" ? await s.owner(toB2, "owner") : await s.send(A1, toB2, "ordinary")).id!;
+      // A running single Team already checks placements. Idle single mode
+      // never looks up a folder on Team's behalf. Its queue is carried over.
+      const known = source === "known";
+      const prior = known ? await s.started() : null;
+      const id = legacy ? "pending" : (source === "ordinary" ? await s.send(A1, toB2, "ordinary") : await s.owner(toB2, "owner")).id!;
+      if (prior) s.runs.stop(prior.run.id);
       assert.equal(s.messenger.journal.get(id)!.state, "queued");
       const enable = () => s.runs.setExecution(p, "workstreams", 0);
-      if (legacy) enable();
+      if (!known) enable();
       else assert.throws(enable, { code: "run-open" });
       const assign = () => deliveryRun(db, p, "beta:b2");
-      if (legacy) assert.throws(assign, /Team session unavailable/);
+      if (!known) assert.throws(assign, /Team session unavailable/);
       if (result === "observed") {
         s.beta.state.turn.b2 = true;
         if (legacy) db.prepare("UPDATE agent_messages SET state='observed' WHERE id=?").run(id);
         else s.seen(s.beta, id);
         await settleStarted(db, s.integrations);
-        if (legacy) assert.throws(assign, /Team session unavailable/);
+        if (!known) assert.throws(assign, /Team session unavailable/);
         else assert.throws(enable, { code: "run-open" });
         s.beta.state.turn.b2 = false;
         await settleStarted(db, s.integrations);
@@ -1260,14 +1331,14 @@ test("workstream delivery carries a pending legacy or owner prompt across opt-in
         }
         s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
         assert.equal(s.messenger.journal.get(id), undefined);
-        if (legacy) assert.throws(assign, /Team session unavailable/);
+        if (!known) assert.throws(assign, /Team session unavailable/);
         else assert.throws(enable, { code: "run-open" });
         const [held] = s.runs.execution(p).unresolved!;
-        assert.equal(!!held.unplaced, legacy);
+        assert.equal(!!held.unplaced, !known);
         assert.equal(held.run, null);
         await s.runs.resolveHandoff(p, held.id);
       }
-      if (!legacy) enable();
+      if (known) enable();
       assert.ok(assign());
       assert.equal(s.count("SELECT count(*) n FROM team_turns"), 0);
       db.close();

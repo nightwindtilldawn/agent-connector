@@ -30,8 +30,9 @@ export function teamDeliverySchema(db: Db): void {
     -- A missing receipt after queuing leaves a used turn. An interruption can leave a reserved turn.
     -- The journal decides uncertainty in both cases, and the hold survives metadata retention.
     CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages
-      WHEN OLD.state NOT IN ('accepted','queued','uncertain')
-        OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned')
+      WHEN (OLD.state NOT IN ('accepted','queued','uncertain')
+        OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned'))
+        AND NOT EXISTS (SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||OLD.id)
       BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
 
     -- A first-time candidate need not have any membership history. Remember only
@@ -65,12 +66,14 @@ export function teamDeliverySchema(db: Db): void {
       LEFT JOIN team_wakes w ON w.message = m.id
       WHERE m.state IN ('accepted','queued','uncertain') AND w.dismissed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=m.id)
+        AND NOT EXISTS (SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||m.id)
       UNION ALL
       SELECT b.recipient, coalesce(b.run,b.single_run), b.message FROM team_delivery_bindings b
       JOIN team_turns t ON t.message = b.message AND t.run = coalesce(b.run,b.single_run) AND t.state <> 'returned'
       LEFT JOIN team_wakes w ON w.message = b.message
       WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=b.message);
+        AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=b.message)
+        AND NOT EXISTS (SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||b.message);
 
     CREATE VIEW team_unresolved_deliveries AS
       SELECT 'delivery:'||d.message AS id,d.message,d.session,d.run,r.project,coalesce(t.handed_at,t.reserved_at) AS sent_at

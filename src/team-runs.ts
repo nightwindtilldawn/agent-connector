@@ -410,6 +410,13 @@ export class TeamRuns {
         this.db.prepare("SELECT 1 FROM turn_records WHERE session=? AND ended_at IS NULL AND idle_at IS NULL").get(session)
       )
         throw stale();
+      // One owner decision covers both the switch-off snapshot and any
+      // surviving journal row or debit, even if metadata expires later.
+      if (id.startsWith("retained:"))
+        this.db
+          .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
+        SELECT ?,run,session,? FROM team_prompt_handoffs WHERE id=? AND uncertain=1`)
+          .run(id.slice("retained:".length), this.clock(), id);
       const resolved = id.startsWith("delivery:")
         ? this.db
             .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
@@ -1122,9 +1129,16 @@ export class TeamRuns {
     // native admission and refresh it on the last look, including recipients
     // which have never held a role. Pull reads bypass admission altogether.
     const unbound = () => {
-      // A single-mode Team can opt in while this prompt is still in its
-      // native queue. Record placement now so the mode switch can wait.
-      if (!this.db.prepare("SELECT 1 FROM work_project_settings WHERE team<>'off' LIMIT 1").get()) return;
+      // Idle single-mode projects must not trigger a new filesystem lookup.
+      // At opt-in the ledger carries outstanding, unplaced sessions forward.
+      if (
+        !this.db
+          .prepare(`SELECT 1 FROM work_project_settings s WHERE s.team<>'off' AND s.mode<>'off'
+            AND (EXISTS(SELECT 1 FROM team_parallel p WHERE p.project=s.project)
+              OR EXISTS(SELECT 1 FROM team_runs r WHERE r.project=s.project AND r.state<>'ended')) LIMIT 1`)
+          .get()
+      )
+        return;
       const place = request.where();
       if (
         place.projects.length !== 1 ||
