@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, type ConversationItem, type PendingRequest, type Session, type TurnChanges } from "./api.ts";
 import { RequestCard } from "./RequestCard.tsx";
 import { SessionFooter } from "./ReplyBox.tsx";
+import { onGrew } from "./rich/grew.ts";
 import { Transcript, type Disclosure } from "./Transcript.tsx";
 import { viewTool, type Category } from "./toolView.ts";
 import { useViewPrefs } from "./viewPrefs.ts";
@@ -143,7 +144,15 @@ export function ConversationPane({
       measure();
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    // So does a diagram, which is drawn a moment after the words around it.
+    const off = onGrew(el, () => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+      measure();
+    });
+    return () => {
+      ro.disconnect();
+      off();
+    };
   }, [measure]);
 
   const returnFromSource = () => {

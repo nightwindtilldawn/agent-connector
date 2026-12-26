@@ -159,6 +159,45 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   assert.match(render({ projects: [], designations: [], roles: [] }, listed, ""), /Tasks without a project have no project roles or guidelines/);
 });
 
+test("the role picker offers a role that is part of Team only in a project the board names for it", async () => {
+  const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
+  const settings = { mode: "allow", offers: "designated", acceptance: "owner", reviewSeparation: "session", reviewTrust: "corroborated" };
+  const off = "C:\\synthetic\\alpha";
+  const on = "C:\\synthetic\\beta";
+  const roles = [
+    { id: "lead", label: "Leader", summary: "Offers.", actions: ["offer"], exclusive: true },
+    { id: "lead-of-team", label: "Team leader", summary: "Leads a run.", actions: ["offer", "oversee"], exclusive: true, team: true },
+    { id: "check", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false },
+  ];
+  const board = {
+    tasks: [],
+    designations: [],
+    roles,
+    projects: [
+      { ...settings, project: off, team: "off" },
+      { ...settings, project: on, team: "ask" },
+    ],
+    teamRoles: { [on]: ["lead-of-team"] },
+  };
+  const options = (id: string) => {
+    const props = {
+      id,
+      name: "Storefront",
+      board,
+      input: [],
+      changes: new EventTarget(),
+      guidelines: { list: { schema: "guidelines/1", projects: [] }, problem: null },
+      act() {},
+    };
+    const html = renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
+    const picker = html.match(/Role <select[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    return [...picker.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  };
+  // Team is off in the first project: the engine would refuse the Team role there, so it isn't offered.
+  assert.deepEqual(options(off), ["lead", "check"]);
+  assert.deepEqual(options(on), ["lead", "lead-of-team", "check"]);
+});
+
 test("a task can be offered where the board offers it: Ready, in a project that isn't Off, and reserved for no session", async () => {
   const { canOffer } = await vite.ssrLoadModule("/src/BoardOffers.tsx");
   const ready = { column: "ready", project: "C:\\synthetic\\alpha", reservedFor: null };

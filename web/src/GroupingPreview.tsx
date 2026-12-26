@@ -3,9 +3,9 @@ import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, Workstreams
 import { previewSummary } from "./groupingMetrics.ts";
 import { archiveChoicesCurrent } from "./Sidebar.tsx";
 import type { Organization } from "./organization.ts";
+import { counted } from "./words.ts";
 import type { workspace } from "./workspace.ts";
 
-const counted = (n: number, what: string) => n + " " + what + (n === 1 ? "" : "s");
 export const SUGGEST = "Suggest grouping";
 export function GroupingPreview({
   project,

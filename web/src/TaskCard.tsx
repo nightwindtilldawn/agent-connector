@@ -1,9 +1,43 @@
-import type { AgentWriteMode, BoardTask } from "../../src/api-types.ts";
+import type { AgentWriteMode, BoardTask, ProposalView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { TaskOffers } from "./BoardOffers.tsx";
 import { ProposalReviews } from "./BoardReviews.tsx";
+import { FOUND_ON_TEAM_PAGE, ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
+import { foundByRun } from "./team-view.ts";
+import { Button } from "./ui/index.ts";
+
+/** What a proposal's run marked its task for, and each thing it found, where that is shown with the project's plan. */
+export function RunFound({ proposal }: { proposal: ProposalView }) {
+  if (!proposal.runFound) return null;
+  const { why, found } = foundByRun(proposal.runFound);
+  return (
+    <div className="board-meta" role="note">
+      {why}
+      <ul className="board-reported">
+        {found.map(({ line, files }) => (
+          <li key={JSON.stringify([line, files?.names])}>
+            {line}
+            {files && (
+              <details>
+                <summary>{files.label}</summary>
+                <ul>
+                  {files.names.map((name) => (
+                    <li key={name}>
+                      <code>{name}</code>
+                    </li>
+                  ))}
+                </ul>
+                {files.rest}
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function TaskCard({
   task,
@@ -98,18 +132,24 @@ export function TaskCard({
                 <ReportView task={reportTarget(task, proposal.revision)} completion={proposal.report} evidence={proposal.evidence} />
               )}
               <ProposalReviews task={task} proposal={proposal} />
+              {proposal.onTeamPage && (
+                <div className="board-meta" role="note">
+                  {proposal.confirmationNeeds ? `${FOUND_ON_TEAM_PAGE} You can still decline here.` : ON_TEAM_PAGE}
+                </div>
+              )}
+              <RunFound proposal={proposal} />
               <div className="board-actions">
-                <button
-                  type="button"
-                  className="set-button"
-                  disabled={!!proposal.confirmationNeeds}
-                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}
+                <Button
+                  size="sm"
+                  subject={proposal.shown ?? proposal.id}
+                  disabled={!!proposal.confirmationNeeds || proposal.onTeamPage}
+                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm", proposal.shown))}
                 >
                   Confirm done
-                </button>
-                <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
+                </Button>
+                <Button size="sm" subject={proposal.id} onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
                   Decline
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -186,7 +226,7 @@ export function TaskEvidenceList({ task }: { task: BoardTask }) {
               {by && (
                 <span className="muted">
                   {" "}
-                  · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
+                  · reported by <code>{by.reportedBy}</code>, {by.confirmedBy ? "completed by the project's rule" : "you confirmed"} {timeAgo(by.confirmedAt)}
                 </span>
               )}
             </li>

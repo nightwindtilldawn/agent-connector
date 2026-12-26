@@ -8,7 +8,7 @@
 // `manual` is a collapse or expand made on the strip itself. It holds across
 // the strip hiding and showing and across restarts, until the user flips it
 // back or picks a display mode in Settings, which starts over from that mode.
-import { useSyncExternalStore } from "react";
+import { browserStore } from "./browserStore.ts";
 import type { StripManual, StripMode } from "./waiting.ts";
 
 export type StripShowWhen = "background" | "always";
@@ -40,7 +40,6 @@ export const STRIP_DEFAULTS: StripPrefs = {
   showLimits: true,
   showFinished: true,
 };
-const KEY = "agent-connector.strip";
 
 const oneOf = <T extends string>(value: unknown, options: readonly T[], fallback: T): T => (options.includes(value as T) ? (value as T) : fallback);
 
@@ -69,44 +68,7 @@ export function changeStripPrefs(prefs: StripPrefs, change: Partial<StripPrefs>)
   return next;
 }
 
-const listeners = new Set<() => void>();
-const stored = () => {
-  try {
-    return localStorage.getItem(KEY);
-  } catch {
-    return null; // storage off: the defaults
-  }
-};
-let current = readStripPrefs(stored());
-const notify = () => {
-  for (const l of listeners) l();
-};
-// Another window (the strip, or a second workbench) changed them: take the change
-// whether or not anything here is showing them now, so a later change made here
-// never writes back an old value.
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => {
-    if (e.key !== KEY && e.key !== null) return; // null: storage was cleared
-    current = readStripPrefs(stored());
-    notify();
-  });
-}
-
-export function setStripPrefs(change: Partial<StripPrefs>) {
-  current = changeStripPrefs(current, change);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {} // storage off: changes last this visit
-  notify();
-}
-
+const store = browserStore("agent-connector.strip", readStripPrefs, { followsWindows: true });
+export const setStripPrefs = (change: Partial<StripPrefs>) => store.set(changeStripPrefs(store.get(), change));
 /** The preferences, kept up to date, including changes made in another window. */
-export function useStripPrefs(): StripPrefs {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => current,
-  );
-}
+export const useStripPrefs = store.use;

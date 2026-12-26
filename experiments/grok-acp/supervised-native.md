@@ -1,6 +1,8 @@
 # One supervised Grok Build exchange
 
-**Current state — offline only.** No real account, installation, model or charge has been approved here. The engine starts with no installed release selected. A restart clears selection and session trust. The saved billing policy has its own lifetime. Keep Subscription Only unless the owner separately approves potential charges.
+**Since run.** The owner approved and supervised this trial on 22 December 2026. See the [result](#result-of-the-supervised-trial). The text below is the procedure as it stood before the trial.
+
+**State before the trial — offline only.** No real account, installation, model or charge had been approved then. The engine starts with no installed release selected. A restart clears selection and session trust. The saved billing policy has its own lifetime. Keep Subscription Only unless the owner separately approves potential charges.
 
 ## Shortest route to the first Workbench reply
 
@@ -51,7 +53,7 @@ video_gen=false
 
 The retry line and the two launcher switches limit repeats. The other lines make the client ask before a file, shell or MCP call and remove tools that would act without asking.
 
-The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
+The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence of how many requests the chosen build and effective settings make, including on failure and timeout, and compare it with the counts measured below. Check for auxiliary requests and distinguish them from a resend. Prior [local observations](README.md) included separate title work. Stop if the client makes a request the tables below do not record, or if the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge. See [what the message decision requires](#what-the-message-decision-requires).
 
 **Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical turn request three times. The launcher now also sets two switches. Neither the settings reference nor the CLI reference mentions them, so repeat both checks for every build. Close heavy programs first. Each takes about a minute.
 
@@ -72,7 +74,7 @@ node experiments/grok-acp/signed-in-check.mjs <absolute-path-to-grok.exe>
 
 The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. The first two checks use a custom model on a local server.
 
-The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes. Add `launcher` as a second argument to run only the launcher cases.
+The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about three minutes. Add `launcher` as a second argument to run only the launcher cases.
 
 | Signed-in case | Requests |
 | --- | ---: |
@@ -82,12 +84,12 @@ The third check, `signed-in-check.mjs`, covers the route used after signing in. 
 | Server error, client left running | 4 |
 | Server error, unavailable or empty reply, through the launcher | 1 |
 | Dropped connection, through the launcher | 2 |
+| Partial answer and then nothing until the 30-second turn limit, through the launcher | 2 |
+| Silent service until the 30-second turn limit, through the launcher | 1 |
 
 The launcher cases run the installed trial's own consent, sign-in check, adapter and shutdown. Only the review, the login and the service are invented.
 
-**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection the client resends at once, so closing it is too late.
-
-**This blocks the message decision.** It requires zero effective inference retries, and a dropped connection is a measured exception on this route. Record **message** as not passed. The consent text discloses the second request, but neither disclosure nor accepting the risk meets the requirement. Only the owner can change the requirement, and that decision must come before the review.
+**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection a second model request was opened at once, before the adapter could close the client. The check did not read that request, so it may be a repeat of the prompt.
 
 The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. For a Cursor login the client must confirm a personal, unrestricted account when it signs in. A team login, a restricted account or an empty answer ends the attempt, which is spent by then. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
@@ -104,6 +106,42 @@ The ask rule does apply. File, shell, MCP and X search calls asked first and not
 The check covers each of the 15 remaining tools, compares files after the client has stopped and uses a [stand-in MCP server](stand-in-server.cjs). The trial itself configures no MCP server. Switching mode adds a planning tool, and Connector closes the session when the mode changes. Shell commands and paths other than those listed in the check remain unmeasured.
 
 The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
+
+## What the message decision requires
+
+**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client opens a second model request before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged. On 23 December 2026 the owner accepted the same for the [owner, coding and collaboration session types](after-first-exchange.md#qualification-and-selection).
+
+| Still required | How it is established |
+| --- | --- |
+| Connector dispatches the prompt once and never sends it again, whatever the outcome | [native-session.test.ts](../../test/native-session.test.ts), and the launcher cases of `signed-in-check.mjs` |
+| Only the exact synthetic text can start the turn | The same tests |
+| Connector closes the client at its first retry report | The same tests and check |
+| On the reviewed build, the client opens no more model requests than [the launcher cases observed](#what-the-launcher-cases-observed) | The launcher cases of `signed-in-check.mjs`, repeated for the exact build |
+| The consent text states the title request and the possible resend | [grok-native-policy.ts](../../src/grok-native-policy.ts) |
+
+| Accepted by the owner | Limit of the acceptance |
+| --- | --- |
+| The client may send the synthetic prompt again after a connection failure | Observed offline: two model requests in total after a dropped connection, the second unread. Nothing bounds what the hosted service causes |
+| Charges for a resent prompt and for the session title request | No ceiling is guaranteed, and cancelling does not guarantee a refund |
+
+The amendment covers one attempt: the first supervised trial with the synthetic prompt. It does not cover a second trial, the owner, coding or collaboration session types, another build's unmeasured behavior or another provider. Each of those keeps the zero-retry requirement until the owner decides for it.
+
+### What the launcher cases observed
+
+These are the cases of `signed-in-check.mjs` that run the installed trial's own launcher against a local stand-in for the signed-in route. The stand-in recognizes a turn request by its tool list, and only when it answers the request. It takes the other answered request to be the session title. A request it fails or leaves unanswered is counted when it opens and is not read.
+
+| Case | Model requests opened | What that does not establish |
+| --- | --- | --- |
+| Expected answer | 2: one recognized turn and one taken to be the title | Hosted behavior |
+| The owner stops a running turn | 2: one recognized turn and one taken to be the title. The client closed the turn's request within about 30 ms | Hosted behavior |
+| Server error, unavailable service or empty reply | 1, unread. The retry report and the close followed | Whether it was the turn or the title, and whether a second would follow on the hosted service |
+| Dropped connection | 2, both unread | That the second repeats the prompt, that it is charged, or that no third follows on the hosted service |
+| The service starts an answer, then sends nothing | 2: one recognized turn and one taken to be the title. No retry report. Connector closed the client at the 30-second turn limit, and no request followed in the next 3 seconds | Hosted behavior |
+| The service accepts the request and never answers | 1, unread. No retry report. Connector closed the client at the 30-second turn limit, and no request followed in the next 3 seconds | Whether it was the turn or the title, and hosted behavior |
+
+No case shows three requests. No case verifies the content of a repeated prompt. A resend after any failure other than a dropped connection is unmeasured, and so is every hosted outcome. `request-check.mjs` uses a custom model on another route and cannot establish what this route sends.
+
+Record **message** as passed only if every row of the first table holds for the exact build, and cite this amendment in the evidence reference. Never record it as zero retries, and never record an unmeasured outcome as observed. A reviewer who finds more requests than the table above records **message** as not passed.
 
 ## Local qualification operator
 
@@ -136,7 +174,7 @@ An independent operator reviews the measured binding, source and installation-sp
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
 | create | Exact binary and flags, isolated test data, supported native login, known workspace and ACP session creation |
-| message | Approved model and destination, private ACP correlation, streaming, exact synthetic text, zero effective inference retries and owner-only routing |
+| message | Approved model and destination, private ACP correlation, streaming, exact synthetic text, one Connector dispatch, client requests within the measured counts under [the owner's amendment](#what-the-message-decision-requires) and owner-only routing |
 | cancel | Independent cancellation path for an active turn, including a bounded timeout |
 | cleanup | Confirmed shutdown of the job, descendants and pipes, including failed startup |
 | billing | Native account and tenant match, Provider Managed admission and revocation verified before effects |
@@ -176,6 +214,22 @@ Before any account action, record the owner-approved local account name (`AC-Gro
 - [ ] **Verify and report.** Recheck the inventory after cleanup. Record UTC time, outcome, disabled and rotation checks, session and process counts, grant revocation evidence, artifact counts and outstanding issues. Report an item as inapplicable only with evidence that it never existed. Skip no independent cleanup step when another fails. Any failed, unknown or deferred cleanup item keeps the run **incomplete**. Escalate the specific blocker and retry cleanup only. A verified cleanup does not establish that the exchange succeeded or that usage settled.
 
 Keep the account disabled. Future reuse requires fresh owner authorization, private credential setup and new qualification.
+
+## Result of the supervised trial
+
+An operator record from the owner's reports and local checks. It is not provider evidence.
+
+| Item | What happened |
+| --- | --- |
+| Setup | Unified 2.0.15 (`7e3a8ac9…`), `grok-4.7`, Cursor sign-in, Provider Managed. Main at `9deac93` in a disposable copy with its own ledger and ports, under the disposable Windows account. |
+| First attempt, 22 December 2026 | Spent without an exchange. The session was created, then closed with "This supervised exchange is unavailable." The 60-second session limit, which includes startup, is the likely cause. That was not established. |
+| Second attempt, same evening | The owner extended the acceptance of a resent prompt to one more attempt and recorded a new review in person. At about 22:23 local time the Workbench showed the prompt, the reply `AC_GROK_OK_01` and the success footer. The client processes had exited a minute later. |
+| Not verified | How many requests the provider received, and any charge. |
+| Sign-in | Four dashboard rows appeared at sign-in. The owner's dashboard shows no last-active time, so rows cannot be told apart by use. The owner revoked the Grok Build sign-in row, confirmed it gone and chose to leave the others. |
+| Windows access | 23 December 2026, 05:02 UTC: account disabled, password replaced with a random value that was never shown. 06:41 UTC: no process as the account, profile unloaded, local sign-in file removed. One logon session record that no process used remained. Windows drops it at restart. |
+| Kept | The stopped test ledger with its attempt records, the review files and the client logs, in the disabled account's run folder, which is marked closed. Removing them is the owner's decision. |
+
+**For the next operator.** Open the session from **Settings → Agents**, not from the Workbench's new-session dialog. **Start session** leaves 60 seconds in all. A spent attempt needs a new review with a new expiry, recorded while the app is stopped. The client gives its sign-in file a permission list that an administrator cannot read: `Remove-Item` was refused there, and `[IO.File]::Delete` removed it.
 
 ## Proposed routine desktop workflow
 

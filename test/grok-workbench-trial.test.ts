@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,7 +7,6 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Billing } from "../src/billing.ts";
 import { config } from "../src/config.ts";
-import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
 import { operations, trialPrompt, trialConfig, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
@@ -26,11 +26,12 @@ import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { nativeReleases, selectionId } from "../src/native-releases.ts";
+import { selectionId } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { prepareNativeGrokFixture } from "./fixtures/native-grok.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 const launch = "/api/v1/workbench/launchers",
@@ -49,7 +50,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   config.dataDir = dataDir;
   config.grokHome = join(root, "empty-monitor");
   mkdirSync(dataDir);
-  const db = openDb(join(dataDir, "ledger.db"));
+  const db = freshLedger(join(dataDir, "ledger.db"));
   let shutdown: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {
@@ -113,22 +114,8 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     local,
     releases: shipping,
   } = await grokLaunchers({ db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") }, registry);
-  const slot = new LaunchSlot();
-  const releases = previewOwner
-    ? nativeReleases(
-        db,
-        registry,
-        dataDir,
-        (r, current, selected) =>
-          installedGrokLauncher(
-            { db, registry, integrations, slot, changed: () => engine.emit("change") },
-            r,
-            current,
-            selected && { mode: selected, requests, dataDir },
-          ),
-        ["owner"],
-      )
-    : shipping;
+  // Owner conversations go through the selector the product ships.
+  const releases = shipping;
   if (previewOwner) {
     const id = selectionId(candidate.release, "owner");
     await recordRelease(
@@ -145,10 +132,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
       },
       ["owner"],
     );
-    assert.equal(
-      shipping.view().choices.some((c) => c.id === id),
-      false,
-    );
+    assert.equal(shipping.view().choices.find((c) => c.id === id)?.qualified, true);
   }
   const port = await freePort();
   if (mode === "collaboration") {
@@ -731,6 +715,37 @@ test("revoking Provider Managed while an edit waits withdraws the request and pr
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
+test("Stop during a running coding turn cancels it, and Stop while an edit waits settles the card", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "sum.js");
+  const before = "export const sum = (a,b) => a-b;";
+  writeFileSync(file, before, { flag: "wx" });
+  const { send, session, history, launcher, route, id } = await f.next("coding");
+  // A turn that is still running.
+  await send("pause");
+  await eventually(async () => (await history()).at(-1) === "waiting");
+  assert.equal(route.interrupt!.availability(id).ok, true);
+  assert.ok("id" in (await route.interrupt!.request(id)));
+  await eventually(async () => (await f.request(session)).state === "idle");
+  assert.equal(route.interrupt!.availability(id).ok, false);
+  assert.equal(f.events().filter((method) => method === "session/cancel").length, 1);
+  // A turn that waits for the owner's decision on an edit.
+  await send("edit");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  assert.ok("id" in (await route.interrupt!.request(id)));
+  await eventually(async () => (await f.request("/api/requests")).length === 0);
+  // The card is settled: a late approval is refused and nothing was written.
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" }, 409);
+  const state = () => route.workbench!.list!(1)[0].state;
+  await eventually(() => state() === "idle" || state() === "closed");
+  assert.equal(readFileSync(file, "utf8"), before);
+  assert.notEqual((await history()).at(-1), "applied");
+  await launcher.close();
+  assert.equal(f.integrations.get("grok-acp"), undefined);
+  assert.deepEqual(await f.request("/api/requests"), []);
+});
+
 async function peerSession(t: TestContext, text: string) {
   const f = await setup(t, "collaboration");
   assert.ok(f.projects.register(f.workspace).ok);
@@ -829,6 +844,35 @@ for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "
     await launcher.close();
   });
 }
+
+test("Stop while a peer's message waits for approval settles the card and sends nothing", windows, async (t) => {
+  const f = await peerSession(t, "Return a fixture reply");
+  const { peer, received, route, id, launcher, history } = f;
+  await f.request(policy, {
+    provider: peer.agent,
+    revision: (await f.request(policy)).revision,
+    acceptProviderBilling: true,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+  });
+  const held = await f.send();
+  assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+  // The peer's message started a turn, and Grok's reply to it waits for the owner.
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  assert.equal(card.toolName, "agent_connector__send_message");
+  assert.equal(route.interrupt!.availability(id).ok, true);
+  assert.ok("id" in (await route.interrupt!.request(id)));
+  await eventually(async () => (await f.request("/api/requests")).length === 0);
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" }, 409);
+  const state = () => route.workbench!.list!(1)[0].state;
+  await eventually(() => state() === "idle" || state() === "closed");
+  assert.notEqual((await history()).at(-1), "replied");
+  assert.deepEqual(received, []);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM agent_messages WHERE from_agent='grok-acp'").get()!.n, 0);
+  assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
+  await launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+});
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {

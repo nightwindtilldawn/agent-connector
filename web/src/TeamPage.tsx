@@ -1,0 +1,2771 @@
+// The Team page: one project's leader, its one conversation, its plan, its workstreams, tasks with their rubrics, what
+// waits for the owner, and the run's status (docs/team.md, "The Team page"). It appears only where the owner turned
+// Team on for the project, and it is not the default view.
+//
+// It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
+// web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
+// components of web/src/ui/. An agent's words are drawn by web/src/markdown.tsx beside who wrote them, and
+// nothing is decided from them.
+import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type Board, type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
+import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
+import { ResizeHandle } from "./ResizeHandle.tsx";
+import { onGrew } from "./rich/grew.ts";
+import { composeTeam, type TeamContext } from "./team-compose.ts";
+import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
+import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
+import { useNow } from "./team-clock.ts";
+import { arriveAt, onceOnSummary } from "./team-jump.ts";
+import { MOVED } from "./team-pick.ts";
+import { organizes } from "./team-organized.ts";
+import {
+  type Again,
+  againAs,
+  changeRoom,
+  feed,
+  feedEnd,
+  type FeedItem,
+  type Fresh,
+  freshOf,
+  leaderOptions,
+  NO_FILTER,
+  partIn,
+  placeOf,
+  readRoom,
+  readTo,
+  recipient,
+  ROOM_KEY,
+  type RoomPlace,
+  type RoomPrefs,
+  roster,
+  seenElsewhere,
+  type SentMessage,
+  sendAgain,
+  sentNote,
+  SIDE_WIDTH,
+  undelivered,
+  unreadCount,
+  updateStatus,
+  withPlace,
+} from "./team-room.ts";
+import { loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
+import { room } from "./team-window.ts";
+import {
+  aboutTask,
+  absentParts,
+  adriftAs,
+  advised,
+  agentOf,
+  asideAs,
+  blockedAs,
+  blockedForOwner,
+  canReassign,
+  changedAfterApproval,
+  changedText,
+  clock,
+  confirmWaits,
+  criterionClaims,
+  criterionSaid,
+  describeChange,
+  DID,
+  earlierVerdicts,
+  type Filter,
+  type FoundLine,
+  foundOn,
+  fromRun,
+  heldAdrift,
+  heldFirst,
+  heldFor,
+  inEarlier,
+  lastTurn,
+  leaderChange,
+  leaderChoices,
+  leaderOthers,
+  leaderKey,
+  leaderLabel,
+  leaderMode,
+  leaderState,
+  loopLines,
+  markSaid,
+  marksOf,
+  messagingOff,
+  type Need,
+  needs,
+  needsOwner,
+  overwrites,
+  notices,
+  type PagePart,
+  pageParts,
+  type PageState,
+  pageState,
+  partName,
+  planBy,
+  planTarget,
+  pressOn,
+  reviewSilent,
+  runMeter,
+  runOpen,
+  sessionChoices,
+  sessionName,
+  sessionOf,
+  SETTLING,
+  startBilling,
+  startLeaders,
+  STOP_QUESTION,
+  leaderUntold,
+  stoppedAs,
+  type StreamDraft,
+  streamName,
+  type StreamRow,
+  streamRows,
+  type TaskAct,
+  taskActs,
+  taskState,
+  taskNeeds,
+  tasksIn,
+  troubledTurns,
+  turnEnding,
+  turnsCounted,
+  updateText,
+  wakeFor,
+  waitsAs,
+  wakeRows,
+  whyYours,
+  workOf,
+} from "./team-view.ts";
+import { unsaved } from "./team-unsaved.ts";
+import { ReportView } from "./ReportView.tsx";
+import { TeamComposer, useSent } from "./TeamComposer.tsx";
+import { TeamNow } from "./TeamNow.tsx";
+import {
+  confirmSends,
+  NameOf,
+  PickSelect,
+  PressButton,
+  PressIcon,
+  pressSends,
+  quoted,
+  RefusedHere,
+  Said,
+  type Shared,
+  usePick,
+  useUnsaved,
+  Who,
+} from "./TeamParts.tsx";
+import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
+import { TeamRail } from "./TeamRail.tsx";
+import {
+  Actions,
+  Avatar,
+  Badge,
+  Card,
+  CardHelp,
+  Checkbox,
+  ChevronDownIcon,
+  Confirm,
+  Dialog,
+  Disclosure,
+  EmptyState,
+  FieldMessage,
+  LeaderIcon,
+  ListIcon,
+  Menu,
+  Notice,
+  NumberField,
+  OpenIcon,
+  PanelIcon,
+  ProgressBar,
+  SearchIcon,
+  Segmented,
+  StatusItem,
+  StatusList,
+  TextArea,
+  TextField,
+} from "./ui/index.ts";
+import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
+import { ClaimsChange } from "./TeamSetting.tsx";
+import { CLAIMS_OFF_IN_ROOM } from "./team-setup.ts";
+import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
+import { watchQuery } from "./watchQuery.ts";
+import "./team.css";
+
+type Props = {
+  project: { id: string; name: string };
+  /** What the workbench knows already: the board, the sessions, the owner's placements and the open requests. */
+  context: Omit<TeamContext, "project">;
+  /** Engine change events: the page reads its data again on each. */
+  changes: EventTarget;
+  /** Whether the board has this task, in this project or moved out of it, so the page can offer to open it there. */
+  hasTask: (task: string) => boolean;
+  openTask: (task: string) => void;
+  openSession: (session: string) => void;
+  /** Opens Settings at Messaging. The page never changes that setting itself. */
+  openMessaging: () => void;
+  /**
+   * The projects of the selector: this one alone where nothing else is given. One with Team off is listed too, and
+   * choosing it leaves this page for that project's setup.
+   */
+  projects?: ReadonlyArray<{ id: string; name: string; on?: boolean }>;
+  /** Opens the app's own way to start a session, in a project. Left out where there is none here. */
+  startSession?: (project: string) => void;
+  onProject?: (id: string) => void;
+  /** Creates a workstream in this project. It rejects with why it couldn't. Left out where one can't be created now. */
+  createWorkstream?: (name: string) => Promise<void>;
+};
+
+type Tab = "talk" | "plan" | "tasks";
+type Sheet = "start" | "who-leads" | "read" | "new-stream" | "organize" | null;
+
+const browser = (): Storage | undefined => {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+/** How long one read of the team is waited for. One that takes longer counts as not answered, and the page says so. */
+const READ_PATIENCE = 30_000;
+/** How often the team is read again by itself while the last read wasn't answered: nothing is sent or changed until one is. */
+const STALE_RETRY = 5_000;
+
+const STATE: Record<PageState, string> = {
+  "no-run": "No Team run",
+  ended: "Run ended",
+  "paused-all": "Everything paused",
+  paused: "Run paused",
+  limit: "Turn limit reached",
+  nothing: "Nothing to do",
+  running: "Running",
+};
+
+/**
+ * The room's columns that stand side by side at its width now, measured before anything is painted. The others open
+ * over the conversation (pageParts in team-view.ts; team.css changes its columns at the same widths).
+ */
+function useParts(): [HTMLElement | null, (room: HTMLElement | null) => void, readonly PagePart[]] {
+  const [room, ref] = useState<HTMLElement | null>(null);
+  const [parts, order] = useState(() => pageParts(Number.POSITIVE_INFINITY));
+  useLayoutEffect(() => {
+    if (!room) return;
+    const measure = () => order(pageParts(room.getBoundingClientRect().width));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(room);
+    return () => watch.disconnect();
+  }, [room]);
+  return [room, ref, parts];
+}
+
+/**
+ * The conversation's own scroll. It stays at its end while the owner is there, and where they are while they read
+ * back: a line that arrives then moves nothing, and a button says that there is more and goes to it. It opens at
+ * the mark of what is new, or at the end.
+ */
+function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: number; onEnd: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const opened = useRef(false);
+  const [away, setAway] = useState(false);
+  const measure = () => {
+    const el = box.current;
+    if (!el) return;
+    const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    atEnd.current = end;
+    setAway(!end);
+    if (end) onEnd();
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `stamp` is what changed in the feed; measuring reads the element
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    if (!opened.current) {
+      opened.current = true;
+      const mark = el.querySelector(".team-divider--unread");
+      // The mark in the middle of what is shown: the feed's own scroll, and nothing else moves.
+      if (mark) el.scrollTop += mark.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 2;
+      else el.scrollTop = el.scrollHeight;
+    } else if (atEnd.current) el.scrollTop = el.scrollHeight;
+    measure();
+  }, [stamp]);
+  // A diagram is drawn a moment after its words: at the end of the feed the room stays at the end.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    return onGrew(el, () => {
+      if (atEnd.current) el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+  return (
+    <div className="team-scroll-wrap">
+      <div className="team-scroll" ref={box} onScroll={measure}>
+        {children}
+      </div>
+      {away && (
+        <div className="team-latest">
+          <PressButton
+            size="sm"
+            icon={<ChevronDownIcon />}
+            subject="latest"
+            onPress={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+          >
+            {unread > 0 ? `${unread} new · Jump to latest` : "Jump to latest"}
+          </PressButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TeamPage({
+  project,
+  context,
+  changes,
+  hasTask,
+  openTask,
+  openSession,
+  openMessaging,
+  projects = [project],
+  onProject = () => {},
+  startSession,
+  createWorkstream,
+}: Props) {
+  const [load, show] = useState<TeamLoad>();
+  // What this browser keeps of the room: the filter, what was read, and the overview's width. The project chosen is
+  // the host's. What is shown is this window's own. The browser's copy is every window's: a change is made here, and
+  // the same change alone is put into what the browser holds at that moment (`changeRoom`), never this window's whole
+  // copy from when it opened. `change` says one thing, and says it the same over either.
+  const [prefs, setPrefs] = useState(() => readRoom(browser()));
+  const keep = useCallback((change: (now: RoomPrefs) => RoomPrefs) => {
+    setPrefs(change);
+    changeRoom(browser(), change);
+  }, []);
+  // How far the owner read in another window is read here too. Its filter and its columns stay its own.
+  useEffect(() => {
+    const kept = (e: StorageEvent) => {
+      if (e.key === null || e.key === ROOM_KEY) setPrefs((mine) => seenElsewhere(mine, readRoom(browser())));
+    };
+    window.addEventListener("storage", kept);
+    return () => window.removeEventListener("storage", kept);
+  }, []);
+  const place = placeOf(prefs, project.id);
+  // The mark of what is new stays where it was when the room opened, while the owner reads on.
+  const [seenAtOpen] = useState(place.seen);
+  // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
+  const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
+  const [draft = "", setDraft] = useUnsaved<string>(`message:${sampleState() === null ? project.id : "sample"}`);
+  // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
+  // Kept as the form keeps them (StartRun), by the project that is shown.
+  const goalOf = load?.state === "sample" ? load.data.project : project.id;
+  const [, setGoal] = useUnsaved<string>(goalKey(goalOf));
+  const [, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
+  const [, setKeptGoals] = useUnsaved<string[]>(goalKeptKey(goalOf));
+  const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  // What outlasts this drawing of the room is the window's, and only read here (web/src/team-window.ts): how current
+  // what is shown is, the change that is under way and those that weren't made, and a workstream that is being
+  // created. The room is drawn anew for another project and when the owner comes back from another view, and a change
+  // sent before that is still on its way after it. A press asks the window itself, at that moment.
+  const here = sampleState() === null ? project.id : "sample";
+  const currency = useSyncExternalStore(room.subscribe, room.currency, room.currency);
+  const sending = useSyncExternalStore(
+    room.subscribe,
+    () => room.sending(here),
+    () => room.sending(here),
+  );
+  const making = useSyncExternalStore(
+    room.subscribe,
+    () => room.making(here),
+    () => room.making(here),
+  );
+  // A page that shows an earlier answer because the last read failed is stale, whoever says so.
+  const fresh = freshOf({ ...currency, failed: currency.failed || (load?.state === "ready" && load.stale === true) });
+  // The form that makes a workstream. What is typed is kept while the page is away, and a save outlasts the dialog
+  // and this drawing of the room: whether it worked is said also when either was closed meanwhile.
+  const [streamDraft = "", setStreamDraft, streamSaved] = useUnsaved<string>(`new-stream:${here}`);
+  // Where the reasons of changes that weren't made are shown now. One whose control is gone is said at the top instead.
+  const [placed, setPlaced] = useState<readonly string[]>([]);
+  const [refresh] = useState(() => new EventTarget());
+  const [sheet, setSheet] = useState<Sheet>(null);
+  // A column that doesn't fit beside the conversation opens over it.
+  const [drawer, setDrawer] = useState<"rail" | "side" | null>(null);
+  const [search, setSearch] = useState<string | null>(null);
+  const leading = useRef<HTMLElement>(null);
+  const side = useRef<HTMLElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // Where a control that jumps takes the owner: the shown part's heading, the task's own, or what waits for them. A new object is a new jump.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const jumpedTo = useRef<HTMLSpanElement>(null);
+  const [jump, setJump] = useState<{ to: "plan" | "task" | "who-leads" } | { to: "need"; task: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!jump) return;
+    // A task's card, or the card of something that waits and is no task's.
+    const card = (id: string) => side.current?.querySelector<HTMLElement>(`:is([data-task="${CSS.escape(id)}"], [data-need="${CSS.escape(id)}"])`);
+    if (jump.to === "need") arriveAt(card(jump.task) ?? side.current);
+    else if (jump.to === "who-leads") arriveAt(leading.current?.querySelector("select") ?? leading.current);
+    else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
+  }, [jump]);
+  const [, roomRef, parts] = useParts();
+  const sideWidth = prefs.sideWidth;
+  // The overview's width is the owner's while it stands beside the conversation. Over it, the stylesheet's.
+  const beside = parts.includes("side");
+  useLayoutEffect(() => {
+    side.current?.style.setProperty("width", beside ? `${sideWidth}px` : "");
+  });
+  useEffect(() => {
+    if (!drawer) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(null);
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [drawer]);
+
+  const sample = load?.state === "sample";
+  const data = !load
+    ? null
+    : load.state === "sample"
+      ? load.data
+      : load.state === "ready"
+        ? composeTeam(load.answers, { ...context, project: project.id })
+        : null;
+  // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
+  // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
+  // read, the read works out itself from the board it is answered (team-source.ts): nothing an earlier read showed
+  // decides it.
+  const [updates, read] = useState(TEAM_UPDATES_SHOWN);
+  const asks = useRef<TeamAsks>({});
+  const organized = organizes(data?.organization);
+  useEffect(() => {
+    asks.current = { updates, listed: context.sessions.map((s) => s.key), organized };
+  });
+  useEffect(() => {
+    if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
+  }, [updates, refresh]);
+
+  useEffect(() => {
+    const again = () => refresh.dispatchEvent(new Event("change"));
+    changes.addEventListener("change", again);
+    // This drawing shows nothing that was read yet, whatever one before it had read. And whenever a change of this
+    // window's is answered, by whichever drawing sent it, the team is read again.
+    const reads = room.open();
+    const heard = room.onOutdated(again);
+    const stop = watchQuery(
+      refresh,
+      async (signal) => {
+        // What the window had changed when the read began: only a read begun after a change is known to show it.
+        const told = reads.begin();
+        try {
+          return { next: await loadTeam(project.id, AbortSignal.any([signal, AbortSignal.timeout(READ_PATIENCE)]), undefined, asks.current), told };
+        } catch (error) {
+          told(false);
+          throw error;
+        }
+      },
+      // A read that fails keeps what the page last showed, the owner's unsaved text included, and says so.
+      ({ next, told }) => {
+        told(next.state !== "failed");
+        show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next));
+      },
+      () => show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" })),
+    );
+    return () => {
+      changes.removeEventListener("change", again);
+      heard();
+      reads.close();
+      stop();
+    };
+  }, [changes, project.id, refresh]);
+  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself.
+  useEffect(() => {
+    if (fresh !== "stale") return;
+    const timer = setInterval(() => refresh.dispatchEvent(new Event("change")), STALE_RETRY);
+    return () => clearInterval(timer);
+  }, [fresh, refresh]);
+
+  /** Whatever the answer, the page reads its data again: it shows what is true now. */
+  const send = useCallback(
+    async (id: string, action: TeamAction) => {
+      const done = await room.press(here, id, action);
+      refresh.dispatchEvent(new Event("change"));
+      return done;
+    },
+    [refresh, here],
+  );
+  const place_ = useCallback((id: string) => {
+    setPlaced((ids) => [...ids, id]);
+    return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
+  }, []);
+  const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
+  const again = (
+    <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
+      Try again
+    </PressButton>
+  );
+
+  if (!load)
+    return (
+      <div className="team team--plain">
+        <Notice tone="neutral">Reading the team…</Notice>
+      </div>
+    );
+  if (!data)
+    return (
+      <div className="team team--plain">
+        <h1>{project.name}</h1>
+        {load.state === "unbuilt" ? (
+          <Notice tone="info" title="Team isn't in this engine yet" live={false}>
+            Team is turned on for this project, but the running engine has no Team records to show. Nothing is sent to any agent.
+          </Notice>
+        ) : (
+          <Notice tone="danger" title="Team not updated" actions={again}>
+            Agent Connector didn't answer. Nothing changed.
+          </Notice>
+        )}
+      </div>
+    );
+
+  const state = pageState(data);
+  const rows = streamRows(data);
+  const team = roster(data);
+  const shown = team.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
+  const only = team.sessions.some((s) => s.session === place.session) ? place.session : null;
+  const waiting = needs(data, shown);
+  // What session organization asks: every question, or those about the workstream or the session that is shown.
+  const organization = data.organization ?? null;
+  const asked = organization && {
+    ...organization,
+    waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
+  };
+  const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
+  const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
+  const settings = load.state === "ready" ? load.answers.board.projects.find((p) => p.project === project.id) : undefined;
+  const nameOf = (s: string) => sessionName(data, s);
+  const shared: Shared = {
+    data,
+    send,
+    // One change at a time, and none by data that isn't current: after a change of the page's own, and after a read
+    // that wasn't answered, every control waits until the team has been read again.
+    control: (id) => ({ busy: sending.busy === id, disabled: fresh !== "current" || (sending.busy !== null && sending.busy !== id) }),
+    outcome: (id) =>
+      sending.refused
+        .filter((r) => r.id === id)
+        .map((r) => (
+          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY || r.done === true} place={place_}>
+            {r.message}
+          </RefusedHere>
+        )),
+  };
+  // Session organization goes the way of every change of the room's. The Workbench shows places too, so it reads them
+  // again. What a press on one of these is a press on is made where they are drawn (SessionOrganization.tsx).
+  const organize = async (id: string, action: TeamAction) => {
+    await room.press(here, id, action);
+    changes.dispatchEvent(new Event("change"));
+  };
+  // Agent claims from Off to Ask goes the same way, on the owner's confirmation. The keyboard goes to the room's
+  // heading once it is made: the note that held it is gone.
+  const claimsToAsk: TeamAction = { to: "claims", project: project.id, mode: "ask" };
+  const setClaims = async () => {
+    const made = await room.press(here, "claims", claimsToAsk);
+    changes.dispatchEvent(new Event("change"));
+    if (made) arriveAt(heading.current);
+  };
+  const deciding = (id: string) => ({
+    ...shared.control(id),
+    said: sending.refused.some((r) => r.id === id) ? shared.outcome(id) : null,
+    decide: (request: OrganizationRequest) => void organize(id, { to: "organization", request }),
+  });
+  const asking = deciding("organization");
+  const placing = deciding("organize");
+  const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
+  const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+    keep((now) => withPlace(now, project.id, next));
+    setDrawer(null);
+  };
+  const railInline = parts.includes("streams");
+  const sideInline = parts.includes("side");
+  const sideShown = sideInline ? prefs.side : drawer === "side";
+  const showSide = () => (sideInline ? keep((now) => ({ ...now, side: true })) : setDrawer("side"));
+  const seeTask = (task: string) => {
+    const t = [data, ...data.earlier].flatMap((of) => of.tasks).find((x) => x.id === task);
+    // An independent session's task is no run's: it is on the board.
+    if (!t && hasTask(task)) return openTask(task);
+    if (t && (only !== null || (shown !== null && t.workstream !== shown))) setPlace({ stream: null, session: null });
+    setDrawer(null);
+    setOpenTaskId(task);
+    setTab("tasks");
+    setJump({ to: "task" });
+  };
+  const seePlan = () => {
+    setDrawer(null);
+    setTab("plan");
+    setJump({ to: "plan" });
+  };
+  const seeNeed = (task: string) => {
+    // One outside a run is decided in the Workbench: it is opened there where the filter leaves it out of the card.
+    if (data.outside?.some((t) => t.id === task) && !outside.some((t) => t.id === task)) return openTask(task);
+    showSide();
+    setJump({ to: "need", task });
+  };
+  /** The card of one thing that waits, whatever it is about. Where the filter leaves it out, the filter is lifted. */
+  const seeCard = (need: Need) => {
+    if (!waiting.some((n) => n.id === need.id)) setPlace({ stream: null, session: null });
+    showSide();
+    setJump({ to: "need", task: need.id });
+  };
+  const seeLeader = () => {
+    setSheet("who-leads");
+    setJump({ to: "who-leads" });
+  };
+  /** Opens the form that starts a run with the owner's own words as its goal. Nothing is sent: the form's own button starts it. */
+  const startFrom = (kind: GoalFrom["kind"], text: string) => {
+    // What is in the form is the form's to change, so it is read when this is pressed and not as this page last drew it.
+    const [goal, from] = [(unsaved.get(goalKey(goalOf)) as string | undefined) ?? "", unsaved.get(goalFromKey(goalOf)) as GoalFrom | undefined];
+    const next = goalFrom(kind, text, goal, from, keptGoals(goalOf));
+    setKeptGoals(next.kept.length ? next.kept : undefined);
+    setGoal(text);
+    setFrom(next.from);
+    setSheet("start");
+  };
+  // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
+  // what opens behind it can't be reached. Whatever leaves the room from inside one, or opens something that isn't
+  // drawn over it, closes the dialog first. What was typed in it is the window's (web/src/team-unsaved.ts), and is
+  // there when it is opened again.
+  const leaving =
+    <A extends unknown[]>(go: (...to: A) => void) =>
+    (...to: A) => {
+      setSheet(null);
+      go(...to);
+    };
+  const pauseAll: TeamAction = { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } };
+  const inPlan = (task: string) => !sample && hasTask(task);
+  const createStream = async () => {
+    const [create, typed] = [createWorkstream, streamDraft];
+    if (!create || making.busy || !typed.trim()) return;
+    // What was typed stays where it is until the workstream exists: a save that fails loses nothing, and says why.
+    if (!(await room.make(here, typed, create))) return;
+    streamSaved(typed);
+    setSheet((now) => (now === "new-stream" ? null : now));
+  };
+  const to = recipient(data, fresh);
+  const options = leaderOptions(data);
+  const items = feed(data, { stream: shown, session: only, text: search ?? "" }, mail.sent, seenAtOpen);
+  const end = feedEnd(items);
+  const filteredBy = only !== null ? sessionName(data, only) : shown !== null ? streamName(data, shown) : null;
+  const title = tab === "plan" ? "The run's plan" : tab === "tasks" ? "Tasks and rubrics" : (filteredBy ?? "Team chat");
+  const working = team.sessions.filter((s) => s.state === "running").length;
+  const lead = leaderState(data);
+  // How many work in the project is no word on the run, nor on what was asked of the leader: it is said apart, as the project's.
+  const about = [
+    sample ? "Sample project" : project.name,
+    STATE[state],
+    // A leader that can't lead as things stand is said where the leader is chosen.
+    lead.state === "ready" ? "" : lead.label,
+    `Across the project: ${team.sessions.length === 1 ? "1 agent" : `${team.sessions.length} agents`}${working ? `, ${working} working` : ""}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const live = runOpen(data);
+  const note = !live
+    ? "A message is ordinary chat and gives nobody a task. A team run gives the leader a goal, and assigns work once you approve its plan."
+    : data.card
+      ? // The strip over the field has the way to it.
+        "A plan waits for your approval. Writing here doesn't approve it."
+      : "It goes into the leader's own conversation. It doesn't change the run's goal or approve anything.";
+
+  return (
+    <div
+      className="team"
+      ref={roomRef}
+      data-state={state}
+      data-sample={sample || undefined}
+      data-rail={railInline ? "inline" : drawer === "rail" ? "open" : "closed"}
+      data-side={sideInline ? (prefs.side ? "inline" : "hidden") : drawer === "side" ? "open" : "closed"}
+    >
+      {drawer && (
+        <PressButton className="team-scrim" variant="quiet" aria-label="Close the panel" subject="scrim" onPress={() => setDrawer(null)}>
+          {""}
+        </PressButton>
+      )}
+      <TeamRail
+        roster={team}
+        headed={organized}
+        place={{ ...place, stream: shown, session: only }}
+        onPlace={setPlace}
+        project={sample ? { id: project.id, name: "Sample project" } : project}
+        projects={sample ? [] : projects}
+        onProject={onProject}
+        openSession={sample ? undefined : openSession}
+        onNewStream={createWorkstream && !sample ? () => setSheet("new-stream") : undefined}
+        onRead={() => setSheet("read")}
+        organize={
+          !sample &&
+          typeof settings?.organize === "string" && (
+            <PressButton size="sm" variant="quiet" subject="organize" onPress={() => setSheet("organize")}>
+              Session organization: {ORGANIZE_SETTING[settings.organize].label}
+            </PressButton>
+          )
+        }
+      />
+      <main className="team-main">
+        <header className="team-main-head">
+          {!railInline && (
+            <PressIcon
+              label="Show workstreams and agents"
+              icon={<ListIcon />}
+              aria-expanded={drawer === "rail"}
+              subject="rail"
+              onPress={() => setDrawer("rail")}
+            />
+          )}
+          <div className="team-main-title">
+            <h1 ref={heading}>{title}</h1>
+            <p className="team-meta" title={about}>
+              {about}
+            </p>
+          </div>
+          {sample && (
+            <Badge tone="warning" icon>
+              Made-up data
+            </Badge>
+          )}
+          <div className="team-main-tools">
+            <Segmented
+              label="What to show"
+              size="sm"
+              value={tab}
+              onChange={setTab}
+              options={[
+                ["talk", "Conversation"],
+                ["plan", "Plan"],
+                ["tasks", "Tasks and rubrics"],
+              ]}
+            />
+            <Menu
+              label="Leader"
+              align="end"
+              variant={data.leader ? "secondary" : "primary"}
+              icon={<LeaderIcon />}
+              className="team-leader-menu"
+              disabled={shared.control("choose-leader").disabled}
+              items={options.map((o, i) => ({
+                id: o.session,
+                label: o.label,
+                tail: o.mark === null ? undefined : `· ${o.mark}`,
+                title: o.name,
+                subject: o.subject,
+                help: o.help,
+                mark: <Avatar size="sm" agent={agentOf(o.session)} />,
+                checked: o.current,
+                disabled: !o.current && o.action === null,
+                group: o.other && !options[i - 1]?.other ? "Other sessions" : i === 0 ? "Sessions in this project" : undefined,
+              }))}
+              onChoose={(session) => {
+                const chosen = options.find((o) => o.session === session);
+                if (chosen?.action && !chosen.current) send("choose-leader", chosen.action);
+              }}
+              footer={(close) => (
+                <PressButton
+                  variant="quiet"
+                  role="menuitem"
+                  tabIndex={-1}
+                  subject="who-leads"
+                  onPress={() => {
+                    close();
+                    seeLeader();
+                  }}
+                >
+                  Leader details…
+                </PressButton>
+              )}
+            >
+              <span className="team-leader-name">
+                {data.leader ? <NameOf data={data} session={data.leader.session} before="Leader · " /> : "Choose a leader"}
+              </span>
+            </Menu>
+            <span className="team-main-icons">
+              <PressIcon
+                label={search === null ? "Search the conversation" : "Close the search"}
+                icon={<SearchIcon />}
+                aria-pressed={search !== null}
+                subject={search === null ? "search" : "search-close"}
+                onPress={() => {
+                  setSearch(search === null ? "" : null);
+                  setTab("talk");
+                }}
+              />
+              <PressIcon
+                label={sideShown ? "Hide the overview" : owed ? `Show the overview: ${owed} need you` : "Show the overview"}
+                icon={<PanelIcon />}
+                aria-expanded={sideShown}
+                subject={sideShown ? "side-hide" : "side-show"}
+                onPress={() => {
+                  // As this window shows it: the browser's copy may say otherwise by another window.
+                  const side = !prefs.side;
+                  if (sideInline) keep((now) => ({ ...now, side }));
+                  else setDrawer(drawer === "side" ? null : "side");
+                }}
+              />
+              {!sideShown && owed > 0 && <Badge tone="warning">{owed}</Badge>}
+            </span>
+          </div>
+        </header>
+        <div className="team-top">
+          {sheet !== "who-leads" && shared.outcome("choose-leader")}
+          {/* Team on, agent claims Off: the step the project's setup has is here too, so nothing sends the owner elsewhere. */}
+          {load.state === "ready" && data.mode === "off" && (
+            <ClaimsOff
+              project={project.id}
+              board={load.answers.board}
+              on={pressOn(data, claimsToAsk)}
+              control={shared.control("claims")}
+              outcome={shared.outcome("claims")}
+              change={() => void setClaims()}
+            />
+          )}
+          {unplaced.map((r) => {
+            const task = aboutTask(data, r.action);
+            return (
+              <Notice
+                key={r.id}
+                tone={r.message === SAMPLE_ONLY || r.done ? "info" : "danger"}
+                title={r.done ? "Your last change was made" : task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                actions={
+                  <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
+                    OK
+                  </PressButton>
+                }
+              >
+                {r.message}
+              </Notice>
+            );
+          })}
+          {load.state === "sample" && (
+            <Notice tone="warning" title="Nothing on this page is real" live={false}>
+              It shows made-up data ({load.sample}), because its address asks for a sample. Your project isn't read, and nothing you press is sent.
+            </Notice>
+          )}
+          {load.state === "ready" && load.stale && (
+            <Notice tone="danger" title="Team not updated" actions={again}>
+              Agent Connector didn't answer, so this may be out of date. Nothing is sent or changed from here until the team has been read again.
+            </Notice>
+          )}
+          {making.why !== null && sheet !== "new-stream" && (
+            <Notice
+              tone="danger"
+              title={`The workstream “${making.name}” wasn't created`}
+              actions={
+                <>
+                  <PressButton size="sm" variant="primary" subject="new-stream" onPress={() => setSheet("new-stream")}>
+                    Open the form
+                  </PressButton>
+                  <PressButton size="sm" subject="new-stream-ok" onPress={() => room.madeKnown(here)}>
+                    OK
+                  </PressButton>
+                </>
+              }
+            >
+              {making.why} What you typed is still in the form.
+            </Notice>
+          )}
+          {tab === "talk" && (search !== null || filteredBy !== null) && (
+            <div className="team-filter">
+              {search !== null && (
+                <TextField
+                  label="Search the conversation"
+                  type="search"
+                  autoFocus
+                  placeholder="Words, a session, a workstream"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              )}
+              {filteredBy !== null && (
+                <p className="team-meta">
+                  {only !== null
+                    ? `Only what ${filteredBy} said, and what was written to it.`
+                    : `Only updates about ${filteredBy}, with what you and the leader said.`}
+                  <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
+                    Show everything
+                  </PressButton>
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        {tab === "talk" ? (
+          <Scroller
+            stamp={`${items.length}:${items.at(-1)?.id}`}
+            unread={unreadCount(items, Math.max(place.seen, seenAtOpen))}
+            onEnd={() => {
+              if (end > place.seen) keep((now) => readTo(now, project.id, end));
+            }}
+          >
+            <Conversation
+              data={data}
+              filter={shown}
+              items={items}
+              narrowed={filteredBy !== null || !!search?.trim()}
+              seeTask={seeTask}
+              seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)}
+              seeNeed={seeNeed}
+              seePlan={seePlan}
+              openSession={sample ? undefined : openSession}
+              asGoal={live ? undefined : (text) => startFrom("message", text)}
+              fresh={fresh}
+              again={(m, drawn) => {
+                // What the button named when it was pressed, and nothing made anew now: the session it was written
+                // to, as leader of this project in the run that was shown. What stands now, by data that is current,
+                // only refuses: a leader chosen since is never sent an earlier leader's message from here, and a
+                // message isn't sent in another run than the one the owner pressed it in.
+                const go = againAs(drawn, sendAgain(data, m, room.fresh()), m);
+                if (!go) return;
+                mail.dismiss(m.id);
+                mail.send(go);
+              }}
+              dismiss={(m) => mail.dismiss(m.id)}
+              takeBack={(m) => {
+                mail.dismiss(m.id);
+                setDraft(draft.trim() ? `${draft.trimEnd()}\n${m.text}` : m.text);
+                arriveAt(field.current);
+              }}
+            />
+          </Scroller>
+        ) : (
+          <div className="team-scroll-wrap">
+            <div className="team-scroll team-scroll--page">
+              {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
+              {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} heading={jumpedTo} openTask={openTask} inPlan={inPlan} />}
+            </div>
+          </div>
+        )}
+        <footer className="team-compose">
+          <TeamNow
+            data={data}
+            sent={mail.sent}
+            current={sample || fresh !== "stale"}
+            fixed={sample ? data.at : undefined}
+            narrow={!railInline}
+            list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
+            openSession={sample ? undefined : openSession}
+            seePlan={seePlan}
+            seeNeed={seeCard}
+            seeTask={seeTask}
+            seeTasks={() => {
+              setPlace({ stream: null, session: null });
+              setTab("tasks");
+            }}
+          />
+          <TeamComposer
+            data={data}
+            to={to}
+            toNow={() => recipient(data, fresh === "stale" ? fresh : room.fresh())}
+            sent={mail.sent}
+            send={mail.send}
+            draft={draft}
+            setDraft={setDraft}
+            note={note}
+            // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
+            startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
+            field={field}
+            onFix={(fix) =>
+              fix === "refresh" ? refresh.dispatchEvent(new Event("change")) : fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session)
+            }
+          />
+        </footer>
+      </main>
+      <aside className="team-side" aria-label="Decisions and run status" ref={side} hidden={!sideShown}>
+        {sideInline && (
+          <ResizeHandle
+            rightPanel
+            width={sideWidth}
+            bounds={SIDE_WIDTH}
+            onWidth={(w) => keep((now) => ({ ...now, sideWidth: Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, Math.round(w))) }))}
+          />
+        )}
+        <div className="team-side-head">
+          <h2>Overview</h2>
+          <Badge tone={state === "running" ? "success" : state === "limit" ? "warning" : "neutral"} icon={state === "limit"}>
+            {STATE[state]}
+          </Badge>
+          <PressButton
+            size="sm"
+            variant={data.pausedAll ? "primary" : "secondary"}
+            aria-pressed={data.pausedAll}
+            {...shared.control("pause-all")}
+            {...pressSends(shared, "pause-all", pauseAll)}
+          >
+            {data.pausedAll ? "Resume all" : "Pause all"}
+          </PressButton>
+        </div>
+        {shared.outcome("pause-all")}
+        {/* Pause all is said at the top of every view (PausedNotice.tsx). A sample's isn't the app's, so it is said here. */}
+        {notices(data)
+          .filter((n) => sample || n.id !== "paused-all")
+          .map((n) => (
+            <Notice key={n.id} tone={n.tone} title={n.title} live={false}>
+              {n.text}
+            </Notice>
+          ))}
+        <section aria-label="Needs you">
+          <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
+          {owed === 0 && !asking.said ? (
+            <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
+          ) : (
+            <div className="ui-stack">
+              {waiting.map((n) => (
+                <div key={n.id} className="team-need" data-task={"task" in n ? n.task : undefined} data-need={n.id}>
+                  <NeedCard
+                    {...shared}
+                    data={"earlier" in n ? inEarlier(data, n.earlier) : data}
+                    need={n}
+                    seeTask={seeTask}
+                    seePlan={seePlan}
+                    seeLeader={seeLeader}
+                    openTask={openTask}
+                    inPlan={inPlan}
+                    openSession={sample ? undefined : openSession}
+                    openMessaging={openMessaging}
+                  />
+                </div>
+              ))}
+              {outside.length > 0 && (
+                <Card title="Outside a run" status={<Badge tone="warning">Your decision</Badge>}>
+                  <CardHelp>Sessions that work on their own wait for you with these. You decide each one in Plan, in the Workbench.</CardHelp>
+                  <ul className="team-progress-tasks">
+                    {outside.map((t) => (
+                      <li key={t.id} className="team-need" data-task={t.id}>
+                        <span className="team-task-title" title={[t.title, ...t.sessions.map((s) => sessionName(data, s))].join("\n")}>
+                          {t.title}
+                        </span>
+                        <PressButton size="sm" aria-label={`Open “${t.title}” in Plan`} subject={t.id} onPress={() => openTask(t.id)}>
+                          Open
+                        </PressButton>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
+              {asked && <OrganizationPanel now={asked} part="waiting" {...asking} nameOf={nameOf} open={openSession} />}
+            </div>
+          )}
+          {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
+        </section>
+        <Progress data={data} rows={rows} seeTask={seeTask} />
+        <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />
+      </aside>
+
+      <Dialog open={sheet === "start"} title={data.run ? "Start another run" : "Start a run"} onClose={() => setSheet(null)}>
+        <p className="team-meta">A run gives the team a goal. Its leader proposes a plan, and nothing is assigned until you approve it.</p>
+        <StartRun
+          {...shared}
+          openMessaging={leaving(openMessaging)}
+          sent={mail.sent}
+          done={(started, from) => {
+            setSheet(null);
+            // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
+            if (from?.kind === "draft" && draft.trim() === started) setDraft(undefined);
+          }}
+        />
+      </Dialog>
+      <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
+        <Leader
+          {...shared}
+          section={leading}
+          openSession={sample ? undefined : leaving(openSession)}
+          startSession={
+            sample || !startSession
+              ? undefined
+              : () => {
+                  // One dialog at a time: the leader's closes for the one that starts a session.
+                  setSheet(null);
+                  startSession(project.id);
+                }
+          }
+        />
+      </Dialog>
+      <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
+        <div className="ui-stack">
+          <OrganizeSetting
+            project={project.id}
+            settings={settings}
+            {...shared.control("organize")}
+            save={(mode) => void organize("organize", { to: "organize", project: project.id, organize: mode })}
+            keptAs={`organize:${project.id}`}
+          />
+          {placing.said}
+          {organization && <OrganizationPanel now={organization} part="placed" {...placing} said={null} nameOf={nameOf} open={leaving(openSession)} />}
+        </div>
+      </Dialog>
+      <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>
+        <WhatLeadersRead {...shared} />
+      </Dialog>
+      <Dialog open={sheet === "new-stream"} title="New workstream" onClose={() => setSheet(null)}>
+        {/* Drawn whenever the dialog is open, also while the grouping is being saved and takes no other change: the
+            form holds what was typed and why a save failed, and neither is lost to the save itself. */}
+        <NewStream
+          project={project}
+          name={streamDraft}
+          setName={(next) => {
+            setStreamDraft(next || undefined);
+            room.madeKnown(here);
+          }}
+          busy={making.busy}
+          why={making.why}
+          create={createWorkstream && !sample ? createStream : undefined}
+        />
+      </Dialog>
+    </div>
+  );
+}
+
+/**
+ * A workstream for the project: a name. It groups tasks and sessions, and can stay empty. What is typed and why a save
+ * failed are the page's to keep (`name`, `why`): this form is taken away with its dialog, and a failed save loses neither.
+ * `create` is left out while the grouping can't take a change; what was typed stays.
+ */
+export function NewStream({
+  project,
+  name,
+  setName,
+  busy,
+  why,
+  create,
+}: {
+  project: { id: string; name: string };
+  name: string;
+  setName: (name: string) => void;
+  busy: boolean;
+  why: string | null;
+  create: (() => void) | undefined;
+}) {
+  return (
+    <div className="ui-stack">
+      <p className="team-meta">It groups tasks and sessions of {project.name}, and can stay empty. A leader can plan into it once it exists.</p>
+      <TextField label="Name" autoFocus maxLength={80} disabled={busy} value={name} onChange={(e) => setName(e.target.value)} error={why ?? undefined} />
+      {!create && !busy && (
+        <FieldMessage tone="info">
+          A workstream can't be created just now: the project's grouping is being read or saved. What you typed stays here.
+        </FieldMessage>
+      )}
+      <Actions align="end">
+        <PressButton variant="primary" busy={busy} disabled={!name.trim() || !create} subject={JSON.stringify([project.id, name])} onPress={() => create?.()}>
+          Create workstream
+        </PressButton>
+      </Actions>
+    </div>
+  );
+}
+
+/** How far the run's tasks are, for all of it and for each workstream, with each one's tasks on request. */
+function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow[]; seeTask: (task: string) => void }) {
+  const [all, ...streams] = rows;
+  const counted = (t: TeamTask) => !t.moved && t.column !== "cancelled";
+  const loose = data.tasks.filter((t) => counted(t) && t.workstream === null);
+  const list = (tasks: TeamTask[]) => (
+    <ul className="team-progress-tasks">
+      {tasks.map((t) => {
+        const at = taskState(data, t);
+        return (
+          <li key={t.id}>
+            <span className="team-task-title">{t.title}</span>
+            <Badge tone={at.tone}>{at.label}</Badge>
+            <PressButton size="sm" variant="quiet" aria-label={`Open “${t.title}”`} subject={t.id} onPress={() => seeTask(t.id)}>
+              Open
+            </PressButton>
+          </li>
+        );
+      })}
+    </ul>
+  );
+  return (
+    <section className="team-progress" aria-label="Progress">
+      <h2>Progress</h2>
+      {all.total === 0 ? (
+        <p className="team-meta">
+          {data.run
+            ? `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
+            : data.organization
+              ? "No run yet. Tasks outside a run are followed in Plan, in the Workbench."
+              : "No run yet, so there are no tasks to follow."}
+        </p>
+      ) : (
+        <>
+          <div className="team-meter">
+            <span>{data.organization ? "The run's tasks done" : "Tasks done"}</span>
+            <span>
+              {all.done} of {all.total}
+            </span>
+          </div>
+          <ProgressBar value={all.done} max={all.total} label={`Tasks done: ${all.done} of ${all.total}`} tone={all.done === all.total ? "success" : "info"} />
+          {streams
+            .filter((r) => r.total > 0)
+            .map((r) => (
+              <Disclosure key={r.id} summary={r.name} meta={`${r.done} of ${r.total}`} className="team-progress-stream">
+                {list(tasksIn(data, r.id).filter(counted))}
+              </Disclosure>
+            ))}
+          {loose.length > 0 && (
+            <Disclosure summary="No workstream" meta={`${loose.filter((t) => t.column === "done").length} of ${loose.length}`} className="team-progress-stream">
+              {list(loose)}
+            </Disclosure>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---- agent claims ----
+
+/**
+ * Agent claims are Off in a project that has Team on: why that stops the team, and the step that sets them to Ask,
+ * confirmed as in the project's setup. Nothing is changed by its being shown, and never to anything but Ask.
+ */
+export function ClaimsOff({
+  project,
+  board,
+  on,
+  control,
+  outcome,
+  change,
+}: {
+  project: string;
+  board: Board;
+  /** What a press here is a press on: the project, its open run and the request that sets claims to Ask (`pressOn`). */
+  on: string;
+  control: { busy: boolean; disabled: boolean };
+  outcome: ReactNode;
+  change: () => void;
+}) {
+  const [asked, ask] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const back = useRef(false);
+  // "Keep Off" takes the keyboard back to the step it came from: its own button is gone.
+  useEffect(() => {
+    if (asked || !back.current) return;
+    back.current = false;
+    arriveAt(opener.current);
+  }, [asked]);
+  if (asked)
+    return (
+      <>
+        <ClaimsChange
+          project={project}
+          board={board}
+          team
+          on={{ change: on, keep: `${on}:keep` }}
+          busy={control.busy}
+          disabled={control.disabled && !control.busy}
+          change={change}
+          keep={() => {
+            back.current = true;
+            ask(false);
+          }}
+        />
+        {outcome}
+      </>
+    );
+  return (
+    <>
+      <Notice
+        tone="warning"
+        title="Agent claims are Off for this project"
+        live={false}
+        actions={
+          <PressButton ref={opener} size="sm" variant="primary" subject={on} onPress={() => ask(true)}>
+            Set agent claims to Ask
+          </PressButton>
+        }
+      >
+        {CLAIMS_OFF_IN_ROOM}
+      </Notice>
+      {outcome}
+    </>
+  );
+}
+
+// ---- the leader ----
+
+export function Leader({
+  data,
+  send,
+  control,
+  outcome,
+  openSession,
+  startSession,
+  section,
+}: Shared & { openSession?: (session: string) => void; startSession?: () => void; section: RefObject<HTMLElement | null> }) {
+  const leader = leaderState(data);
+  const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
+  const choices = leaderChoices(data);
+  const others = leaderOthers(data);
+  const named = { sessions: [...data.sessions, ...others.filter((o) => !sessionOf(data, o.session))] };
+  // A choice made over one run and its leader is never applied to what came instead. Without one nobody is picked for
+  // the owner: a run or a project that nobody leads waits for them to choose.
+  const stands = data.leader?.session ?? "";
+  // The choice and the key that was typed are the window's, like everything entered in a dialog of the room: the
+  // dialog closes when the owner opens the leader's conversation from it, and has them when it is opened again.
+  const pick = usePick(
+    `${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`,
+    stands,
+    data.candidates && [...choices, ...others.map((o) => o.session)],
+    `leader:${data.project}`,
+  );
+  const change = pick.value ? leaderChange(data, pick.value) : null;
+  // One that no list has: its key, checked by the engine like any other.
+  const [typed = "", setTyped] = useUnsaved<string>(`leader-key:${data.project}`);
+  const type = (key: string) => setTyped(key || undefined);
+  const entered = SESSION_KEY.test(typed.trim()) ? typed.trim() : "";
+  const byKey = entered ? leaderChange(data, entered) : null;
+  const why = [change, byKey].find((c) => c?.label === null);
+  const lane = data.leader ? data.leader.scope : (data.runScope?.workstream ?? null);
+  return (
+    <section className="team-leader" aria-label="Leader" ref={section}>
+      <h2>Leader</h2>
+      <StatusList wrap>
+        <StatusItem
+          tone={leader.tone}
+          label={data.leader ? <Who data={data} session={data.leader.session} /> : runOpen(data) ? "Nobody leads this run" : "Nobody leads this project"}
+          value={leader.label}
+          note={leader.note ?? (data.leader ? `${leaderMode(data.leader)}.` : undefined)}
+        />
+      </StatusList>
+      {lane !== null && (
+        <p className="team-meta">{data.leader ? `Leads ${partName(data, lane)} only.` : `This run is led for ${partName(data, lane)} only.`}</p>
+      )}
+      {/* The project has no session to choose, as the line above says. The app's own dialog starts one: nothing is sent to it. */}
+      {startSession && data.candidates?.length === 0 && !data.leaders.length && !data.leader && (
+        <Actions>
+          <PressButton variant="primary" subject="start-session" onPress={startSession}>
+            Start a session
+          </PressButton>
+        </Actions>
+      )}
+      {choices.length + others.length > 0 && (
+        <div className="ui-form-row">
+          <PickSelect
+            label={data.leader ? "Change leader" : "Choose a leader"}
+            pick={pick}
+            options={choices}
+            others={{ label: "Other sessions (checked when you make one leader)", options: others.map((o) => o.session) }}
+            name={(c) => sessionName(named, c)}
+            none={pick.value || pick.dropped === "gone" ? undefined : "Choose a session"}
+            disabled={control("choose-leader").busy}
+          />
+          <PressButton
+            variant={["reappoint", "none", "planless"].includes(leader.state) ? "primary" : "secondary"}
+            {...control("choose-leader")}
+            disabled={control("choose-leader").disabled || !change || change.label === null}
+            subject={pressOn(data, change)}
+            onPress={() => change && change.label !== null && send("choose-leader", change.action)}
+          >
+            {change?.label ?? "Make leader"}
+          </PressButton>
+        </div>
+      )}
+      <Disclosure summary="A session that isn't listed">
+        <div className="ui-stack">
+          <TextField
+            label="Its key"
+            placeholder="agent:session id"
+            spellCheck={false}
+            value={typed}
+            disabled={control("choose-leader:key").busy}
+            error={typed.trim() && !entered ? "Enter the key as agent:session id, for example claude:0a1b2c3d." : undefined}
+            help={byKey === null && entered ? "It leads already." : undefined}
+            onChange={(e) => type(e.target.value)}
+          />
+          <Actions>
+            <PressButton
+              {...control("choose-leader:key")}
+              disabled={control("choose-leader:key").disabled || !byKey || byKey.label === null}
+              subject={pressOn(data, byKey)}
+              onPress={async () => {
+                if (byKey && byKey.label !== null && (await send("choose-leader:key", byKey.action))) type("");
+              }}
+            >
+              Make it leader
+            </PressButton>
+          </Actions>
+          {outcome("choose-leader:key")}
+        </div>
+      </Disclosure>
+      {why?.label === null && <FieldMessage tone="info">{why.why}</FieldMessage>}
+      {(entered || others.some((o) => o.session === pick.value)) && !why && (
+        <FieldMessage tone="info">Agent Connector checks this session when you make it leader: {CHECKED_WHEN_NAMED}</FieldMessage>
+      )}
+      {outcome("choose-leader")}
+      {(leader.state === "closed" || leader.state === "held") && current && openSession && (
+        <Actions>
+          <PressButton size="sm" subject={current.session} onPress={() => openSession(current.session)}>
+            Open its conversation
+          </PressButton>
+        </Actions>
+      )}
+    </section>
+  );
+}
+
+/** What a leader may read of the project's workstreams to plan: each name, with the owner's one line, unless hidden. */
+function WhatLeadersRead(shared: Shared) {
+  const streams = shared.data.workstreams.filter((w) => !w.archived);
+  if (!streams.length) return <p className="team-meta">This project has no workstreams yet.</p>;
+  const hidden = streams.filter((w) => w.hiddenFromAgents).length;
+  return (
+    <div className="team-read">
+      <p className="team-meta">To plan, a leader reads each workstream's name and one line from you. Nothing else of it.{hidden ? ` ${hidden} hidden.` : ""}</p>
+      {streams.map((w) => (
+        <StreamNote key={w.id} {...shared} stream={w} />
+      ))}
+    </div>
+  );
+}
+
+function StreamNote({ data, stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
+  // Only what the owner touches here: the rest shows, and stays, as it is stored, whoever changes it meanwhile.
+  const [draft = {}, setDraft, saved] = useUnsaved<StreamDraft>(`stream:${stream.id}`);
+  const change = describeChange(stream, draft);
+  const id = `stream:${stream.id}`;
+  // While it is being saved the fields wait: what is shown is what is sent.
+  const { busy } = control(id);
+  return (
+    <Disclosure summary={stream.name} meta={stream.hiddenFromAgents ? "Hidden" : undefined}>
+      <div className="ui-stack">
+        <TextArea
+          label="What it is for"
+          rows={2}
+          disabled={busy}
+          maxLength={TEAM_LIMITS.workstreamPurposeChars}
+          value={draft.purpose ?? stream.purpose}
+          help={overwrites(stream, draft) ?? undefined}
+          // One line, as the engine stores it.
+          onChange={(e) => setDraft({ ...draft, purpose: e.target.value.replace(/[\r\n]+/g, " "), over: draft.over ?? stream.purpose })}
+        />
+        <Checkbox
+          label="Hide from agents"
+          help="No leader reads its name or this line."
+          disabled={busy}
+          checked={draft.hidden ?? stream.hiddenFromAgents}
+          onChange={(e) => setDraft({ ...draft, hidden: e.target.checked })}
+        />
+        <Actions>
+          <PressButton
+            size="sm"
+            aria-label={`Save what leaders read of ${stream.name}`}
+            {...control(id)}
+            disabled={control(id).disabled || !change}
+            subject={pressOn(data, change)}
+            onPress={async () => {
+              if (change && (await send(id, { to: "plans", change }))) saved(draft);
+            }}
+          >
+            Save
+          </PressButton>
+        </Actions>
+        {outcome(id)}
+      </div>
+    </Disclosure>
+  );
+}
+
+// ---- the conversation ----
+
+/** How long ago a message was sent, while it waits. The one part of it that changes by itself. */
+const Since = ({ at }: { at: number }) => <> Sent {elapsed(useNow() - at)} ago.</>;
+
+/** An answer as its writer formatted it, at its full length only on request: the feed stays readable when it writes a page. */
+function Long({ children }: { children: string }) {
+  return (
+    <div className="team-answer">
+      <FoldedMarkdown text={children} />
+    </div>
+  );
+}
+
+/** What opening an update adds to its summary: the whole of what its session wrote, and the report it came with. */
+function UpdateMore({ data, entry }: { data: TeamPageData; entry: Extract<FeedItem, { kind: "update" }>["entry"] }) {
+  const text = updateText(entry);
+  if (!text.original && !text.report) return null;
+  return (
+    <Disclosure summary={text.more}>
+      {text.original && <Said by={sessionName(data, entry.session)}>{text.original}</Said>}
+      {text.report && <ReportView {...text.report} />}
+    </Disclosure>
+  );
+}
+
+/**
+ * The one conversation: what the owner wrote, what the leader answered, each session's reports, and Agent
+ * Connector's own lines, oldest first (feed in team-room.ts). Each line says who, in which part, about which
+ * workstream and when. A report shows its summary; the rest opens on request.
+ */
+export function Conversation({
+  data,
+  filter,
+  items = feed(data, { ...NO_FILTER, stream: filter }),
+  narrowed = filter !== null,
+  seeTask,
+  seeEarlier,
+  seeNeed,
+  seePlan,
+  again,
+  takeBack,
+  dismiss,
+  openSession,
+  asGoal,
+  fresh = "current",
+}: {
+  data: TeamPageData;
+  filter: Filter;
+  /** The feed as the room filtered it; without it, the whole conversation under the workstream's filter. */
+  items?: FeedItem[];
+  /** A filter or a search is on, so an empty feed isn't an empty conversation. */
+  narrowed?: boolean;
+  seeTask: (task: string) => void;
+  /** Reads more of the run's updates than are shown. */
+  seeEarlier?: () => void;
+  /** Goes to what waits for the owner about a task. */
+  seeNeed?: (task: string) => void;
+  seePlan?: () => void;
+  /**
+   * Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer.
+   * `drawn`: what the button that was pressed said it does (`sendAgain`): what is sent is that, or nothing.
+   */
+  again?: (message: SentMessage, drawn: Again) => void;
+  takeBack?: (message: SentMessage) => void;
+  /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
+  dismiss?: (message: SentMessage) => void;
+  /** Opens the own conversation of whoever a message was written to. */
+  openSession?: (session: string) => void;
+  /** Opens the form that starts a run with a message's words as its goal. Left out while a run is open. */
+  asGoal?: (text: string) => void;
+  /** How current the page's data is: a message is sent again only by current data. */
+  fresh?: Fresh;
+}) {
+  // More of the run's updates than were read: said, with the way to read them, also where a filter leaves nothing of
+  // what was read. What matches may be among the earlier ones.
+  const earlier = !!data.moreUpdates && (
+    <li className="team-divider">
+      <span>{data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}</span>
+      <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
+        Show earlier updates
+      </PressButton>
+    </li>
+  );
+  if (!items.length) {
+    const nothing = (
+      <EmptyState>
+        {narrowed
+          ? earlier
+            ? "Nothing in the updates read so far matches."
+            : "Nothing in the conversation matches."
+          : data.leader
+            ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
+            : "No conversation yet. Choose a leader, then write to it or start a run."}
+      </EmptyState>
+    );
+    if (!narrowed || !earlier) return nothing;
+    return (
+      <ol className="team-talk" aria-label="Team conversation">
+        {earlier}
+        <li>{nothing}</li>
+      </ol>
+    );
+  }
+  const when = (at: number) => <time dateTime={new Date(at).toISOString()}>{clock(at)}</time>;
+  const newest = items.findLast((i) => i.kind === "owner" && i.sent)?.id;
+  return (
+    <ol className="team-talk" aria-label="Team conversation">
+      {earlier}
+      {items.map((i) => {
+        if (i.kind === "unread")
+          return (
+            <li key={i.id} className="team-divider team-divider--unread">
+              <span>{i.count === 1 ? "1 new since you last read" : `${i.count} new since you last read`}</span>
+            </li>
+          );
+        if (i.kind === "line")
+          return (
+            <li key={i.id} className="team-divider">
+              <span>
+                {i.text} {clock(i.at)}
+              </span>
+              {i.plan && seePlan && (
+                <PressButton size="sm" variant="quiet" subject={i.id} onPress={seePlan}>
+                  Review the plan
+                </PressButton>
+              )}
+            </li>
+          );
+        if (i.kind === "owner") {
+          const failed = i.sent ? undelivered(i.sent) : false;
+          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest);
+          // Where sending it again would go, said on the button; or why it isn't offered.
+          const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
+          // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
+          // in the project and the run that are shown. Either acts only while that is what it was when it began.
+          const resendOn =
+            i.sent && resend && resend.session !== null
+              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, leading: resend.leading }])
+              : "";
+          return (
+            <li key={i.id} className={`team-line team-line--owner${i.id === newest ? " team-line--newest" : ""}`} data-state={i.sent?.state}>
+              {/* Whom it was written to is that message's own, and stays when another session leads. */}
+              <div className="team-meta team-sent-to">
+                You · {clock(i.at)}
+                {i.goal ? " · Run goal" : ""}
+                {i.to && ` · to ${sessionName(data, i.to)}`}
+                {i.sent?.state === "started" && !stands ? " · Delivered" : ""}
+                {i.to && openSession && (
+                  <PressIcon
+                    size="sm"
+                    label={`Open ${sessionName(data, i.to)}'s own conversation`}
+                    icon={<OpenIcon />}
+                    subject={i.to}
+                    onPress={() => i.to && openSession(i.to)}
+                  />
+                )}
+                {!i.goal && !failed && asGoal && (
+                  <PressButton size="sm" variant="quiet" className="team-as-goal" subject={pressOn(data, ["goal", i.text])} onPress={() => asGoal(i.text)}>
+                    Use as run goal…
+                  </PressButton>
+                )}
+              </div>
+              <p className="team-bubble">{i.text}</p>
+              {i.sent && failed && (
+                <FieldMessage tone="danger" urgent>
+                  {sentNote(i.sent)}
+                </FieldMessage>
+              )}
+              {stands && (
+                <FieldMessage tone={stands.tone}>
+                  {stands.text}
+                  {stands.since !== null && <Since at={stands.since} />}
+                </FieldMessage>
+              )}
+              {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
+              {i.sent && failed && (again || takeBack) && (
+                <Actions align="end">
+                  {again &&
+                    resend &&
+                    resend.session !== null &&
+                    (resend.confirm === null ? (
+                      <PressButton size="sm" subject={resendOn} onPress={() => i.sent && again(i.sent, resend)}>
+                        {resend.label}
+                      </PressButton>
+                    ) : (
+                      // It may have arrived: a second copy of an instruction is asked about before it is sent.
+                      <Confirm
+                        size="sm"
+                        label={resend.label}
+                        confirmLabel="Send it again"
+                        question={resend.confirm}
+                        subject={resendOn}
+                        onConfirm={() => i.sent && again(i.sent, resend)}
+                      />
+                    ))}
+                  {dismiss && i.sent.state === "unknown" && (
+                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["dismiss", i.sent.id])} onPress={() => i.sent && dismiss(i.sent)}>
+                      It arrived: remove this
+                    </PressButton>
+                  )}
+                  {takeBack && (
+                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", i.sent.id, i.sent.text])} onPress={() => i.sent && takeBack(i.sent)}>
+                      Edit it
+                    </PressButton>
+                  )}
+                </Actions>
+              )}
+            </li>
+          );
+        }
+        if (i.kind === "note")
+          return (
+            <li key={i.id} className="team-line team-line--note">
+              <div className="team-meta">Message to the leader · {clock(i.at)}</div>
+              <Long>{i.text}</Long>
+            </li>
+          );
+        const session = i.kind === "said" ? i.session : i.entry.session;
+        const agent = sessionOf(data, session)?.agent ?? agentOf(session);
+        const head = (part: string, more?: ReactNode) => (
+          <div className="team-msg-head">
+            <b className="team-msg-name">{sessionName(data, session)}</b>
+            {part && <span className="team-chip">{part}</span>}
+            {more}
+            <span className="team-meta">{when(i.at)}</span>
+          </div>
+        );
+        if (i.kind === "said")
+          return (
+            <li key={i.id} className="team-msg">
+              <Avatar agent={agent} />
+              <div className="team-msg-body">
+                {head("Leader")}
+                <Long>{i.text}</Long>
+              </div>
+            </li>
+          );
+        const e = i.entry;
+        const text = updateText(e);
+        const status = updateStatus(e.did);
+        return (
+          <li key={i.id} className="team-msg team-update">
+            <Avatar agent={agent} />
+            <div className="team-msg-body">
+              {head(
+                partIn(data, e),
+                <>
+                  <span className="team-chip">{streamName(data, e.workstream)}</span>
+                  {e.did !== "progress" && <Badge tone={status.tone}>{status.label}</Badge>}
+                  {i.needsOwner && <Badge tone="warning">Needs you</Badge>}
+                </>,
+              )}
+              <p className="team-agent-text" title={DID[e.did]}>
+                <MarkdownLine text={text.summary} />
+              </p>
+              <Actions>
+                {i.needsOwner && e.task && seeNeed && (
+                  <PressButton size="sm" subject={`need:${e.task}`} onPress={() => e.task && seeNeed(e.task)}>
+                    Review
+                  </PressButton>
+                )}
+                {e.task && (
+                  <PressButton size="sm" variant="quiet" subject={e.task} onPress={() => e.task && seeTask(e.task)}>
+                    View rubric
+                  </PressButton>
+                )}
+              </Actions>
+              <UpdateMore data={data} entry={e} />
+              {i.earlier.length > 0 && (
+                <Disclosure summary={i.earlier.length === 1 ? "1 earlier update on this" : `${i.earlier.length} earlier updates on this`}>
+                  <ul className="team-earlier-updates">
+                    {/* Folded, never cut: each earlier update opens to everything its session wrote and reported, as the newest does. */}
+                    {i.earlier.map((old) => (
+                      <li key={old.id}>
+                        <span className="team-meta">{clock(old.at)}</span>{" "}
+                        <span className="team-agent-text">
+                          <MarkdownLine text={updateText(old).summary} />
+                        </span>
+                        <UpdateMore data={data} entry={old} />
+                      </li>
+                    ))}
+                  </ul>
+                </Disclosure>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// ---- tasks and rubrics ----
+
+/**
+ * What the owner can press for a task, with more beside it, and why the last press wasn't made. Each control belongs to
+ * what it was drawn for: a newer proposal, mark, claim or revision gets a new one. `lead`: the first settles what the
+ * owner is shown the task for, so it stands out. In a task's own row every one of them is only something they can do.
+ */
+function TaskActs({
+  acts,
+  at,
+  lead,
+  first,
+  data,
+  send,
+  control,
+  outcome,
+  children,
+}: Shared & { acts: TaskAct[]; at: string; lead?: boolean; first?: ReactNode; children?: ReactNode }) {
+  const id = (a: TaskAct) => `${at}:${a.act}`;
+  return (
+    <>
+      <Actions>
+        {first}
+        {acts.map((a, i) =>
+          a.question ? (
+            <Confirm
+              key={a.act}
+              label={a.label}
+              question={a.question}
+              danger={a.danger}
+              size="sm"
+              disabled={control(id(a)).disabled}
+              {...confirmSends({ data, send }, id(a), a.action, a.subject)}
+            />
+          ) : (
+            <PressButton
+              key={`${a.act}:${a.subject}`}
+              size="sm"
+              variant={lead && i === 0 ? "primary" : "secondary"}
+              {...control(id(a))}
+              {...pressSends({ data, send }, id(a), a.action, a.subject)}
+            >
+              {a.label}
+            </PressButton>
+          ),
+        )}
+        {children}
+      </Actions>
+      {acts.map(
+        (a) =>
+          a.leaves && (
+            <p key={a.act} className="team-meta">
+              “{a.label}”: {a.leaves}
+            </p>
+          ),
+      )}
+      {acts.map((a) => (
+        <Fragment key={a.act}>{outcome(id(a))}</Fragment>
+      ))}
+    </>
+  );
+}
+
+type TaskLinks = { openTask: (task: string) => void; inPlan: (task: string) => boolean };
+
+/** `heading` is given the title of the task that is `open`: a control that shows a task moves the focus there. */
+export function Tasks({
+  filter,
+  open,
+  heading,
+  ...rest
+}: Shared & TaskLinks & { filter: Filter; open: string | null; heading?: RefObject<HTMLSpanElement | null> }) {
+  const { data } = rest;
+  const list = tasksIn(data, filter);
+  const rows = (of: TeamPageData, tasks: TeamTask[]) =>
+    tasks.map((t) => (
+      <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} data={of} task={t} open={open === t.id} heading={open === t.id ? heading : undefined} />
+    ));
+  // Of a run that isn't shown, only what still waits for the owner.
+  const earlier = data.earlier.flatMap(({ run }) => {
+    const of = inEarlier(data, run.id);
+    const waiting = tasksIn(of, filter).filter((t) => taskNeeds(of, t).length);
+    return waiting.length ? [{ of, run, waiting }] : [];
+  });
+  return (
+    <div className="team-tasks" onKeyDown={onceOnSummary}>
+      {list.length ? (
+        <>
+          <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its latest review that counts found.</p>
+          {rows(data, list)}
+        </>
+      ) : (
+        <EmptyState>
+          {data.run ? "No tasks here yet. They are created when you approve a plan." : data.organization ? "No run yet." : "No run yet, so no tasks."}
+          {data.organization && " This lists a run's tasks. Those outside a run are in Plan, in the Workbench."}
+        </EmptyState>
+      )}
+      {earlier.map(({ of, run, waiting }) => (
+        <section key={run.id} className="team-tasks" aria-label={fromRun(run)}>
+          <h3>{fromRun(run)}</h3>
+          <p className="ui-group-help">What still waits for you in it. The run shown now doesn't touch these tasks.</p>
+          {rows(of, waiting)}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** What was found about a task, in a list of why it is the owner's. A long list of files is folded away, with how many there are. */
+const Found = ({ lines }: { lines: FoundLine[] }) =>
+  lines.map(({ line, files }) => (
+    <li key={JSON.stringify([line, files?.names])}>
+      {line}
+      {files && (
+        <Disclosure summary={files.label}>
+          <ul className="team-files">
+            {files.names.map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ul>
+          {files.rest && <p className="team-meta">{files.rest}</p>}
+        </Disclosure>
+      )}
+    </li>
+  ));
+
+function TaskRow({
+  task,
+  open,
+  heading,
+  openTask,
+  inPlan,
+  ...shared
+}: Shared & TaskLinks & { task: TeamTask; open: boolean; heading?: RefObject<HTMLSpanElement | null> }) {
+  const { data } = shared;
+  const state = taskState(data, task);
+  const acts = taskActs(data, task);
+  const turn = lastTurn(data, task);
+  const stopped = stoppedAs(data, task);
+  const aside = runOpen(data) ? asideAs(data, task) : null;
+  const notTold = leaderUntold(data, task);
+  const found = foundOn(data, task);
+  const earlier = earlierVerdicts(data, task);
+  const waits = waitsAs(data, task);
+  const adrift = adriftAs(data, task);
+  const silent = reviewSilent(data, task);
+  // Where its latest work isn't from the session that has it now.
+  const author = workOf(data, task)?.proposal?.by;
+  // Its marks as they stand, then what else makes its proposed work the owner's.
+  const marks = marksOf(data, task).map((r) => markSaid(data, task, r));
+  const reasons = [
+    ...marks,
+    ...whyYours(data, task).filter((why) => !marks.includes(why)),
+    ...(stopped ? [stopped.says] : []),
+    ...(aside ? [aside.says] : []),
+    ...(notTold ? [notTold] : []),
+  ];
+  return (
+    <Disclosure
+      className="team-task"
+      section
+      open={open}
+      summary={
+        <span className="team-task-summary">
+          <span className="team-task-title" ref={heading}>
+            {task.title}
+          </span>
+          <Badge tone={state.tone} icon={state.tone === "warning"}>
+            {state.label}
+          </Badge>
+        </span>
+      }
+    >
+      <p className="team-meta">
+        {streamName(data, task.workstream)} · Worker: {task.agent ? <Who data={data} session={task.agent} /> : "nobody named"} · Reviewer:{" "}
+        {task.reviewer ? <Who data={data} session={task.reviewer} /> : "nobody named"}
+        {task.holder && task.holder !== task.agent && (
+          <>
+            {" "}
+            · Held by <Who data={data} session={task.holder} />
+          </>
+        )}
+        {author && author !== (task.holder ?? task.agent) && (
+          <>
+            {" "}
+            · Its latest work is from <Who data={data} session={author} />
+          </>
+        )}
+      </p>
+      {earlier && <p className="team-meta">{earlier}</p>}
+      {advised(data, task).map((said) => (
+        <p key={said} className="team-meta">
+          {said}
+        </p>
+      ))}
+      {waits && <p className="team-meta">{waits}</p>}
+      {task.objective && <Markdown text={task.objective} />}
+      {task.dependencies.length > 0 && (
+        <p className="team-meta">
+          After:{" "}
+          {task.dependencies
+            .map((d) => data.tasks.find((x) => x.id === d)?.title)
+            .map((title) => (title === undefined ? "a task outside this run" : quoted([title])))
+            .join(", ")}
+        </p>
+      )}
+      <h3>Rubric</h3>
+      {task.criteria.length ? (
+        <ol className="team-rubric">
+          {task.criteria.map((c, i) => {
+            const claims = criterionClaims(c, silent);
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a criterion is its position in the task's revision, and two may read the same
+              <li key={i}>
+                <span>{c.text}</span>
+                <span className="team-meta">
+                  Worker: {claims.worker}
+                  {c.by && (
+                    <>
+                      , by <Who data={data} session={c.by} />
+                    </>
+                  )}{" "}
+                  · Reviewer:{" "}
+                  {claims.tone === "neutral" ? (
+                    claims.reviewer
+                  ) : (
+                    <Badge tone={claims.tone} icon>
+                      {claims.reviewer}
+                    </Badge>
+                  )}
+                </span>
+                {criterionSaid(data, task, i).map((s, n) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: what was said of one criterion is a fixed list, and two may read the same
+                  <Said key={n} by={s.by}>
+                    {s.text}
+                  </Said>
+                ))}
+              </li>
+            );
+          })}
+        </ol>
+      ) : (
+        <p className="team-meta">No criteria.</p>
+      )}
+      {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
+      {adrift && !stopped && !aside && <FieldMessage tone="warning">{adrift}</FieldMessage>}
+      {reasons.length > 0 && (
+        <div>
+          <h3>Yours to decide</h3>
+          <ul className="team-reasons">
+            {reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+            <Found lines={found} />
+          </ul>
+        </div>
+      )}
+      {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
+      {task.column === "blocked" && task.holder && <p className="team-meta">{blockedAs(data, task)}</p>}
+      {turn && (
+        <p className="team-meta">
+          The last turn of <Who data={data} session={task.holder} /> {turnEnding(turn)}.
+        </p>
+      )}
+      {task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>}
+      {acts.length > 0 && <TaskActs {...shared} acts={acts} at={`row:${task.id}`} />}
+      {canReassign(data, task) && <Named {...shared} task={task} />}
+      {inPlan(task.id) && (
+        <Actions>
+          <PressButton size="sm" subject={task.id} onPress={() => openTask(task.id)}>
+            Open in Plan
+          </PressButton>
+        </Actions>
+      )}
+    </Disclosure>
+  );
+}
+
+/** Who the owner names to do a task and to review it. Naming a worker has the engine offer it the task. It gives neither a role. */
+function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask }) {
+  const sessions = sessionChoices(data, task.agent, task.reviewer);
+  // Each choice is over the name that stands: one changed elsewhere meanwhile is shown, and a choice over it is dropped.
+  const agent = usePick(`agent:${task.agent ?? ""}`, task.agent ?? "", data.candidates && sessions);
+  const reviewer = usePick(`reviewer:${task.reviewer ?? ""}`, task.reviewer ?? "", data.candidates && sessions);
+  const held = heldFirst(data, task);
+  const row = (
+    id: string,
+    label: string,
+    pick: typeof agent,
+    now: string | null,
+    change: (session: string | null) => Extract<TeamAction, { to: "runs" }>["change"],
+  ) => (
+    <>
+      <div className="ui-form-row">
+        <PickSelect label={label} pick={pick} options={sessions} name={(s) => sessionName(data, s)} none="Nobody" disabled={control(id).busy} />
+        <PressButton
+          size="sm"
+          aria-label={`Save the ${label.toLowerCase()} of ${task.title}`}
+          {...control(id)}
+          disabled={control(id).disabled || pick.dropped === "gone" || pick.value === (now ?? "")}
+          {...pressSends({ data, send }, id, { to: "runs", change: change(pick.value || null) })}
+        >
+          Save
+        </PressButton>
+      </div>
+      {outcome(id)}
+    </>
+  );
+  return (
+    <Disclosure summary="Change who does or reviews it">
+      <div className="ui-stack">
+        {held ? (
+          <FieldMessage tone="info">{held}</FieldMessage>
+        ) : (
+          row(`agent:${task.id}`, "Worker", agent, task.agent, (s) => ({ action: "set-agent", task: task.id, agent: s }))
+        )}
+        {row(`reviewer:${task.id}`, "Reviewer", reviewer, task.reviewer, (s) => ({ action: "set-reviewer", task: task.id, reviewer: s }))}
+        {!held && <p className="team-meta">A worker you name is offered the task once it can start, and claims it at once by accepting.</p>}
+        <p className="team-meta">
+          Naming a reviewer gives it no role: a session reviews only with the reviewer's role for the part of this project the task is in.
+        </p>
+      </div>
+    </Disclosure>
+  );
+}
+
+// ---- what needs the owner ----
+
+/** What a session asks, by the engine's word for it. */
+const ASKS: Record<TeamPermission["kind"], { title: string; badge: string; about: (p: TeamPermission) => string }> = {
+  permission: { title: "A session asks permission", badge: "Permission", about: (p) => `your answer about ${p.title}` },
+  question: { title: "A session asks you something", badge: "Question", about: () => "your answer to its question" },
+  plan: { title: "A session shows you its own plan", badge: "Its plan", about: () => "your decision on it" },
+};
+
+export function NeedCard({
+  need,
+  seeTask,
+  seePlan,
+  seeLeader,
+  openTask,
+  inPlan,
+  openSession,
+  openMessaging,
+  ...shared
+}: Shared &
+  TaskLinks & {
+    need: Need;
+    openMessaging: () => void;
+    seeTask: (task: string) => void;
+    seePlan: () => void;
+    seeLeader: () => void;
+    openSession?: (session: string) => void;
+  }) {
+  const { data, control, outcome } = shared;
+  const stream = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
+  // The data is its own run's: which one that is, where it isn't the one shown.
+  const where = "earlier" in need && need.earlier && data.run ? `${fromRun(data.run)} · ${stream}` : stream;
+  if (need.kind === "messaging")
+    return (
+      <Card title="Agent messaging is off" status={<Badge tone="warning">Nothing is sent</Badge>}>
+        <CardHelp>{messagingOff(data)}</CardHelp>
+        <CardHelp>“Require first-contact approval” can stay on.</CardHelp>
+        <Actions>
+          <PressButton size="sm" variant="primary" subject="messaging" onPress={openMessaging}>
+            Open Messaging settings
+          </PressButton>
+        </Actions>
+      </Card>
+    );
+  if (need.kind === "hidden") {
+    // Another reason, and one a later engine adds, is said in the engine's words alone.
+    const hidden = data.planBlocked?.code === "workstream-hidden" ? need.workstream : null;
+    return (
+      <Card title="The leader can't propose a plan" status={<Badge tone="warning">{hidden === null ? "No plan" : "Hidden"}</Badge>}>
+        <CardHelp>{data.planBlocked?.message}</CardHelp>
+        {hidden !== null && (
+          <Actions>
+            <PressButton
+              variant="primary"
+              {...control(need.id)}
+              {...pressSends(shared, need.id, { to: "plans", change: { action: "describe-workstream", workstream: hidden, hideFromAgents: false } })}
+            >
+              Show {partName(data, hidden)} to agents
+            </PressButton>
+          </Actions>
+        )}
+        {outcome(need.id)}
+      </Card>
+    );
+  }
+  if (need.kind === "plan-stalled")
+    return (
+      <Card title="The leader stopped without a plan" status={<Badge tone="warning">No plan</Badge>}>
+        <CardHelp>
+          {sessionName(data, need.session)} was asked twice and ended its turns without one. Ask it in its own conversation, or choose another leader.
+        </CardHelp>
+        <Actions>
+          {openSession && (
+            <PressButton size="sm" variant="primary" subject={need.session} onPress={() => openSession(need.session)}>
+              Open the leader's conversation
+            </PressButton>
+          )}
+          <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
+            Choose another leader
+          </PressButton>
+        </Actions>
+      </Card>
+    );
+  if (need.kind === "leading") {
+    const { code, message } = data.planBlocked ?? {};
+    // Appointing it again would change nothing: its client isn't given the tool.
+    const other = code === "run-leader-tool";
+    const again = data.leader && !other ? leaderChange(data, data.leader.session) : null;
+    const title = !data.leader ? "Choose who leads this run" : other ? "Choose another leader" : "Appoint the leader again";
+    return (
+      <Card title={title} status={<Badge tone="warning">{other ? "Can't plan" : leaderState(data).label}</Badge>}>
+        <CardHelp>
+          {data.leader && `${sessionName(data, data.leader.session)}. `}
+          {other || code === "run-leader-role" ? message : leaderState(data).note}
+        </CardHelp>
+        {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
+        <Actions>
+          {again && again.label !== null && (
+            <PressButton variant="primary" {...control(need.id)} {...pressSends(shared, need.id, again.action)}>
+              {again.label}
+            </PressButton>
+          )}
+          {leaderChoices(data).length + leaderOthers(data).length > 0 && (
+            <PressButton size="sm" variant={other ? "primary" : "secondary"} subject="choose-leader" onPress={seeLeader}>
+              {data.leader ? "Choose another leader" : "Choose a leader"}
+            </PressButton>
+          )}
+        </Actions>
+        {outcome(need.id)}
+      </Card>
+    );
+  }
+  if (need.kind === "plan") {
+    const plan = data.card?.plan;
+    if (!plan || !data.card) return null;
+    const n = plan.proposal.tasks.length;
+    const mine = plan.proposal.tasks.filter((t) => t.ownerOnly).length;
+    return (
+      <Card title={plan.revision === 1 ? "Approve the plan?" : `Approve revision ${plan.revision} of the plan?`} status={<Badge tone="warning">Plan</Badge>}>
+        <CardHelp>
+          {planBy(data, plan)} · {n === 1 ? "1 task" : `${n} tasks`} · {planTarget(data, plan.proposal.workstream)}
+          {mine > 0 && ` · ${mine} yours to confirm`}
+        </CardHelp>
+        {!data.card.approvable && <FieldMessage tone="warning">It can't be approved as it is. The plan says why.</FieldMessage>}
+        <Actions>
+          <PressButton variant="primary" subject="plan" onPress={seePlan}>
+            Review the plan
+          </PressButton>
+        </Actions>
+      </Card>
+    );
+  }
+  if (need.kind === "permission") {
+    const p = data.permissions.find((x) => x.id === need.permission);
+    if (!p) return null;
+    const { title, badge, about } = ASKS[p.kind] ?? ASKS.permission;
+    return (
+      <Card title={title} status={<Badge tone="warning">{badge}</Badge>}>
+        <CardHelp>
+          {where} · {sessionName(data, p.session)} waits for {about(p)}.
+        </CardHelp>
+        <CardHelp>Answer it in that session's own conversation, where you can see what it asks.</CardHelp>
+        {openSession && (
+          <Actions>
+            <PressButton size="sm" subject={p.session} onPress={() => openSession(p.session)}>
+              Open its conversation
+            </PressButton>
+          </Actions>
+        )}
+      </Card>
+    );
+  }
+  if (need.kind === "session") {
+    const w = (data.wakes ?? []).find((x) => x.id === need.wake);
+    if (!w) return null;
+    const { title, badge, says } = heldFor(data, w);
+    const task = w.causes.find((c) => data.tasks.some((t) => t.id === c.task))?.task;
+    return (
+      <Card title={title} status={<Badge tone="warning">{badge}</Badge>}>
+        <CardHelp>
+          {where} · {says}
+        </CardHelp>
+        <Actions>
+          {openSession && (
+            <PressButton size="sm" variant="primary" subject={w.recipient} onPress={() => openSession(w.recipient)}>
+              Open its conversation
+            </PressButton>
+          )}
+          {w.recipient === data.leader?.session ? (
+            <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
+              Choose another leader
+            </PressButton>
+          ) : (
+            task && (
+              <PressButton size="sm" subject={task} onPress={() => seeTask(task)}>
+                View task and rubric
+              </PressButton>
+            )
+          )}
+        </Actions>
+      </Card>
+    );
+  }
+  if (need.kind === "loop") {
+    const loop = data.loops.find((l) => l.id === need.loop);
+    if (!loop) return null;
+    return (
+      <Card title="Sessions wait on each other" status={<Badge tone="warning">Loop</Badge>}>
+        <CardHelp>{where} · None of them can go on until you settle one of these.</CardHelp>
+        <ul className="team-reasons">
+          {loopLines(data, loop).map((l, i) => {
+            const session = loop.steps[i]?.session;
+            return (
+              <li key={l}>
+                {l}
+                {session && openSession && (
+                  <PressButton
+                    size="sm"
+                    variant="quiet"
+                    subject={session}
+                    aria-label={`Open its conversation: ${sessionName(data, session)}`}
+                    onPress={() => openSession(session)}
+                  >
+                    Open its conversation
+                  </PressButton>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        <CardHelp>
+          This is what the sessions reported. Agent Connector changes nothing because of it. Tell one of them in its own conversation how to go on without the
+          others.
+        </CardHelp>
+      </Card>
+    );
+  }
+  if (need.kind === "wake") {
+    const earlier = data.earlierWakes.find((x) => x.id === need.wake);
+    const w = earlier ?? (data.wakes ?? []).find((x) => x.id === need.wake);
+    if (!w) return null;
+    return (
+      <Card title="A wake-up may not have arrived" status={<Badge tone="warning">Uncertain</Badge>}>
+        <CardHelp>
+          {earlier ? (earlier.of ? fromRun(earlier.of) : "Another run") : where} · To {sessionName(data, w.recipient)}, {wakeFor(w)}
+          {w.sentAt ? `, sent at ${clock(w.sentAt)}` : ""}.
+        </CardHelp>
+        <CardHelp>
+          {earlier
+            ? "It was for another run. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait."
+            : "Its session may be working on it. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait. Dismissing it sends a new one for whatever still needs that session, and that counts as another turn."}
+        </CardHelp>
+        <Actions>
+          <PressButton
+            size="sm"
+            variant="primary"
+            {...control(need.id)}
+            {...pressSends(shared, need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } }, earlier ? "earlier" : "now")}
+          >
+            {earlier ? "Dismiss it" : "Dismiss, and wake it again if needed"}
+          </PressButton>
+          {openSession && (
+            <PressButton size="sm" subject={w.recipient} onPress={() => openSession(w.recipient)}>
+              Open its conversation
+            </PressButton>
+          )}
+        </Actions>
+        {outcome(need.id)}
+      </Card>
+    );
+  }
+  const task = data.tasks.find((t) => t.id === need.task);
+  if (!task) return null;
+  const view = (
+    <PressButton size="sm" subject={task.id} onPress={() => seeTask(task.id)}>
+      View task and rubric
+    </PressButton>
+  );
+  const plan = inPlan(task.id) && (
+    <PressButton size="sm" subject={task.id} onPress={() => openTask(task.id)}>
+      Open in Plan
+    </PressButton>
+  );
+  const settling = task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>;
+  /** What settles this card's reason, of what the owner can do with the task now. The rest is in the task's own row. */
+  const acts = (...settles: string[]) => taskActs(data, task).filter((a) => settles.includes(a.act));
+  const talk = (session: string | null, lead?: true) =>
+    session &&
+    openSession && (
+      <PressButton size="sm" variant={lead ? "primary" : "secondary"} subject={session} onPress={() => openSession(session)}>
+        {session === task.reviewer && session !== task.holder ? "Open its reviewer's conversation" : "Open its worker's conversation"}
+      </PressButton>
+    );
+  if (need.kind === "blocker")
+    return (
+      <Card title={task.title} status={<Badge tone="warning">Blocked</Badge>}>
+        <CardHelp>
+          {where} · {task.holder ? `${sessionName(data, task.holder)} is blocked. ${blockedAs(data, task)}` : "Its worker is blocked."}
+        </CardHelp>
+        {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
+        {settling}
+        {/* Ending its claim is offered once nobody else will act: before that, its leader is asked. */}
+        <TaskActs {...shared} first={talk(task.holder, true)} acts={blockedForOwner(data, task) ? acts("end-claim") : []} at={need.id}>
+          {view}
+          {plan}
+        </TaskActs>
+      </Card>
+    );
+  if (need.kind === "aside") {
+    const said = asideAs(data, task);
+    return (
+      <Card title={task.title} status={<Badge tone="warning">{said?.label ?? "Set aside"}</Badge>}>
+        <CardHelp>
+          {where} · {said?.says}
+        </CardHelp>
+        {settling}
+        <TaskActs
+          {...shared}
+          first={
+            inPlan(task.id) && (
+              <PressButton size="sm" variant="primary" subject={task.id} onPress={() => openTask(task.id)}>
+                Open in Plan
+              </PressButton>
+            )
+          }
+          acts={acts("stop-run")}
+          at={need.id}
+        >
+          {view}
+        </TaskActs>
+      </Card>
+    );
+  }
+  const found = ["changed", "disagreement", "late", "confirm"].includes(need.kind) ? foundOn(data, task) : [];
+  if (need.kind === "changed")
+    return (
+      <Card title={task.title} status={<Badge tone="warning">Changed after approval</Badge>}>
+        <CardHelp>
+          {where} · {changedText(data, task)}
+        </CardHelp>
+        {/* Done with no confirmation of its work, so nothing else here asks the owner about what was found: this approval may end the run. */}
+        {task.column === "done" && workOf(data, task)?.proposal?.state !== "confirmed" && found.length > 0 && (
+          <ul className="team-reasons">
+            <Found lines={found} />
+          </ul>
+        )}
+        {adriftAs(data, task) && <CardHelp>{adriftAs(data, task)}</CardHelp>}
+        {settling}
+        {/* An approval before the task is delegated again is over with the next revision, so it isn't offered first. */}
+        <TaskActs {...shared} lead acts={heldAdrift(data, task) ? acts("end-claim") : acts("delegate-task", "approve-task")} at={need.id}>
+          {view}
+        </TaskActs>
+      </Card>
+    );
+  if (need.kind === "asks")
+    return (
+      <Card title={task.title} status={<Badge tone="warning">Asks you</Badge>}>
+        <CardHelp>
+          {where} · {task.asks === 1 ? "A claim or an offer" : `${task.asks} claims or offers`} on it {task.asks === 1 ? "waits" : "wait"} for your answer in
+          Plan.
+        </CardHelp>
+        <Actions>{plan || view}</Actions>
+      </Card>
+    );
+  const stopped = need.kind === "stopped" ? stoppedAs(data, task) : null;
+  // Where a session stopped, asking it comes before what the owner can do instead.
+  const ask = talk(stopped?.talk ?? null, true);
+  const held = need.kind === "confirm" ? confirmWaits(data, task) : null;
+  // Said where what the leader would hear of is: work the owner confirms is theirs whoever knows of it.
+  const notTold = need.kind === "confirm" ? null : leaderUntold(data, task);
+  const said = {
+    disagreement: {
+      badge: "Disagreement",
+      text: needsOwner("disagreement"),
+      reasons: [],
+      settles: ["clear-mark:disagreement"],
+      more: talk(task.holder),
+    },
+    unassignable: { badge: "Not offered", text: needsOwner("unassignable"), reasons: [], settles: ["offer-again"], more: null },
+    stopped: { badge: "Stopped", text: stopped?.says ?? "", reasons: [], settles: stopped?.settles ?? [], more: null },
+    late: { badge: "Changed late", text: needsOwner("late-change"), reasons: [], settles: ["clear-mark:late-change"], more: null },
+    confirm: {
+      badge: "Yours to confirm",
+      text: task.proposal?.verdict === "approved" ? "A reviewer approved it." : "Its work is proposed as done.",
+      reasons: [...whyYours(data, task), ...advised(data, task)],
+      settles: ["give-role", "confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
+      more: null,
+    },
+  }[need.kind];
+  return (
+    <Card title={task.title} status={<Badge tone="warning">{said.badge}</Badge>}>
+      <CardHelp>
+        {where} · {said.text}
+      </CardHelp>
+      {said.reasons.length + found.length > 0 && (
+        <ul className="team-reasons">
+          {said.reasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+          <Found lines={found} />
+        </ul>
+      )}
+      {held && <FieldMessage tone="info">{held}</FieldMessage>}
+      {notTold && <FieldMessage tone="info">{notTold}</FieldMessage>}
+      {settling}
+      <TaskActs {...shared} lead={!ask} first={ask} acts={acts(...said.settles)} at={need.id}>
+        {said.more}
+        {view}
+        {plan}
+      </TaskActs>
+    </Card>
+  );
+}
+
+// ---- the run ----
+
+const LIMIT_MAX = 1000;
+
+export function RunStatus({
+  openMessaging,
+  start,
+  ...shared
+}: Shared & {
+  openMessaging: () => void;
+  /** Opens the form that starts a run somewhere else. Without it the form is drawn here. */
+  start?: () => void;
+}) {
+  const { data, send, control, outcome } = shared;
+  const run = data.run;
+  const meter = runMeter(data);
+  const live = runOpen(data);
+  // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
+  const limit = usePick(`${run?.id}:${run?.turnLimit}`, String(run?.turnLimit ?? ""), null);
+  const { turns, more } = troubledTurns(data);
+  const wakes = wakeRows(data);
+  const absent = absentParts(data);
+  const wanted = Number(limit.value);
+  const least = Math.max(1, run?.turnsUsed ?? 1);
+  const change = (of: Extract<TeamAction, { to: "runs" }>["change"]): TeamAction => ({ to: "runs", change: of });
+  return (
+    <section className="team-run" aria-label="Run status">
+      <h2>Run status</h2>
+      {run && meter && (
+        <>
+          <div className="team-meter">
+            <span>Agent turns used</span>
+            <span>{meter.text}</span>
+          </div>
+          <progress value={Math.min(meter.used, meter.limit)} max={meter.limit} aria-label={`Agent turns used: ${meter.text}`} />
+          <p className="team-meta">{turnsCounted(data)}</p>
+        </>
+      )}
+      {run && live && (
+        <>
+          <div className="ui-form-row">
+            <NumberField
+              label="Turn limit"
+              unit="turns"
+              min={least}
+              max={LIMIT_MAX}
+              value={limit.value}
+              help={limit.dropped ? MOVED : undefined}
+              disabled={control("limit").busy}
+              onChange={(e) => limit.choose(e.target.value)}
+            />
+            <PressButton
+              {...control("limit")}
+              disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
+              subject={pressOn(data, change({ action: "limit", run: run.id, turnLimit: wanted }))}
+              onPress={() => {
+                // As the engine will hold it, so that the new limit is known for the one that was set here.
+                limit.choose(String(wanted));
+                send("limit", change({ action: "limit", run: run.id, turnLimit: wanted }));
+              }}
+            >
+              Set limit
+            </PressButton>
+          </div>
+          {outcome("limit")}
+          <Actions>
+            <PressButton
+              {...control("run")}
+              {...pressSends(shared, "run", change({ action: run.state === "paused" ? "resume" : "pause", run: run.id }))}
+              variant={run.state === "paused" ? "primary" : "secondary"}
+            >
+              {run.state === "paused" ? "Resume this run" : "Pause this run"}
+            </PressButton>
+            <Confirm
+              label="Stop run"
+              danger
+              question={STOP_QUESTION}
+              disabled={control("run:stop").disabled}
+              {...confirmSends(shared, "run:stop", change({ action: "stop", run: run.id }))}
+            />
+          </Actions>
+          {outcome("run")}
+          {outcome("run:stop")}
+        </>
+      )}
+      {!live &&
+        (start ? (
+          <Actions>
+            <PressButton variant="primary" subject="start" onPress={start}>
+              {run ? "Start another run…" : "Start a run…"}
+            </PressButton>
+          </Actions>
+        ) : (
+          <StartRun {...shared} openMessaging={openMessaging} />
+        ))}
+      {wakes.length > 0 && (
+        <Disclosure summary="Wake-ups" meta={String(wakes.length)} open={wakes.some((w) => w.tone === "warning")}>
+          <StatusList wrap>
+            {wakes.map((w) => (
+              <StatusItem key={w.id} tone={w.tone} label={w.label} value={w.value} note={w.note} />
+            ))}
+          </StatusList>
+        </Disclosure>
+      )}
+      {turns.length > 0 && (
+        <Disclosure summary="Turns that didn't finish" meta={String(turns.length + more)} open>
+          <StatusList wrap>
+            {turns.map((t) => (
+              <StatusItem
+                key={t.id}
+                tone={t.ended === "unknown" ? "neutral" : "warning"}
+                label={sessionName(data, t.session)}
+                value={turnEnding(t.ended)}
+                note={`Started at ${clock(t.startedAt)}${t.branch ? ` on ${t.branch}` : ""}${t.commit ? ` at ${t.commit}` : ""}.`}
+              />
+            ))}
+          </StatusList>
+          {more > 0 && <p className="team-meta">{more === 1 ? "1 earlier one isn't listed." : `${more} earlier ones aren't listed.`}</p>}
+        </Disclosure>
+      )}
+      {absent.length > 0 && (
+        <Disclosure summary="Not in this version yet">
+          <ul className="team-reasons">
+            {absent.map((a) => (
+              <li key={a}>{a}</li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </section>
+  );
+}
+
+const goalKey = (project: string) => `goal:${project}`;
+const goalFromKey = (project: string) => `goal-from:${project}`;
+/** Goals the owner typed that others took the place of. Each stays until they put it back or discard it. */
+const goalKeptKey = (project: string) => `goal-kept:${project}`;
+const keptGoals = (project: string) => (unsaved.get(goalKeptKey(project)) as string[] | undefined) ?? [];
+const KEPT_SHOWN = 120;
+
+export function StartRun({
+  data,
+  send,
+  control,
+  outcome,
+  openMessaging,
+  sent = [],
+  done,
+}: Shared & {
+  openMessaging: () => void;
+  /** What the owner sent from the room: a goal that the leader was already asked for is said to be one. */
+  sent?: readonly SentMessage[];
+  /** Told once the run started, with its goal and where that was taken from, so a dialog around the form can close. */
+  done?: (goal: string, from: GoalFrom | undefined) => void;
+}) {
+  const off = messagingOff(data);
+  const { leaders, why, without } = startLeaders(data);
+  // Everything the owner entered here is the window's, and none of it this form's: the goal, the limit and the leader
+  // are still there when the dialog around the form was closed, by them or to open something else, and opened again.
+  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(goalKey(data.project));
+  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(data.project));
+  const [kept = [], setKept] = useUnsaved<string[]>(goalKeptKey(data.project));
+  const keepOnly = (goals: string[]) => setKept(goals.length ? goals : undefined);
+  const asked = alreadyAsked(goal, from, sent);
+  const over = goal.trim().length - TEAM_LIMITS.goalChars;
+  const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${data.project}`);
+  const keys = [...new Set(leaders.map(leaderKey))];
+  const pick = usePick(data.project, "", keys, `start-leader:${data.project}`);
+  // The first one shown is a choice as well: it isn't swapped for another behind the owner's back.
+  if (!pick.value && !pick.dropped && keys.length) pick.choose(keys[0]);
+  const leader = leaders.find((l) => leaderKey(l) === pick.value);
+  const { busy } = control("start");
+  const wanted = Number(limit);
+  const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
+  const closed = leader && sessionOf(data, leader.session)?.open !== true;
+  const start: TeamAction | null = leader
+    ? { to: "runs", change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted } }
+    : null;
+  return (
+    <div className="ui-stack">
+      <TextArea
+        // In a dialog the title says what this starts, so the field is named for what it holds.
+        label={done ? "Goal" : data.run ? "Start another run" : "Start a run"}
+        help="The goal, in your words. The leader reads it."
+        rows={3}
+        disabled={busy}
+        maxLength={TEAM_LIMITS.goalChars}
+        value={goal}
+        // A message can be longer than a goal: none of it is cut without the owner.
+        error={over > 0 ? `This is ${over} characters over what a goal can have. Shorten it to start the run.` : undefined}
+        onChange={(e) => setGoal(e.target.value)}
+      />
+      {asked && (
+        <FieldMessage tone="warning">
+          {asked.same ? "You already sent this" : "This goal was taken from your message"} to {sessionName(data, asked.message.session)} at{" "}
+          {clock(asked.message.at)}. It may be working on that, and a run with the same request can do the work twice. Wait for its answer, or make the goal
+          what is still to do.
+        </FieldMessage>
+      )}
+      {keptBeside(goal, kept).map((k) => (
+        <div className="team-kept-goal" key={k}>
+          {k.length <= KEPT_SHOWN ? (
+            <FieldMessage tone="info">Your earlier goal is kept: “{k}”</FieldMessage>
+          ) : (
+            // Two long ones can begin alike: the whole of it can be read before it is put back or discarded.
+            <Disclosure summary={`Your earlier goal is kept: “${k.slice(0, KEPT_SHOWN - 1)}…”`}>
+              <p className="team-kept-goal-text">{k}</p>
+            </Disclosure>
+          )}
+          <PressButton
+            size="sm"
+            variant="quiet"
+            disabled={busy}
+            subject={pressOn(data, ["goal-back", k, goal])}
+            onPress={() => {
+              keepOnly(keptAfter(k, goal, from, kept));
+              setGoal(k);
+              setFrom(undefined);
+            }}
+          >
+            Put it back
+          </PressButton>
+          <PressButton
+            size="sm"
+            variant="quiet"
+            disabled={busy}
+            subject={pressOn(data, ["goal-drop", k])}
+            onPress={() => keepOnly(kept.filter((x) => x !== k))}
+          >
+            Discard it
+          </PressButton>
+        </div>
+      ))}
+      {leaders.length > 0 && (
+        <PickSelect label="Leader" pick={pick} options={keys} name={(k) => leaderLabel(data, leaders.find((l) => leaderKey(l) === k)!)} disabled={busy} />
+      )}
+      {off && (
+        <Notice
+          tone="warning"
+          live={false}
+          actions={
+            <PressButton size="sm" subject="messaging" onPress={openMessaging}>
+              Open Messaging settings
+            </PressButton>
+          }
+        >
+          {off}
+        </Notice>
+      )}
+      <div className="ui-form-row">
+        <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} disabled={busy} onChange={(e) => setLimit(e.target.value)} />
+        <PressButton
+          variant="primary"
+          {...control("start")}
+          disabled={control("start").disabled || !goal.trim() || over > 0 || !valid || !leader || why !== null}
+          // Also the run that is shown though it has ended: one started and ended meanwhile is another state to start from.
+          subject={pressOn(data, start, data.run?.id ?? null)}
+          onPress={async () => {
+            if (start && (await send("start", start))) {
+              // The run has what was entered: the next one starts from an empty form. Goals that are kept still are.
+              savedGoal(goal);
+              setLimit(undefined);
+              pick.forget();
+              setFrom(undefined);
+              keepOnly(keptBeside(goal, keptGoals(data.project)));
+              done?.(goal.trim(), from);
+            }
+          }}
+        >
+          Start run
+        </PressButton>
+      </div>
+      {why && <FieldMessage tone="info">{why}</FieldMessage>}
+      {without && <FieldMessage tone="info">{without}</FieldMessage>}
+      {!why && closed && (
+        <FieldMessage tone="info">This leader's session isn't open. Agent Connector doesn't open it: the run waits until you do.</FieldMessage>
+      )}
+      {startBilling(data, leader).map((b) => (
+        <FieldMessage key={b.text} tone={b.tone}>
+          {b.text}
+        </FieldMessage>
+      ))}
+      {outcome("start")}
+    </div>
+  );
+}

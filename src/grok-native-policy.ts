@@ -30,11 +30,22 @@ feedback=false
 image_gen=false
 video_gen=false
 `;
+// The owner's amendment of 22 December 2026 covered the first supervised trial: the client may
+// send the prompt again after a connection failure, and those requests and the session title
+// request can be charged. Connector still sends each prompt once. On 23 December 2026 the owner
+// accepted the same for owner, coding and collaboration sessions, which state it as resendNotice.
+export const trialDisclosure =
+  "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. Connector sends it once. Grok Build also makes one session title request, and after a connection failure it can send the prompt again. Each of those requests can be charged. This grants one attempt, even if startup fails.";
+export const resendNotice = "After a connection failure Grok Build can send a prompt again, and each request can be charged. ";
 // The settings when attempts were first recorded. Never update this with trialConfig.
 const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
 export const trialMaxAge = POLICY_BOUNDS.metadataRetentionDays.min * 86_400_000;
+// A conversation is not a single attempt and keeps no attempt record, so its review is not bound to
+// the audit purge. It still expires, and every start still checks the installation, sign-in and billing.
+export const conversationMaxAge = 30 * 86_400_000;
+export const reviewMaxAge = (conversation?: NativeConversation) => (conversation ? conversationMaxAge : trialMaxAge);
 export const operations = [...coreCapabilities, "billing"] as const;
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const localPath = z
@@ -112,12 +123,13 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
       "Grok Build runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. " +
       (conversation
         ? "This session permits multiple potentially billable turns. " +
+          resendNotice +
           (conversation === "collaboration"
             ? "Approved peers can start turns and receive replies through Agent Connector. Each prompt can use multiple model steps."
             : conversation === "coding"
               ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
               : "Only desktop owner text is enabled.")
-        : "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. If the connection drops, the client can send it twice. This grants one attempt, even if startup fails."),
+        : trialDisclosure),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };
 }
@@ -137,7 +149,7 @@ export function releaseQualified(registry: Registry, r: InstalledGrokSelection, 
         !e.stale &&
         !!e.at &&
         e.at <= Date.now() &&
-        r.expires - e.at < trialMaxAge &&
+        r.expires - e.at < reviewMaxAge(conversation) &&
         registry
           .history(query)
           .some((row) => e.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "native-review/1" && row.validUntil === r.expires)

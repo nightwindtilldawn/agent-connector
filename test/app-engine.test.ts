@@ -23,6 +23,7 @@ import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { engineEnvironment } from "./fixtures/engine-environment.ts";
+import { freePort } from "./workbench-client.ts";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const root = mkdtempSync(join(tmpdir(), "agent-connector-app-"));
@@ -33,14 +34,6 @@ after(() => {
 });
 const homes = join(root, "homes");
 const isolated = engineEnvironment(homes);
-
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  const { port } = s.address() as AddressInfo;
-  await new Promise((r) => s.close(r));
-  return port;
-}
 
 function envFor(dataDir: string, port: number) {
   return {

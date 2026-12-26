@@ -128,6 +128,20 @@ test("a session: title, model, one count per call, and the conversation without 
   );
 });
 
+test("a session file is read when its format version is known; a newer or odd one is left out, not misread", () => {
+  const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
+  const engine = new Engine(db, [deepseek]);
+  const versions = { none: undefined, v0: 0, v1: 1, v2: 2, v3: 3, v4: 4, v5: 5, odd: "next" };
+  for (const [name, version] of Object.entries(versions))
+    writeFileSync(join(workspace(`format-${name}`), "session.v4.jsonl"), sessionLines(`format-${name}`, { version }).join("\n") + "\n");
+  engine.discover();
+  engine.poll();
+  const read = listSessions(db, integrations, new Map(), new Set()).filter((s) => s.sessionId.startsWith("format-"));
+  assert.deepEqual(read.map((s) => s.sessionId).sort(), ["format-none", "format-v0", "format-v2", "format-v3", "format-v4"]);
+  assert.ok(read.every((s) => s.tokens.calls === 2 && s.model === "deepseek-flash"));
+});
+
 test("a compressed session reads the same, and compressing a read one counts nothing twice", () => {
   const dir = workspace("session-b");
   const plain = join(dir, "session.v4.jsonl");

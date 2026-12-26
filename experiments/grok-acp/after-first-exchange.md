@@ -1,6 +1,6 @@
 # Grok Build after the supervised exchange
 
-**Offline only.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The running product cannot select the follow-up modes. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. There is no new catalog field, environment flag, URL, preference, credential store or billing mode. Creating, reviewing, closing or spending a trial never enables another mode.
+**The three follow-up session types can be recorded and selected. None runs without its own review, selection and consent.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. There is no new catalog field, environment flag, URL, preference, credential store or billing mode. Creating, reviewing, closing or spending a trial never enables another mode.
 
 ## Separate owner decisions
 
@@ -16,7 +16,7 @@ The three configurations have distinct Registry subjects for creation, messaging
 
 The first supervised trial always has a **60-second session**, **30-second prompt**, one exact prompt and no tools. It never loads configurable durations. No release selection, environment variable or saved duration can extend it.
 
-Only a separately enabled follow-up launcher exposes **Settings → Agents → Session duration**. The desktop owner can save whole seconds while the session is closed. Each launcher has its own entry in the existing `session-limits.json`. Missing or invalid entries use the defaults. The running product exposes no follow-up launcher yet.
+Only a separately enabled follow-up launcher exposes **Settings → Agents → Session duration**. The desktop owner can save whole seconds while the session is closed. Each launcher has its own entry in the existing `session-limits.json`. Missing or invalid entries use the defaults. The running product exposes a follow-up launcher only for a release with a current reviewed record of that session type.
 
 | Limit | Default | Allowed | Clock starts |
 | --- | ---: | ---: | --- |
@@ -79,12 +79,54 @@ These checks answer the cached login step themselves and use a custom local mode
 
 ## Qualification and selection
 
-The local qualification operator accepts an optional session type after the candidate filename, for example `node src/native-qualification.ts prepare candidate.json owner`. Omit the session type for the original trial. The other choices are `coding` and `collaboration`. Use the same expiration for reviews of one current release. Each report binds its own selection ID to the mode and protocol. The trial ID and prompt are unchanged.
+The local qualification operator accepts an optional session type after the candidate filename, for example `node src/native-qualification.ts prepare candidate.json owner`. Omit the session type for the original trial. The other choices are `coding` and `collaboration`. Use the same expiration for reviews of one current release. A conversation review may last up to 30 days. The single trial keeps its limit of one day, the shortest audit retention, because its attempt record lives in the audit log. Each report binds its own selection ID to the mode and protocol. The trial ID and prompt are unchanged.
 
 An independent operator must supply a reference to the successful supervised exchange in `firstExchange` and evidence for each operation on the exact proposed setup. A reference is an operator attestation. Connector cannot authenticate the contents of an external report. A consumed attempt, local rehearsal or prior account's history does not prove success. Preserve mandatory cleanup of the disposable trial account. Never put credentials or conversation text in a report.
 
-The shipping `record` command refuses follow-up reports before they can populate the Registry. The desktop selector uses the same empty list in `src/native-releases.ts`. A separately authorized and reviewed change must enable each mode. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
+The `record` command and the desktop selector use the same list in `src/native-releases.ts`. Since 23 December 2026 it holds `owner`, `coding` and `collaboration`: the supervised exchange succeeded on 22 December, and the owner directed that the three be completed. A session type outside the list is refused before anything is recorded. Being listed grants nothing by itself: each session type still needs its own reviewed record on the exact setup, a release selection and fresh desktop consent. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
 
-The current Cursor login can resend a prompt on a dropped connection. Keep the trial message decision blocked under the zero-retry requirement. Neither a test report nor an owner acknowledgement of billing risk changes that requirement.
+The current Cursor login can resend a prompt on a dropped connection. On 22 December 2026 the owner accepted that for the first supervised trial, see [what the message decision requires](supervised-native.md#what-the-message-decision-requires). On 23 December 2026 the owner accepted the same for the owner, coding and collaboration session types, and that their turns can be charged. Each of those sessions states it in its disclosure. Connector still sends each prompt once, and a `retry_state` report from the client still closes the session.
 
 In the offline preview, Settings → Agents shows a separate release choice for each permitted mode. Remove the previous selection, check the account, installation, model and workspace, then make a fresh trust decision. Collaboration requires a separate checkbox for potentially billable peer turns. Confirm startup separately. Closing ends consent. Before activation, verify each contract on the actual client under separate authorization and review the integrated tree.
+
+## Everyday setup on the owner's account
+
+On 23 December 2026 the owner chose to run these sessions in the ordinary app under their own Windows account. [`grok-setup.mjs`](grok-setup.mjs) prepares that, from the checkout the app runs from:
+
+```powershell
+node experiments/grok-acp/grok-setup.mjs check
+node experiments/grok-acp/grok-setup.mjs login
+node experiments/grok-acp/grok-setup.mjs models
+node experiments/grok-acp/grok-setup.mjs review
+```
+
+| Command | What it does |
+| --- | --- |
+| `check` | Creates the sign-in folder and default workspace under `%LOCALAPPDATA%\AgentConnector\GrokSessions`, apart from the ordinary Grok CLI's, writes the reviewed settings once and verifies the configured client build. |
+| `login` | The owner's private sign-in with that client. Only a fixed list of environment names is passed on. |
+| `models` | Lists the models the signed-in account offers, with the environment a session gets and a temporary folder of its own. |
+| `review` | With Agent Connector closed, measures the setup and records the owner's decision for each session type. Name types to limit it, and `--workspace <folder>` to review another workspace. |
+
+**A person types the review.** Piped input is refused. Each session type needs a typed `pass`, collaboration also a typed `peers` for turns that approved agents start, and the sitting a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It selects no release, trusts nothing and changes no billing setting.
+
+**What is recorded says what it rests on.** Each operation gets its own text: the offline check in `test/grok-workbench-trial.test.ts` that covers it, and the words "Live run not checked in this review". Stopping rests on checks that press Stop during a turn and while a card waits. Billing records the owner's acceptance of charges and resends, and that charges were not checked. The review claims nothing about earlier use of the setup. The supervised exchange is cited as history only, with its own Windows account and model. The tool prints every text before asking.
+
+**While a review of the same setup is current, the product accepts further decisions only under its expiry.** The tool finds that review before asking anything and uses its expiry. With under 15 minutes left it stops and says when to run again.
+
+**An import that ends with an error can still have recorded its decisions.** The tool then stops, names the report in question and what was not attempted, and leaves `review-unreconciled.json`. The next review refuses to start until the owner has checked Settings and passes `--reconciled`; the marker goes only when that sitting is confirmed with `RECORD`, and only if it is still the warning that sitting saw when it began. One review records at a time. A rehearsal keeps a marker of its own.
+
+**One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
+
+### First live sessions
+
+Each step is the owner's, in the app, after `review` and a restart:
+
+1. **Settings → Usage & Billing → Grok:** Provider Managed.
+2. **Settings → Agents → Grok Build · Trusted Local setup:** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+3. **Session duration:** the default is 60 seconds in all, startup included. Set up to 3,600 seconds for the session and 600 for a prompt while no session is open.
+4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration, tick the separate acknowledgement that approved agents can start turns that can be charged.
+5. Close the session when done. Closing ends consent. A restart of the app clears the selection.
+
+What to try first, one type per session: two or three messages in an owner conversation with **Stop** during one of them. In coding, ask for a change to an existing file in the workspace and decide the card. In collaboration, have one approved agent send one message and check its reply arrives. Anything the client does outside these contracts closes the session. Record what happened in this file.
+
+[`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account, never starts the client, and labels what it records as a rehearsal.

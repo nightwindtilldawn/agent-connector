@@ -1,6 +1,5 @@
-// The left column, and the app's only chrome: the name, the waiting button,
-// one bar per project (projectName(cwd)) holding its sessions, and a footer
-// the page fills (today's usage, settings). Bars and sessions can be renamed,
+// The left column: one bar per project (projectName(cwd)) holding its
+// sessions, and whether only open ones are listed. Bars and sessions can be renamed,
 // hidden and reordered; bars fold; the column can be resized or collapsed to a
 // rail with flyouts. All of it is this browser's own arrangement, kept in
 // localStorage: nothing on disk or in the engine changes. A bar's id stays the
@@ -23,6 +22,7 @@ import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { counted } from "./words.ts";
 import {
   ancestorsOf,
   byStart,
@@ -161,7 +161,7 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
     const b = box.current;
     if (!c || !b) return;
     const row = selected ? c.querySelector<HTMLElement>(sel(selected)) : null;
-    if (!row || !row.offsetParent) {
+    if (!row?.offsetParent) {
       b.style.opacity = "0";
       shown.current = null;
       return;
@@ -215,6 +215,7 @@ function ItemMenu({ label, onRename, onHide, session }: { label: string; onRenam
   return (
     <span className={`item-menu ${open ? "open" : ""}`}>
       <button
+        type="button"
         ref={button}
         className="item-menu-button"
         aria-label={`Actions for ${label}`}
@@ -229,10 +230,10 @@ function ItemMenu({ label, onRename, onHide, session }: { label: string; onRenam
       </button>
       {open && (
         <div ref={menu} className="item-menu-list" role="menu" aria-label={`Actions for ${label}`} onKeyDown={keys}>
-          <button role="menuitem" onClick={() => pick(onRename)}>
+          <button type="button" role="menuitem" onClick={() => pick(onRename)}>
             Rename
           </button>
-          <button role="menuitem" onClick={() => pick(onHide)}>
+          <button type="button" role="menuitem" onClick={() => pick(onHide)}>
             {session ? "Archive session" : "Hide bar"}
           </button>
         </div>
@@ -299,8 +300,6 @@ interface RowProps {
   context?: boolean;
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot, branch, owner, context }: RowProps) {
   const renaming = !!edit?.renaming;
   const state = rowState(s.state);
@@ -313,8 +312,8 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
     text,
     owner ? `${provider} sub-agent of ${owner.name}` : provider,
     state.label,
-    branch && `${plural(branch.total, "sub-agent session")} in total`,
-    hidden > 0 && `${plural(hidden, "sub-agent")} below need${hidden === 1 ? "s" : ""} you`,
+    branch && `${counted(branch.total, "sub-agent session")} in total`,
+    hidden > 0 && `${counted(hidden, "sub-agent")} below need${hidden === 1 ? "s" : ""} you`,
     branch?.holdsCurrent && !branch.open && "contains the open session",
     context && "shown for its sub-agents",
   ]
@@ -337,11 +336,12 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
       )}
       {branch ? (
         <button
+          type="button"
           className="disclosure"
           aria-expanded={branch.open}
           aria-controls={branch.open ? branch.controls : undefined}
-          aria-label={`${branch.open ? "Collapse" : "Expand"} ${text}: ${plural(branch.total, "sub-agent session")}${branch.holdsCurrent && !branch.open ? ", contains the open session" : ""}`}
-          title={`${branch.open ? "Hide" : "Show"} ${plural(branch.total, "sub-agent session")}`}
+          aria-label={`${branch.open ? "Collapse" : "Expand"} ${text}: ${counted(branch.total, "sub-agent session")}${branch.holdsCurrent && !branch.open ? ", contains the open session" : ""}`}
+          title={`${branch.open ? "Hide" : "Show"} ${counted(branch.total, "sub-agent session")}`}
           data-no-drag
           onClick={branch.onToggle}
         >
@@ -359,6 +359,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
         </div>
       ) : (
         <button
+          type="button"
           className={`row ${active ? "active" : ""}`}
           aria-current={active ? "true" : undefined}
           aria-label={full}
@@ -426,9 +427,6 @@ export function Sidebar({
   setOnlyOpen,
   selected,
   onSelect,
-  waiting,
-  onJumpToWaiting,
-  footer,
 }: {
   arrangement: ReturnType<typeof useSidebarPreferences>;
   sessions: Session[];
@@ -436,11 +434,6 @@ export function Sidebar({
   setOnlyOpen: (v: boolean) => void;
   selected: string | null;
   onSelect: (key: string | null, replace?: boolean) => void;
-  /** Sessions waiting for the user, and the jump to the first one (shown in the rail; the top bar has its own). */
-  waiting?: number;
-  onJumpToWaiting?: () => void;
-  /** An optional foot for the column. */
-  footer?: ReactNode;
 }) {
   const { prefs, setPrefs, setBar, setSession } = arrangement;
   // A row's words: the user's name for it, else a sub-agent's task, else its title; a sub-agent's nickname follows.
@@ -761,6 +754,7 @@ export function Sidebar({
 
   const toggle = (
     <button
+      type="button"
       className="side-toggle"
       aria-label={prefs.collapsed ? "Expand sidebar" : "Collapse sidebar"}
       aria-expanded={!prefs.collapsed}
@@ -780,11 +774,6 @@ export function Sidebar({
     return (
       <nav className="sidebar rail" aria-label="Sessions">
         <div className="side-head">{toggle}</div>
-        {!!waiting && onJumpToWaiting && (
-          <button className="waiting-dot" onClick={onJumpToWaiting} aria-label={`${waiting} waiting for you`} title={`${waiting} waiting for you`}>
-            {waiting}
-          </button>
-        )}
         <Rail bars={bars} rowsOf={railRows} labelOf={(s) => labels.get(s.key) ?? labelOf(s)} selected={selected} onSelect={choose} />
         {live}
         {undoToast}
@@ -835,6 +824,7 @@ export function Sidebar({
                   />
                 ) : (
                   <button
+                    type="button"
                     className="bar-toggle"
                     aria-expanded={!bar.folded}
                     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -877,7 +867,7 @@ export function Sidebar({
                   <span className="bar-name" title={id}>
                     {b.name ?? id}
                   </span>
-                  <button className="link" onClick={() => setBar(id, { hidden: false })} aria-label={`Restore bar ${b.name ?? id}`}>
+                  <button type="button" className="link" onClick={() => setBar(id, { hidden: false })} aria-label={`Restore bar ${b.name ?? id}`}>
                     Restore
                   </button>
                 </li>
@@ -891,7 +881,7 @@ export function Sidebar({
                     {name}
                     {!byKey.has(key) && " · Unavailable"}
                   </span>
-                  <button className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
+                  <button type="button" className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
                     Restore
                   </button>
                 </li>
@@ -900,7 +890,6 @@ export function Sidebar({
           </details>
         )}
       </div>
-      {footer && <div className="side-foot">{footer}</div>}
       <ResizeHandle width={prefs.width} bounds={WIDTH} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
       {live}
       {undoToast}
@@ -936,10 +925,10 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
         <strong>{text}</strong>
         <span>{detail}</span>
       </span>
-      <button className="undo-button" onClick={onUndo}>
+      <button type="button" className="undo-button" onClick={onUndo}>
         Undo
       </button>
-      <button className="undo-close" onClick={onClose} aria-label="Dismiss">
+      <button type="button" className="undo-close" onClick={onClose} aria-label="Dismiss">
         ✕
       </button>
     </div>
@@ -1046,6 +1035,7 @@ function Rail({
         return (
           <div role="listitem" key={b.id}>
             <button
+              type="button"
               ref={(el) => {
                 if (el) icons.current.set(b.id, el);
                 else icons.current.delete(b.id);

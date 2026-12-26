@@ -1,193 +1,350 @@
-// A small Markdown subset for assistant text, rendered as React elements (so
-// every other character is text, never HTML): headings (#, ##, ###),
-// paragraphs, - / * and 1. lists, fenced code with its language and a Copy
-// button, `inline code`, **bold**, and [label](url) links to http(s) only.
-// An unclosed fence shows the rest as code.
-import { useEffect, useState, type ReactNode } from "react";
+// An agent's words, drawn: the one renderer of every view that shows them (docs/ui-components.md, "An agent's words").
+// The text is read into a tree (rich/parse.ts) and each part becomes a React element, so whatever an agent writes is
+// text on the page: no HTML of its own, no script, nothing loaded from anywhere. A picture's address is a link, not a
+// picture; a link opens a web page and nothing else.
+import { Component, Fragment, memo, type ReactNode } from "react";
+import type { Code, List, Nodes, Table } from "mdast";
+import { Chart } from "./rich/Chart.tsx";
+import { chartSpec } from "./rich/chart-spec.ts";
+import { CopyButton } from "./rich/CopyButton.tsx";
+import { Diagram } from "./rich/Diagram.tsx";
+import { Figure } from "./rich/Figure.tsx";
+import { Fold } from "./rich/Fold.tsx";
+import { useColoured } from "./rich/highlight.tsx";
+import { closed, type Definitions, definitionsOf, MAX_DEPTH, MAX_MARKDOWN, parseInline, parseMarkdown, webAddress, written } from "./rich/parse.ts";
+import "./rich/rich.css";
 
-/** A button that copies `text`, saying "Copied" for 2 seconds. */
-export function CopyButton({ text, label = "Copy", className = "copy-button" }: { text: string; label?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
+export { CopyButton };
+
+/** Code of more lines than this is folded, at the height of `SHOWN` lines. */
+const LONG_CODE = 32;
+const SHOWN = 24;
+const CODE_LINE = 19;
+
+function CodeText({ code, lang }: { code: string; lang: string }) {
   return (
-    <button
-      type="button"
-      className={className}
-      aria-label={copied ? "Copied" : label}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-        } catch {} // no clipboard access: the button stays as it was
-      }}
-    >
-      {copied ? "Copied" : label}
-    </button>
+    <pre>
+      <code>{useColoured(code, lang)}</code>
+    </pre>
   );
 }
 
-const LINK = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/;
+/** The code of a block or of a figure, folded where it is long. */
+function Source({ code, lang }: { code: string; lang: string }) {
+  const lines = code.split("\n").length;
+  const text = <CodeText code={code} lang={lang} />;
+  if (lines <= LONG_CODE) return text;
+  return (
+    <Fold max={SHOWN * CODE_LINE} more={`Show all ${lines} lines`}>
+      {text}
+    </Fold>
+  );
+}
 
-/** Inline constructs: `code`, **bold**, [label](http(s) url). Everything else is text. */
-function inline(text: string, bold = true): ReactNode[] {
-  const out: ReactNode[] = [];
-  let plain = "";
-  const flush = () => {
-    if (plain) out.push(plain);
-    plain = "";
-  };
-  for (let i = 0; i < text.length; ) {
-    const rest = text.slice(i);
-    if (rest[0] === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end > i + 1) {
-        flush();
-        out.push(<code key={out.length}>{text.slice(i + 1, end)}</code>);
-        i = end + 1;
-        continue;
-      }
-    }
-    if (bold && rest.startsWith("**")) {
-      const end = text.indexOf("**", i + 2);
-      if (end > i + 2) {
-        flush();
-        out.push(<strong key={out.length}>{inline(text.slice(i + 2, end), false)}</strong>);
-        i = end + 2;
-        continue;
-      }
-    }
-    if (rest[0] === "[") {
-      const m = LINK.exec(rest);
-      if (m) {
-        flush();
-        out.push(
-          <a key={out.length} href={m[2]} target="_blank" rel="noopener noreferrer">
-            {inline(m[1], bold)}
-          </a>,
-        );
-        i += m[0].length;
-        continue;
-      }
-    }
-    plain += text[i];
-    i++;
+function CodeBlock({ code, lang, about }: { code: string; lang: string; about?: string | null }) {
+  return (
+    <div className="md-code">
+      <div className="md-code-head">
+        <span>
+          {lang || "code"}
+          {about && ` ${about}`}
+        </span>
+        <CopyButton text={code} label="Copy" />
+      </div>
+      {/* Another block in the same place starts folded again; the same one still arriving stays as it is. */}
+      <Source key={code.slice(0, 200)} code={code} lang={lang} />
+    </div>
+  );
+}
+
+/** A fenced block: a diagram, a chart, or code. One whose end isn't written yet is still arriving, and is code until then. */
+function Fenced({ node, source }: { node: Code; source: string }) {
+  const lang = (node.lang ?? "").toLowerCase();
+  const block = <CodeBlock code={node.value} lang={lang} about={node.meta} />;
+  if (!closed(node, source)) return block;
+  const code = (
+    <div className="md-code">
+      <Source code={node.value} lang={lang === "mermaid" ? "" : "json"} />
+    </div>
+  );
+  if (lang === "mermaid") return <Diagram key={node.value} text={node.value} about={node.meta} code={code} />;
+  if (lang === "chart" || lang === "chartjs" || lang === "chart.js") {
+    const read = chartSpec(node.value);
+    if ("spec" in read) return <Chart key={node.value} spec={read.spec} about={node.meta} source={node.value} code={code} />;
+    return (
+      <Figure name="Chart" about={node.meta} copy={node.value} note={`This chart couldn't be drawn. ${read.why}`}>
+        {code}
+      </Figure>
+    );
   }
-  flush();
-  return out;
+  return block;
 }
 
-type Block =
-  | { kind: "heading"; level: 1 | 2 | 3; text: string }
-  | { kind: "paragraph"; text: string }
-  | { kind: "list"; ordered: boolean; items: string[] }
-  | { kind: "code"; lang: string; code: string };
-
-const HEADING = /^(#{1,3})\s+(.*)$/;
-const BULLET = /^\s*[-*]\s+(.*)$/;
-const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-const FENCE = /^\s*```(.*)$/;
-
-/** The text's blocks: fences first (they may hold blank lines), then blank-line-separated groups. */
-export function blocks(text: string): Block[] {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const out: Block[] = [];
-  let para: string[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
-  const flushPara = () => {
-    if (para.length) out.push({ kind: "paragraph", text: para.join("\n") });
-    para = [];
-  };
-  const flushList = () => {
-    if (list) out.push({ kind: "list", ...list });
-    list = null;
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const fence = FENCE.exec(line);
-    if (fence) {
-      flushPara();
-      flushList();
-      const code: string[] = [];
-      let j = i + 1;
-      while (j < lines.length && !/^\s*```\s*$/.test(lines[j])) code.push(lines[j++]);
-      out.push({ kind: "code", lang: fence[1].trim(), code: code.join("\n") });
-      i = j; // past the closing fence, or the end when it never closes
-      continue;
-    }
-    if (!line.trim()) {
-      flushPara();
-      flushList();
-      continue;
-    }
-    const heading = HEADING.exec(line);
-    if (heading) {
-      flushPara();
-      flushList();
-      out.push({ kind: "heading", level: heading[1].length as 1 | 2 | 3, text: heading[2] });
-      continue;
-    }
-    const bullet = BULLET.exec(line);
-    const numbered = bullet ? null : NUMBERED.exec(line);
-    if (bullet || numbered) {
-      flushPara();
-      const ordered = !!numbered;
-      if (list && list.ordered !== ordered) flushList();
-      list ??= { ordered, items: [] };
-      list.items.push((bullet ?? numbered)![1]);
-      continue;
-    }
-    // A line that continues a list item belongs to it; otherwise it's paragraph text.
-    if (list && /^\s{2,}\S/.test(line)) {
-      list.items[list.items.length - 1] += "\n" + line.trim();
-      continue;
-    }
-    flushList();
-    para.push(line);
-  }
-  flushPara();
-  flushList();
-  return out;
+interface Context extends Definitions {
+  source: string;
+  /** The footnotes used, in the order the words use them. */
+  used: string[];
+  /** The definitions whose link or footnote has been drawn. */
+  shown: Set<Nodes>;
 }
 
-/** Every block kind is handled; a new one fails to compile here instead of drawing nothing. */
-function unreachable(b: never): null {
-  void b;
-  return null;
-}
-
-export function Markdown({ text }: { text: string }) {
+function Link({ url, title, children }: { url: string; title?: string | null; children: ReactNode }) {
+  const to = webAddress(url);
+  // Words that are an address themselves, and not the one the link opens, stand beside the one it does.
+  const claims = to && typeof children === "string" ? webAddress(children) : null;
+  const other = to ? claims !== null && new URL(claims).host !== new URL(to).host : url && url !== children;
   return (
     <>
-      {blocks(text).map((b, i) => {
-        switch (b.kind) {
-          case "heading":
-            return b.level === 1 ? <h3 key={i}>{inline(b.text)}</h3> : <h4 key={i}>{inline(b.text)}</h4>;
-          case "paragraph":
-            return <p key={i}>{inline(b.text)}</p>;
-          case "list": {
-            const items = b.items.map((it, j) => <li key={j}>{inline(it)}</li>);
-            return b.ordered ? <ol key={i}>{items}</ol> : <ul key={i}>{items}</ul>;
-          }
-          case "code":
-            return (
-              <div key={i} className="md-code">
-                <div className="md-code-head">
-                  <span>{b.lang || "code"}</span>
-                  <CopyButton text={b.code} label="Copy" />
-                </div>
-                <pre>
-                  <code>{b.code}</code>
-                </pre>
-              </div>
-            );
-          default:
-            return unreachable(b);
-        }
-      })}
+      {to ? (
+        <a href={to} title={to} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      ) : (
+        // Somewhere the page doesn't go: a file, or a scheme it doesn't open. Its words, and where it pointed.
+        children
+      )}
+      {other && (
+        <>
+          {" "}
+          <code>{to ?? url}</code>
+        </>
+      )}
+      {title && ` (${title})`}
     </>
+  );
+}
+
+/**
+ * An address or a footnote the text defines and nothing drawn uses: shown as written. Nothing an agent wrote is left out
+ * unseen, since the owner decides on plans from this drawing. It is a component so that it is drawn after everything that
+ * could have used it, the footnotes included.
+ */
+const Unused = ({ node, c }: { node: Nodes; c: Context }) => (c.shown.has(node) ? null : <p>{written(node, c.source)}</p>);
+
+/** The definition a link or picture names, now shown by it. */
+function named(node: { identifier: string }, c: Context) {
+  const to = c.links.get(node.identifier);
+  if (to) c.shown.add(to);
+  return to;
+}
+
+/** What a link says when that is only text, to compare with where it goes. */
+const said = (nodes: readonly Nodes[]) => (nodes.length === 1 && nodes[0].type === "text" ? nodes[0].value : null);
+
+const drawAll = (nodes: readonly Nodes[], c: Context, depth: number): ReactNode[] =>
+  // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place in the text; a longer answer keeps the parts before it
+  nodes.map((node, i) => <Fragment key={i}>{draw(node, c, depth)}</Fragment>);
+
+function draw(node: Nodes, c: Context, depth: number): ReactNode {
+  if (depth > MAX_DEPTH) return written(node, c.source);
+  const inside = () => ("children" in node ? drawAll(node.children, c, depth + 1) : null);
+  switch (node.type) {
+    case "text":
+      return node.value;
+    case "paragraph":
+      return <p>{inside()}</p>;
+    case "heading":
+      // The page has its own first and second headings; an answer's begin below them.
+      return node.depth === 1 ? <h3>{inside()}</h3> : node.depth === 2 ? <h4>{inside()}</h4> : node.depth === 3 ? <h5>{inside()}</h5> : <h6>{inside()}</h6>;
+    case "strong":
+      return <strong>{inside()}</strong>;
+    case "emphasis":
+      return <em>{inside()}</em>;
+    case "delete":
+      return <del>{inside()}</del>;
+    case "inlineCode":
+      return <code>{node.value}</code>;
+    case "break":
+      return <br />;
+    case "thematicBreak":
+      return <hr />;
+    case "blockquote": {
+      // "> 50 checks" on a line of its own is a comparison, and a quote's bar would lose its sign.
+      const [only, ...more] = node.children;
+      if (only?.type === "paragraph" && !more.length && /^>[ \t]?[-+$€£¥]?\d[^\n]*$/.test(written(node, c.source)))
+        return (
+          <p>
+            {"> "}
+            {drawAll(only.children, c, depth + 2)}
+          </p>
+        );
+      return <blockquote>{inside()}</blockquote>;
+    }
+    case "code":
+      return <Fenced node={node} source={c.source} />;
+    case "list":
+      return drawList(node, c, depth);
+    case "table":
+      return drawTable(node, c, depth);
+    case "link": {
+      const words = said(node.children);
+      return (
+        <Link url={node.url} title={node.title}>
+          {words ?? inside()}
+        </Link>
+      );
+    }
+    case "linkReference": {
+      const to = named(node, c);
+      return to ? (
+        <Link url={to.url} title={to.title}>
+          {said(node.children) ?? inside()}
+        </Link>
+      ) : (
+        written(node, c.source)
+      );
+    }
+    // An agent's picture isn't loaded: asking for it would tell its address that the owner reads this.
+    case "image":
+      return <Link url={node.url} title={node.title}>{`Picture: ${node.alt || node.url}`}</Link>;
+    case "imageReference": {
+      const to = named(node, c);
+      return to ? <Link url={to.url} title={to.title}>{`Picture: ${node.alt || to.url}`}</Link> : written(node, c.source);
+    }
+    case "footnoteReference": {
+      if (!c.used.includes(node.identifier)) c.used.push(node.identifier);
+      return <sup className="md-note">{c.used.indexOf(node.identifier) + 1}</sup>;
+    }
+    // HTML is what its writer typed, except the line break that tables need.
+    case "html":
+      return /^<br\s*\/?>$/i.test(node.value.trim()) ? <br /> : depth <= 1 ? <p>{node.value}</p> : node.value;
+    case "definition":
+    case "footnoteDefinition":
+      return <Unused node={node} c={c} />;
+    default:
+      return written(node, c.source);
+  }
+}
+
+function drawList(node: List, c: Context, depth: number): ReactNode {
+  const items = node.children.map((item, i) => {
+    const task = typeof item.checked === "boolean";
+    // A tight item's words stand in the item itself; one written with blank lines keeps its paragraphs.
+    const inside = item.children.map((child, k) => (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place in the item
+      <Fragment key={k}>
+        {child.type === "paragraph" && !item.spread && !node.spread ? drawAll(child.children, c, depth + 2) : draw(child, c, depth + 2)}
+      </Fragment>
+    ));
+    return (
+      // biome-ignore lint/suspicious/noArrayIndexKey: an item is its place in the list
+      <li key={i} className={task ? "md-task" : undefined}>
+        {task && <input type="checkbox" checked={item.checked === true} disabled readOnly aria-label={item.checked ? "Done" : "Not done"} />}
+        {inside}
+      </li>
+    );
+  });
+  return node.ordered ? <ol start={node.start ?? undefined}>{items}</ol> : <ul>{items}</ul>;
+}
+
+function drawTable(node: Table, c: Context, depth: number): ReactNode {
+  const [head, ...rows] = node.children;
+  const align = (i: number) => node.align?.[i] ?? undefined;
+  return (
+    <div className="md-table">
+      <table>
+        <thead>
+          <tr>
+            {head.children.map((cell, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a cell is its column
+              <th key={i} scope="col" align={align(i)}>
+                {drawAll(cell.children, c, depth + 3)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        {rows.length > 0 && (
+          <tbody>
+            {rows.map((row, r) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the table
+              <tr key={r}>
+                {row.children.map((cell, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: as above
+                  <td key={i} align={align(i)}>
+                    {drawAll(cell.children, c, depth + 3)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        )}
+      </table>
+    </div>
+  );
+}
+
+function drawNotes(c: Context): ReactNode {
+  // A footnote may use another, which then joins the list.
+  const items: ReactNode[] = [];
+  for (let i = 0; i < c.used.length; i++) {
+    const note = c.notes.get(c.used[i]);
+    if (note) c.shown.add(note);
+    items.push(<li key={c.used[i]}>{drawAll(note?.children ?? [], c, 2)}</li>);
+  }
+  if (!items.length) return null;
+  return (
+    <ol className="md-notes" aria-label="Footnotes">
+      {items}
+    </ol>
+  );
+}
+
+/** What can't be drawn is shown as it was written. One answer never takes the page with it. */
+class AsWritten extends Component<{ text: string; children: ReactNode }, { text: string; failed: boolean }> {
+  override state = { text: this.props.text, failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  /** Other words are tried again. */
+  static getDerivedStateFromProps(props: { text: string }, state: { text: string }) {
+    return props.text === state.text ? null : { text: props.text, failed: false };
+  }
+  override render() {
+    return this.state.failed ? <Plain text={this.props.text} /> : this.props.children;
+  }
+}
+
+const Plain = ({ text }: { text: string }) => (
+  <div className="md">
+    <p>{text}</p>
+  </div>
+);
+
+function Drawn({ text }: { text: string }) {
+  if (text.length > MAX_MARKDOWN) return <Plain text={text} />;
+  const tree = parseMarkdown(text);
+  const c: Context = { ...definitionsOf(tree), source: text, used: [], shown: new Set() };
+  const words = drawAll(tree.children, c, 1);
+  return (
+    <div className="md">
+      {words}
+      {drawNotes(c)}
+    </div>
+  );
+}
+
+/** Memoized: the page draws again on every engine change, and unchanged words needn't be drawn again. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return (
+    <AsWritten text={text}>
+      <Drawn text={text} />
+    </AsWritten>
+  );
+});
+
+/** A short text on its own line, or the first lines of a longer one: its bold, code and links, and no blocks. */
+export const MarkdownLine = memo(function MarkdownLine({ text }: { text: string }) {
+  if (text.length > MAX_MARKDOWN) return text;
+  const { words, source } = parseInline(text);
+  if (words.length === 1 && words[0].type === "text" && !words[0].value.includes("\n")) return words[0].value;
+  return <span className="md-line">{drawAll(words, { source, links: new Map(), notes: new Map(), used: [], shown: new Set() }, 2)}</span>;
+});
+
+/** An answer in a feed: folded where it is long, so what comes after it stays in sight. */
+export function FoldedMarkdown({ text, max = 440 }: { text: string; max?: number }) {
+  return (
+    <Fold max={max}>
+      <Markdown text={text} />
+    </Fold>
   );
 }

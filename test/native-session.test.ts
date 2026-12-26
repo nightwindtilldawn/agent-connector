@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -220,6 +221,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
     pending,
     key: () => key,
     closed: () => closed,
+    fail: () => respond({ id: last.id, error: { code: -32603, message: "connection lost" } }),
     update: (sessionUpdate: string) => respond({ method: "session/update", params: { sessionId: scenario.session, update: { sessionUpdate } } }),
     noticeModel: (model_id: unknown, sessionId = scenario.session) =>
       respond({ method: "_x.ai/session_notification", params: { sessionId, update: { sessionUpdate: "model_changed", model_id } } }),
@@ -389,6 +391,41 @@ test("the first retry report closes the client and nothing is sent again", async
   assert.ok("error" in (await send("later")));
   assert.deepEqual(f.prompts, ["first"]);
 });
+
+// The owner's amendment of 22 December 2026 lets the provider's client resend during the first
+// trial. It changes nothing here: Connector writes the prompt to the client once.
+for (const [outcome, id] of [
+  ["an answer", "1"],
+  ["a failed request", "2"],
+  ["a retry report", "3"],
+  ["a stop by the owner", "4"],
+] as const)
+  test("the trial writes its prompt once and never again after " + outcome, async (t) => {
+    const f = setup(t, "provider", { id: id.repeat(64), prompt: trialPrompt });
+    f.edit();
+    const { send, route, id: session } = await f.start();
+    // Only the exact synthetic text starts the turn.
+    assert.ok("error" in (await send(trialPrompt + " ")));
+    assert.ok("error" in (await send("owner text")));
+    assert.deepEqual(f.prompts, []);
+    const sent = await send(trialPrompt);
+    assert.ok("id" in sent);
+    // A duplicate while the turn is running starts nothing.
+    assert.ok("error" in (await send(trialPrompt)));
+    if (outcome === "an answer") {
+      f.chunk("AC_GROK_OK_01");
+      f.finish();
+    } else if (outcome === "a failed request") f.fail();
+    else if (outcome === "a retry report") f.update("retry_state");
+    else assert.ok("id" in (await route.interrupt!.request(session)));
+    for (let i = 0; i < 20; i++) await setImmediate();
+    assert.ok("error" in (await send(trialPrompt)));
+    assert.ok("error" in (await send("later")));
+    assert.deepEqual(f.prompts, [trialPrompt]);
+    assert.equal(f.methods.filter((m) => m === "session/prompt").length, 1);
+    // The attempt is spent on every outcome. A new session cannot be opened to send it again.
+    assert.equal(trialUnused(f.db, id.repeat(64)), false);
+  });
 
 test("Provider Managed admits successive owner messages without inclusion evidence, receipts or paid reservations", async (t) => {
   const f = setup(t, "provider");

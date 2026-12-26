@@ -57,13 +57,16 @@ const KIND: Record<string, { priority: Priority; count: keyof RequestCounts }> =
 const kindOf = (r: PendingRequest) => KIND[r.kind] ?? { priority: 3 as Priority, count: "other" as const };
 const noCounts = (): RequestCounts => ({ approval: 0, question: 0, plan: 0, other: 0 });
 
+/** The requests that wait for an answer, each once: not one whose answer was given, unless it surely failed and can be given again. */
+export function unanswered<T extends Pick<PendingRequest, "id" | "delivery">>(requests: readonly T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const r of requests) if (!(r.delivery && !r.delivery.retryable) && !byId.has(r.id)) byId.set(r.id, r);
+  return [...byId.values()];
+}
+
 export function waitingList(sessions: Session[], requests: PendingRequest[]): Waiting[] {
   const byKey = new Map<string, Waiting>();
-  const seen = new Set<string>();
-  for (const r of requests) {
-    if (r.delivery && !r.delivery.retryable) continue;
-    if (seen.has(r.id)) continue; // the same request reported twice counts once
-    seen.add(r.id);
+  for (const r of unanswered(requests)) {
     const key = `${r.agent}:${r.sessionId}`;
     const { priority, count } = kindOf(r);
     const w = byKey.get(key) ?? { key, agent: r.agent, reason: "card", priority, cards: 0, counts: noCounts(), requestIds: [], since: r.createdAt };

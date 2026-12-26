@@ -1,23 +1,27 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, renameSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { test, type TestContext } from "node:test";
+import { before, test, type TestContext } from "node:test";
 import { config } from "../src/config.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
-import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig } from "../src/grok-native-policy.ts";
+import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig, trialDisclosure } from "../src/grok-native-policy.ts";
 import { nativeDescriptor, trialUnused } from "../src/native-session.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { catalogPath, nativeReleases, selectionId } from "../src/native-releases.ts";
+import { catalogPath, enabledConversations, nativeReleases, selectionId } from "../src/native-releases.ts";
 import { Requests } from "../src/requests.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
 async function setup(t: TestContext, signIn = "synthetic noncredential marker") {
@@ -77,7 +81,9 @@ for (const mode of modes) {
     assert.equal(preview.mode, mode);
     const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
     const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
-    await assert.rejects(recordRelease(f.db, config.dataDir, report), /disabled/);
+    assert.deepEqual([...enabledConversations], ["owner", "coding", "collaboration"]);
+    // A session type outside the list is refused before anything is measured or recorded.
+    await assert.rejects(recordRelease(f.db, config.dataDir, report, []), /disabled/);
     assert.equal(releaseQualified(f.registry, release, mode), false);
     assert.equal(f.load().view().choices[0].qualified, true);
     await assert.rejects(f.record({ ...report, firstExchange: " " }));
@@ -109,8 +115,9 @@ for (const mode of modes) {
     const shipping = f.load();
     assert.deepEqual(
       shipping.view().choices.map((c) => c.id),
-      [f.report.id],
+      [f.report.id, ...enabledConversations.map((listed) => selectionId(release, listed))],
     );
+    // This selector's launcher is always the trial's, so a choice for another session type is refused.
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id }));
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id: f.report.id, mode }));
     const wrong = nativeReleases(f.db, f.registry, dataDir, (r, current) => installedGrokLauncher(f.options, r, current), modes);
@@ -177,6 +184,24 @@ test("a changed launch contract invalidates all prior capability evidence withou
   const f = await setup(t);
   const { release } = f.preview;
   const { identity, base, descriptor } = releaseProfile(release);
+  // The first trial's consent names what the owner accepted on 22 December 2026, and what stays fixed.
+  assert.ok(base.disclosure.endsWith(trialDisclosure));
+  for (const stated of [
+    "Connector sends it once.",
+    "one session title request",
+    "after a connection failure it can send the prompt again",
+    "Each of those requests can be charged.",
+    "one attempt",
+  ])
+    assert.ok(trialDisclosure.includes(stated), stated);
+  // Since 23 December 2026 every session type that continues a conversation states the resend in its own words, never the trial's.
+  for (const mode of ["owner", "coding", "collaboration"] as const) {
+    const text = releaseProfile(release, mode).base.disclosure;
+    assert.ok(text.includes("multiple potentially billable turns"), mode);
+    assert.ok(text.includes("After a connection failure Grok Build can send a prompt again, and each request can be charged."), mode);
+    assert.equal(text.includes(trialDisclosure), false, mode);
+    assert.equal(text.includes("one attempt"), false, mode);
+  }
   assert.equal(operations.length, 5);
   // Before cached login, before repeated prompts and summaries were off, then
   // before the client had to ask for file, shell and MCP tools.
@@ -224,7 +249,7 @@ test("desktop selection uses exact qualified launchers without granting billing,
   assert.equal(selected, null);
   assert.deepEqual(
     choices.map((c) => [c.id, c.qualified]),
-    [[f.preview.id, true]],
+    [[f.preview.id, true], ...enabledConversations.map((listed) => [selectionId(f.preview.release, listed), false])],
   );
   const pick = { revision, id: f.preview.id };
   await assert.rejects(control.change({ ...pick, model: "grok-other" }));
@@ -341,7 +366,7 @@ test("a later denial with another expiry supersedes a positive review, even if t
       .load()
       .view()
       .choices.map((c) => c.qualified),
-    [false],
+    [false, false, false, false],
   );
   writeFileSync(f.path, earlier);
   const control = f.load();
@@ -366,6 +391,31 @@ test("a trial cannot outlast the earliest audit purge or move to another ledger"
   } finally {
     db.close();
   }
+});
+
+test("a conversation review can last thirty days, a trial still one", windows, async (t) => {
+  const f = await setup(t);
+  const day = 86_400_000;
+  const input = { ...f.input, expires: Date.now() + 29 * day };
+  // The trial keeps its limit for the same release.
+  await assert.rejects(prepareRelease(input));
+  await assert.rejects(prepareRelease({ ...input, expires: Date.now() + 30 * day + 10_000 }, "owner"));
+  const preview = await prepareRelease(input, "owner");
+  const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
+  const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
+  await assert.rejects(f.record({ ...report, reviewedAt: input.expires - 30 * day - 10_000 }));
+  await f.record(report);
+  assert.equal(releaseQualified(f.registry, preview.release, "owner"), true);
+  assert.equal(releaseQualified(f.registry, preview.release), false);
+  assert.equal(releaseQualified(f.registry, preview.release, "coding"), false);
+  const choices = nativeReleases(f.db, f.registry, config.dataDir, async () => assert.fail("nothing is prepared by a view"), ["owner"]).view().choices;
+  assert.deepEqual(
+    choices.map((c) => [c.mode, c.qualified]),
+    [
+      [undefined, false],
+      ["owner", true],
+    ],
+  );
 });
 
 test("the monitored CLI and scoped desktop transcripts must remain disjoint", windows, async (t) => {

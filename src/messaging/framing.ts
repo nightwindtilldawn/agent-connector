@@ -42,6 +42,11 @@ export function cleanTitle(title: string | null | undefined): string {
   return flat.length > TITLE_MAX ? `${flat.slice(0, TITLE_MAX - 1)}…` : flat;
 }
 
+/** A notice Agent Connector sends itself (a team wake-up): not the user's words and not an agent's. */
+export const NOTICE_HEADER = "[Agent Connector · notice from Agent Connector itself · msg {id}]";
+const NOTICE_PREAMBLE =
+  "This notice comes from Agent Connector itself, not from the user and not from another agent. It asks only for what the line between the markers says. The user's instructions always come first.";
+
 const opening = (id: string) => `<<<agent-message ${id}`;
 const closing = (id: string) => `agent-message ${id}>>>`;
 
@@ -75,4 +80,14 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
   }
   const lines = [head, PREAMBLE, ...(reply ? [reply] : []), opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
   return lines.join("\n");
+}
+
+/**
+ * A notice from Agent Connector itself, with the same markers as a message so a recipient's runtime evidence is read
+ * the same way. No sender is named and no reply is offered: there is nobody to answer.
+ */
+export function frameNotice(input: { id: string; text: string }): string {
+  return [NOTICE_HEADER.replace("{id}", input.id), NOTICE_PREAMBLE, opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)].join(
+    "\n",
+  );
 }
