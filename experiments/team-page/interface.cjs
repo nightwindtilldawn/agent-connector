@@ -145,5 +145,30 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await key("Space");
   await wait('document.querySelector(".msg-workbench").offsetWidth > 0', "the message list to return");
   await shot("message-list");
+  // Exercise native Tab in both directions. A focused element behind the shade
+  // can have a perfectly valid rectangle and still fail all four hit tests.
+  await size([720, 480]);
+  for (const [part, first, theme] of [
+    ["navigation", ".rail .search input", "dark"],
+    ["inspector", '.inspection [aria-label="Collapse inspector"]', "light"],
+  ]) {
+    await load("?view=workspace", theme);
+    const trigger = `[aria-label="Open ${part}"]`;
+    await focus(trigger);
+    await key("Space");
+    await wait(`document.activeElement === ${el(first)}`, part + " initial focus");
+    await shot("drawer-" + part);
+    for (const modifiers of [["shift"], ["shift"], [], [], [], []]) {
+      await key("Tab", modifiers);
+      const visible = await run(`(() => {
+        const active = document.activeElement, r = active.getBoundingClientRect();
+        return !!active.closest(".ui-dialog--side:modal") && !active.matches("dialog") &&
+          [r.left + 3, r.right - 3].every(x => [r.top + 3, r.bottom - 3].every(y => active.contains(document.elementFromPoint(x, y))));
+      })()`);
+      check(visible, part + " focus escaped or was covered");
+    }
+    await key("Escape");
+    await wait(`document.activeElement === ${el(trigger)}`, part + " opener focus");
+  }
   wc.debugger.detach();
 };

@@ -93,7 +93,13 @@ app
             document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
           equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
           sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
-          byColour: look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor,
+          colours: matchMedia("(forced-colors: active)").matches || (look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor),
+          selected: modes.filter((b) => b.getAttribute("aria-pressed") === "true").length === 1 &&
+            modes.every((b) => {
+              const mark = getComputedStyle(b, "::after");
+              return (b.getAttribute("aria-pressed") === "true") ===
+                (mark.content !== "none" && mark.borderBottomStyle === "solid" && parseFloat(mark.borderBottomWidth) >= 1);
+            }),
           fits: modes.every((b) => b.scrollWidth <= b.clientWidth),
           label: modes[1].innerText.replace(/\s+/g, " ").trim(),
           keys: getComputedStyle(document.querySelector(".search .keys")).display !== "none",
@@ -104,10 +110,10 @@ app
       };
       const resize = (key) =>
         c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
-      const balanced = (v) => v.aligned && v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
+      const balanced = (v) => v.aligned && v.equal && v.sameType && v.colours && v.selected && v.fits && v.room >= 0;
       let seen = await c(sidebar);
       if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
-      console.log("PASS", "equal navigation segments, chosen by colour only; search shortcut as keycaps");
+      console.log("PASS", "equal navigation segments with the selected one underlined and search shortcut as keycaps");
       await byText("Active", ".navModes button");
       seen = await c(sidebar);
       if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
@@ -127,8 +133,10 @@ app
       if (!balanced(seen) || !seen.keys) throw Error("sidebar at its default width " + JSON.stringify(seen));
       await c(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })));
       await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
-      const arrow = async (key) => {
-        for (const type of ["keyDown", "keyUp"]) web.sendInputEvent({ type, keyCode: key });
+      const arrow = async (key, modifiers = []) => {
+        web.sendInputEvent({ type: "keyDown", keyCode: key, modifiers });
+        if (key === "Space") web.sendInputEvent({ type: "char", keyCode: " ", modifiers });
+        web.sendInputEvent({ type: "keyUp", keyCode: key, modifiers });
         await pause(130);
       };
       await arrow("Down");
@@ -242,15 +250,29 @@ app
         const real = window.fetch;
         const result = (data, status=200) => new Response(JSON.stringify(data), {status});
         const key = document.querySelector(".generalGroup .person").dataset.id;
-        window.launchCounts = {creates:0, reads:0};
+        window.launchCounts = {creates:0, reads:0, previews:[], other:0};
+        window.previewMode = "empty";
         window.restoreFetch = () => { window.fetch = real; };
         window.fetch = async (path, init) => {
+          if (path === "/api/registry") return result({accounts:[],harnesses:[],snapshot:null});
           if (path === "/api/v1/workbench/native-sessions") {
             const b = JSON.parse(init.body);
-            if (b.action === "preview") return result({project:b.project, token:"sample", options:[
-              {id:"other",name:"Other",disabled:"Provider unavailable"},
-              {id:"sample",name:"Sample",note:"Synthetic desktop provider"},
-            ]});
+            if (b.action === "preview") {
+              window.launchCounts.previews.push(b.project);
+              const disabled = {id:"other",name:"Other",disabled:"Provider requires an existing connection"};
+              const enabled = {id:"sample",name:"Sample",note:"Synthetic desktop provider", models:window.previewMode === "recovered"};
+              if (window.previewMode === "delayed") return new Promise((resolve) => {
+                window.answerDelayed = () => resolve(result({project:b.project, token:"stale", options:[{...enabled, models:true}]}));
+              });
+              if (window.previewMode === "browser") return result({error:"Open the desktop app to start a native session."},403);
+              const options = window.previewMode === "empty" ? [] : window.previewMode === "restricted" ? [disabled] :
+                window.previewMode === "recovered" ? [{...enabled, id:"other", name:"Other"}] : [disabled,enabled];
+              return result({project:b.project, token:"sample", options});
+            }
+            if (b.action !== "create") {
+              window.launchCounts.other++;
+              return result({error:"Unexpected native action"},409);
+            }
             window.launchCounts.creates++;
             if (b.id !== "sample" || b.name !== "Synthetic handoff" || b.token !== "sample") return result({error:"Wrong confirmation"},409);
             return result({key});
@@ -264,22 +286,59 @@ app
         };
       });
       await click('.rail button[aria-label="New session"]');
-      await wait(() => document.querySelector(".wb-dialog .orgForm")?.innerText.includes("Synthetic desktop provider") &&
+      await wait(() => !!document.querySelector(".wb-dialog .ui-empty") && !document.querySelector(".wb-dialog [name=provider]"),
+        "an empty provider list offers recovery, without an empty picker");
+      const anotherProject = (mode) => {
+        const p = document.querySelector(".wb-dialog [name=project]");
+        const other = [...p.options].find(o => o.value && o.value !== p.value);
+        window.previewMode = mode;
+        p.value = other.value;
+        p.dispatchEvent(new Event("change",{bubbles:true}));
+      };
+      await c(anotherProject, "restricted");
+      await wait(() => window.launchCounts.previews.length === 2 && !!document.querySelector(".wb-dialog .ui-empty"), "the owner chose another project");
+      await byText("Check capabilities", ".wb-dialog .ui-empty button");
+      await wait(() => !document.querySelector(":modal") && document.querySelector("#settings-tab-capabilities")?.ariaSelected === "true",
+        "Settings opens directly on Capabilities, with no native modal in the way");
+      await click('[aria-label="Close settings"]');
+      await wait(() => document.activeElement.matches(".wb-dialog:modal [name=project]") &&
+        document.activeElement.value === window.launchCounts.previews[1] && window.launchCounts.previews[2] === window.launchCounts.previews[1] &&
+        document.querySelector(".wb-dialog .ui-empty")?.innerText.includes("Provider requires an existing connection"),
+        "the same project is focused, checked again, and shows its provider's reason");
+      await c(() => void (window.previewMode = "recovered"));
+      await byText("Refresh options", ".wb-dialog .ui-empty button");
+      await wait(() => window.launchCounts.previews.length === 4 && document.querySelector(".wb-dialog [name=provider]")?.value === "" &&
+        document.querySelector(".wb-dialog [type=submit]").disabled && !window.launchCounts.creates && !window.launchCounts.other,
+        "recovering lists providers without asking for models, reviewing settings or starting a session");
+      await c(anotherProject, "delayed");
+      await wait(() => !!window.answerDelayed, "a preview is pending for the other project");
+      await c(anotherProject, "browser");
+      await wait(() => document.querySelector(".wb-dialog [role=alert]")?.innerText.includes("Open the desktop app"),
+        "the project shows the engine's explanation for browser restrictions");
+      await c(() => window.answerDelayed());
+      await pause(160);
+      await wait(() => document.querySelector(".wb-dialog [role=alert]")?.innerText.includes("Open the desktop app") &&
+        !document.querySelector(".wb-dialog [name=provider]") && !window.launchCounts.creates && !window.launchCounts.other,
+        "a late preview cannot replace another project's explanation or ask the provider for models");
+      await click('.wb-dialog button[aria-label="Close"]');
+      await c(() => void (window.previewMode = "normal"));
+      await click('.rail button[aria-label="New session"]');
+      await wait(() => document.querySelector(".wb-dialog form")?.innerText.includes("Synthetic desktop provider") &&
         document.querySelector(".wb-dialog [type=submit]").disabled, "new session uses the available provider and requires a name");
       await click('.wb-dialog button[aria-label="Close"]');
       await wait(() => !document.querySelector(".wb-dialog[open]") && window.launchCounts.creates === 0 &&
         window.launchCounts.reads === 0, "cancelling a native preview starts no session");
       await click('.rail button[aria-label="New session"]');
-      await wait(() => !!document.querySelector(".wb-dialog .orgForm input"), "reopening the form requests a new preview");
+      await wait(() => !!document.querySelector(".wb-dialog form input"), "reopening the form requests a new preview");
       await c(() => {
-        const title = document.querySelector(".wb-dialog .orgForm input");
+        const title = document.querySelector(".wb-dialog form input");
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(title,"Synthetic handoff");
         title.dispatchEvent(new Event("input",{bubbles:true}));
       });
       await wait(() => document.querySelector(".wb-dialog [type=submit]")?.disabled === false, "new session requires explicit creation");
       await capture("native-session");
       await c(() => {
-        const form = document.querySelector(".wb-dialog .orgForm");
+        const form = document.querySelector(".wb-dialog form");
         form.requestSubmit();
         form.requestSubmit();
       });
@@ -449,18 +508,95 @@ app
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Round checkout"), "structured blocker");
       nativeTheme.themeSource = "dark";
       await capture("dark");
-      win.setContentSize(680, 800);
+      web.debugger.attach("1.3");
+      await web.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await c(() => document.querySelector("#sf-rounding .selectTask").focus());
+      win.setContentSize(720, 480);
       await pause(650);
-      await click("#sf-rounding .selectTask");
-      await wait(() => !!document.querySelector(".inspection") && !!document.querySelector(".shade"), "narrow inspector drawer");
+      await arrow("Space");
+      await wait(() => !!document.querySelector(".ui-dialog--side:modal .inspection"), "narrow inspector drawer");
       await wait(
         () => !!document.querySelector(".inspection")?.innerText.includes("Round checkout totals") && !document.querySelector(".rail"),
         "drawer detail",
       );
       await capture("narrow");
-      await click(".shade");
-      await click('[aria-label="Open navigation"]');
-      await wait(() => !!document.querySelector(".rail"), "narrow navigation drawer");
+      await arrow("Escape");
+      await wait(() => document.activeElement.matches("#sf-rounding .selectTask"), "Escape returns to the selected task");
+      const inside = () => {
+        const el = document.activeElement;
+        if (!el.closest(".ui-dialog--side:modal") || el.matches("dialog")) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && [r.left+3, r.right-3].every(x =>
+          [r.top+3, r.bottom-3].every(y => el.contains(document.elementFromPoint(x,y))));
+      };
+      for (const part of ["inspector", "navigation"]) {
+        await c((name) => document.querySelector('[aria-label="Open ' + name + '"]').focus(), part);
+        await arrow("Space");
+        if (!await c(inside)) throw Error("no visible initial focus in " + part);
+        for (const modifiers of [["shift"], ["shift"], ["shift"], [], [], [], [], []]) {
+          await arrow("Tab", modifiers);
+          if (!await c(inside)) throw Error("covered or escaped focus in " + part);
+        }
+        await arrow("Escape");
+        if (!await c((name) => document.activeElement.getAttribute("aria-label") === "Open " + name, part)) throw Error("lost " + part + " opener");
+        console.log("PASS", part, "keeps forward and reverse Tab inside and returns focus");
+      }
+      await arrow("Space");
+      await wait(() => document.activeElement.matches(".rail .search input"), "narrow navigation starts on search");
+      await c(() => document.querySelector('.rail [aria-label="New session"]').focus());
+      await arrow("Space");
+      await wait(() => !!document.querySelector(".wb-dialog:modal"), "a second dialog opened from navigation");
+      await arrow("Escape");
+      await wait(() => document.activeElement.matches('.ui-dialog--side:modal [aria-label="New session"]'), "only the inner dialog closed");
+      await c(() => {
+        const real = window.fetch;
+        window.restoreFetch = () => { window.fetch = real; };
+        window.fetch = async (path, init) => {
+          if (path === "/api/registry") return Response.json({accounts:[],harnesses:[],snapshot:null});
+          if (path === "/api/v1/workbench/native-sessions") {
+            const body = JSON.parse(init.body);
+            if (body.action !== "preview") throw Error("Unexpected native action");
+            return Response.json({project:body.project, token:"synthetic", options:[]});
+          }
+          return real(path,init);
+        };
+      });
+      await arrow("Space");
+      await wait(() => !!document.querySelector(".wb-dialog:modal .ui-empty"), "the nested form offers recovery");
+      await byText("Check capabilities", ".wb-dialog .ui-empty button");
+      await wait(() => !document.querySelector(":modal") && document.querySelector("#settings-tab-capabilities")?.ariaSelected === "true",
+        "Settings temporarily covers both layers");
+      await click('[aria-label="Close settings"]');
+      await wait(() => document.activeElement.matches('.wb-dialog:modal [name=project]'), "focus resumes on the project");
+      await arrow("Escape");
+      await wait(() => document.activeElement.matches('.ui-dialog--side:modal [aria-label="New session"]'), "after Settings, Escape returns to the original launcher");
+      await c(() => window.restoreFetch());
+      for (const type of ["mouseDown", "mouseUp"]) web.sendInputEvent({ type, x: 675, y: 200, button: "left", clickCount: 1 });
+      await wait(() => document.activeElement.matches('[aria-label="Open navigation"]'), "the backdrop returns to the opener");
+      await arrow("Space");
+      await c(() => {
+        const input = document.querySelector(".search input");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"Synthetic child");
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+      });
+      for (const width of [759, 760, 759, 1020]) {
+        win.setContentSize(width, 480);
+        await pause(330);
+        if (!await c((wide) => document.activeElement.matches(".rail .search input") &&
+          document.activeElement.value === "Synthetic child" &&
+          (wide ? !document.querySelector(":modal") : !!document.activeElement.closest(":modal")), width >= 760))
+          throw Error("focus, draft or navigation mode lost at " + width);
+      }
+      await c(() => document.querySelector('[aria-label="Collapse inspector"]').focus());
+      for (const width of [1019, 1020]) {
+        win.setContentSize(width, 480);
+        await pause(330);
+        if (!await c((wide) => document.activeElement.matches('.inspection [aria-label="Collapse inspector"]') &&
+          (wide ? !document.querySelector(":modal") : !!document.activeElement.closest(":modal")), width >= 1020))
+          throw Error("focus or inspector mode lost at " + width);
+      }
+      console.log("PASS", "docking preserves focus and search text on both sides of the breakpoints");
+      web.debugger.detach();
       console.log("Renderer errors", errors);
       if (errors) throw Error("Renderer logged errors");
     } catch (e) {

@@ -286,7 +286,7 @@ describe the earlier build.
 
 The sidebar checks: the synthetic parent session sits under its project's General sessions group with its native
 child under it, and Unassigned is empty. Projects and Active sessions are equal segments with one type
-style, told apart by colour only, at the default width, with either one chosen, and at three narrower widths. The
+style. The selected segment is underlined at the default width, with either one chosen, and at three narrower widths. The
 search shortcut is shown as two keycaps, leaves when the sidebar is narrow, and Ctrl+K still focuses the field.
 A third synthetic session holds two claims in a workstream where it also gave an earlier verdict: the Sessions view
 lists it once as a claim holder with "2 current tasks", and its verdict stays in the review history.

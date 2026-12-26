@@ -449,6 +449,7 @@ export function App() {
           inspector={inspector}
           inbox={inbox}
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
+          settingsOpen={settingsOpen}
           onSettings={openSettings}
           disconnected={!!error}
           team={view === "team"}

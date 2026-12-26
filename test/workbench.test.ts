@@ -190,7 +190,7 @@ test("the role picker offers a role that is part of Team only in a project the b
       act() {},
     };
     const html = renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
-    const picker = html.match(/Role <select[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    const picker = html.match(/<select[^>]* name="role"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
     return [...picker.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   };
   // Team is off in the first project: the engine would refuse the Team role there, so it isn't offered.

@@ -305,15 +305,23 @@ observations). A few older Messaging and Knowledge class names that markup still
 in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
-only shrink:
+only shrink. The test counts references per file, including in files that already use a class.
 
 | Class | Files | Moves to | Owner |
 | --- | --- | --- | --- |
-| `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardRoles.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
-| `ms-input` | `BoardOffers.tsx`, `BoardRoles.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
+| `wb-btn` | `GroupingPreview.tsx`, `ImportGrouping.tsx`, `InitiativePanel.tsx`, `InitiativeSettings.tsx`, `Responsibilities.tsx`, `ScopeControls.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
+| `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
+| `ms-input` | `BoardOffers.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
 | `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
 
 When a file moves over, remove it from the test's list and from this table in the same change.
+
+The Workbench list, reorder and role controls share keyboard handlers with their rows. Move each family
+when changing that workflow, and test the row action separately from nested actions. Retain the immediate
+confirmation and pending behavior of remaining offer, approval and task actions when converting them.
+The provider question form retains native radio grouping and uses the multiline option layout for
+wrapping labels. Statistics uses a native select through `Select` for its date range, with `ChoiceList` for
+the measures and `Segmented` for chart or table. The old `segmented` class is retired.
 
 ## Adding a component or variant
 

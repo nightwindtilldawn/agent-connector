@@ -973,6 +973,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 
+- Sessions keeps questions, answers and replies in reach in narrow windows. Navigation and details
+  can open as keyboard-accessible drawers. Similar session titles keep a distinguishing word or ID.
+  Decision labels, activity text and waiting-strip metadata have stronger contrast.
+- Workbench drawers keep focus inside and return it on close. Role changes report their outcome beside
+  the editor and preserve refused input. Session creation can recheck available providers and open Capabilities.
+- Usage & Billing identifies unsaved rules and guards leaving the editor. Statistics and plan limits
+  distinguish failed and stale reads, offer separate retries and name the time of the last good read.
+  Chart dates work from the keyboard. Patterns match the legend in forced colors. Settings tabs follow
+  their visible direction.
+
 - Team (draft, switched off): the last look before a message is handed over asks once, at its start, for all its parts (`askedOnce`). Since the change below, the run's limiter asked between the look at a wake-up's causes and the handoff: an owner's answer heard there was recorded, and the wake-up it had made needless still went and could take the run's last turn. Of a session that was sent a wake-up, only that wake-up's message is asked about.
 - Team (draft, switched off): the owner's acts on a run, on a plan and on a task ask first as well, through one shared `askFirst` (`src/transaction.ts`). Before, they advanced the run's tasks in transactions of their own: after a worker lost its access, naming another session or reviewer, or editing the task, closed its blocker before the owner's answer or the leader's wake-up that the client had already started on was counted.
 - Team (draft, switched off): before every change to the ledger the engine asks what became of everything on its way in the runs where a worker waits. Before, only a worker's own report asked, and only about the leader of the moment: a wake-up the former leader had started on wasn't counted at the next report, and the owner's answer was lost when the owner took the claim away before the engine's pass had heard that the client started on it.

@@ -4,6 +4,7 @@ import { Activity } from "./WorkstreamActivity.tsx";
 import type { WorkstreamActivityRow } from "../../src/api-types.ts";
 import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
+import { sessionTails } from "./session-labels.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
 import { NewSession } from "./NewSession.tsx";
@@ -82,7 +83,8 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: (section?: "messaging") => void;
+  onSettings: (section?: "messaging" | "capabilities") => void;
+  settingsOpen?: boolean;
   disconnected: boolean;
   /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
   team?: boolean;
@@ -282,9 +284,9 @@ function I({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {
     </svg>
   );
 }
-function Tool({ name, hint, action }: { name: keyof typeof icons; hint: string; action: () => void }) {
+function Tool({ name, hint, action, ref }: { name: keyof typeof icons; hint: string; action: () => void; ref?: React.Ref<HTMLButtonElement> }) {
   return (
-    <button type="button" className="wb-btn square" aria-label={hint} title={hint} onClick={action}>
+    <button ref={ref} type="button" className="wb-btn square" aria-label={hint} title={hint} onClick={action}>
       <I name={name} size={18} />
     </button>
   );
@@ -357,6 +359,7 @@ export function Workspace({
   inbox,
   onSessions,
   onSettings,
+  settingsOpen,
   team: teamView,
   onTeam,
   onWorkspace,
@@ -456,18 +459,20 @@ export function Workspace({
     popup(IMPORT);
     void org.preview();
   }
-  async function act(run: () => Promise<unknown>) {
-    notify("");
+  async function act(run: () => Promise<unknown>, local?: (reason: string | null) => void) {
+    // A project editor reports beside its own control. A delayed save there must never dismiss another form.
+    if (!local) notify("");
     try {
       const done = (await run()) as { result?: { state?: string; reason?: string } };
       const refusal = notApplied(done?.result ?? {});
-      if (refusal) notify(refusal);
+      if (local) local(refusal);
+      else if (refusal) notify(refusal);
       else {
         notify("Changes saved.");
         popup("");
       }
     } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not apply that change.");
+      (local ?? notify)(error instanceof Error ? error.message : "Could not apply that change.");
     } finally {
       changes.dispatchEvent(new Event("change"));
     }
@@ -517,6 +522,15 @@ export function Workspace({
     archiveOwner,
     activeSessions,
   } = data;
+  // Use all sessions, before search, activity or tree filtering. A filtered result keeps the same cue.
+  const tails = useMemo(
+    () =>
+      sessionTails(
+        sessions.map((x) => x.key),
+        titleOf,
+      ),
+    [sessions, titleOf],
+  );
   const archiveCount = sessions.filter((x) => x.archived).length;
   const archiveBusy = sessions.some((x) => archiveOwner.has(x.key) && running(x.key));
   const archiveLabel = (key: string) => (archiveOwner.has(key) ? " · Archived" : "");
@@ -703,7 +717,7 @@ export function Workspace({
   }, [focusRequest]);
   useEffect(() => {
     const quick = (e: KeyboardEvent) => {
-      if (modal || document.querySelector("dialog[open]")) return;
+      if (settingsOpen || modal || document.querySelector("dialog[open]")) return;
       if (
         ((e.ctrlKey || e.metaKey) && ["k", "p"].includes(e.key.toLowerCase())) ||
         (e.key === "/" && !(e.target as HTMLElement).matches("input,select,textarea"))
@@ -720,8 +734,9 @@ export function Workspace({
     };
     window.addEventListener("keydown", quick);
     return () => window.removeEventListener("keydown", quick);
-  }, [modal, width]);
-  const dialog = useRef<HTMLDialogElement>(null);
+  }, [modal, width, settingsOpen]);
+  const openNav = useRef<HTMLButtonElement>(null);
+  const openInspector = useRef<HTMLButtonElement>(null);
   const small = width < 1020,
     tiny = width < 760;
 
@@ -733,23 +748,21 @@ export function Workspace({
     b = small ? Math.min(width - 30, 380) : Math.max(270, Math.min(rw, rightMax));
   useEffect(() => {
     const resize = () => {
-      if (innerWidth < 760 !== tiny || innerWidth < 1020 !== small) show(undefined);
+      // Keep the open pane when it docks, even if it was collapsed on an earlier wide layout. On the
+      // way back down, keep the pane the keyboard is in and leave the other one out of the way.
+      if (overlay === "left" && innerWidth >= 760) {
+        L(true);
+        show(undefined);
+      } else if (overlay === "right" && innerWidth >= 1020) {
+        R(true);
+        show(undefined);
+      } else if (!tiny && innerWidth < 760 && document.activeElement?.closest(".wb .rail")) show("left");
+      else if (!small && innerWidth < 1020 && document.activeElement?.closest(".wb .inspection")) show("right");
       W(innerWidth);
     };
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [tiny, small]);
-  useEffect(() => {
-    if (modal) dialog.current?.showModal();
-    else dialog.current?.close();
-  }, [modal]);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !modal) show(undefined);
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [modal]);
+  }, [tiny, small, overlay]);
   const stream = projectFor(loc.stream),
     project = record(loc.project ?? stream.project),
     list = scope(stream.id);
@@ -1009,6 +1022,20 @@ export function Workspace({
       </details>
     );
   }
+  function sessionLabel(id: string) {
+    const title = titleOf(id),
+      tail = tails.get(id);
+    return (
+      <span className="sessionName">
+        <span className="session-title">{title}</span>
+        {tail && (
+          <span className="session-tail" aria-hidden={title.includes(tail) || undefined}>
+            {tail}
+          </span>
+        )}
+      </span>
+    );
+  }
   function person(id: string, detail?: string, forTask?: Task, inTree = false) {
     const movable = inTree && !locked && shared && arranged.saves === "engine" && canPlaceSession(id) && !archiveOwner.has(id);
     const showStatus = !forTask || currentTask(id) === forTask;
@@ -1029,11 +1056,12 @@ export function Workspace({
         }}
         onDragEnd={stopDrag}
         title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
+        aria-description={personFor(id)?.cwd || personFor(id)?.project || undefined}
         className={"wb-btn person " + (session === id ? "chosen" : "")}
         onClick={() => chat(id)}
       >
         {face(id)}
-        <span className="sessionName">{titleOf(id)}</span>
+        {sessionLabel(id)}
         {detail && <small>{detail}</small>}
         {showStatus ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
       </button>
@@ -1085,7 +1113,7 @@ export function Workspace({
         ? "Archived separately"
         : undefined;
     const branch = (name: React.ReactNode) => (
-      <div className="branchLine" style={{ paddingInlineStart: depth * 18 }}>
+      <div className="branchLine" style={{ paddingInlineStart: `min(${depth * 18}px, 20%)` }}>
         {children.length ? (
           <button
             type="button"
@@ -1528,7 +1556,7 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
-          <Tool name="moon" hint="Settings and theme" action={onSettings} />
+          <Tool name="moon" hint="Settings and theme" action={() => onSettings()} />
         </div>{" "}
       </>
     );
@@ -1769,10 +1797,16 @@ export function Workspace({
     return (
       <div key={v?.id ?? id} className={"sessionLine " + (r && r === v ? "chosen" : "")}>
         {branch(
-          <button type="button" className="wb-btn sessionOpen" title={label(id)} onClick={() => chat(id)}>
+          <button
+            type="button"
+            className="wb-btn sessionOpen"
+            title={label(id)}
+            aria-description={personFor(id)?.cwd || personFor(id)?.project || undefined}
+            onClick={() => chat(id)}
+          >
             {face(id)}
             <span>
-              {titleOf(id)}
+              {sessionLabel(id)}
               <small>
                 {provider(id)} · {role(id)}
                 {archiveLabel(id)}
@@ -2639,6 +2673,8 @@ export function Workspace({
         <NewSession
           projects={projects}
           initial={(session ? personFor(session)?.project : project.id) ?? ""}
+          settingsOpen={settingsOpen}
+          onCapabilities={() => onSettings("capabilities")}
           open={(key, title) => {
             if (title && !aliases[key]?.name) nameStartedSession(key, title);
             changes.dispatchEvent(new Event("change"));
@@ -2829,11 +2865,13 @@ export function Workspace({
           }
         />
         {/* The session-start dialog the workspace has, opened from the room where a project has no session to lead. */}
-        <Dialog open={startingIn !== null} title={NEW_SESSION} onClose={() => startIn(null)}>
+        <Dialog open={startingIn !== null} suspended={settingsOpen} title={NEW_SESSION} onClose={() => startIn(null)}>
           {startingIn !== null && (
             <NewSession
               projects={projects}
               initial={startingIn}
+              settingsOpen={settingsOpen}
+              onCapabilities={() => onSettings("capabilities")}
               open={(key, title) => {
                 if (title && !aliases[key]?.name) nameStartedSession(key, title);
                 changes.dispatchEvent(new Event("change"));
@@ -2845,6 +2883,7 @@ export function Workspace({
       </>
     );
   const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
+  const inspectorTitle = (s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream") + " details";
   return (
     <div className="workspaceRoot">
       <span className="sr-only" role="status">
@@ -2916,22 +2955,33 @@ export function Workspace({
         </div>
       )}
       <div className="wb">
-        {((tiny && nav) || (small && inspect)) && <button type="button" aria-label="Dismiss panel" className="shade" onClick={() => show(undefined)} />}
-        {nav && (
-          <nav className="rail" style={{ width: a }}>
-            {navBody()}
-            {!tiny && (
-              <ResizeHandle
-                width={a}
-                bounds={{ min: 218, max: Math.max(218, leftMax), step: 16, reset: 282 }}
-                onWidth={(n) => setLW(Math.max(218, Math.min(n, leftMax)))}
-              />
-            )}
-          </nav>
-        )}
+        <Dialog
+          open={nav}
+          side="left"
+          title="Workspace navigation"
+          panel
+          docked={!tiny}
+          suspended={settingsOpen}
+          initialFocus={searchInput}
+          returnFocus={openNav}
+          onClose={() => show(undefined)}
+        >
+          {nav && (
+            <nav className="rail" aria-label="Workspace" style={{ width: a }}>
+              {navBody()}
+              {!tiny && (
+                <ResizeHandle
+                  width={a}
+                  bounds={{ min: 218, max: Math.max(218, leftMax), step: 16, reset: 282 }}
+                  onWidth={(n) => setLW(Math.max(218, Math.min(n, leftMax)))}
+                />
+              )}
+            </nav>
+          )}
+        </Dialog>
         <main className="stage">
           <div className="crumb">
-            {!nav && <Tool name="panel" hint="Open navigation" action={() => panel("left")} />}
+            {(!nav || tiny) && <Tool name="panel" ref={openNav} hint="Open navigation" action={() => panel("left")} />}
             {s ? (
               <button type="button" className="wb-btn" onClick={() => go(loc)}>
                 <I name="back" />
@@ -2956,42 +3006,46 @@ export function Workspace({
               </>
             )}
             {s && archiveAction(s.key)}
-            {!inspect && <Tool name="right" hint="Open inspector" action={() => panel("right")} />}
+            {(!inspect || small) && <Tool name="right" ref={openInspector} hint="Open inspector" action={() => panel("right")} />}
           </div>
           {inbox}
           {center()}
         </main>
-        {inspect && (
-          <div className="inspection" style={{ width: b }}>
-            {!small && (
-              <ResizeHandle
-                rightPanel
-                width={b}
-                bounds={{ min: 270, max: Math.max(270, rightMax), step: 16, reset: 336 }}
-                onWidth={(n) => setRW(Math.max(270, Math.min(n, rightMax)))}
-              />
-            )}
-            <div className="navHead">
-              <strong>{s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream"} details</strong>
-              {s && <StatusIndicator {...indicatorStatus({ session: s.key })} />}
-              <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
-            </div>
-            {/* A narrow window's inspector covers the page's own notice. */}
-            {small && notice && <p className="inspectorNotice">{notice}</p>}
-            <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
-              {detailBody()}
-            </div>
-          </div>
-        )}
+        <Dialog
+          open={inspect}
+          side="right"
+          panel
+          title={inspectorTitle}
+          docked={!small}
+          suspended={settingsOpen}
+          returnFocus={openInspector}
+          onClose={() => show(undefined)}
+        >
+          {inspect && (
+            <aside className="inspection" aria-label={inspectorTitle} style={{ width: b }}>
+              {!small && (
+                <ResizeHandle
+                  rightPanel
+                  width={b}
+                  bounds={{ min: 270, max: Math.max(270, rightMax), step: 16, reset: 336 }}
+                  onWidth={(n) => setRW(Math.max(270, Math.min(n, rightMax)))}
+                />
+              )}
+              <div className="navHead">
+                <strong>{inspectorTitle}</strong>
+                {s && <StatusIndicator {...indicatorStatus({ session: s.key })} />}
+                <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
+              </div>
+              {/* A narrow window's inspector covers the page's own notice. */}
+              {small && notice && <p className="inspectorNotice">{notice}</p>}
+              <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
+                {detailBody()}
+              </div>
+            </aside>
+          )}
+        </Dialog>
       </div>
-      <dialog
-        className="wb-dialog"
-        ref={dialog}
-        onClose={(e) => {
-          if (!e.currentTarget.open) popup("");
-        }}
-        aria-label={dialogTitle}
-      >
+      <Dialog open={!!modal} suspended={settingsOpen} panel className="wb-dialog" title={dialogTitle} onClose={() => popup("")}>
         <div className="navHead">
           <strong>{dialogTitle}</strong>
           <Tool name="close" hint="Close" action={() => popup("")} />
@@ -3000,7 +3054,7 @@ export function Workspace({
           {notice && <p role="status">{notice}</p>}
           {modalBody()}
         </div>
-      </dialog>
+      </Dialog>
     </div>
   );
 }

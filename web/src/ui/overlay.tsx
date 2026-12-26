@@ -85,6 +85,7 @@ function OpenDialog({ title, onClose, side = false, docked, panel, suspended, in
   const dock = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const resume = useRef<HTMLElement | null>(null);
+  const invoker = useRef<HTMLElement | null>(null);
   const opener = useRef(returnFocus);
   opener.current = returnFocus;
   const heading = useId();
@@ -126,6 +127,13 @@ function OpenDialog({ title, onClose, side = false, docked, panel, suspended, in
         else restoreIfLost(opener.current);
       } else if (!docked && retained) restoreIfLost(opener.current);
     } else if (!el.open) {
+      // Settings can suspend a drawer and the dialog opened from it together. When the drawer
+      // reopens, its initial control has focus. Restore the original button before showModal
+      // remembers where to return. A dockable pane can have a different opener on each showing.
+      if (!host) {
+        if (invoker.current?.isConnected) invoker.current.focus({ preventScroll: true });
+        else invoker.current = current instanceof HTMLElement ? current : null;
+      }
       el.showModal();
       (retained ?? resume.current ?? initialFocus?.current)?.focus();
       resume.current = null;

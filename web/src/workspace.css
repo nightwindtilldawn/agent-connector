@@ -349,10 +349,34 @@
   color: var(--secondary);
   font-size: 13px;
 }
-.person .sessionName {
+.sessionOpen > span { min-width: 0; }
+.sessionName {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--gap-inline);
+  min-width: 0;
+}
+.sessionName .session-title {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.sessionOpen .session-title:only-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sessionName .session-tail {
+  flex: none;
+  max-width: calc(100% - var(--gap-inline));
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--ink);
+}
+.sessionBranch .sessionBranch .sessionName:has(.session-tail) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .reviewLine > svg,
 .refBtn small {
@@ -674,7 +698,7 @@
 .detailScroll :is(.attempts, .history) > summary {
   padding: 5px 7px 5px 0;
 }
-.detailScroll select {
+.detailScroll select:not(:where(.board-role-form .ui-input)) {
   width: 100%;
   font: inherit;
   border-radius: 6px;
@@ -702,10 +726,6 @@
   display: flex;
   flex-direction: column;
 }
-.wb-dialog::backdrop,
-.shade {
-  background: var(--color-overlay);
-}
 .reading {
   padding: 24px;
   font-size: 14px;
@@ -719,26 +739,12 @@
   font-size: 14px;
   line-height: 1.85;
 }
-.shade {
-  position: fixed;
-  inset: 0;
-  z-index: 21;
+.wb .ui-dialog--side {
+  width: fit-content;
   border: 0;
+  font: inherit;
 }
-@media (max-width: 1019px) {
-  .inspection {
-    position: fixed;
-    inset: 0 0 0 auto;
-    z-index: 22;
-  }
-}
-@media (max-width: 759px) {
-  .rail {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 22;
-  }
-}
+.ui-dialog--side :is(.inspection, .rail) { height: 100%; }
 
 .wb .streamNav .line {
   padding-left: 0;
@@ -878,7 +884,7 @@
 .search:has(input:not(:placeholder-shown)) .keys {
   display: none;
 }
-/* Two equal segments. The chosen one differs by its background and text colour only: weight and size never change. */
+/* The underline stays visible without colour and is separate from the keyboard focus outline. */
 .navModes {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -891,6 +897,7 @@
   gap: 2px;
 }
 .navModes .wb-btn {
+  position: relative;
   justify-content: center;
   height: 28px;
   font-size: 12px;
@@ -909,6 +916,17 @@
 .navModes [aria-pressed="true"] {
   background: var(--sheet);
   color: var(--ink);
+}
+.navModes [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: var(--space-3);
+  bottom: var(--space-1);
+  border-bottom: var(--focus-ring-width) solid currentColor;
+}
+@media (forced-colors: active) {
+  .navModes [aria-pressed="true"]::after { border-bottom-color: ButtonText; }
+  .navModes .wb-btn:focus-visible { outline-color: Highlight; }
 }
 .navModes .tally {
   flex: none;
@@ -1471,6 +1489,10 @@
 /* Below this width the placeholder and a three-digit count no longer fit beside them: the shortcut hint and the
    second word of "Active sessions" leave. Sizes and weights stay as they are. */
 @container (max-width: 264px) {
+  .person .sessionName:has(.session-tail) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
   .search .keys,
   .navModes .wide {
     display: none;
@@ -1502,8 +1524,8 @@
 .wb .taskName,.wb .blockerRef,.wb .taskKey{overflow-wrap:anywhere;white-space:normal}
 .workspaceConversation{display:flex;min-height:0;flex:1;flex-direction:column}
 .workspaceConversation .conversation{min-height:0;flex:1}
-.detailScroll form label{display:grid;margin:8px 0}
-.detailScroll input{min-width:0;padding:5px;color:inherit;background:var(--sheet);border:1px solid var(--line-wb)}
+.detailScroll form label:not(:where(.board-role-form .ui-field-label)){display:grid;margin:8px 0}
+.detailScroll input:not(:where(.board-role-form .ui-input)){min-width:0;padding:5px;color:inherit;background:var(--sheet);border:1px solid var(--line-wb)}
 .reading,.detailScroll,.workspaceFooter,.navScroll{overflow-wrap:anywhere}
 .stage>.held-messages{max-height:35%;overflow:auto}
 /* Which grouping is shown, and the import of this browser's own. */
@@ -1551,7 +1573,8 @@
 .detailScroll .board-project select{margin-left:0}
 .detailScroll :is(.board-roles,.board-guidelines) summary{flex-wrap:wrap;row-gap:2px}
 .detailScroll .board-roles{margin:0}
-.detailScroll .board-role-form label{flex:1 1 100%;min-width:0}
+.detailScroll .board-role-form > :is(label,.ui-field,.roleOutcome){flex:1 1 100%;min-width:0}
+.detailScroll .roleOutcome { scroll-margin-block: var(--space-2); }
 .projectDetails > h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .projectDetails .projectPath > summary { padding-block: 3px; color: var(--quiet); }
 .projectPath > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
