@@ -210,8 +210,10 @@ export class NativeStarts {
     if (start.review && (!shown || shown.id !== review || shown.start !== start || shown.model !== model)) throw new LaunchRefusal(changed);
     this.gate(p, id, provider, start, chosen)();
     const gate = this.gate({ ...p, until: expires }, id, provider, start, chosen);
+    const { open, models, review: settings } = start;
     const current = () => {
-      if (this.integrations.get(id) !== provider || !start.blankWorker) throw new LaunchRefusal(changed);
+      if (this.integrations.get(id) !== provider || !start.blankWorker || open !== start.open || models !== start.models || settings !== start.review)
+        throw new LaunchRefusal(changed);
       gate();
     };
     return {

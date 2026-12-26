@@ -3,9 +3,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { openingWorkers } from "./team-worker-schema.ts";
+import { AuditLog } from "./messaging/audit.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
 import { LaunchRefusal, type NativeStarts, type WorkerStart } from "./native-start.ts";
-import { assertParticipant, executionMode } from "./team-execution.ts";
+import { assertParticipant, executionMode, targetEpoch } from "./team-execution.ts";
 import { approvedRunTaskOf, hiddenScope, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import type { WorkerAction, WorkerOwner, WorkerPolicy, WorkerView } from "./team-worker-api.ts";
@@ -78,7 +79,7 @@ export class TeamWorkers {
     this.deps = deps;
     this.now = deps.clock ?? Date.now;
     // A process restart loses the pinned installation. Never re-dispatch or guess that a client stopped.
-    if (db.prepare("SELECT 1 FROM team_worker_grants WHERE revoked IS NULL LIMIT 1").get())
+    if (db.prepare("SELECT 1 FROM team_worker_grants WHERE revoked IS NULL UNION ALL SELECT 1 FROM team_worker_requests WHERE state='reserved' LIMIT 1").get())
       writeTransaction(db, () => {
         db.prepare("UPDATE team_worker_grants SET revoked=? WHERE revoked IS NULL").run(this.now());
         db.prepare("UPDATE team_worker_requests SET state='cancelled',updated=? WHERE state='reserved'").run(this.now());
@@ -142,6 +143,7 @@ export class TeamWorkers {
       project,
       leaderSession,
       title: row.title,
+      epoch: targetEpoch(this.db, project, row.scope),
       agent: context.task.agent,
       reviewer: context.task.reviewer,
       binding: hash([s.run, s.task, s.revision, s.designation, row.scope, row.generation, row.version, row.identity]),
@@ -166,6 +168,11 @@ export class TeamWorkers {
     }
   }
 
+  /** The owner's displayed selection also guards an A → B → A change before the permission is saved. */
+  private selection(info: ReturnType<TeamWorkers["scope"]>) {
+    return hash([info.binding, info.epoch, info.agent, info.reviewer]);
+  }
+
   private async view(run: string) {
     const r = this.db.prepare("SELECT project,leader FROM team_runs WHERE id=?").get(run) as { project: string; leader: string | null } | undefined;
     if (!r) return deny();
@@ -176,7 +183,7 @@ export class TeamWorkers {
       const scope = { run, task, revision, designation: r.leader };
       try {
         const info = this.scope(scope);
-        return [{ ...scope, ...info, candidates: candidates.filter((c) => this.possible(c.session, scope, project)) }];
+        return [{ ...scope, ...info, binding: this.selection(info), candidates: candidates.filter((c) => this.possible(c.session, scope, project)) }];
       } catch {
         return [];
       }
@@ -186,7 +193,7 @@ export class TeamWorkers {
       .all(run, this.now()) as unknown as Grant[];
     const requests = this.db
       .prepare(`SELECT id,task,caller,action,session,offer,state,payload,updated FROM team_worker_requests WHERE run=?
-      ORDER BY state IN ('requested','quarantined','waiting','opening') DESC,updated DESC LIMIT 100`)
+      ORDER BY (action='create' AND state IN ('assigned','quarantined','waiting','opening')) DESC,state='requested' DESC,updated DESC LIMIT 100`)
       .all(run) as unknown as Receipt[];
     return {
       run,
@@ -237,7 +244,8 @@ export class TeamWorkers {
     const id = randomUUID();
     this.write(() => {
       const current = this.scope(input);
-      if (input.binding !== current.binding || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated") return deny();
+      if (input.binding !== this.selection(current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
+        return deny();
       if (input.reuse.some((s) => !candidates.some((c) => c.session === s) || !this.possible(s, input, project))) return deny();
       for (const item of leases) item.start.current();
       this.db.prepare("UPDATE team_worker_grants SET revoked=? WHERE task=? AND revoked IS NULL AND expires<=?").run(this.now(), input.task, this.now());
@@ -384,7 +392,12 @@ export class TeamWorkers {
         if (a.action === "create") return await this.create(caller, a, id);
         if (a.action === "assign") return await this.assign(caller, a, id);
         if (!a.creation) return deny();
-        const worker = this.receipt(a.creation);
+        const worker = writeTransaction(this.db, () => {
+          const { grant } = this.check(caller, a);
+          const r = this.receipt(a.creation!);
+          if (r.permission !== grant.id || r.action !== "create") return deny();
+          return r;
+        });
         if (a.action === "retire" && (!worker.session || !(await this.deps.idle(worker.session)))) return deny("worker-busy");
         return this.write(() => {
           const { grant } = this.check(caller, a);
@@ -409,7 +422,9 @@ export class TeamWorkers {
         throw error;
       }
     } catch (error) {
-      return { ok: false, code: error instanceof ClaimError ? error.code : "worker-unavailable" };
+      const code = error instanceof ClaimError ? error.code : "worker-unavailable";
+      if (this.listed()) new AuditLog(this.db).record(caller.principal, "team-worker-" + a.action, null, "refused", code, this.now());
+      return { ok: false, code };
     }
   }
 

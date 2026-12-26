@@ -25,6 +25,7 @@ async function setup(named = false) {
     ready: true,
     capacity: true,
     idle: true,
+    probes: 0,
     unavailable: true,
     contact: true,
     current: true,
@@ -100,7 +101,10 @@ async function setup(named = false) {
       adapters: () => [{ id: "sample", startup: "unknown" }],
       wakes: { workerCapacity: () => status.capacity, workerReady: async () => status.ready, workerCurrent: () => status.ready },
       unavailable: async () => status.unavailable,
-      idle: async () => status.idle,
+      idle: async () => {
+        status.probes++;
+        return status.idle;
+      },
     });
   const workers = make();
   let sequence = 0;
@@ -142,7 +146,7 @@ async function setup(named = false) {
     return (await workers.owner(policy)).grants[0].id;
   };
   const start = (grant: string, extra: Partial<WorkerAction> = {}) => act({ action: "create", grant, provider: "sample", model: "permitted", ...extra });
-  return { db, ws, runs, claims, make, status, workers, caller, act, grant, start, view, scope, apply };
+  return { db, ws, runs, claims, make, status, workers, caller, act, grant, start, view, scope, apply, integrations };
 }
 
 test("worker requests default to owner only and exact role, task and trust", async () => {
@@ -174,6 +178,8 @@ test("one durable receipt per identical request, no divergent replay, both launc
   assert.equal((await s.start(grant, { request: "one", model: "other" })).code, "request-reused");
   assert.equal((await s.start(grant)).code, "worker-limit");
   assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", "sample:fresh"]);
+  assert.equal((await s.act({ action: "retire", grant: "foreign", creation: first.id })).ok, false);
+  assert.equal(s.status.probes, 0);
   s.status.idle = false;
   assert.equal((await s.act({ action: "retire", grant, creation: first.id })).code, "worker-busy");
   s.status.idle = true;
@@ -348,4 +354,48 @@ test("composed server restricts desktop grants and debits one wake for a delegat
   assert.equal(s.teamRuns.run(run)?.turnsUsed, 1);
   await s.tick();
   assert.equal(s.teamRuns.run(run)?.turnsUsed, 1);
+});
+
+test("a stale owner preview and a mutated adapter cannot authorize worker creation", async () => {
+  const s = await setup();
+  const before = (await s.view()).tasks[0];
+  await s.apply({ kind: "grant", session: "sample:review", role: "reviewer" });
+  await assert.rejects(s.grant({ binding: before.binding }));
+  const grant = await s.grant();
+  const start = s.integrations.get("sample")!.workbench!.nativeStart!;
+  start.open = async () => {
+    s.status.launches++;
+    return "new";
+  };
+  assert.equal((await s.start(grant)).ok, false);
+  assert.equal(s.status.launches, 0);
+});
+
+test("a retired grant cannot be replayed through assign_task and restart clears orphan preflights", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  await s.start(grant);
+  await s.workers.owner({ action: "revoke", grant, run: s.scope.run });
+  const assignment = await s.claims.assignTask(s.caller(), {
+    designation: s.scope.designation,
+    task: s.scope.task,
+    revision: s.scope.revision,
+    to: "sample:fresh",
+  });
+  assert.equal(assignment.ok, false);
+  const pending = await s.act({ action: "help" });
+  s.db.prepare("UPDATE team_worker_requests SET state='reserved' WHERE id=?").run(pending.id);
+  s.make();
+  assert.equal((await s.view()).requests.find((r) => r.id === pending.id)?.state, "cancelled");
+});
+
+test("revoking the delegation cancels an outstanding designated offer without any permission upgrade", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  const assigned = await s.act({ action: "assign", grant, worker: "sample:existing" });
+  assert.equal(assigned.state, "assigned");
+  await s.workers.owner({ action: "revoke", grant, run: s.scope.run });
+  const claim = await s.claims.claimTask(s.caller("existing"), { task: s.scope.task, offer: assigned.offer });
+  assert.equal(claim.ok, false);
+  assert.equal(s.db.prepare("SELECT 1 FROM work_claims WHERE state='active'").get(), undefined);
 });

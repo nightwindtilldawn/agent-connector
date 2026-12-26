@@ -1417,9 +1417,19 @@ export class TeamWakes {
     if (!i?.sessions || !i.delivery) return false;
     const here = await i.sessions.eligibility(to.sessionId);
     if (!here.ok || here.session.agent !== to.agent || here.session.sessionId !== to.sessionId || here.session.workspace !== project) return false;
-    if (await this.toolless(to, project)) return false;
+    // A missing relay observation is common before a first turn. Still require the live authorization reading
+    // to cover every worker tool, and reject any contradictory or incomplete observed tool list.
+    const readiness = await this.deps.readiness?.([{ ...to, workspace: project, listed: true }]);
+    const now = readiness?.get(session);
+    if (!now || now.connected.state === false || now.authorized.state !== true || now.advertised.state === false) return false;
+    if (
+      !["list_tasks", "claim_task", "report_progress", "release_task"].every(
+        (name) => now.authorized.tools?.includes(name) && (now.advertised.state !== true || now.advertised.tools?.includes(name)),
+      )
+    )
+      return false;
     const busy = await i.delivery.turnActive?.(to.sessionId);
-    return busy !== true && busy !== "unknown" && this.workerCurrent(session, project);
+    return busy === false && this.workerCurrent(session, project);
   }
 
   workerCurrent(session: string, project: string) {
