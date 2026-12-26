@@ -30,7 +30,8 @@ import { SessionOrganization } from "./SessionOrganization.tsx";
 import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
-import { Actions, Button, TeamIcon } from "./ui/index.ts";
+import { teamProjects } from "./team-setup.ts";
+import { Actions, Button, Dialog, TeamIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -89,8 +90,6 @@ type Props = {
   onTeam?: () => void;
   /** Leaves the Team room for the task workspace, where a task opens. */
   onWorkspace?: () => void;
-  /** Told whether any project has Team on: the app's navigation offers Team only then. */
-  onTeamProjects?: (any: boolean) => void;
 };
 const IMPORT = "Import this browser's grouping";
 const CREATE = "New workstream";
@@ -200,11 +199,6 @@ export function Workbench(props: Props) {
   const held = useSyncExternalStore(guidelineDrafts.subscribe, guidelineDrafts.held);
   const guided = useMemo(() => guidelineProjects([], guidelines.list?.projects ?? [], held), [guidelines.list, held]);
   const landing = props.onLanding;
-  const teamAnywhere = board ? board.projects.some(teamShown) : undefined;
-  const tellTeam = props.onTeamProjects;
-  useEffect(() => {
-    if (teamAnywhere !== undefined) tellTeam?.(teamAnywhere);
-  }, [teamAnywhere, tellTeam]);
   const asked = operations.view?.open.length ?? (operations.problem ? 0 : null);
   const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited, asked) : null;
   useEffect(() => {
@@ -541,6 +535,8 @@ export function Workspace({
   }
   const start: Place = { stream: streams.find((s) => !s.archived && scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
   const [saved, set] = useState(start);
+  // The project a session is being started in from the Team room, while that dialog is open there.
+  const [startingIn, startIn] = useState<string | null>(null);
   // An open task stays open, with its decisions, when another window places it elsewhere.
   const opened = saved.project === undefined ? tasks.find((x) => x.id === saved.task) : undefined;
   const loc = opened && opened.stream !== saved.stream ? { ...saved, stream: opened.stream } : streams.some((s) => s.id === saved.stream) ? saved : start;
@@ -2791,42 +2787,62 @@ export function Workspace({
   // The Team room takes the whole view: it is its own destination, with everything this view derived as its context.
   if (teamView)
     return (
-      <TeamRoom
-        projects={projects.filter((p) => teamShown(board.projects.find((b) => b.project === p.id))).map((p) => ({ id: p.id, name: p.name }))}
-        context={{
-          sessions: sessions.map((x) => ({
-            key: x.key,
-            agent: x.agent,
-            title: x.title,
-            state: x.state,
-            working: running(x.key),
-            parentKey: x.parentKey,
-            replies: canReply(input.find((s) => s.key === x.key)),
-          })),
-          placed: new Map(tasks.map((t) => [t.id, t.stream])),
-          requests,
-          agentName: (id) => AGENTS[id]?.name ?? id,
-        }}
-        changes={changes}
-        openMessaging={() => onSettings("messaging")}
-        hasTask={(id) => tasks.some((q) => q.id === id)}
-        openTask={(id) => {
-          const q = tasks.find((x) => x.id === id);
-          if (!q) return;
-          onWorkspace?.();
-          pick(q, undefined, "Plan");
-          revealFocused.current = true;
-        }}
-        openSession={(key) => openSession(key)}
-        createWorkstream={
-          shared && !locked
-            ? async (project, name) => {
-                await org.change({ action: "create", project, name });
+      <>
+        <TeamRoom
+          // Every project is listed, each with whether Team is on: one with Team off is set up there, and has no room.
+          projects={teamProjects(projects, board)}
+          current={project.id}
+          board={board}
+          startSession={startIn}
+          context={{
+            sessions: sessions.map((x) => ({
+              key: x.key,
+              agent: x.agent,
+              title: x.title,
+              state: x.state,
+              working: running(x.key),
+              parentKey: x.parentKey,
+              replies: canReply(input.find((s) => s.key === x.key)),
+            })),
+            placed: new Map(tasks.map((t) => [t.id, t.stream])),
+            requests,
+            agentName: (id) => AGENTS[id]?.name ?? id,
+          }}
+          changes={changes}
+          openMessaging={() => onSettings("messaging")}
+          hasTask={(id) => tasks.some((q) => q.id === id)}
+          openTask={(id) => {
+            const q = tasks.find((x) => x.id === id);
+            if (!q) return;
+            onWorkspace?.();
+            pick(q, undefined, "Plan");
+            revealFocused.current = true;
+          }}
+          openSession={(key) => openSession(key)}
+          createWorkstream={
+            shared && !locked
+              ? async (project, name) => {
+                  await org.change({ action: "create", project, name });
+                  changes.dispatchEvent(new Event("change"));
+                }
+              : undefined
+          }
+        />
+        {/* The session-start dialog the workspace has, opened from the room where a project has no session to lead. */}
+        <Dialog open={startingIn !== null} title={NEW_SESSION} onClose={() => startIn(null)}>
+          {startingIn !== null && (
+            <NewSession
+              projects={projects}
+              initial={startingIn}
+              open={(key, title) => {
+                if (title && !aliases[key]?.name) nameStartedSession(key, title);
                 changes.dispatchEvent(new Event("change"));
-              }
-            : undefined
-        }
-      />
+                startIn(null);
+              }}
+            />
+          )}
+        </Dialog>
+      </>
     );
   const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
   return (

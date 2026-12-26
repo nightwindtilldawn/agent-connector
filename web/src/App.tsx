@@ -285,10 +285,6 @@ export function App() {
   }, [title]);
 
   const inWorkspace = view === "home" || view === "workspace" || view === "team";
-  // Whether any project has Team on. The workbench says so from the board it reads anyway, whenever it is shown. This
-  // page reads nothing for it: with Team off everywhere it asks the engine exactly what it asked before Team. So on
-  // Messages and Usage the top bar offers Team once the workbench has been shown in this visit, which it is at the start.
-  const [teamAnywhere, setTeamAnywhere] = useState(false);
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);
@@ -381,7 +377,9 @@ export function App() {
         onOpenWaiting={openSession}
         onOpenWorkspace={() => openView("workspace")}
         workspaceOpen={inWorkspace && view !== "team"}
-        onOpenTeam={teamAnywhere || view === "team" ? () => openView("team") : undefined}
+        // Team is a destination from the first launch, whatever any project's setting: with Team off it opens the
+        // project's setup, which changes nothing by being opened. This page reads nothing for it.
+        onOpenTeam={() => openView("team")}
         teamOpen={view === "team"}
         hooks={hooks}
         onOpenSettings={openSettings}
@@ -434,7 +432,6 @@ export function App() {
           team={view === "team"}
           onTeam={() => openView("team")}
           onWorkspace={() => openView("workspace")}
-          onTeamProjects={setTeamAnywhere}
         />
       ) : (
         <>

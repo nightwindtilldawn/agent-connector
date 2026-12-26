@@ -193,8 +193,13 @@ type Props = {
   openSession: (session: string) => void;
   /** Opens Settings at Messaging. The page never changes that setting itself. */
   openMessaging: () => void;
-  /** The projects that have Team on, for the selector: this one alone where nothing else is given. */
-  projects?: ReadonlyArray<{ id: string; name: string }>;
+  /**
+   * The projects of the selector: this one alone where nothing else is given. One with Team off is listed too, and
+   * choosing it leaves this page for that project's setup.
+   */
+  projects?: ReadonlyArray<{ id: string; name: string; on?: boolean }>;
+  /** Opens the app's own way to start a session, in a project. Left out where there is none here. */
+  startSession?: (project: string) => void;
   onProject?: (id: string) => void;
   /** Creates a workstream in this project. It rejects with why it couldn't. Left out where one can't be created now. */
   createWorkstream?: (name: string) => Promise<void>;
@@ -306,6 +311,7 @@ export function TeamPage({
   openMessaging,
   projects = [project],
   onProject = () => {},
+  startSession,
   createWorkstream,
 }: Props) {
   const [load, show] = useState<TeamLoad>();
@@ -984,7 +990,20 @@ export function TeamPage({
         <StartRun {...shared} openMessaging={leaving(openMessaging)} done={() => setSheet(null)} />
       </Dialog>
       <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
-        <Leader {...shared} section={leading} openSession={sample ? undefined : leaving(openSession)} />
+        <Leader
+          {...shared}
+          section={leading}
+          openSession={sample ? undefined : leaving(openSession)}
+          startSession={
+            sample || !startSession
+              ? undefined
+              : () => {
+                  // One dialog at a time: the leader's closes for the one that starts a session.
+                  setSheet(null);
+                  startSession(project.id);
+                }
+          }
+        />
       </Dialog>
       <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
         <div className="ui-stack">
@@ -1126,8 +1145,9 @@ export function Leader({
   control,
   outcome,
   openSession,
+  startSession,
   section,
-}: Shared & { openSession?: (session: string) => void; section: RefObject<HTMLElement | null> }) {
+}: Shared & { openSession?: (session: string) => void; startSession?: () => void; section: RefObject<HTMLElement | null> }) {
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
   const choices = leaderChoices(data);
@@ -1165,6 +1185,14 @@ export function Leader({
       </StatusList>
       {lane !== null && (
         <p className="team-meta">{data.leader ? `Leads ${partName(data, lane)} only.` : `This run is led for ${partName(data, lane)} only.`}</p>
+      )}
+      {/* The project has no session to choose, as the line above says. The app's own dialog starts one: nothing is sent to it. */}
+      {startSession && data.candidates?.length === 0 && !data.leaders.length && !data.leader && (
+        <Actions>
+          <PressButton variant="primary" subject="start-session" onPress={startSession}>
+            Start a session
+          </PressButton>
+        </Actions>
       )}
       {choices.length + others.length > 0 && (
         <div className="ui-form-row">

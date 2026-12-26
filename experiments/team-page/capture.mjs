@@ -21,6 +21,9 @@
 // The modes above drive the page as it was before the Team room (window.cjs: the project page's "Project view" control
 // and the sections' old places). They have not been moved over to the room, and stop where they open the Team view.
 //
+// setup   Setting Team up from the Team destination (setup.cjs, by itself): Team in the top bar with Team off
+//         everywhere, the setup of a project, each step confirmed or kept, two projects with one of them off, and Team
+//         turned off again. setup-<what>-<theme>-<width>x<height>.png. With --against, before-….png of that build first.
 // room    The Team room as the app's own destination (room.cjs, in a window of its own, so it is asked for by itself):
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
@@ -85,6 +88,8 @@ async function openWorld({ web = "this", team = true, replies = false } = {}) {
 
 // ---- the sessions' part ----
 
+/** The second project of the setup walk: a folder beside the first. */
+const second = () => join(world.project, "..", "Second shop");
 const runId = () => world.runs.list(world.project)[0].id;
 const taskId = (key) => world.runs.tasks(runId()).find((t) => t.key === key).task;
 const revision = (key) => world.state.task(taskId(key)).revision;
@@ -117,6 +122,32 @@ const proposeDone = (player, key, claim, summary) =>
 let more = 0;
 const steps = {
   "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
+  // ---- setting Team up from the Team destination (setup.cjs) ----
+  /** A second project, with agent claims on Ask, no session and Team off. */
+  "second-project": () => {
+    world.claims.setSettings(second(), { mode: "ask" });
+    world.changed();
+  },
+  "claims-off": () => {
+    world.claims.setSettings(world.project, { mode: "off" });
+    world.changed();
+  },
+  /** Team off in every project, as from Project details in another window. */
+  "team-off-everywhere": () => {
+    for (const project of [world.project, second()]) world.claims.setSettings(project, { team: "off" });
+    world.changed();
+  },
+  /** What the engine has saved for the two projects: the page's own words are never the proof of it. */
+  saved: () =>
+    Object.fromEntries(
+      [
+        ["first", world.project],
+        ["second", second()],
+      ].map(([name, project]) => {
+        const { mode, team, organize, offers, acceptance } = world.claims.settings(project);
+        return [name, { project, mode, team, organize, offers, acceptance }];
+      }),
+    ),
   /** The leader's own conversation since the run began. */
   talk: () => {
     world.say("lead", "owner", "Please start with the reset bug: it is what people write to us about.");
@@ -499,7 +530,7 @@ const steps = {
 
 let code = 0;
 try {
-  const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : "window.cjs")], {
+  const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : args.only === "setup" ? "setup.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     windowsHide: true,
     env: {
@@ -517,7 +548,7 @@ try {
   child.on("message", async ({ id, world: open, step }) => {
     try {
       const answer = open ? await openWorld(open) : await steps[step]();
-      child.send({ id, answer: open ? answer : null });
+      child.send({ id, answer: answer ?? null });
     } catch (error) {
       child.send({ id, error: String(error?.stack ?? error) });
     }

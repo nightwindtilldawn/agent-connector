@@ -968,11 +968,23 @@ test("with Team on nowhere, the room's address reads nothing that this browser k
   const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
   const none = () => {};
-  const page = { context: {}, changes: new EventTarget(), hasTask: () => true, openTask: none, openSession: none, openMessaging: none };
+  const board = { projects: [{ project: "a", mode: "off", team: "off" }], tasks: [] };
+  const page = { context: {}, changes: new EventTarget(), hasTask: () => true, openTask: none, openSession: none, openMessaging: none, board };
   try {
-    // `?view=team` while no project has Team on: the room says so, and nothing of Team was read from the browser.
-    const off = written(renderToStaticMarkup(createElement(TeamRoom, { ...page, projects: [] })));
-    assert.match(off, /^Team \| No project has Team turned on\./);
+    // `?view=team` while no project has Team on: the room shows a project's setup, and nothing of Team was read from
+    // the browser, also where it kept the room of a project that had Team on once.
+    const off = written(
+      renderToStaticMarkup(
+        createElement(TeamRoom, {
+          ...page,
+          projects: [
+            { id: "a", name: "First", on: false },
+            { id: "b", name: "Second", on: false },
+          ],
+        }),
+      ),
+    );
+    assert.match(off, /^Team \| Project \| First · Team off \| Second · Team off \| a \| Set up Team for this project \|/);
     assert.deepEqual(
       read.filter((key) => key.includes("team")),
       [],
@@ -984,8 +996,8 @@ test("with Team on nowhere, the room's address reads nothing that this browser k
       createElement(TeamRoom, {
         ...page,
         projects: [
-          { id: "a", name: "First" },
-          { id: "b", name: "Second" },
+          { id: "a", name: "First", on: true },
+          { id: "b", name: "Second", on: true },
         ],
       }),
     );
