@@ -1284,7 +1284,10 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 .msg-layout .details-resize:hover::after { background: var(--color-accent-fill); }
 :root.resizing-right .msg-layout .details-resize::after { background: var(--color-border-strong); }
 .msg-layout .details-resize:focus-visible::after { background: var(--color-focus-ring); }
-.msg-layout :is(button,a,summary,select,input,[tabindex]):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.msg-layout :is(button,a,summary,select,input,[tabindex]):focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset);
+  scroll-margin-block: calc(var(--focus-ring-width) + var(--focus-ring-offset));
+}
 .msg-header { flex: none; padding: 17px 20px 12px; }
 .msg-heading, .msg-heading-actions, .msg-filters, .msg-evidence, .msg-controls, .msg-budget, .msg-reading-actions, .msg-exchange-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .msg-heading { justify-content: space-between; }

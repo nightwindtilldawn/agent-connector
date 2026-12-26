@@ -138,11 +138,14 @@ const steps = {
   "interface-message": () => {
     const now = Date.now();
     const sender = JSON.stringify({ kind: "agent-session", agent: "claude", sessionId: "lead", trust: "routing", evidence: [] });
-    world.db.prepare(
+    const insert = world.db.prepare(
       `INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,
         from_agent,from_session,to_agent,to_session,text,state,created_at,updated_at)
-        VALUES ('m-preview','agent-message/1','x-preview','i-preview','preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
-    ).run(sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+        VALUES (?,'agent-message/1',?,?,'preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
+    );
+    insert.run("m-preview", "x-preview", "i-preview", sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+    const letter = Array.from({ length: 35 }, (_, i) => `Paragraph ${i} about the mobile reset flow and this deadline.`).join("\n\n");
+    insert.run("m-letter", "x-letter", "i-letter", sender, letter, now - 1000, now - 1000);
     world.changed();
   },
   "interface-progress": async () => {

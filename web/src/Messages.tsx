@@ -125,6 +125,42 @@ export function messageSessionNames(people: Map<string, Participant>, sessions: 
   return { name: (p: Participant) => names.get(address(p)) ?? agentName(p), ambiguous };
 }
 
+// In short panes the filters or addresses scroll with the content. CSS can reset
+// scrollTop to zero before ResizeObserver runs, so remember the last reading
+// position relative to the content, independent of which box owns the scroll.
+function keepMessagePosition(content: HTMLElement | null) {
+  const pane = content?.parentElement;
+  if (!content || !pane) return;
+  const host = () => (getComputedStyle(content).overflowY === "visible" ? pane : content);
+  const headerHeight = () => content.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+  let current = host();
+  let position = 0;
+  const remember = () => {
+    if (pane.clientHeight && current === host()) position = current === pane ? pane.scrollTop - headerHeight() : content.scrollTop;
+  };
+  remember();
+  const observer = new ResizeObserver(() => {
+    if (!pane.clientHeight) return;
+    const next = host();
+    if (current !== next) {
+      current = next;
+      current.scrollTop = position > 0 ? position + (current === pane ? headerHeight() : 0) : 0;
+    }
+    const focus = document.activeElement;
+    if (focus && focus !== content && pane.contains(focus) && focus.matches(":focus-visible")) {
+      focus.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  });
+  observer.observe(pane);
+  pane.addEventListener("scroll", remember);
+  content.addEventListener("scroll", remember);
+  return () => {
+    observer.disconnect();
+    pane.removeEventListener("scroll", remember);
+    content.removeEventListener("scroll", remember);
+  };
+}
+
 export function MessagesPage({
   changes,
   sessions,
@@ -151,6 +187,7 @@ export function MessagesPage({
   const [session, setSession] = useState<string>(() => window.history.state?.messageList?.session ?? "");
   const [state, setState] = useState<string>(() => window.history.state?.messageList?.state ?? "");
   const journal = useRef<HTMLElement>(null);
+  useLayoutEffect(() => keepMessagePosition(journal.current), []);
   const inspector = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const showInspectorButton = useRef<HTMLButtonElement>(null);
@@ -608,7 +645,7 @@ export function MessageDetails({
   const byEngine = !("agent" in m.from) && m.from.kind === "system";
   const canAttemptAgain = undelivered && m.text !== null && !byEngine;
   return (
-    <div className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
+    <div ref={keepMessagePosition} className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
       {mobileFeedback}
       <section>
         <div className="msg-evidence">

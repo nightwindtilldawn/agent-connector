@@ -170,10 +170,38 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   })()`);
   check(visibleMessage, "the message inspector clips the delivered message at 200%");
   await shot("message-zoom");
+  await focus("#msg-tab-details");
+  await key("Right");
+  await wait('document.activeElement.matches("#msg-tab-limits") && document.querySelector("#msg-panel-limits .msg-inspector-scroll")?.clientHeight > 0', "limits after reading a message at 200%");
   await focus(".msg-inspector .msg-narrow");
   await key("Space");
   await wait('document.activeElement.matches(".msg-row-pick")', "return to the opened message");
   wc.setZoomFactor(1);
+
+  // A long message must keep both the reading position and the focused control
+  // when the addresses switch between pinned and scrolling with the message.
+  await size([390, 700]);
+  await key("End");
+  await key("Space");
+  const paragraph = ".msg-content > .msg-body p:nth-of-type(15)";
+  await wait(el(paragraph), "the long exchange");
+  await focus(".msg-detail-body");
+  await run(`${el(paragraph)}.scrollIntoView({ block: "start", behavior: "instant" })`);
+  await sleep(100);
+  const onScreen = (selector) => run(`(() => {
+    const node = ${el(selector)}, r = node.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every(y => node.contains(document.elementFromPoint(r.left + 8, y)));
+  })()`);
+  for (const height of [300, 700]) {
+    await size([390, height]);
+    check(await onScreen(paragraph), "lost the current paragraph at height " + height);
+  }
+  await focus(".msg-reading-actions button");
+  await size([390, 300]);
+  check(await run('document.activeElement.matches(".msg-reading-actions button")') && await onScreen(".msg-reading-actions button"), "lost Copy message when shrinking");
+  await key("Tab");
+  await size([390, 650]);
+  check(await run('document.activeElement.matches(".msg-technical summary")') && await onScreen(".msg-technical summary"), "lost Technical details when growing");
 
   // Exercise native Tab in both directions. A focused element behind the shade
   // can have a perfectly valid rectangle and still fail all four hit tests.
