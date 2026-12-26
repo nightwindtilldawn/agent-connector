@@ -1,5 +1,6 @@
 // Only the delivery fixtures: synthetic scoped leaders on the real ledger, with membership maintained by storage.
 // No plan, offer, worker launch or permissions are needed to exercise a native handoff.
+import "./homes.ts";
 import { randomUUID } from "node:crypto";
 import type { Db } from "../../src/db.ts";
 

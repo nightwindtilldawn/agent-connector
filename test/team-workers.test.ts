@@ -156,7 +156,7 @@ test("worker requests default to owner only and exact role, task and trust", asy
   assert.equal(request.state, "requested");
   await s.workers.owner({ action: "resolve", id: request.id, run: s.scope.run });
   assert.equal((await s.act({ action: "help", reason: "need a worker", request: "help" })).state, "released");
-  assert.equal((await s.act({ action: "reviewer" })).state, "requested");
+  assert.equal((await s.act({ action: "request-review" })).state, "requested");
   assert.equal(s.status.launches, 0);
   assert.equal(s.runs.tasks(s.scope.run)[0].reviewer, null);
   assert.equal((await s.act({ action: "list" }, s.caller("existing"))).ok, false);

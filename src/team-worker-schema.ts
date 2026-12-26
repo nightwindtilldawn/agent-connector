@@ -14,7 +14,7 @@ export function teamWorkerSchema(db: Db) {
     CREATE TABLE team_worker_requests(
       id TEXT PRIMARY KEY, caller TEXT NOT NULL, request TEXT NOT NULL, transport TEXT NOT NULL, payload TEXT NOT NULL,
       run TEXT NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL, leader TEXT NOT NULL, permission TEXT,
-      action TEXT NOT NULL CHECK(action IN ('create','assign','retire','cancel','help','reviewer')),
+      action TEXT NOT NULL CHECK(action IN ('create','assign','retire','cancel','help','request-review')),
       state TEXT NOT NULL CHECK(state IN ('requested','reserved','opening','waiting','assigned','refused','quarantined','cancelled','released')),
       session TEXT, offer TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL,
       UNIQUE(caller, request), UNIQUE(caller, transport)

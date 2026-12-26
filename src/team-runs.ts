@@ -85,6 +85,7 @@ export const TEAM_REFUSALS = {
 } as const;
 
 export interface TeamRunsDeps {
+  checkout?: import("./team-execution.ts").CheckoutReader;
   /** The same fresh project instance check used for a workstream grant. */
   scopeIdentity?: (project: string) => string | null;
 
@@ -379,7 +380,7 @@ export class TeamRuns {
       for (const scope of ["", ...scopes.map((s) => String(s.id))]) targets.push(this.target(project, scope));
     }
     const unresolved = this.db
-      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_owner_handoffs h WHERE uncertain=1 AND
+      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_prompt_handoffs h WHERE uncertain=1 AND
         (project=? OR (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live'))) ORDER BY sent_at`)
       .all(project, project);
     return { ...policy, targets, ...(unresolved.length && { unresolved }) };
@@ -389,9 +390,9 @@ export class TeamRuns {
     if (typeof project !== "string" || typeof id !== "string") throw new ClaimError("invalid", "Choose the unresolved handoff.");
     return this.tx(() => {
       const resolved = this.db
-        .prepare(`DELETE FROM team_owner_handoffs WHERE id=? AND (project=? OR
-          (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=team_owner_handoffs.session AND d.project=? AND d.state='live'))) AND uncertain=1
-        AND NOT EXISTS (SELECT 1 FROM turn_records WHERE session=team_owner_handoffs.session AND ended IS NULL AND idle_at IS NULL)`)
+        .prepare(`DELETE FROM team_prompt_handoffs WHERE id=? AND (project=? OR
+          (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=team_prompt_handoffs.session AND d.project=? AND d.state='live'))) AND uncertain=1
+        AND NOT EXISTS (SELECT 1 FROM turn_records WHERE session=team_prompt_handoffs.session AND ended IS NULL AND idle_at IS NULL)`)
         .run(id, project, project);
       if (!resolved.changes) throw new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
       this.audit.record({ kind: "user" }, "work-resolve-handoff", id, "resolved", null, this.clock());
@@ -1103,7 +1104,7 @@ export class TeamRuns {
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     if (binding.sender_run && !binding.run)
       return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
-    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder))
+    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder, this.deps.checkout))
       return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
     // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;

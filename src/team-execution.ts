@@ -1,9 +1,7 @@
 // ADR 0009. Scope comes from the recorded run and delegation, never from the room's
 // filter, automatic placement, a branch name, or a thread marker.
+import type { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
-import { Projects } from "./messaging/projects.ts";
-import { directoryId } from "./messaging/project-consent.ts";
-import { verifyCheckout } from "./workstream-checkouts.ts";
 import { ClaimError } from "./working-errors.ts";
 
 export type ExecutionMode = "single" | "workstreams";
@@ -17,6 +15,8 @@ export interface ExecutionTarget {
 }
 
 export function executionPolicy(db: Db, project: string): { mode: ExecutionMode; revision: number } {
+  // Historical upgrade fixtures can start a run before applying the new migrations.
+  if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 46) return { mode: "single", revision: 0 };
   return (
     (db.prepare("SELECT mode,revision FROM team_execution WHERE project=?").get(project) as { mode: ExecutionMode; revision: number } | undefined) ?? {
       mode: "single",
@@ -71,29 +71,68 @@ export function assertParticipant(db: Db, run: string, session: string) {
     throw participantRefusal();
 }
 
+// Observation proves a prompt started. Only a fresh affirmative client reading
+// can close the gap to a possibly delayed turn log. Never release a later handoff
+// that appeared while the client was being read. Open records still hold separately.
+export async function settleStarted(db: Db, integrations: Integrations): Promise<boolean> {
+  const rows = db.prepare("SELECT id,session,sent_at FROM team_prompt_handoffs WHERE started=1").all() as { id: string; session: string; sent_at: number }[];
+  const snapshot = Map.groupBy(rows, (r) => r.session);
+  let changed = false;
+  await Promise.all(
+    Array.from(snapshot, async ([session, held]) => {
+      const split = session.indexOf(":");
+      const integration = integrations.get(session.slice(0, split)),
+        id = session.slice(split + 1);
+      let idle = false,
+        known = false;
+      try {
+        if (integration?.turnEvidence) {
+          const evidence = await integration.turnEvidence(id, Math.max(...held.map((r) => r.sent_at)));
+          idle = evidence === "idle" || evidence === "gone";
+          known = idle || evidence === "busy";
+        } else {
+          const busy = await integration?.delivery?.turnActive?.(id);
+          idle = busy === false;
+          known = typeof busy === "boolean";
+        }
+      } catch {
+        /* An unreadable client leaves an owner decision. */
+      }
+      for (const h of held) {
+        const result = idle
+          ? db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND started=1").run(h.id)
+          : db.prepare("UPDATE team_prompt_handoffs SET uncertain=? WHERE id=? AND started=1 AND uncertain<>?").run(Number(!known), h.id, Number(!known));
+        if (result.changes) changed = true;
+      }
+    }),
+  );
+  return changed;
+}
+
 // A folder hold in parallel mode spans the whole checkout and the interval between
 // journal reservation and observation of the turn. Unverified roots serialize. Each
 // placement is read afresh, so a display binding is never a delivery permission.
-export function checkoutHeld(db: Db, run: string, recipient: string, listed: string | null): boolean {
+export type CheckoutReader = (folder: string) => { project: string; identity: string; root: string } | null;
+export function checkoutHeld(db: Db, run: string, recipient: string, listed: string | null, verify?: CheckoutReader): boolean {
   const project = db.prepare("SELECT project FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run)?.project;
   if (typeof project !== "string") return false;
   const occupied = db
-    .prepare(`SELECT DISTINCT live.session, coalesce(l.folder,t.folder,s.cwd) folder
+    .prepare(`SELECT DISTINCT live.session, coalesce(l.folder,t.folder,h.folder,s.cwd) folder
     FROM team_draining live LEFT JOIN team_membership m ON m.session=live.session
     LEFT JOIN turn_records l ON l.session=live.session AND l.ended_at IS NULL AND l.idle_at IS NULL
     LEFT JOIN team_delivery_draining d ON d.session=live.session
     LEFT JOIN team_turns t ON t.message=d.message AND t.run=d.run
+    LEFT JOIN team_prompt_handoffs h ON h.session=live.session
     LEFT JOIN sessions s ON s.key=live.session
-    JOIN team_runs r ON r.id=coalesce(d.run,m.run,m.previous)
+    JOIN team_runs r ON r.id=coalesce(d.run,h.run,m.run,m.previous)
     WHERE live.session<>? AND r.project=? AND r.id<>?`)
     .all(recipient, project, run);
   if (!occupied.length) return false;
-  if (!listed) return true;
-  const deps = { projects: new Projects(db), identify: directoryId };
-  const mine = verifyCheckout(deps, listed);
+  if (!listed || !verify) return true;
+  const mine = verify(listed);
   if (!mine || mine.project !== project) return true;
   return occupied.some(({ folder }) => {
-    const other = typeof folder === "string" ? verifyCheckout(deps, folder) : null;
+    const other = typeof folder === "string" ? verify(folder) : null;
     return !other || other.project !== project || other.identity === mine.identity || other.root === mine.root;
   });
 }

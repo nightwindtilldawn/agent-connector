@@ -308,7 +308,7 @@ export class TeamWorkers {
     const g = this.db.prepare("SELECT id FROM team_worker_grants WHERE task=? AND revoked IS NULL AND expires>?").get(a.task, this.now()) as
       | { id: string }
       | undefined;
-    if (!g) return { ok: true, mode: "owner", actions: ["help", "reviewer"] };
+    if (!g) return { ok: true, mode: "owner", actions: ["help", "request-review"] };
     const approved = { ...a, grant: g.id };
     const { grant } = writeTransaction(this.db, () => this.check(caller, approved));
     const creations = this.db
@@ -361,7 +361,7 @@ export class TeamWorkers {
         const count = this.db.prepare("SELECT count(*) n FROM team_worker_requests WHERE caller=? AND created>?").get(session, now - 60000) as { n: number };
         if (count.n >= 20) return deny("rate");
         const id = randomUUID();
-        const help = a.action === "help" || a.action === "reviewer";
+        const help = a.action === "help" || a.action === "request-review";
         if (help && this.db.prepare("SELECT 1 FROM team_worker_requests WHERE task=? AND action=? AND state='requested'").get(a.task, a.action))
           return deny("already-requested");
         this.db

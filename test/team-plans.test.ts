@@ -1329,7 +1329,7 @@ test("a no-run recipient cannot redirect owner replies through a different run o
   assert.ok(leadingRefusal(runs, old, key));
   assert.equal(current(a).session, null);
   assert.throws(() => claims.replying(key, old), /leader changed/);
-  assert.equal(s.count("SELECT count(*) n FROM team_owner_handoffs"), 0);
+  assert.equal(s.count("SELECT count(*) n FROM team_prompt_handoffs"), 0);
   const target = current(b);
   const one = claims.replying(key, target)!;
   const two = claims.replying(key, target)!;

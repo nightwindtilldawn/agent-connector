@@ -10,8 +10,10 @@ export function teamExecutionSchema(db: Db) {
       revision INTEGER NOT NULL CHECK(revision > 0)
     ) WITHOUT ROWID;
     CREATE TABLE team_target_events (
-      seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, scope TEXT, cause TEXT NOT NULL
+      seq INTEGER PRIMARY KEY, project TEXT NOT NULL, scope TEXT, cause TEXT NOT NULL
     );
+    CREATE TRIGGER team_target_preserved BEFORE DELETE ON team_target_events
+      BEGIN SELECT RAISE(ABORT,'Keep the target generations.'); END;
     CREATE INDEX team_target_scope ON team_target_events(project,scope,seq);
     CREATE TRIGGER team_execution_new AFTER INSERT ON team_execution BEGIN
       INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NULL,NEW.mode);
@@ -55,19 +57,31 @@ export function teamExecutionSchema(db: Db) {
       UNION SELECT t.run,o.session FROM current t JOIN work_offers o ON o.task=t.task WHERE o.state='pending'
       UNION SELECT t.run,v.session FROM current t JOIN work_reviews v ON v.task=t.task WHERE v.state='active';
 
-    CREATE TABLE team_owner_handoffs (
+    CREATE TABLE team_prompt_handoffs (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
-      uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0
+      uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT
     ) WITHOUT ROWID;
-    CREATE INDEX team_owner_handoffs_session ON team_owner_handoffs(session);
+    CREATE INDEX team_prompt_handoffs_session ON team_prompt_handoffs(session);
+    -- The journal's observation ends queueing but a turn may not have reached the log.
+    -- Protect the session and its checkout until the client affirms it is idle.
+    CREATE TRIGGER team_prompt_observed AFTER UPDATE OF state ON agent_messages
+      WHEN NEW.state='observed' AND OLD.state<>'observed' AND EXISTS(SELECT 1 FROM team_parallel)
+      BEGIN
+        INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,started,folder)
+          SELECT 'journal:'||NEW.id, r.project,m.session,r.id,NEW.updated_at,1,t.folder
+          FROM team_membership m LEFT JOIN team_delivery_bindings b ON b.message=NEW.id
+          JOIN team_runs r ON r.id=coalesce(b.run,m.run,m.previous)
+          LEFT JOIN team_turns t ON t.run=r.id AND t.message=NEW.id
+          WHERE m.session=NEW.to_agent||':'||NEW.to_session AND r.project IN (SELECT project FROM team_parallel);
+      END;
     CREATE VIEW team_draining AS
-      SELECT recipient AS session FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
-      UNION ALL SELECT session FROM team_owner_handoffs
-      UNION ALL SELECT session FROM team_delivery_draining
-      UNION ALL SELECT session FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
+      SELECT recipient AS session, message FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
+      UNION ALL SELECT session, NULL FROM team_prompt_handoffs
+      UNION ALL SELECT session, message FROM team_delivery_draining
+      UNION ALL SELECT session, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
 
     CREATE VIEW team_unavailable AS
-      SELECT DISTINCT d.session, m.previous FROM team_draining d LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
+      SELECT DISTINCT d.session, m.previous,d.message FROM team_draining d LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
   `);
   for (const [suffix, action] of [
     ["new", "INSERT"],
@@ -76,7 +90,7 @@ export function teamExecutionSchema(db: Db) {
     db.exec(`
       CREATE TRIGGER team_execution_idle_${suffix} BEFORE ${action} ON team_execution
         WHEN EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')
-          OR EXISTS(SELECT 1 FROM team_owner_handoffs WHERE project=NEW.project)
+          OR EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE project=NEW.project)
           OR EXISTS(SELECT 1 FROM team_runs r JOIN team_wakes w ON w.run=r.id WHERE r.project=NEW.project AND w.settled_at IS NULL)
           OR EXISTS(SELECT 1 FROM team_unavailable u JOIN team_runs r ON r.id=u.previous WHERE r.project=NEW.project)
         BEGIN SELECT RAISE(ABORT,'Team is still draining.'); END;

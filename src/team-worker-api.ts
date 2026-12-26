@@ -23,7 +23,7 @@ const owner = z.discriminatedUnion("action", [
 ]);
 export const command = z.strictObject({
   ...common,
-  action: z.enum(["list", "help", "reviewer", "create", "assign", "cancel", "retire"]),
+  action: z.enum(["list", "help", "request-review", "create", "assign", "cancel", "retire"]),
   request: key.optional(),
   grant: key.optional(),
   provider: key.optional(),

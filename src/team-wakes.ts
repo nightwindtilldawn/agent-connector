@@ -57,7 +57,7 @@ import type { LedgerPlace, ToldCause } from "./team-work.ts";
 import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn, type TurnEvidence } from "./turn-records.ts";
-import { checkoutHeld, executionMode, participantRuns, participationEpoch } from "./team-execution.ts";
+import { checkoutHeld, executionMode, participantRuns, participationEpoch, settleStarted } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The whole text of a wake-up. `{id}` is the wake-up's own id; nothing else is ever put in. */
@@ -109,6 +109,7 @@ export type Shows = (cause: WakeCause, recipient: string, run: TeamRun, answer: 
 export type Arisen = { arisen: true; renewed: boolean } | { arisen: false; why: "run-ended" | "not-ruled" | "repeat" | "standing" | "attempt-used" };
 
 export interface TeamWakesDeps {
+  checkout?: import("./team-execution.ts").CheckoutReader;
   runs: TeamRuns;
   integrations: Integrations;
   access: AgentAccess;
@@ -862,6 +863,8 @@ export class TeamWakes {
    * else. Run from the engine's housekeeping. A recipient an earlier pass is still deciding for is left to that pass.
    */
   async tick(now = this.clock()): Promise<void> {
+    if (this.db.prepare("SELECT 1 FROM team_prompt_handoffs WHERE started=1 LIMIT 1").get() && (await settleStarted(this.db, this.deps.integrations)))
+      this.deps.onChange?.();
     if (!this.active()) return;
     this.turned(now);
     let changed = this.reconcile(now) > 0;
@@ -1334,7 +1337,7 @@ export class TeamWakes {
   private folderHolds(id: string, recipient: string, now: number, listed: string | null, run: TeamRun): boolean {
     this.listed.set(recipient, listed);
     const scoped = executionMode(this.db, run.project) === "workstreams";
-    if (scoped && checkoutHeld(this.db, run.id, recipient, listed)) return true;
+    if (scoped && checkoutHeld(this.db, run.id, recipient, listed, this.deps.checkout)) return true;
     if (this.folderTaken(recipient, now, listed) === null) return false;
     if (scoped) return true;
     const since = this.wakeRow(id)?.folder_since ?? null;

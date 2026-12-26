@@ -3197,7 +3197,7 @@ export class WorkClaims {
     const ref = `reply:${session}:${randomUUID()}`;
     if (owner)
       this.db
-        .prepare("INSERT INTO team_owner_handoffs(id,project,session,run,sent_at) VALUES (?,?,?,?,?)")
+        .prepare("INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at) VALUES (?,?,?,?,?)")
         .run(ref, owner.project, session, owner.run, this.clock());
     const answering = blocked && (!target || !!target.run) && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
     if (!answering && !owner) return undefined;
@@ -3205,10 +3205,10 @@ export class WorkClaims {
     return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
       if (owner) {
-        if (uncertain) this.db.prepare("UPDATE team_owner_handoffs SET uncertain=1 WHERE id=?").run(ref);
-        else if (id === undefined) this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(ref);
+        if (uncertain) this.db.prepare("UPDATE team_prompt_handoffs SET uncertain=1 WHERE id=?").run(ref);
+        else if (id === undefined) this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(ref);
         else {
-          this.db.prepare("UPDATE team_owner_handoffs SET receipt=? WHERE id=?").run(id, ref);
+          this.db.prepare("UPDATE team_prompt_handoffs SET receipt=? WHERE id=?").run(id, ref);
           this.followHandoffs();
         }
       }
@@ -3277,7 +3277,7 @@ export class WorkClaims {
   }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followHandoffs() {
-    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_owner_handoffs")) {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_prompt_handoffs WHERE started=0")) {
       if (this.handing.has(h.id)) continue;
       const split = h.session.indexOf(":");
       let state: string | undefined;
@@ -3289,11 +3289,11 @@ export class WorkClaims {
       // A channel receipt proves processing for its blocker. It does not name a specific
       // turn record. Two prompts may have the same cutoff, so never infer ownership
       // from a later turn or use one ended turn to release multiple handoffs.
-      if (state === "refused") this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(h.id);
+      if (state === "refused") this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(h.id);
       else {
         const uncertain = state === "waiting" || state === "taken" ? 0 : 1;
         this.db
-          .prepare("UPDATE team_owner_handoffs SET uncertain=?,started=? WHERE id=? AND (uncertain<>? OR started<>?)")
+          .prepare("UPDATE team_prompt_handoffs SET uncertain=?,started=? WHERE id=? AND (uncertain<>? OR started<>?)")
           .run(uncertain, Number(state === "started"), h.id, uncertain, Number(state === "started"));
       }
     }
@@ -3790,14 +3790,15 @@ export class WorkClaims {
     }
     // Offers past their fixed expiry, and held offers the owner didn't answer: each end releases what it reserved.
     this.offers.settleDue(at);
-    this.offers.endWhere(
-      `id IN (SELECT r.offer FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
+    if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) >= 47)
+      this.offers.endWhere(
+        `id IN (SELECT r.offer FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
       WHERE r.action='assign' AND r.offer IS NOT NULL AND (g.revoked IS NOT NULL OR g.expires<=?))`,
-      [at],
-      "team-rules-ended",
-      ENGINE_ACTOR,
-      at,
-    );
+        [at],
+        "team-rules-ended",
+        ENGINE_ACTOR,
+        at,
+      );
     // Reviews past their lapse time, and those of a reviewer whose access was revoked: each end frees its proposal.
     this.reviews.settleDue(at);
   }

@@ -49,7 +49,9 @@ import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { deliveryDraining } from "../src/team-delivery-schema.ts";
-import { checkoutHeld } from "../src/team-execution.ts";
+import { checkouts } from "../src/workstream-checkouts.ts";
+import { directoryId } from "../src/messaging/project-consent.ts";
+import { checkoutHeld, settleStarted } from "../src/team-execution.ts";
 import { deliveryRun } from "./team/delivery-scope.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-runs-"));
@@ -925,6 +927,7 @@ test("workstream delivery counts once, keeps three budgets independent, and neve
     s.seen(s.alpha, sent.id!);
     assert.deepEqual(s.used(), [i + 1, 0, 0]);
   }
+  await settleStarted(s.db, s.integrations);
   assert.equal((await s.send(A2, toA1, "over A's limit")).state, "denied");
   s.runs.pause(s.a.id);
   assert.equal((await s.send(A1, toB2, "paused sender")).state, "denied");
@@ -939,6 +942,7 @@ test("workstream delivery counts once, keeps three budgets independent, and neve
   const direct = await s.owner(toA1, "from owner");
   assert.equal(direct.state, "queued");
   s.seen(s.alpha, direct.id!);
+  await settleStarted(s.db, s.integrations);
   s.runs.stop(s.a.id);
   assert.equal((await s.send(A2, toA1, "no run left to charge")).state, "denied");
   assert.equal((await s.send(unassigned, { agent: "beta", sessionId: "free" }, "unrelated")).state, "queued");
@@ -1021,6 +1025,7 @@ test("workstream delivery keeps the original exchange across late replies, first
     s.alpha.state.turn.a1 = true;
     const request = await s.send(A1, toB2, "question", { replyDelivery: "pull" });
     s.seen(s.beta, request.id!);
+    await settleStarted(s.db, s.integrations);
     const pull = async () => (await s.messenger.getReplies({ caller: A1, messageId: request.id })).replies;
     if (action === "late reply") {
       s.runs.stop(s.a.id);
@@ -1124,6 +1129,30 @@ test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold o
   }
 });
 
+test("workstream delivery holds observed work before turn ingestion and after stop until verified idle", async () => {
+  const s = scoped();
+  const sent = await s.send(A2, toB2, "held through ingestion");
+  assert.equal(sent.state, "queued");
+  s.beta.state.turn.b2 = true;
+  s.seen(s.beta, sent.id!);
+  assert.equal(checkoutHeld(s.db, s.a.id, "alpha:a1", P1), true);
+  s.runs.stop(s.b.id);
+  await settleStarted(s.db, s.integrations);
+  assert.equal(checkoutHeld(s.db, s.a.id, "alpha:a1", P1), true);
+  assert.throws(() => s.b.start(), /Team session unavailable/);
+  const delivery = s.integrations.get("beta")!.delivery!;
+  const active = delivery.turnActive;
+  delivery.turnActive = () => "unknown";
+  await settleStarted(s.db, s.integrations);
+  assert.throws(() => s.b.start(), /Team session unavailable/);
+  delivery.turnActive = active;
+  s.beta.state.turn.b2 = false;
+  await settleStarted(s.db, s.integrations);
+  assert.equal(checkoutHeld(s.db, s.a.id, "alpha:a1", P1), false);
+  assert.ok(s.b.start());
+  s.db.close();
+});
+
 test("workstream delivery protects a live checkout beyond 30 minutes across aliases, stop and nested folders, permitting verified separate worktrees", () => {
   const s = linkedRepo();
   const { db, project } = s;
@@ -1136,7 +1165,8 @@ test("workstream delivery protects a live checkout beyond 30 minutes across alia
   const alias = join(dirname(s.w1.folder), "alias");
   symlinkSync(nested, alias, "junction");
   db.prepare("INSERT INTO turn_records(session,started_at,folder) VALUES ('beta:w1',?,?)").run(Date.now() - 60 * 60 * 1000, s.w1.folder);
-  const held = (folder: string) => checkoutHeld(db, b.id, "beta:w2", folder);
+  const verified = checkouts({ projects: s.projects, identify: directoryId });
+  const held = (folder: string) => checkoutHeld(db, b.id, "beta:w2", folder, verified.verify);
   assert.ok(held(alias));
   assert.ok(held(nested));
   assert.ok(held(join(s.w1.folder, "unknown")));
@@ -1162,6 +1192,7 @@ test("workstream delivery holds a conflicting checkout until the previous queue 
   assert.match(blocked.reason!, /checkout/);
   assert.deepEqual(s.used(), [1, 0, 0]);
   s.seen(s.alpha, toA.id!);
+  await settleStarted(s.db, s.integrations);
   assert.equal((await s.send(A2, toB2, "free checkout")).state, "queued");
   assert.deepEqual(s.used(), [1, 1, 0]);
 });
