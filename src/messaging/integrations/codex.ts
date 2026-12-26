@@ -243,6 +243,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "assign_task",
       "review_task",
       "propose_plan",
+      "team_workers",
       "team_overview",
       "organize_sessions",
       "get_guidelines",

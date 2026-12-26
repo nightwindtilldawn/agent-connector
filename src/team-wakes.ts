@@ -46,6 +46,7 @@ import {
   type WakeState,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { openingWorkers } from "./team-worker-schema.ts";
 import type { AgentAccess } from "./messaging/access.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
 import { type Delivery, type Integrations, toolAllowed } from "./messaging/integration.ts";
@@ -1297,10 +1298,14 @@ export class TeamWakes {
    * The machine's own holds. Every wake-up allowed before this one, in the same pass or an earlier one, is already
    * recorded and counts: so wake-ups decided together can't pass the limit together.
    */
-  private resources(id: string, now: number): WakeHold | null {
+  /** A blank launch can consume memory alongside pending handoffs. Reuse the same machine limits. */
+  workerCapacity(opening: number) {
+    return this.resources("", this.clock(), opening) === null;
+  }
+  private resources(id: string, now: number, opening = openingWorkers(this.db)): WakeHold | null {
     const working = this.deps.workingSessions?.() ?? this.atWork(now).length;
     const readings: WakeReadings = {
-      workingSessions: working + this.awaited(now, id).length,
+      workingSessions: working + this.awaited(now, id).length + opening,
       freeMemoryMb: (this.deps.freeMemoryMb ?? freeMemoryMb)(),
     };
     return wakeHold(readings, this.deps.limits?.());
@@ -1351,6 +1356,29 @@ export class TeamWakes {
     } catch {
       return false;
     }
+  }
+
+  /** Readiness for a proposed offer, without sending, starting a turn or advancing any wake. */
+  async workerReady(session: string, project: string) {
+    const to = endpointOf(session);
+    if (!to) return false;
+    const i = this.deps.integrations.get(to.agent);
+    if (!i?.sessions || !i.delivery) return false;
+    const here = await i.sessions.eligibility(to.sessionId);
+    if (!here.ok || here.session.agent !== to.agent || here.session.sessionId !== to.sessionId || here.session.workspace !== project) return false;
+    if (await this.toolless(to, project)) return false;
+    const busy = await i.delivery.turnActive?.(to.sessionId);
+    return busy !== true && busy !== "unknown" && this.workerCurrent(session, project);
+  }
+
+  workerCurrent(session: string, project: string) {
+    const to = endpointOf(session);
+    if (!to) return false;
+    const i = this.deps.integrations.get(to.agent);
+    if (!i?.sessions || !i.delivery || i.delivery.nativeBlocked || !this.deps.integrations.participation(to.agent, to.sessionId).ok) return false;
+    if (i.sessions.folderNow && i.sessions.folderNow(to.sessionId) !== project) return false;
+    if (!this.deps.access.check({ kind: "agent-session", ...to, workspace: project, evidence: [], trust: "routing" }, to.agent).ok) return false;
+    return this.reachable(i.delivery, to.sessionId, "worker", undefined);
   }
 
   /** Whether the session can be handed a message as it is: nothing here opens one. */

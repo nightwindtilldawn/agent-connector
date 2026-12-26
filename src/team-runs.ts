@@ -97,7 +97,7 @@ export interface TeamRunsDeps {
    */
   reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
-  agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null }) => void;
+  agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) => void;
   /**
    * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
@@ -675,15 +675,15 @@ export class TeamRuns {
    * The owner names another session to do one of a run's tasks, or none: with none the task is released, reserved
    * for nobody. It ends no claim or offer itself: `agentChanged` runs what follows inside this transaction.
    */
-  setAgent(task: unknown, agent: unknown): TeamRunTask {
+  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string }): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to } = this.naming(task, agent);
       if (to && to === row.reviewer && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose a different worker or reviewer.");
       if (to !== row.agent) {
         this.db.prepare("UPDATE team_run_tasks SET agent = ? WHERE task = ?").run(to, row.task);
-        this.event(row.run, "set-agent", "owner", { task: row.task, from: row.agent, to }, at);
-        this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to });
+        this.event(row.run, "set-agent", release ? "engine" : "owner", { task: row.task, from: row.agent, to, ...release }, at);
+        this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to, ...(release && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });

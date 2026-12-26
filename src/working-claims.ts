@@ -1457,9 +1457,19 @@ export class WorkClaims {
    * reserved for now, if any. Only for a caller that holds the designation it names, and a task in its project: no
    * other call makes an integration look anything up.
    */
+  /** A delegated worker never gains the automatic claim reserved for a named plan offer. */
+  authorizeWorker(caller: AgentCaller, project: string, task: string, designation: string) {
+    this.checkDesignation(caller, project, designation, "offer");
+    if (this.settings(project).offers !== "designated") throw new ClaimError("owner-only", "This project only permits owner offers.");
+    const visible = this.visibleTask(caller, project, task);
+    this.requireCoverage(task, designation, caller.integration);
+    this.ready(visible);
+  }
+
   async assignTask(
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
+    beforeOffer?: () => (result: AgentOutcome) => void,
   ): Promise<AgentOutcome> {
     let leader = false;
     if (args.withdraw === undefined && typeof args.task === "string" && typeof args.designation === "string") {
@@ -1474,7 +1484,7 @@ export class WorkClaims {
     }
     const reading = leader ? await this.readReservation(caller, args.task, null) : null;
     const toNow = leader ? await this.offers.eligibilityOf(args.to) : undefined;
-    return this.assign(caller, args, { reading, toNow });
+    return this.assign(caller, args, { reading, toNow, beforeOffer });
   }
 
   /**
@@ -1486,14 +1496,27 @@ export class WorkClaims {
   assign(
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
-    seen: { reading?: ReservationReading | null; toNow?: SessionNow } = {},
+    seen: { reading?: ReservationReading | null; toNow?: SessionNow; beforeOffer?: () => (result: AgentOutcome) => void } = {},
   ): AgentOutcome {
     return this.agentWrite(
       caller,
       "assign",
       args,
-      (at, project) =>
-        args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at),
+      (at, project) => {
+        const finish = seen.beforeOffer?.();
+        const result =
+          args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at);
+        if (
+          !finish &&
+          args.withdraw === undefined &&
+          typeof args.to === "string" &&
+          this.db.prepare("SELECT 1 FROM team_worker_requests WHERE action='create' AND state IN ('waiting','quarantined') AND session=?").get(args.to)
+        )
+          throw new ClaimError("reserved", "A temporary worker needs an authorized task offer.");
+        finish?.(result);
+        if (finish && result.ok && result.state === "pending" && typeof result.offer === "string") this.team.delegatedOffer(result.offer, at);
+        return result;
+      },
       (at) => this.offers.settle(seen.reading, at),
     );
   }
@@ -1746,7 +1769,19 @@ export class WorkClaims {
       "task-offered": {
         tool: "claim_task",
         check: () => {
-          const offer = this.planOffer(caller, project, this.visibleTask(caller, project, task), asked.record);
+          const visible = this.visibleTask(caller, project, task);
+          let offer = this.planOffer(caller, project, visible, asked.record);
+          if (
+            !offer &&
+            this.db
+              .prepare(`SELECT 1 FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
+            WHERE r.action='assign' AND r.offer=? AND r.session=? AND g.revoked IS NULL AND g.expires>?`)
+              .get(asked.record, session, at)
+          ) {
+            this.ready(visible);
+            offer = this.offers.named(session, project, asked.record, visible.id);
+            if (!this.claimsAtOnce(settings, caller.principal.trust)) this.requestRoom(session, settings.limits);
+          }
           if (!offer || this.offers.isDue(offer.id, at)) throw new ClaimError("no-offer", "The offer has ended.");
           this.sessionRoom(session, settings.limits, (c) => this.claimDue(c, at) !== null);
         },
@@ -2359,7 +2394,11 @@ export class WorkClaims {
     const held = approve && first.state === "held";
     const seen = held ? await this.offers.readForRelease(first) : undefined;
     const reading = held ? await this.offers.readReservation(first.task, null) : null;
-    return this.ownerOffer(reading, (at) => this.offers.decideHeld(first.id, approve, at, seen));
+    return this.ownerOffer(reading, (at) => {
+      const result = this.offers.decideHeld(first.id, approve, at, seen);
+      if (held && result.state === "pending") this.team.delegatedOffer(first.id, at);
+      return result;
+    });
   }
 
   /** The owner withdraws an offer, as their page sends it: what that may free is read first (readFreed). */
@@ -3288,7 +3327,7 @@ export class WorkClaims {
   }
 
   /** Inside the transaction in which the owner named another session for a run's task, or released it (TeamRunsDeps.agentChanged). */
-  agentChanged(change: { run: string; task: string; from: string | null; to: string | null }) {
+  agentChanged(change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) {
     const at = this.clock();
     this.settleDue(at);
     this.team.agentChanged(change, at);
@@ -3744,6 +3783,14 @@ export class WorkClaims {
     }
     // Offers past their fixed expiry, and held offers the owner didn't answer: each end releases what it reserved.
     this.offers.settleDue(at);
+    this.offers.endWhere(
+      `id IN (SELECT r.offer FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
+      WHERE r.action='assign' AND r.offer IS NOT NULL AND (g.revoked IS NOT NULL OR g.expires<=?))`,
+      [at],
+      "team-rules-ended",
+      ENGINE_ACTOR,
+      at,
+    );
     // Reviews past their lapse time, and those of a reviewer whose access was revoked: each end frees its proposal.
     this.reviews.settleDue(at);
   }

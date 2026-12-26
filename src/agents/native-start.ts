@@ -184,6 +184,7 @@ export function blankCodexRollout(path: string, id: string) {
   }
 }
 export const codexStart: NativeStart = {
+  blankWorker: true,
   note: "Creates an empty native thread. Codex can load project configuration and integrations. Sending a message later may wake Codex Desktop.",
   unavailable: () => (!process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexAvailable() ? undefined : "The native Codex executable is unavailable."),
   // Codex saves the whole settings snapshot with the model (docs/model-selection.md).

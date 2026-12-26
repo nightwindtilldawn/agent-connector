@@ -1,0 +1,351 @@
+import "./team/homes.ts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openDb } from "../src/db.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import { LaunchRefusal, NativeStarts } from "../src/native-start.ts";
+import { TeamRuns } from "../src/team-runs.ts";
+import { TeamWorkers } from "../src/team-workers.ts";
+import { ownerCommand, type WorkerAction, type WorkerPolicy } from "../src/team-worker-api.ts";
+import { workerTool } from "../src/team-worker-tools.ts";
+import { WorkClaims, type AgentCaller } from "../src/working-claims.ts";
+import { WorkingState } from "../src/working-state.ts";
+import { engine, LEAD, WORKER, task } from "./team-engine.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
+
+const project = "C:\\synthetic";
+async function setup(named = false) {
+  const db = openDb(":memory:");
+  const ws = new WorkingState(db);
+  const status = {
+    identity: "scope-proof",
+    now: Date.now(),
+    tools: true,
+    ready: true,
+    capacity: true,
+    idle: true,
+    unavailable: true,
+    contact: true,
+    current: true,
+    access: true,
+    billing: true,
+    settings: true,
+    launches: 0,
+    open: async () => "fresh",
+  };
+  const clock = () => status.now;
+  const runs: TeamRuns = new TeamRuns(db, { settings: (p) => claims.settings(p), agentChanged: (c) => claims.agentChanged(c), clock });
+  const claims: WorkClaims = new WorkClaims(db, ws, {
+    access: new AgentAccess(db),
+    team: runs,
+    scopeIdentity: () => status.identity,
+    scopeProject: (w) => w,
+    projectOf: (w) => w,
+    projectNow: (w) => w,
+    clock,
+    sessionNow: async () => ({ workspace: project }),
+    sessionsListed: async () => ["leader", "old", "existing"].map((sessionId) => ({ agent: "sample", sessionId, title: sessionId, workspace: project })),
+    contact: { check: () => (status.contact ? "allow" : "deny"), hierarchy: () => "ok" },
+    related: () => "none",
+  });
+  claims.setSettings(project, { mode: "ask", team: "ask", offers: "designated" });
+  db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES('one',?,'One',0,'active',0,1,1)").run(project);
+  const task = "write";
+  ws.create([{ id: task, title: "synthetic", objective: "write", acceptance: ["works"], project }]);
+  const apply = async (input: Record<string, unknown>) =>
+    claims.applyScope(claims.previewScope({ project, scope: "one", ...input } as Parameters<WorkClaims["previewScope"]>[0]).token);
+  await apply({ kind: "delegate", task });
+  const { designation } = (await apply({ kind: "grant", session: "sample:leader", role: "leader-2" })) as unknown as { designation: string };
+  runs.setExecution(project, "workstreams", 0);
+  const epoch = runs.execution(project).targets.find((t) => t.scope === "one")!.epoch;
+  const run = runs.start(project, { leader: designation, goal: "Test", scope: "one", epoch }).id;
+  runs.recordTask(run, { task, key: task, revision: ws.task(task)!.revision, ...(named && { agent: "sample:old" }) });
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: {
+      send() {
+        throw Error("no prompt");
+      },
+      status: () => undefined,
+    },
+    workbench: {
+      nativeStart: {
+        note: "synthetic",
+        blankWorker: true,
+        unavailable: () => undefined,
+        models: async () => ({ models: [{ id: "permitted", name: "Permitted" }], current: () => status.current }),
+        review: async () => ({ rows: [], key: "owner-reviewed" }),
+        async open(root, _name, check, model, key) {
+          assert.equal(root, project);
+          assert.equal(model, "permitted");
+          assert.equal(key, "owner-reviewed");
+          check();
+          if (!status.settings) throw new LaunchRefusal("settings changed");
+          status.launches++;
+          return status.open();
+        },
+      },
+    },
+  });
+  const starts = new NativeStarts(integrations, { providerReady: () => status.billing }, () => status.identity);
+  const make = () =>
+    new TeamWorkers(db, {
+      runs,
+      claims,
+      starts,
+      clock,
+      onChange: () => {},
+      tools: () => status.tools,
+      adapters: () => [{ id: "sample", startup: "unknown" }],
+      wakes: { workerCapacity: () => status.capacity, workerReady: async () => status.ready, workerCurrent: () => status.ready },
+      unavailable: async () => status.unavailable,
+      idle: async () => status.idle,
+    });
+  const workers = make();
+  let sequence = 0;
+  const caller = (id = "leader"): AgentCaller => ({
+    principal: { kind: "agent-session", agent: "sample", sessionId: id, trust: "corroborated", workspace: project, evidence: [] },
+    integration: "sample",
+    request: "transport-" + ++sequence,
+    current: () => status.access,
+  });
+  const scope = { run, task, designation, revision: ws.task(task)!.revision };
+  const act = (input: Pick<WorkerAction, "action"> & Partial<WorkerAction>, person = caller()) =>
+    workers.act(person, { ...scope, request: "request-" + sequence, ...input }) as Promise<{
+      ok: boolean;
+      state: string;
+      id: string;
+      code: string;
+      workers?: string[];
+      offer?: string;
+    }>;
+  const view = () => workers.owner({ action: "view", run });
+  const grant = async (extra: Partial<WorkerPolicy> = {}) => {
+    const token = starts.preview(project).token!;
+    await starts.models(token, "sample");
+    const { id: review } = await starts.review(token, "sample", "permitted");
+    const t = (await view()).tasks[0];
+    assert.ok(t);
+    const policy: WorkerPolicy = {
+      ...scope,
+      binding: t.binding,
+      action: "grant",
+      replace: t.agent,
+      reuse: ["sample:existing"],
+      choices: [{ id: "sample", token, model: "permitted", review }],
+      minutes: 10,
+      simultaneous: 1,
+      total: 2,
+      ...extra,
+    };
+    return (await workers.owner(policy)).grants[0].id;
+  };
+  const start = (grant: string, extra: Partial<WorkerAction> = {}) => act({ action: "create", grant, provider: "sample", model: "permitted", ...extra });
+  return { db, ws, runs, claims, make, status, workers, caller, act, grant, start, view, scope, apply };
+}
+
+test("worker requests default to owner only and exact role, task and trust", async () => {
+  const s = await setup();
+  assert.equal((await s.start("none")).ok, false);
+  const request = await s.act({ action: "help", reason: "need a worker", request: "help" });
+  assert.equal(request.state, "requested");
+  await s.workers.owner({ action: "resolve", id: request.id, run: s.scope.run });
+  assert.equal((await s.act({ action: "help", reason: "need a worker", request: "help" })).state, "released");
+  assert.equal((await s.act({ action: "reviewer" })).state, "requested");
+  assert.equal(s.status.launches, 0);
+  assert.equal(s.runs.tasks(s.scope.run)[0].reviewer, null);
+  assert.equal((await s.act({ action: "list" }, s.caller("existing"))).ok, false);
+  const caller = s.caller();
+  caller.principal.trust = "routing";
+  assert.equal((await s.act({ action: "list" }, caller)).ok, false);
+  assert.equal((await s.act({ action: "list", revision: 22 })).ok, false);
+  assert.equal(ownerCommand({ action: "grant", ...s.scope }), undefined);
+  assert.equal(workerTool(s.workers).requiredTrust, "corroborated");
+});
+
+test("one durable receipt per identical request, no divergent replay, both launch caps and retirement", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  const [first, second] = await Promise.all([s.start(grant, { request: "one" }), s.start(grant, { request: "one" })]);
+  assert.equal(first.state, "waiting", JSON.stringify(first));
+  assert.equal(first.id, second.id);
+  assert.equal(s.status.launches, 1);
+  assert.equal((await s.start(grant, { request: "one", model: "other" })).code, "request-reused");
+  assert.equal((await s.start(grant)).code, "worker-limit");
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", "sample:fresh"]);
+  s.status.idle = false;
+  assert.equal((await s.act({ action: "retire", grant, creation: first.id })).code, "worker-busy");
+  s.status.idle = true;
+  assert.equal((await s.act({ action: "retire", grant, creation: first.id })).state, "released");
+  s.status.open = async () => "second";
+  const next = await s.start(grant);
+  assert.equal(next.state, "waiting");
+  await s.act({ action: "retire", grant, creation: next.id });
+  assert.equal((await s.start(grant)).code, "worker-limit");
+  assert.equal(s.status.launches, 2);
+});
+
+test("designated offers preserve Ask and reviewer independence, permit no claim theft or implicit promotion", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  const created = await s.start(grant);
+  const worker = "sample:fresh";
+  s.status.ready = false;
+  assert.equal((await s.act({ action: "assign", grant, worker })).ok, false);
+  s.status.ready = true;
+  const offer = await s.act({ action: "assign", grant, worker });
+  assert.equal(offer.state, "assigned", JSON.stringify(offer));
+  const accepted = await s.claims.claimTask(s.caller("fresh"), { task: s.scope.task, offer: offer.offer });
+  assert.ok(accepted.ok && accepted.state === "pending-approval", JSON.stringify(accepted));
+  assert.equal((await s.act({ action: "retire", grant, creation: created.id })).ok, false);
+  assert.equal((await s.act({ action: "assign", worker: "sample:existing", grant })).ok, false);
+  assert.equal((await s.act({ action: "list" }, s.caller("fresh"))).ok, false);
+  assert.equal(s.runs.run(s.scope.run)?.turnsUsed, 0);
+  assert.equal(s.db.prepare("SELECT 1 FROM work_designations WHERE session=?").get(worker), undefined);
+  await s.apply({ kind: "grant", session: worker, role: "reviewer" });
+  assert.equal(s.claims.reviewerStop(worker, s.scope.task), "not-separate");
+});
+
+test("replacement requires a specific unavailable worker, release and approved offer roll back together on contact refusal", async () => {
+  const s = await setup(true);
+  const grant = await s.grant();
+  const offer = () => s.act({ action: "assign", grant, worker: "sample:existing" });
+  s.status.unavailable = false;
+  assert.equal((await offer()).ok, false);
+  s.status.unavailable = true;
+  s.status.contact = false;
+  assert.equal((await offer()).ok, false);
+  assert.equal(s.runs.tasks(s.scope.run)[0].agent, "sample:old");
+  s.status.contact = true;
+  const result = await offer();
+  assert.equal(result.state, "assigned", JSON.stringify(result));
+  assert.equal(s.runs.tasks(s.scope.run)[0].agent, null);
+  assert.equal(s.runs.events(s.scope.run).at(-1)?.actor, "engine");
+});
+
+test("installation, identity, retained settings, provider, access, billing, tools and resources are never substituted", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  assert.equal((await s.start(grant, { model: "fallback" })).ok, false);
+  assert.equal((await s.start(grant, { provider: "fallback" })).ok, false);
+  for (const key of ["current", "settings", "billing", "access", "tools", "capacity"] as const) {
+    s.status[key] = false;
+    assert.equal((await s.start(grant)).ok, false, key);
+    s.status[key] = true;
+  }
+  s.status.identity = "different";
+  assert.equal((await s.start(grant)).ok, false);
+  assert.equal(s.status.launches, 0);
+});
+
+test("uncertain dispatch and same-workspace reuse never release capacity, adopt or retry", async () => {
+  for (const open of [
+    async () => "existing",
+    async () => {
+      throw Error("lost confirmation");
+    },
+    async () => "invalid:id",
+  ]) {
+    const s = await setup();
+    const grant = await s.grant();
+    s.status.open = open;
+    const result = await s.start(grant, { request: "id" });
+    assert.equal(result.state, "quarantined", JSON.stringify(result));
+    assert.equal((await s.start(grant, { request: "id" })).id, result.id);
+    assert.equal((await s.start(grant)).code, "worker-limit");
+    assert.equal(s.status.launches, 1);
+  }
+});
+
+test("restart, expiry, stop, cancellation, role removal and revocation isolate late success", async () => {
+  for (const revoke of ["restart", "expiry", "stop", "cancel", "designation", "revoke"]) {
+    const s = await setup();
+    const grant = await s.grant();
+    const started = Promise.withResolvers<void>();
+    const launched = Promise.withResolvers<string>();
+    s.status.open = () => {
+      started.resolve();
+      return launched.promise;
+    };
+    const pending = s.start(grant);
+    await started.promise;
+    const creation = (await s.view()).requests[0].id;
+    if (revoke === "restart") s.make();
+    if (revoke === "expiry") s.status.now += 700000;
+    if (revoke === "stop") s.runs.stop(s.scope.run);
+    if (revoke === "designation") await s.apply({ kind: "remove", designation: s.scope.designation });
+    if (revoke === "cancel") await s.act({ action: "cancel", grant, creation });
+    if (revoke === "revoke") await s.workers.owner({ action: "revoke", grant, run: s.scope.run });
+    launched.resolve("late");
+    assert.equal((await pending).state, "quarantined", revoke);
+    assert.equal((await s.act({ action: "assign", worker: "sample:late", grant })).ok, false);
+    assert.equal(s.status.launches, 1);
+  }
+});
+
+test("composed server restricts desktop grants and debits one wake for a delegated offer", async (t) => {
+  const s = await engine({
+    scope: "Documentation",
+    quickLooks: true,
+    relayTools: ["team_workers", "list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "propose_plan", "review_task"],
+  });
+  const { base, server } = await serveWorkbench({ ...s });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await s.close();
+  });
+  const path = "/api/v1/workbench/team-workers";
+  const post = async (body: object, to = path, browser?: Record<string, string>) => {
+    const init = { method: "POST", headers: { origin: base, "content-type": "application/json", ...browser }, body: JSON.stringify(body) };
+    const r = await fetch(base + to, browser ? init : wb(init));
+    return { status: r.status, body: await r.json(), headers: r.headers };
+  };
+  assert.equal(s.tools.get("team_workers"), undefined);
+  s.workClaims.setSettings(s.project, { offers: "designated" });
+  s.teamRuns.setExecution(s.project, "workstreams", 0);
+  const epoch = s.teamRuns.execution(s.project).targets.find((t) => t.scope === s.scope)!.epoch;
+  const run = s.teamRuns.start(s.project, { leader: s.leader, scope: s.scope, epoch, goal: "Document the installation" }).id;
+  await s.propose(run, [task("slot", { agent: undefined })]);
+  s.decide(run, "approve");
+  await s.workClaims.teamSettled();
+  const ids = s.idsOf(run);
+  const { code } = (await post({}, "/api/v1/workbench/pair-codes")).body;
+  const bind = "b".repeat(64);
+  const pair = await post({ code, bind }, "/api/v1/workbench/pair", {});
+  const browser = { cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind };
+  assert.equal((await post({ action: "view", run }, path, browser)).status, 403);
+  const view = await post({ action: "view", run });
+  assert.equal(view.status, 200);
+  const slot = view.body.tasks[0];
+  assert.equal(slot?.task, ids.slot, JSON.stringify(view.body));
+  const scope = { run, task: ids.slot, revision: slot.revision, designation: s.leader };
+  const body = { action: "grant", ...scope, binding: slot.binding, replace: null, reuse: [WORKER], choices: [], minutes: 5, simultaneous: 1, total: 1 };
+  assert.equal((await post(body, path, browser)).status, 403);
+  const granted = await post(body);
+  assert.equal(granted.status, 200, JSON.stringify(granted.body));
+  const tool = s.tools.get("team_workers")!;
+  const call = (args: Record<string, unknown>, id: string, principal = LEAD) =>
+    tool.run({
+      principal: s.principal(principal),
+      integration: "test",
+      args: { ...scope, ...args },
+      meta: undefined,
+      idempotencyKey: id,
+      grantExpiresAt: Date.now() + 60000,
+      transportCurrent: () => true,
+    });
+  const list = (await call({ action: "list" }, "one")) as { workers: string[]; grant: string };
+  assert.deepEqual(list.workers, [WORKER]);
+  assert.equal(((await call({ action: "list" }, "worker", WORKER)) as { ok: boolean }).ok, false);
+  s.projects.approvePair(LEAD, WORKER);
+  const assigned = (await call({ action: "assign", worker: WORKER, grant: list.grant, request: "reuse" }, "two")) as { state: string };
+  assert.equal(assigned.state, "assigned", JSON.stringify(assigned));
+  assert.equal(s.teamRuns.run(run)?.turnsUsed, 0);
+  assert.equal(s.causes("task-offered").filter((c) => c.recipient === WORKER).length, 1);
+  await s.tick();
+  assert.equal(s.teamRuns.run(run)?.turnsUsed, 1);
+  await s.tick();
+  assert.equal(s.teamRuns.run(run)?.turnsUsed, 1);
+});

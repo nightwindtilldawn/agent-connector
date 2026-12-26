@@ -450,6 +450,8 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
+  teamWorkers: (body: import("../../src/team-worker-api.ts").WorkerOwner) =>
+    post<import("../../src/team-worker-api.ts").WorkerView>("/api/v1/workbench/team-workers", body),
   nativeOptions: (project: string) =>
     post<{
       project: string;

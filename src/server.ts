@@ -9,6 +9,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { LaunchRefusal, NativeStarts, nativeRoot } from "./native-start.ts";
+import { attachWorkers } from "./team-worker-tools.ts";
+import { ownerCommand } from "./team-worker-api.ts";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
@@ -254,6 +256,12 @@ export function startServer({
   const billing = new Billing(db);
   const starts = new NativeStarts(integrations, billing, (project) => (messaging ? nativeRoot(messaging.projects, project) : null));
   for (const i of integrations.all()) i.workbench?.nativeStart?.restore?.(dataDir);
+  const workers =
+    messaging &&
+    teamRuns &&
+    teamWakes &&
+    workClaims &&
+    attachWorkers(db, teamRuns, teamWakes, workClaims, starts, messaging.tools, integrations, registry, () => engine.emit("change"));
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
@@ -437,6 +445,16 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (workers && method === "POST" && path === "/api/v1/workbench/team-workers") {
+            if (!desktopOwner) return json(res, 403, { error: "Manage worker delegations in the Agent Connector desktop app." });
+            const input = ownerCommand(await readBody(req));
+            if (!input) return json(res, 400, { error: "Check worker options and limits." });
+            try {
+              return json(res, 200, await workers.owner(input));
+            } catch {
+              return json(res, 409, { error: "The grant, task or worker is unavailable. Refresh the run and review permissions and model settings." });
+            }
+          }
           if (method === "POST" && path === "/api/v1/workbench/native-sessions") {
             if (!desktopOwner) return json(res, 403, { error: "Create native sessions in the Agent Connector desktop app." });
             const b = await readBody(req);
