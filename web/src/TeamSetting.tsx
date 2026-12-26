@@ -2,9 +2,9 @@
 // the change does, with the button that makes it, as the agent claims setting beside it does. Ask is the most Team can
 // be set to now: the engine keeps a word for plans that start without the owner's approval, and refuses to set it.
 import { useEffect, useState } from "react";
-import type { AgentWriteMode, ProjectWorkSettings, TeamMode } from "../../src/api-types.ts";
+import type { AgentWriteMode, Board, ProjectWorkSettings, TeamMode } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { type OpenRun, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, MODES, modeEffects, type OpenRun, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "./project-settings.ts";
 import { Actions, Button, Notice, Select } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { useDraft } from "./Workstreams.tsx";
@@ -76,6 +76,50 @@ export function TeamChange({
       }
     >
       {teamEffects(next, mode, run).join(" ")}
+    </Notice>
+  );
+}
+
+/**
+ * What setting a project's agent claims from Off to Ask would do, before it is done: the confirmation of the Team
+ * destination, in a project's setup and in its room, with the words Project details uses under "Edit policies".
+ * `team`: Team is on there, so what Ask doesn't ask about in a run is said too. `on`: what a press on each button is a
+ * press on, where the room says more than the project (the open run and the request, `pressOn`).
+ */
+export function ClaimsChange({
+  project,
+  board,
+  team,
+  on,
+  busy,
+  disabled,
+  change,
+  keep,
+}: {
+  project: string;
+  board: Board;
+  team: boolean;
+  on?: { change: string; keep: string };
+  busy?: boolean;
+  disabled?: boolean;
+  change: () => void;
+  keep: () => void;
+}) {
+  return (
+    <Notice
+      title={`Not changed yet · Agent claims: ${MODES.off.label} to ${MODES.ask.label}`}
+      actions={
+        <Actions>
+          <Button variant="primary" busy={busy} disabled={disabled} subject={on?.change ?? `${project}:claims:ask`} onClick={change}>
+            Change to {MODES.ask.label}
+          </Button>
+          <Button subject={on?.keep ?? `${project}:claims:off`} disabled={busy || disabled} onClick={keep}>
+            Keep {MODES.off.label}
+          </Button>
+        </Actions>
+      }
+    >
+      {[MODES.ask.says, ...(team ? [CLAIMS_IN_A_RUN] : []), ...modeEffects(board, project, "ask")].join(" ")}
     </Notice>
   );
 }

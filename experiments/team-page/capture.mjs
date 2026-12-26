@@ -62,6 +62,7 @@ process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
 process.env.AC_TEST_HOMES = dir;
 
 const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
+const { Projects } = await import("../../src/messaging/projects.ts");
 const { appBearer } = await import("../../app/engine.mjs");
 const { freePort } = await import("../../test/workbench-client.ts");
 const electron = args.electron ?? (await import("electron")).default;
@@ -70,7 +71,7 @@ const worlds = [];
 let world;
 
 /** A new private engine in a folder of the same name as every other's, with Team off and agents on, and the one task that puts its project on the board. */
-async function openWorld({ web = "this", team = true, replies = false } = {}) {
+async function openWorld({ web = "this", team = true, replies = false, bare = false } = {}) {
   const instance = randomBytes(16).toString("hex");
   const workbenchKey = randomBytes(32).toString("hex");
   const port = await freePort();
@@ -79,8 +80,11 @@ async function openWorld({ web = "this", team = true, replies = false } = {}) {
   await world.ready();
   // Its sessions do in seconds what takes agents hours. At the usual 10 task writes a minute, a fast walk would see
   // wake-ups held for that and a slow one wouldn't.
-  world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
-  world.task("help-pages", "Move the help pages");
+  // `bare`: as on a first launch. No project's settings were ever saved, and there is no task.
+  if (!bare) {
+    world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
+    world.task("help-pages", "Move the help pages");
+  }
   const origin = `http://127.0.0.1:${port}`;
   const bearer = appBearer(workbenchKey, { pid: process.pid, instance });
   const paired = await fetch(`${origin}/api/v1/workbench/pair-codes`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, origin } });
@@ -92,6 +96,8 @@ async function openWorld({ web = "this", team = true, replies = false } = {}) {
 
 /** The second project of the setup walk: a folder beside the first. */
 const second = () => join(world.project, "..", "Second shop");
+/** The third: registered, and never given a setting. */
+const fresh = () => join(world.project, "..", "Fresh shop");
 const runId = () => world.runs.list(world.project)[0].id;
 const taskId = (key) => world.runs.tasks(runId()).find((t) => t.key === key).task;
 const revision = (key) => world.state.task(taskId(key)).revision;
@@ -182,22 +188,32 @@ const steps = {
     world.claims.setSettings(world.project, { mode: "off" });
     world.changed();
   },
+  /** A third project as a first launch has it: a registered folder whose settings were never saved, so the board has no row for it. */
+  "fresh-project": () => {
+    mkdirSync(fresh(), { recursive: true });
+    new Projects(world.db).register(fresh());
+    world.changed();
+  },
   /** Team off in every project, as from Project details in another window. */
   "team-off-everywhere": () => {
-    for (const project of [world.project, second()]) world.claims.setSettings(project, { team: "off" });
+    for (const project of [world.project, second(), fresh()]) world.claims.setSettings(project, { team: "off" });
     world.changed();
   },
   /** What the engine has saved for the two projects: the page's own words are never the proof of it. */
-  saved: () =>
-    Object.fromEntries(
+  saved: () => ({
+    // How many projects have settings saved at all: none on a first launch.
+    rows: world.claims.board().projects.length,
+    ...Object.fromEntries(
       [
         ["first", world.project],
         ["second", second()],
+        ["fresh", fresh()],
       ].map(([name, project]) => {
         const { mode, team, organize, offers, acceptance } = world.claims.settings(project);
         return [name, { project, mode, team, organize, offers, acceptance }];
       }),
     ),
+  }),
   /** The leader's own conversation since the run began. */
   talk: () => {
     world.say("lead", "owner", "Please start with the reset bug: it is what people write to us about.");

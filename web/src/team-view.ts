@@ -288,7 +288,8 @@ export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: 
   const granted = data.leaders.filter((l) => !l.lacks.length);
   const leaders = granted.filter((l) => !planless(data, l.session));
   const without = [...new Set(granted.filter((l) => planless(data, l.session)).map((l) => planlessAs(data, l.session)))].join(" ") || null;
-  if (data.mode === "off") return { leaders, why: "Agent claims are Off in this project. Set them to Ask or Allow in Project details first.", without };
+  if (data.mode === "off")
+    return { leaders, why: "Agent claims are Off in this project. Set them to Ask first, at the top of this page, or to Allow in Project details.", without };
   return { leaders, why: leaders.length ? null : `A run needs a leader. Choose ${without ? "another" : "one"} under Leader first.`, without };
 }
 

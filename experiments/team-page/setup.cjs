@@ -128,10 +128,10 @@ app
     };
     const status = (label) => `[...document.querySelectorAll(".team-setup .ui-status")].find((li) => li.querySelector(".ui-status-label")?.textContent === ${JSON.stringify(label)})?.querySelector(".ui-status-value")?.textContent`;
     const kept = () => run(`Object.keys(localStorage).filter((k) => k.includes("team")).join(",")`);
-    const key = async (keyCode) => {
-      w.webContents.sendInputEvent({ type: "keyDown", keyCode });
-      if (keyCode.length === 1 || keyCode === "Enter" || keyCode === "Space") w.webContents.sendInputEvent({ type: "char", keyCode: keyCode === "Enter" ? "\r" : keyCode === "Space" ? " " : keyCode });
-      w.webContents.sendInputEvent({ type: "keyUp", keyCode });
+    const key = async (keyCode, modifiers = []) => {
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+      if (keyCode === "Enter" || keyCode === "Space") w.webContents.sendInputEvent({ type: "char", keyCode: keyCode === "Enter" ? "\r" : " ", modifiers });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
       await sleep(120);
     };
     const focused = () => run(`document.activeElement?.textContent?.trim().slice(0, 40) || document.activeElement?.tagName`);
@@ -153,9 +153,7 @@ app
 
     // ---- before: the build this change is compared with, with Team off everywhere ----
     if (process.env.TEAM_PREVIEW_AGAINST) {
-      await open({ web: "against", replies: true });
-      await ask({ step: "claims-off" });
-      await ask({ step: "second-project" });
+      await open({ web: "against", replies: true, bare: true });
       await load("?view=workspace");
       await sleep(600);
       await shot("before-workspace-team-off-light-1440x900");
@@ -164,12 +162,12 @@ app
       await shot("before-team-address-team-off-light-1440x900");
     }
 
-    // ---- Team off everywhere: a cold launch ----
-    await open({ web: "this", replies: true });
-    await ask({ step: "claims-off" });
-    await ask({ step: "second-project" });
+    // ---- a first launch: Team off everywhere, and no project's settings ever saved ----
+    await open({ web: "this", replies: true, bare: true });
     const start = await ask({ step: "saved" });
-    same([start.first.mode, start.first.team, start.second.mode, start.second.team], ["off", "off", "ask", "off"], "the two projects at the start");
+    same([start.rows, start.first.mode, start.first.team], [0, "off", "off"], "a first launch: nothing saved, and the project Off in both");
+    /** What is saved once these changed, with everything else as it was at the start. */
+    const after = (change) => ({ ...start, ...change });
     await load("?view=workspace");
     writes = [];
     await wait(TEAM, "Team in the top bar with Team off everywhere");
@@ -183,11 +181,12 @@ app
 
     // The button and the address open the same setup, of the same project.
     await click(TEAM, "Team, in the top bar");
-    await wait(SETUP, "the setup, from the top bar");
+    // On a first launch nothing is saved, so the setup asks the engine whether it keeps Team before it offers a step.
+    await wait(`${SETUP} && ${button("Enable Team")}`, "the setup with its steps, from the top bar");
     same(await run(`${TEAM}.getAttribute("aria-pressed")`), "true", "the Team button says Team is open");
     const fromButton = await run(`[${SETUP}.dataset.teamSetup, ${SETUP}.textContent]`);
     await load("?view=team");
-    await wait(SETUP, "the setup, from the address");
+    await wait(`${SETUP} && ${button("Enable Team")}`, "the setup with its steps, from the address");
     same(await run(`[${SETUP}.dataset.teamSetup, ${SETUP}.textContent]`), fromButton, "the address and the button open the same setup");
     same(fromButton[0], start.first.project, "the setup is the current project's");
     check(await run(says("Set up Team for this project")), "the setup doesn't say what it is");
@@ -217,11 +216,20 @@ app
     // ---- one step confirmed, the next one kept: what is shown is what is saved ----
     await click(TEAM, "Team again");
     await wait(SETUP, "the setup again");
-    // By keyboard: the step is reached with Tab and pressed with Enter, and so is its confirmation.
-    await run(`${button("Set agent claims to Ask")}.focus(); void 0`);
+    // By keyboard alone: Tab reaches the steps in their order, after everything above them, and Enter presses one.
+    await run(`document.activeElement?.blur(); void 0`);
+    const reached = [];
+    for (let i = 0; i < 40 && reached.length < 2; i++) {
+      await key("Tab");
+      if (await run(`Boolean(document.activeElement?.closest(".team-setup"))`)) reached.push(await focused());
+    }
+    same(reached, ["Set agent claims to Ask", "Enable Team"], "Tab reaches the setup's steps in their order");
+    await key("Tab", ["shift"]);
+    same(await focused(), "Set agent claims to Ask", "Shift+Tab goes back a step");
     await key("Enter");
     await wait(says("Not changed yet · Agent claims: Off to Ask"), "the step, pressed with Enter");
-    await run(`${button("Change to Ask")}.focus(); void 0`);
+    await key("Tab");
+    same(await focused(), "Change to Ask", "Tab from where the step was reaches its confirmation");
     await key("Enter");
     await wait(`${status("Agent claims")} === "Ask"`, "agent claims saved as Ask, shown without a reload");
     same(writes, ['POST /api/v1/working-state/projects {"mode":"ask"}'], "confirming one step made one write");
@@ -233,7 +241,7 @@ app
     await wait(`!${says("Not changed yet")}`, "the note gone");
     same(await run(`[${status("Agent claims")}, ${status("Team")}]`), ["Ask", "Off"], "one step confirmed and the next kept: what the setup shows");
     const half = await ask({ step: "saved" });
-    same(half, { first: { ...start.first, mode: "ask" }, second: start.second }, "one step confirmed and the next kept: what is saved");
+    same(half, after({ rows: 1, first: { ...start.first, mode: "ask" } }), "one step confirmed and the next kept: what is saved");
     same(writes.length, 1, "keeping Off for Team wrote to the engine");
     await pictures("claims-on");
 
@@ -244,16 +252,26 @@ app
     await wait(ROOM, "the room, once Team is on");
     check(await run(`window.teamSetupLoaded === true`), "the page was loaded again to show the room");
     same(writes, ['POST /api/v1/working-state/projects {"mode":"ask"}', 'POST /api/v1/working-state/projects {"team":"ask"}'], "what the whole setup wrote");
-    same(await ask({ step: "saved" }), { first: { ...start.first, mode: "ask", team: "ask" }, second: start.second }, "what the whole setup saved");
+    same(await ask({ step: "saved" }), after({ rows: 1, first: { ...start.first, mode: "ask", team: "ask" } }), "what the whole setup saved");
     await wait(`document.querySelector(".team-leader-name")?.textContent.includes("Choose a leader")`, "Choose a leader, where nobody leads");
-    // Nobody leads: nothing can be sent, and the room says who it would go to.
-    check(!(await run(`Boolean([...document.querySelectorAll(".team-compose button")].find((b) => /^Send/.test(b.textContent.trim()) && !b.disabled && b.getAttribute("aria-disabled") !== "true"))`)), "with no leader, the room offers to send");
+    // Nobody leads: the message field and the control named Send are there, and neither can be used.
+    same(
+      await run(`(() => { const send = document.querySelector('.team-compose [aria-label="Send"]'); const field = document.querySelector(".team-compose textarea");
+        return [Boolean(send), send?.disabled || send?.getAttribute("aria-disabled") === "true", Boolean(field), field?.disabled]; })()`),
+      [true, true, true, true],
+      "with no leader: Send and the message field, each there and disabled",
+    );
     await pictures("room-no-leader");
 
-    // ---- two projects, one with Team off: both reachable, and nothing of one shown for the other ----
+    // ---- more projects, with Team off: each reachable, and nothing of one shown for another ----
+    // One whose claims were set to Ask before, and one that was only ever registered: the board has no row for it.
+    await ask({ step: "second-project" });
+    await ask({ step: "fresh-project" });
     const picker = `document.querySelector(".team-rail-head select")`;
-    await wait(picker, "the room's project choice");
-    same(await run(`[...${picker}.options].map((o) => o.textContent)`), ["my-app", "Second shop · Team off"], "the room lists the project with Team off");
+    await wait(`${picker}?.options.length === 3`, "the room's project choice, with the two new projects");
+    same(await run(`[...${picker}.options].map((o) => o.textContent).sort()`), ["Fresh shop · Team off", "Second shop · Team off", "my-app"], "the room lists the projects with Team off");
+    const listed = await ask({ step: "saved" });
+    same([listed.rows, listed.second.mode, listed.fresh.mode, listed.fresh.team], [2, "ask", "off", "off"], "the two new projects, one of them without saved settings");
     writes = [];
     await choose(picker, start.second.project, "the second project, chosen in the room");
     await wait(`${SETUP}?.dataset.teamSetup === ${JSON.stringify(start.second.project)}`, "the second project's setup");
@@ -273,7 +291,7 @@ app
     await click(button("Change to Ask"), "Change to Ask");
     await wait(`${ROOM} && document.querySelector(".team-rail-head select")?.value === ${JSON.stringify(start.second.project)}`, "the second project's room");
     const both = await ask({ step: "saved" });
-    same([both.first.team, both.second.team, both.second.mode, both.second.organize], ["ask", "ask", "ask", start.second.organize], "the second project's setup saved Team alone");
+    same(both, { ...listed, second: { ...listed.second, team: "ask" } }, "the second project's setup saved Team alone");
     check(!(await run(says("Lead the login work", ".team-scroll"))), "the second project's room shows the first one's conversation");
     await click(`document.querySelector(".team-leader-menu")`, "the leader menu");
     await click(`[...document.querySelectorAll("[role=menu] button")].find((b) => b.textContent.includes("Leader details"))`, "Leader details…");
@@ -289,6 +307,48 @@ app
     await wait(`!document.querySelector("dialog[open]")`, "the dialog closed");
     // The dialog asks for what can be started in the project, as it does in the workspace. Nothing is created by opening it.
     check(writes.length > 0 && writes.every((x) => x === 'POST /api/v1/workbench/native-sessions {"action":"preview"}'), `opening the session-start dialog asked for more than its options: ${JSON.stringify(writes)}`);
+
+    // ---- a project whose settings were never saved: set up like any other, Team first, then claims in its room ----
+    writes = [];
+    await choose(`document.querySelector(".team-rail-head select")`, start.fresh.project, "the fresh project");
+    await wait(`${SETUP}?.dataset.teamSetup === ${JSON.stringify(start.fresh.project)}`, "the fresh project's setup");
+    check(!(await run(says("Team isn't available yet"))), "a project without saved settings is taken for an older engine");
+    same(await run(`[${status("Agent claims")}, ${status("Team")}]`), ["Off", "Off"], "a project without saved settings is Off in both");
+    same(await run(`[...document.querySelectorAll(".team-setup button")].map((b) => b.textContent.trim())`), ["Set agent claims to Ask", "Enable Team"], "a project without saved settings has both steps");
+    await pictures("fresh-project");
+    await click(button("Enable Team"), "Enable Team, with claims still Off");
+    await click(button("Change to Ask"), "Change to Ask");
+    await wait(`${ROOM} && document.querySelector(".team-rail-head select")?.value === ${JSON.stringify(start.fresh.project)}`, "the fresh project's room");
+    same(writes, ['POST /api/v1/working-state/projects {"team":"ask"}'], "Team confirmed first: one write, and claims not touched");
+    same(await ask({ step: "saved" }), { ...both, rows: 3, fresh: { ...both.fresh, team: "ask" } }, "Team confirmed first: what is saved");
+    // The claims step is in the room, where the setup left off: nothing sends the owner to Project details.
+    await wait(says("Agent claims are Off for this project"), "the claims step, in the room");
+    await pictures("room-claims-off");
+    await click(WORKSPACE, "Task workspace");
+    await wait(`!document.querySelector(".team")`, "the workspace");
+    // The workspace's current project is the one its location is in: the first project is chosen there.
+    await click(`[...document.querySelectorAll(".projectNav .line button")].find((b) => !b.getAttribute("aria-label") && b.textContent.trim().startsWith("my-app"))`, "my-app, in the workspace's list");
+    await wait(`document.querySelector(".projectNav .line.chosen")?.textContent.includes("my-app")`, "my-app as the workspace's current project");
+    await click(TEAM, "Team");
+    // Team opens on the workspace's current project, before the room the owner was in last (the fresh project's).
+    await wait(`${ROOM} && document.querySelector(".team-rail-head select")?.value === ${JSON.stringify(start.first.project)}`, "the current project's room, on returning to Team");
+    check(!(await run(says("Agent claims are Off for this project"))), "the current project's room shows another project's claims step");
+    await choose(`document.querySelector(".team-rail-head select")`, start.fresh.project, "the fresh project, again");
+    await wait(`${ROOM} && ${says("Agent claims are Off for this project")}`, "the claims step again, after leaving and returning");
+    await click(button("Set agent claims to Ask"), "Set agent claims to Ask, in the room");
+    await wait(says("Not changed yet · Agent claims: Off to Ask"), "what setting claims to Ask would do, in the room");
+    check(await run(says("In a team run, approving the plan is your approval")), "with Team on, the claims confirmation doesn't say what Ask leaves out in a run");
+    await shot("setup-room-claims-confirm-light-1440x900");
+    await click(button("Keep Off"), "Keep Off, in the room");
+    await wait(`!${says("Not changed yet")}`, "the note gone");
+    same(await focused(), "Set agent claims to Ask", "after Keep Off in the room, the keyboard is on the step");
+    same(writes.length, 1, "keeping claims Off in the room wrote to the engine");
+    await click(button("Set agent claims to Ask"), "Set agent claims to Ask, again");
+    await click(button("Change to Ask"), "Change to Ask, in the room");
+    // The confirmation stays until the room has read that claims are on: then the step is gone, with its note.
+    await wait(`${ROOM} && !${says("Not changed yet")} && !${says("Agent claims are Off for this project")}`, "the claims step gone once claims are on");
+    same(writes, ['POST /api/v1/working-state/projects {"team":"ask"}', 'POST /api/v1/working-state/projects {"mode":"ask"}'], "Team first, then claims: the two writes");
+    same(await ask({ step: "saved" }), { ...both, rows: 3, fresh: { ...both.fresh, team: "ask", mode: "ask" } }, "Team first, then claims: what is saved");
 
     // ---- configured: a leader chosen in the first project ----
     await choose(`document.querySelector(".team-rail-head select")`, start.first.project, "the first project");
