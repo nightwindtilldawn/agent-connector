@@ -33,6 +33,7 @@ let jitter = [],
   expected = performance.now() + 20,
   serial = 0,
   resetAt = performance.now(),
+  ops = 0,
   taken = null;
 // The measured interval is kept by this process's own clock: figures are reset at `startAt` and read at `endAt` by
 // timers here, not when a request from the runner happens to be handled. A timer fires late while the event loop is
@@ -42,6 +43,7 @@ function reset() {
   writes = [];
   writeBusy = 0;
   maxInflight = 0;
+  ops = 0;
   loop.reset();
   cpu = process.cpuUsage();
   resetAt = performance.now();
@@ -52,6 +54,7 @@ function read() {
   return {
     recovered,
     spanMs: performance.now() - resetAt,
+    ops, // ledger operations that arrived since the reset
     loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
     jitter: summary(jitter.slice()),
     writes: summary(writes.slice()),
@@ -122,6 +125,7 @@ const server = createServer((req, res) => {
       return send({ ...read(), writer: service ? await service.stats() : null });
     }
     if (!service) return send({ ok: false, reason: "no service" });
+    ops++;
     maxInflight = Math.max(maxInflight, ++inflight);
     const result = await service.submit(JSON.parse(body));
     inflight--;

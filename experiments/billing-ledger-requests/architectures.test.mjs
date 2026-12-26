@@ -405,7 +405,8 @@ test("benchmark window (review of #232): the Engine resets and reads its figures
   // Work after the cutoff must not be in them either, however late the runner asks.
   for (let i = 0; i < 7; i++) assert.ok((await e.op({ op: "admit", request: request("after" + i, 1) })).ok);
   const s = await e.stats();
-  assert.equal(s.main.tx >= 8, true); // the connection's own counter is never reset: 5 before and 3 inside, at least
+  // Exactly the three operations that arrived inside the window: not the five before it, and not the seven after.
+  assert.equal(s.ops, 3);
   assert.equal(s.maxInflight, 1);
   // A timer is never early and can be late, at either end. The span is the window less the first lateness plus the second.
   assert.ok(s.window.resetLateMs >= 0 && s.window.resetLateMs < 250 && s.window.readLateMs >= 0 && s.window.readLateMs < 250, JSON.stringify(s.window));
