@@ -1338,8 +1338,6 @@ test("independent workstreams keep three goals, leaders, plan histories, reserva
   claims.setSettings(project, { mode: "ask", team: "ask" });
   const first = await claims.designate(project, "alpha:a5", TEAM_LEADER);
   assert.deepEqual(runs.execution(project), { mode: "single", revision: 0, targets: [] });
-  // Only in this isolated fixture until the delivery gate passes.
-  db.exec("DROP INDEX team_runs_one_open; CREATE UNIQUE INDEX team_runs_one_per_scope ON team_runs(project,leader_scope) WHERE state<>'ended'");
   runs.setExecution(project, "workstreams", 0);
   const at = (scope: string | null) => runs.execution(project).targets.find((t) => t.scope === scope)!;
   const principals = [A1, A2, A4];

@@ -28,11 +28,19 @@ import {
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
-import { executionMode, executionPolicy, executionError, assertParticipant, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
+import {
+  checkoutHeld,
+  executionMode,
+  executionPolicy,
+  executionError,
+  assertParticipant,
+  requireTarget,
+  targetEpoch,
+  type ExecutionTarget,
+} from "./team-execution.ts";
 import { askFirst } from "./transaction.ts";
 import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { boundDelivery, captureDelivery, deliveryBinding, placementRefusal, validateDelivery } from "./team-delivery.ts";
-import { checkoutHeld, executionMode } from "./team-execution.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";

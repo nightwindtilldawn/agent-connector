@@ -110,6 +110,13 @@ export function teamExecutionSchema(db: Db) {
       BEGIN SELECT RAISE(ABORT,'Stop this workstream run before archiving it.'); END;
   `);
 
+  // The project guard above remains authoritative in single mode. Any old open run
+  // retains its original, immutable scope and still occupies the entire project.
+  db.exec(`
+    DROP INDEX team_runs_one_open;
+    CREATE UNIQUE INDEX team_runs_one_per_scope ON team_runs(project,leader_scope) WHERE state <> 'ended';
+  `);
+
   // Refresh the affected run only. A change of role within it (offer → claim,
   // for example) is not a second membership. SQLite serializes all writers.
   for (const [name, event, table, run] of [

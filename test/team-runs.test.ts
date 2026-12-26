@@ -49,6 +49,7 @@ import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { deliveryDraining } from "../src/team-delivery-schema.ts";
+import { checkoutHeld } from "../src/team-execution.ts";
 import { deliveryRun } from "./team/delivery-scope.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-runs-"));
@@ -1106,6 +1107,31 @@ test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold o
     }
     assert.equal(s.runs.run(b.id)!.turnsUsed, 0);
   }
+});
+
+test("workstream delivery protects a live checkout beyond 30 minutes across aliases, stop and nested folders, permitting verified separate worktrees", () => {
+  const s = linkedRepo();
+  const { db, project } = s;
+  s.claims.setSettings(project, { mode: "ask", team: "ask" });
+  const a = deliveryRun(db, project, "beta:w1");
+  const b = deliveryRun(db, project, "beta:w2");
+  for (const w of [s.w1, s.w2]) writeFileSync(join(dirname(w.commondir), "HEAD"), "ref: refs/heads/work\n");
+  const nested = join(s.w1.folder, "subdir");
+  mkdirSync(nested);
+  const alias = join(dirname(s.w1.folder), "alias");
+  symlinkSync(nested, alias, "junction");
+  db.prepare("INSERT INTO turn_records(session,started_at,folder) VALUES ('beta:w1',?,?)").run(Date.now() - 60 * 60 * 1000, s.w1.folder);
+  const held = (folder: string) => checkoutHeld(db, b.id, "beta:w2", folder);
+  assert.ok(held(alias));
+  assert.ok(held(nested));
+  assert.ok(held(join(s.w1.folder, "unknown")));
+  assert.equal(held(s.w2.folder), false);
+  s.runs.stop(a.id);
+  assert.ok(held(nested));
+  assert.throws(() => deliveryRun(db, project, "beta:w1"), /Team session unavailable/);
+  db.prepare("UPDATE turn_records SET ended_at=?,ended='finished',closed_by='log' WHERE session='beta:w1'").run(Date.now());
+  assert.equal(held(alias), false);
+  db.close();
 });
 
 test("workstream delivery holds a conflicting checkout until the previous queue drains", async () => {
