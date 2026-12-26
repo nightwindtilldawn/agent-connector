@@ -3229,6 +3229,10 @@ export class WorkClaims {
   /** The replies this engine is handing over right now: recorded, and their channel hasn't answered yet. */
   private readonly handing = new Set<string>();
 
+  replyPending(ref: string): boolean {
+    return this.handing.has(ref);
+  }
+
   /**
    * What the engine can know now is taken in before anything is decided by it.
    *

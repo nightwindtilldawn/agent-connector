@@ -186,7 +186,12 @@ function setup(
   const integrations = (opts.betaProof ? new Integrations({ billing }) : new Integrations()).register(alpha.integration).register(beta.integration);
   const ws = new WorkingState(db);
   let now = 1_700_000_000_000;
-  const runs: TeamRuns = new TeamRuns(db, { integrations, settings: (project) => claims.settings(project), clock: () => ++now });
+  const runs: TeamRuns = new TeamRuns(db, {
+    integrations,
+    settings: (project) => claims.settings(project),
+    replyPending: (ref) => claims.replyPending(ref),
+    clock: () => ++now,
+  });
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
@@ -1217,6 +1222,48 @@ for (const route of ["plain", "legacy", "unplaced", "unknown before opt-in", "of
     s.db.close();
   });
 
+for (const mode of ["single", "scoped"] as const)
+  test("workstream delivery cannot release a local owner dispatch on Team Off and re-enable before its billing guard returns in " + mode, async () => {
+    const reached = gate();
+    const release = gate();
+    let sent = 0;
+    const s = setup({
+      betaProof: () => ({ source: "subscription", paidFallback: false }),
+      betaReplies: {
+        send: () => {
+          sent++;
+          return { id: "late" };
+        },
+        status: (_session, id) => ({ id, state: "waiting" }),
+      },
+    });
+    const project = s.ids.P1;
+    s.claims.setSettings(project, { team: "ask", mode: "ask" });
+    s.db.prepare("INSERT INTO sessions(key,agent,session_id,cwd,updated_at) VALUES('beta:b2','beta','b2',?,1)").run(P1);
+    const expectedRuns = mode === "scoped" ? ["alpha:a1", "beta:b2", "alpha:a2"].map((session) => deliveryRun(s.db, project, session).id) : [];
+    s.integrations.beforeHandoff = () => {
+      reached.open();
+      return release.promise;
+    };
+    const old = s.integrations.get("beta")!.replies!.send("b2", "old reply");
+    await reached.promise;
+    s.claims.setSettings(project, { team: "off", mode: "ask", expectedRuns });
+    s.claims.setSettings(project, { team: "ask", mode: "ask" });
+    s.beta.state.turn.b2 = false;
+    const ref = s.db.prepare("SELECT id FROM team_prompt_handoffs WHERE session='beta:b2' AND uncertain=1").get()!.id;
+    assert.equal(sent, 0);
+    await assert.rejects(s.runs.resolveHandoff(project, ref), { code: "stale" });
+    assert.equal(s.runs.execution(project).unresolved, undefined);
+    if (mode === "single") assert.throws(() => s.runs.setExecution(project, "workstreams", 0), { code: "run-open" });
+    else assert.throws(() => deliveryRun(s.db, project, "beta:b2"), /Team session unavailable/);
+    release.open();
+    assert.deepEqual(await old, { id: "late" });
+    assert.equal(sent, 1);
+    assert.equal(s.count("SELECT count(*) n FROM team_draining WHERE session='beta:b2'"), 1, "the channel is still waiting");
+    await assert.rejects(s.runs.resolveHandoff(project, ref), { code: "stale" });
+    s.db.close();
+  });
+
 test("workstream delivery remembers an already observed or expired prompt before idle single mode opts in", async () => {
   for (const source of ["owner", "ordinary"]) {
     for (const outcome of ["observed", "expired"]) {
@@ -1286,6 +1333,36 @@ test("workstream delivery keeps a bound prompt busy across Team or claims Off un
     assert.deepEqual(s.used(), [0, 1, 0]);
     s.db.close();
   }
+});
+
+test("workstream delivery cannot clear a retained message before dispatch or while its native queue still reports pending", async () => {
+  const s = scoped();
+  const project = s.ids.P1;
+  const reached = gate(),
+    release = gate();
+  s.messenger.on("message", (event) => {
+    if (event.type === "accepted") reached.open();
+  });
+  s.beta.state.preparing = release.promise;
+  const pending = s.send(unassigned, { agent: "beta", sessionId: "free" }, "ordinary prompt");
+  await reached.promise;
+  s.claims.setSettings(project, { team: "off", expectedRuns: [s.a.id, s.b.id, s.c.id] });
+  s.claims.setSettings(project, { team: "ask" });
+  const ref = s.db.prepare("SELECT id FROM team_prompt_handoffs WHERE session='beta:free' AND uncertain=1").get()!.id;
+  assert.equal(s.beta.dispatched.length, 0);
+  await assert.rejects(s.runs.resolveHandoff(project, ref), { code: "stale" });
+  release.open();
+  const message = await pending;
+  assert.equal(message.state, "queued");
+  s.messenger.follow();
+  await assert.rejects(s.runs.resolveHandoff(project, ref), { code: "stale" });
+  assert.throws(() => deliveryRun(s.db, project, "beta:free"), /Team session unavailable/);
+  s.beta.evidence.set(message.id!, "unknown");
+  s.messenger.follow();
+  await s.runs.resolveHandoff(project, ref);
+  assert.ok(deliveryRun(s.db, project, "beta:free"));
+  assert.deepEqual(s.used(), [0, 0, 0]);
+  s.db.close();
 });
 
 test("workstream delivery has one lasting owner decision across Off before and after journal expiry", async () => {

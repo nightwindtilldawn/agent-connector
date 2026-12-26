@@ -81,13 +81,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   const projects = new Projects(db);
   const policy = new PolicyStore(dataDir);
   // Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
-  // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
+  // transaction that allows a delivery. With no run and nothing paused, ordinary traffic proceeds without a turn debit.
   const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
   const teamRuns = new TeamRuns(db, {
     integrations,
     checkout: verified.verify,
     scopeIdentity: (project) => nativeRoot(projects, project),
     settings: (project) => workClaims.settings(project),
+    replyPending: (ref) => workClaims.replyPending(ref),
     // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
     reviewerChanged: (change) => workClaims.reviewerChanged(change),
     agentChanged: (change) => workClaims.agentChanged(change),

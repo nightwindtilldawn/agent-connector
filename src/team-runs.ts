@@ -86,6 +86,8 @@ export const TEAM_REFUSALS = {
 } as const;
 
 export interface TeamRunsDeps {
+  /** Until this process hears back from the reply channel, an idle client is not proof of an empty dispatch queue. */
+  replyPending?: (ref: string) => boolean;
   integrations?: import("./messaging/integration.ts").Integrations;
   checkout?: import("./team-execution.ts").CheckoutReader;
   /** The same fresh project instance check used for a workstream grant. */
@@ -386,13 +388,19 @@ export class TeamRuns {
   }
 
   private unresolved(project: string) {
-    return this.db
-      .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_active_handoffs h WHERE uncertain=1 AND
+    return (
+      this.db
+        .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_active_handoffs h WHERE uncertain=1 AND
+        NOT EXISTS(SELECT 1 FROM agent_messages m WHERE h.id LIKE 'retained:%' AND m.id=substr(h.id,10) AND m.state IN ('accepted','queued')) AND
         (project=? OR (project='' AND (EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')
           OR EXISTS(SELECT 1 FROM team_parallel WHERE project=?))))
         UNION ALL SELECT id,session,run,sent_at,project='' FROM team_unresolved_deliveries
           WHERE project=? OR (project='' AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)) ORDER BY sentAt`)
-      .all(project, project, project, project, project);
+        .all(project, project, project, project, project)
+        // Apply the same live veto to the view and both resolution checks, including
+        // the one inside the final transaction. Only durable receipts survive restart.
+        .filter((row) => !this.deps.replyPending?.(String(row.id)))
+    );
   }
 
   async resolveHandoff(project: unknown, id: unknown) {

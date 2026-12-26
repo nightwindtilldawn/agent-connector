@@ -137,6 +137,30 @@ async function onItsWay(s: Setup) {
   await reached;
   return { answer, sent };
 }
+for (const finish of ["callback", "restart"] as const)
+  test("local owner dispatch held across single-run Stop until " + finish, () =>
+    within(async (s) => {
+      const { run } = await blocked(s);
+      const { answer, sent } = await onItsWay(s);
+      s.teamRuns.stop(run);
+      const id = s.db.prepare("SELECT id FROM team_prompt_handoffs WHERE session=? AND frozen=1 AND uncertain=1").get(WORKER)!.id;
+      await assert.rejects(s.teamRuns.resolveHandoff(s.project, id), { code: "stale" });
+      assert.equal(s.teamRuns.execution(s.project).unresolved, undefined);
+      assert.throws(() => s.teamRuns.setExecution(s.project, "workstreams", 0), { code: "run-open" });
+      if (finish === "callback") {
+        answer("closed");
+        await sent;
+        await s.timers();
+      } else {
+        // Simulate a process ending without a callback. Only the ledger survives.
+        await restarted(s);
+      }
+      assert.equal(s.teamRuns.execution(s.project).unresolved?.[0]?.id, id);
+      await s.teamRuns.resolveHandoff(s.project, id);
+      assert.equal(s.teamRuns.setExecution(s.project, "workstreams", 0).mode, "workstreams");
+    }),
+  );
+
 const count = (s: Setup, sql: string, ...values: string[]) => Number(s.db.prepare(`SELECT count(*) AS n FROM ${sql}`).get(...values)!.n);
 /** What an answer would change: the wake-ups sent to the worker, the run's turns, what the worker waits for, what is the owner's. */
 const counted = (s: Setup, run: string) => [
