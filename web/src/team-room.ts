@@ -9,6 +9,7 @@ import { organizedInput } from "./team-organized.ts";
 import { type Presence, presenceName, type Roster, type RosterInput, type RosterSession, type RosterWorkstream, rosterOf } from "./team-roster.ts";
 import {
   type Filter,
+  hasReported,
   leaderChange,
   leaderChoices,
   leaderOthers,
@@ -118,7 +119,8 @@ export const roomProject = (prefs: RoomPrefs, projects: ReadonlyArray<{ id: stri
 
 // ---- who is in the team ----
 
-const presence = (s: TeamSession): Presence => (s.open === null ? "unknown" : !s.open ? "closed" : s.working ? "running" : "open");
+const presence = (s: TeamSession): Presence =>
+  s.open === null ? "unknown" : !s.open ? "closed" : s.working ? "running" : s.state === "running" ? "silent" : "open";
 
 /**
  * The left column's data from what the page has now. A session is in the team when it leads, holds a role in the
@@ -133,6 +135,8 @@ export function rosterInput(data: TeamPageData): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
   const live = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
+  // In an open run a task that was claimed is said to be worked on once its session has reported on it, as in its own row.
+  const reported = (id: string) => !runOpen(data) || live.some((t) => t.id === id && hasReported(data, t));
   const workstreams = data.workstreams
     .filter((w) => !w.archived || row(w.id) !== undefined)
     .map((w): RosterWorkstream => {
@@ -216,7 +220,7 @@ export function rosterInput(data: TeamPageData): RosterInput {
       state === "closed" || state === "unknown"
         ? presenceName(state)
         : doing
-          ? `${doing.column === "blocked" ? "Blocked on" : "Working on"} “${doing.title}”`
+          ? `${doing.column === "blocked" ? "Blocked on" : reported(doing.id) ? "Working on" : "Claimed"} “${doing.title}”`
           : reviewing
             ? `Reviewing “${reviewing.title}”`
             : offered
@@ -861,7 +865,8 @@ export function leaderOptions(data: TeamPageData): LeaderOption[] {
     const s = sessionOf(data, session) ?? data.others.find((o) => o.session === session);
     const current = data.leader?.session === session;
     const change = leaderChange(data, session);
-    const presence = s?.open === false ? "Closed" : s?.open === null || !s ? "Not listed now" : s.working ? "Working" : "Available";
+    const now = s && presence(s);
+    const shown = !now || now === "unknown" ? "Not listed now" : presenceName(now);
     const action = change && change.label !== null ? change.action : null;
     const named = {
       session,
@@ -871,7 +876,7 @@ export function leaderOptions(data: TeamPageData): LeaderOption[] {
     };
     if (current) return { ...named, current, action, help: `Leads now · ${state.label}`, other };
     if (change && change.label === null) return { ...named, current, action: null, help: change.why, other };
-    return { ...named, current, action, help: other ? `${presence} · checked when chosen` : presence, other };
+    return { ...named, current, action, help: other ? `${shown} · checked when chosen` : shown, other };
   };
   const listed = leaderChoices(data);
   const seen = new Set<string>();

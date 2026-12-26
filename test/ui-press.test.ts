@@ -86,7 +86,7 @@ test("a project's page has no views to switch between: one button leads to the T
   assert.equal(page.match(/Open Team/g)?.length, 1);
   // An icon button of the room is made in TeamParts as well, and can't be used without a subject. The shared one
   // follows a press by the same rule as the shared button.
-  for (const file of ["TeamRail.tsx", "TeamComposer.tsx", "TeamRoom.tsx"]) assert.doesNotMatch(read(file), /<(Icon)?Button\b/, file);
+  for (const file of ["TeamRail.tsx", "TeamComposer.tsx", "TeamNow.tsx", "TeamRoom.tsx"]) assert.doesNotMatch(read(file), /<(Icon)?Button\b/, file);
   assert.match(
     read("TeamParts.tsx"),
     /export const PressIcon = \(\{ onPress, \.\.\.button \}: Omit<IconButtonProps, "onClick" \| "subject"> & \{ subject: string; onPress: \(\) => void \}\)/,
@@ -103,6 +103,8 @@ test("the composer's send button follows its press: a message goes to the recipi
   const composer = read("ui/Composer.tsx");
   assert.doesNotMatch(composer, /<button\b/);
   assert.match(composer, /<IconButton\b[\s\S]*?label="Send"[\s\S]*?subject=\{subject\}[\s\S]*?\/>/);
+  // With a name of its own it is the shared button, by the same rule.
+  assert.match(composer, /<Button\b[\s\S]*?subject=\{subject\}[\s\S]*?onClick=\{\(\) => ready && onSend\(\)\}[\s\S]*?\{action\}/);
   assert.match(composer, /\n {2}subject: string;\n/, "a composer without a subject doesn't compile");
   // The fifth review found what the subject left out: it named the session, and not the project and the run the
   // message is written in, so a run that ended under a held press sent the message outside it. The subject is the

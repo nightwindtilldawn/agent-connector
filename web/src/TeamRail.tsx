@@ -7,7 +7,7 @@ import { presenceName, type Roster, type RosterSession } from "./team-roster.ts"
 import { PressButton, PressIcon, SessionName } from "./TeamParts.tsx";
 import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
 
-const DOT: Record<Roster["sessions"][number]["state"], DotTone> = { running: "success", open: "info", closed: "off", unknown: "off" };
+const DOT: Record<Roster["sessions"][number]["state"], DotTone> = { running: "success", silent: "off", open: "info", closed: "off", unknown: "off" };
 
 const GROUP_SHOWN = 8;
 

@@ -633,9 +633,10 @@ test("the whole room: who is in the team, the one conversation with its composer
       // Then every session in the team, with its part and what it does now. The leader stands first, for the whole project.
       /Agents \| 4 \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| Codex · Mobile \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
-      /Team chat \| Sample project · 4 agents · 1 working · Running \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You · /,
+      // How many work is said of the project, apart from how the run stands.
+      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You · /,
       // The composer stays under it, and says that writing isn't approving.
-      /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Review the plan \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
+      /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Message leader \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
@@ -647,9 +648,9 @@ test("the whole room: who is in the team, the one conversation with its composer
     const states = {
       // Nobody to write to: the header and the composer both lead to choosing one, and the run's card says what it waits for.
       "no-leader":
-        /Running · No leader \| .*Tasks and rubrics \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| .*Choose who leads this run \| No leader \| /,
+        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| .*Choose who leads this run \| No leader \| /,
       "leader-closed":
-        /Running · Leader closed \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
+        /Running · Leader closed · Across the project: [^|]* \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
       "subscription-only": /Overview \| Running \| Pause all \| Billing holds some agents \| .*Subscription Only/,
       paused: /Overview \| Run paused \| Pause all \| This run is paused \| .*Resume this run \| Stop run/,
       "paused-all": /Overview \| Everything paused \| Resume all \| Everything is paused \| /,
@@ -657,9 +658,9 @@ test("the whole room: who is in the team, the one conversation with its composer
       nothing: /Overview \| Nothing to do \| Pause all \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
       // Before a run and after one the room is the same room: the leader can be written to, and a run is one press away.
       "no-run":
-        /Team chat \| Sample project · 3 agents · 1 working · No run \| .*To the leader · Claude Code · Lead the login work \| .*A message gives the team no tasks: a run does\. \| Start a run… \| Overview \| No run \| .*Run status \| Start a run…/,
+        /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
       ended:
-        /Run ended \| .*The run ended\.[^|]* \| .*To the leader · Claude Code · Lead the login work \| .*Start another run… \| Overview \| Run ended \| Pause all \| This run has ended \| /,
+        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| [^|]* \| Overview \| Run ended \| Pause all \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {
@@ -758,7 +759,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
         field: { current: null },
       }),
     );
-  const send = (html: string) => html.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0] ?? "";
+  const send = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>).)*Message leader<\/button>/)?.[0].match(/^<button[^>]*>/)?.[0] ?? "";
   const field = (html: string) => html.match(/<textarea[^>]*>/)?.[0] ?? "";
   // Current: the text can be sent.
   const current = composer("current");
@@ -927,7 +928,7 @@ test("a message that may have arrived says so, is never called not sent, and can
   const html = renderToStaticMarkup(
     createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, [lost]), seeTask() {}, again() {}, takeBack() {}, dismiss() {} }),
   );
-  assert.match(html, /<li class="team-line team-line--owner" data-state="unknown">/);
+  assert.match(html, /<li class="team-line team-line--owner team-line--newest" data-state="unknown">/);
   const said = written(html);
   assert.doesNotMatch(said, /Not sent/);
   assert.match(

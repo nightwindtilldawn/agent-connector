@@ -444,6 +444,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-composer-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .ui-composer-tools { flex: 1; display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .ui-composer-hint { flex: none; font-size: var(--font-size-sm); color: var(--color-fg-muted); white-space: nowrap; }
+.ui-composer-acts { flex: none; display: flex; align-items: center; gap: var(--gap-controls); }
 .ui-composer-send {
   flex: none; display: inline-grid; place-items: center; width: 36px; height: var(--control-height-lg); padding: 0;
   border: 0; border-radius: var(--radius-lg); background: var(--color-accent-fill); color: var(--color-accent-on); cursor: pointer;
@@ -456,6 +457,14 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-composer-send[aria-disabled="true"] { background: var(--color-bg-disabled); color: var(--color-fg-disabled); cursor: default; }
 .ui-composer-status { min-height: 18px; padding: 0 var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
 @container (max-width: 520px) { .ui-composer-hint { display: none; } }
+/* Buttons with a name need the hint's room sooner, and in a narrow column a line of their own. */
+@container (max-width: 680px) { .ui-composer-foot:has(.ui-composer-acts > .ui-button) .ui-composer-hint { display: none; } }
+@container (max-width: 900px) { .ui-composer-foot:has(.ui-composer-acts > .ui-button + .ui-button) .ui-composer-hint { display: none; } }
+@container (max-width: 520px) {
+  .ui-composer-foot { flex-wrap: wrap; }
+  .ui-composer-foot:has(.ui-composer-acts > .ui-button) .ui-composer-tools { flex-basis: 100%; }
+  .ui-composer-acts { margin-left: auto; }
+}
 
 /* ---- List rows, avatars, progress ---- */
 .ui-list-row { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-lg); }

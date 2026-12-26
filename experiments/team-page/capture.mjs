@@ -27,7 +27,8 @@
 // room    The Team room as the app's own destination (room.cjs, in a window of its own, so it is asked for by itself):
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
-//         the made-up data out.
+//         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
+//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --themes light takes one theme, so two walks can go on side by side.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -44,6 +45,7 @@ const { values: args } = parseArgs({
     only: { type: "string", default: "off,real,work,moves,files,sample,keys" },
     states: { type: "string" },
     room: { type: "string", default: "" },
+    themes: { type: "string", default: "" },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
@@ -121,6 +123,54 @@ const proposeDone = (player, key, claim, summary) =>
 
 let more = 0;
 const steps = {
+  // ---- one message and what follows it (feedback.cjs) ----
+  /** Team on, a leader between two turns, and two sessions that work by themselves. */
+  "feedback-begin": async () => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    world.say("lead", "owner", "Is the help text up to date?", Date.now() - 600_000);
+    world.say("lead", "agent", "Yes. I compared it with the page this morning.", Date.now() - 540_000);
+    for (const player of ["auth", "mobile"]) world.does(player, "running");
+    for (const player of ["lead", "docs"]) world.does(player, "idle", Date.now() - 540_000);
+  },
+  /** The leader is in the turn of the message, and runs tests. */
+  "feedback-tests": () => {
+    world.step("lead", "Read", { file_path: join(world.folder, "TeamPage.tsx") }, Date.now(), "text");
+    world.step("lead", "Bash", { command: "npm test" });
+    for (const player of ["lead", "auth", "mobile"]) world.does(player, "running");
+  },
+  /** The same turn goes on: its agents say so again, as they do every few seconds. */
+  "feedback-working": () => {
+    world.step("lead", "Bash", { command: "npm test" });
+    for (const player of ["lead", "auth", "mobile"]) world.does(player, "running");
+  },
+  "feedback-hold": () => world.holdsReplies("lead", true),
+  "feedback-let-in": () => world.holdsReplies("lead", false),
+  "feedback-runs": () => world.runs.list(world.project).length,
+  "feedback-claims": async () => {
+    const claim = await accept("auth", "reset");
+    await world.call("auth", "report_progress", { claim, note: "I can see the wrong expiry in the log." });
+    world.changed();
+  },
+  "feedback-blocks": async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("reset")).claim.id;
+    await world.call("auth", "report_progress", { claim, progress: "blocked", blocker: "I need a mailbox in another time zone to test it." });
+    world.changed();
+  },
+  "feedback-other-leader": async () => {
+    await world.claims.designate(world.project, world.keyOf("docs"), ROLE.lead);
+    world.changed();
+  },
+  /** A leader whose agent says it is in a turn, with nothing written for more than three minutes. */
+  "feedback-silence": async () => {
+    const at = Date.now() - 200_000;
+    world.claims.setSettings(world.project, { team: "ask" });
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    world.say("lead", "owner", "Please assess the page.", at - 60_000);
+    world.step("lead", "Read", { file_path: join(world.folder, "TeamPage.tsx") }, at - 30_000, "text");
+    world.step("lead", "Bash", { command: "npm test" }, at);
+    world.does("lead", "running", at);
+  },
   "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
   // ---- setting Team up from the Team destination (setup.cjs) ----
   /** A second project, with agent claims on Ask, no session and Team off. */
@@ -543,6 +593,7 @@ try {
       TEAM_PREVIEW_AGAINST: args.against ? "1" : "",
       TEAM_PREVIEW_STATES: args.states ?? "",
       TEAM_PREVIEW_ROOM: args.room,
+      TEAM_PREVIEW_THEMES: args.themes,
     },
   });
   child.on("message", async ({ id, world: open, step }) => {

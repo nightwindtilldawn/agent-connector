@@ -4,9 +4,10 @@
 // Who a message goes to can change while the page is read again. The send button is an IconButton that follows its
 // press (`subject`, web/src/ui/press-state.ts): it sends only when the recipient at the release is the one at the
 // start of the press, as every other button that acts for the owner does. Enter sends only as a press of its own in
-// the field: a key held down since before the focus came here sends nothing (enterSends).
+// the field: a key held down since before the focus came here sends nothing (enterSends). With a name of its own
+// (`action`) the send button is a `Button`, which follows its press the same way.
 import type { ReactNode, Ref } from "react";
-import { IconButton } from "./Button.tsx";
+import { Button, IconButton } from "./Button.tsx";
 import { SendIcon } from "./icons.tsx";
 import { enterSends } from "./press-state.ts";
 
@@ -21,6 +22,8 @@ export function Composer({
   busy = false,
   held = false,
   tools,
+  action,
+  beside,
   hint = "Enter to send · Shift+Enter for a new line",
   status,
   ref,
@@ -41,6 +44,10 @@ export function Composer({
   held?: boolean;
   /** Controls at the foot's start: a menu of prompts, the recipient. */
   tools?: ReactNode;
+  /** What sending is called, on the button itself: for a page where something else can be done with the text as well. */
+  action?: string;
+  /** The other thing that can be done with the text, before the send button. Enter never does it. */
+  beside?: ReactNode;
   hint?: string;
   /** One line under the surface: how the last message stands, or why nothing can be written. */
   status?: ReactNode;
@@ -68,15 +75,24 @@ export function Composer({
         <div className="ui-composer-foot">
           <div className="ui-composer-tools">{tools}</div>
           <span className="ui-composer-hint">{hint}</span>
-          <IconButton
-            className="ui-composer-send"
-            label="Send"
-            icon={<SendIcon />}
-            busy={busy}
-            subject={subject}
-            aria-disabled={!ready || undefined}
-            onClick={() => ready && onSend()}
-          />
+          <div className="ui-composer-acts">
+            {beside}
+            {action === undefined ? (
+              <IconButton
+                className="ui-composer-send"
+                label="Send"
+                icon={<SendIcon />}
+                busy={busy}
+                subject={subject}
+                aria-disabled={!ready || undefined}
+                onClick={() => ready && onSend()}
+              />
+            ) : (
+              <Button variant="primary" icon={<SendIcon />} busy={busy} subject={subject} aria-disabled={!ready || undefined} onClick={() => ready && onSend()}>
+                {action}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
       <div className="ui-composer-status">{status}</div>

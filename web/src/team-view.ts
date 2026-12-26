@@ -1252,7 +1252,7 @@ export function heldFor(data: TeamPageData, w: TeamWake): { title: string; badge
 }
 
 /** Why a wake-up waits: with the session whose turn holds it, where the engine names one. */
-function heldAs(data: TeamPageData, w: TeamWake): string {
+export function heldAs(data: TeamPageData, w: TeamWake): string {
   if (untold(data, w)) return "Its leader can't be told now";
   if (!w.hold) return "Goes out next";
   if (w.hold === "not-permitted" && messagingOff(data)) return "Agent messaging is off";
@@ -1505,6 +1505,16 @@ const COLUMN: Record<TeamTask["column"], [string, Tone]> = {
   cancelled: ["Cancelled", "neutral"],
 };
 
+/**
+ * Whether the session that holds a task has reported anything on it: the difference between a task that was claimed and
+ * one that is worked on, by the engine's record. That its session is in a turn says nothing of which task it is on.
+ * Where not every update of the run was read, one that isn't there can't be told from one that was never sent.
+ */
+export const hasReported = (data: Pick<TeamPageData, "conversation" | "moreUpdates">, task: Pick<TeamTask, "id" | "holder" | "criteria">): boolean =>
+  data.moreUpdates !== 0 ||
+  task.criteria.some((c) => c.worker !== null) ||
+  data.conversation.some((e) => e.kind === "update" && e.task === task.id && e.session === task.holder);
+
 /** A task's state in a few words: what the board says, sharpened by a review, a wait for the owner or the run's rules. */
 export function taskState(data: TeamPageData, task: TeamTask): { label: string; tone: Tone } {
   const aside = runOpen(data) ? asideAs(data, task) : null;
@@ -1527,6 +1537,7 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
     if (task.proposal) return { label: "In review", tone: "info" };
     if (task.column === "ready" && work?.phase === "offered") return { label: "Offered", tone: "info" };
     if (task.column === "ready" && work?.queued) return { label: "Waits for its session", tone: "neutral" };
+    if (task.column === "in_progress" && runOpen(data) && !hasReported(data, task)) return { label: "Claimed", tone: "info" };
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };

@@ -11,6 +11,8 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
+import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom } from "./team-activity.ts";
+import { useNow } from "./team-clock.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
 import { organizes } from "./team-organized.ts";
@@ -132,6 +134,7 @@ import {
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
+import { TeamNow } from "./TeamNow.tsx";
 import {
   confirmSends,
   NameOf,
@@ -167,6 +170,7 @@ import {
   Menu,
   Notice,
   NumberField,
+  OpenIcon,
   PanelIcon,
   ProgressBar,
   SearchIcon,
@@ -222,7 +226,7 @@ const READ_PATIENCE = 30_000;
 const STALE_RETRY = 5_000;
 
 const STATE: Record<PageState, string> = {
-  "no-run": "No run",
+  "no-run": "No Team run",
   ended: "Run ended",
   "paused-all": "Everything paused",
   paused: "Run paused",
@@ -338,6 +342,11 @@ export function TeamPage({
   // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
   const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
   const [draft = "", setDraft] = useUnsaved<string>(`message:${sampleState() === null ? project.id : "sample"}`);
+  // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
+  // Kept as the form keeps them (StartRun), by the project that is shown.
+  const goalOf = load?.state === "sample" ? load.data.project : project.id;
+  const [goal = "", setGoal] = useUnsaved<string>(goalKey(goalOf));
+  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   // What outlasts this drawing of the room is the window's, and only read here (web/src/team-window.ts): how current
@@ -377,7 +386,9 @@ export function TeamPage({
   const [jump, setJump] = useState<{ to: "plan" | "task" | "who-leads" } | { to: "need"; task: string } | null>(null);
   useLayoutEffect(() => {
     if (!jump) return;
-    if (jump.to === "need") arriveAt(side.current?.querySelector<HTMLElement>(`[data-task="${CSS.escape(jump.task)}"]`) ?? side.current);
+    // A task's card, or the card of something that waits and is no task's.
+    const card = (id: string) => side.current?.querySelector<HTMLElement>(`:is([data-task="${CSS.escape(id)}"], [data-need="${CSS.escape(id)}"])`);
+    if (jump.to === "need") arriveAt(card(jump.task) ?? side.current);
     else if (jump.to === "who-leads") arriveAt(leading.current?.querySelector("select") ?? leading.current);
     else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
   }, [jump]);
@@ -575,9 +586,22 @@ export function TeamPage({
     showSide();
     setJump({ to: "need", task });
   };
+  /** The card of one thing that waits, whatever it is about. Where the filter leaves it out, the filter is lifted. */
+  const seeCard = (need: Need) => {
+    if (!waiting.some((n) => n.id === need.id)) setPlace({ stream: null, session: null });
+    showSide();
+    setJump({ to: "need", task: need.id });
+  };
   const seeLeader = () => {
     setSheet("who-leads");
     setJump({ to: "who-leads" });
+  };
+  /** Opens the form that starts a run with the owner's own words as its goal. Nothing is sent: the form's own button starts it. */
+  const startFrom = (kind: GoalFrom["kind"], text: string) => {
+    const next = goalFrom(kind, text, goal, from);
+    setGoal(next.text);
+    setFrom(next);
+    setSheet("start");
   };
   // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
   // what opens behind it can't be reached. Whatever leaves the room from inside one, or opens something that isn't
@@ -607,34 +631,23 @@ export function TeamPage({
   const title = tab === "plan" ? "The run's plan" : tab === "tasks" ? "Tasks and rubrics" : (filteredBy ?? "Team chat");
   const working = team.sessions.filter((s) => s.state === "running").length;
   const lead = leaderState(data);
+  // How many work in the project is no word on the run, nor on what was asked of the leader: it is said apart, as the project's.
   const about = [
     sample ? "Sample project" : project.name,
-    team.sessions.length === 1 ? "1 agent" : `${team.sessions.length} agents`,
-    working ? `${working} working` : "",
     STATE[state],
     // A leader that can't lead as things stand is said where the leader is chosen.
     lead.state === "ready" ? "" : lead.label,
+    `Across the project: ${team.sessions.length === 1 ? "1 agent" : `${team.sessions.length} agents`}${working ? `, ${working} working` : ""}`,
   ]
     .filter(Boolean)
     .join(" · ");
   const live = runOpen(data);
-  const note = !live ? (
-    <>
-      A message gives the team no tasks: a run does.
-      <PressButton size="sm" variant="quiet" subject="start" onPress={() => setSheet("start")}>
-        {data.run ? "Start another run…" : "Start a run…"}
-      </PressButton>
-    </>
-  ) : data.card ? (
-    <>
-      A plan waits for your approval. Writing here doesn't approve it.
-      <PressButton size="sm" variant="quiet" subject="plan" onPress={seePlan}>
-        Review the plan
-      </PressButton>
-    </>
-  ) : (
-    "It goes into the leader's own conversation. It doesn't change the run's goal or approve anything."
-  );
+  const note = !live
+    ? "A message is ordinary chat and gives nobody a task. A team run gives the leader a goal, and assigns work once you approve its plan."
+    : data.card
+      ? // The strip over the field has the way to it.
+        "A plan waits for your approval. Writing here doesn't approve it."
+      : "It goes into the leader's own conversation. It doesn't change the run's goal or approve anything.";
 
   return (
     <div
@@ -683,7 +696,9 @@ export function TeamPage({
           )}
           <div className="team-main-title">
             <h1 ref={heading}>{title}</h1>
-            <p className="team-meta">{about}</p>
+            <p className="team-meta" title={about}>
+              {about}
+            </p>
           </div>
           {sample && (
             <Badge tone="warning" icon>
@@ -860,6 +875,8 @@ export function TeamPage({
               seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)}
               seeNeed={seeNeed}
               seePlan={seePlan}
+              openSession={sample ? undefined : openSession}
+              asGoal={live ? undefined : (text) => startFrom("message", text)}
               fresh={fresh}
               again={(m, drawn) => {
                 // What the button named when it was pressed, and nothing made anew now: the session it was written
@@ -888,6 +905,22 @@ export function TeamPage({
           </div>
         )}
         <footer className="team-compose">
+          <TeamNow
+            data={data}
+            sent={mail.sent}
+            current={sample || fresh !== "stale"}
+            fixed={sample ? data.at : undefined}
+            narrow={!railInline}
+            list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
+            openSession={sample ? undefined : openSession}
+            seePlan={seePlan}
+            seeNeed={seeCard}
+            seeTask={seeTask}
+            seeTasks={() => {
+              setPlace({ stream: null, session: null });
+              setTab("tasks");
+            }}
+          />
           <TeamComposer
             data={data}
             to={to}
@@ -897,6 +930,8 @@ export function TeamPage({
             draft={draft}
             setDraft={setDraft}
             note={note}
+            // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
+            startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
             field={field}
             onFix={(fix) =>
               fix === "refresh" ? refresh.dispatchEvent(new Event("change")) : fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session)
@@ -944,7 +979,7 @@ export function TeamPage({
           ) : (
             <div className="ui-stack">
               {waiting.map((n) => (
-                <div key={n.id} className="team-need" data-task={"task" in n ? n.task : undefined}>
+                <div key={n.id} className="team-need" data-task={"task" in n ? n.task : undefined} data-need={n.id}>
                   <NeedCard
                     {...shared}
                     data={"earlier" in n ? inEarlier(data, n.earlier) : data}
@@ -987,7 +1022,16 @@ export function TeamPage({
 
       <Dialog open={sheet === "start"} title={data.run ? "Start another run" : "Start a run"} onClose={() => setSheet(null)}>
         <p className="team-meta">A run gives the team a goal. Its leader proposes a plan, and nothing is assigned until you approve it.</p>
-        <StartRun {...shared} openMessaging={leaving(openMessaging)} done={() => setSheet(null)} />
+        <StartRun
+          {...shared}
+          openMessaging={leaving(openMessaging)}
+          sent={mail.sent}
+          done={(started) => {
+            setSheet(null);
+            // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
+            if (from?.kind === "draft" && draft.trim() === started) setDraft(undefined);
+          }}
+        />
       </Dialog>
       <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
         <Leader
@@ -1323,6 +1367,9 @@ function StreamNote({ data, stream, send, control, outcome }: Shared & { stream:
 
 // ---- the conversation ----
 
+/** How long ago a message was sent, while it waits. The one part of it that changes by itself. */
+const Since = ({ at }: { at: number }) => <> Sent {elapsed(useNow() - at)} ago.</>;
+
 /** A leader's answer at its full length only on request: the feed stays readable when it writes a page. */
 function Long({ by, children }: { by: string; children: string }) {
   const short = brief(children);
@@ -1366,6 +1413,8 @@ export function Conversation({
   again,
   takeBack,
   dismiss,
+  openSession,
+  asGoal,
   fresh = "current",
 }: {
   data: TeamPageData;
@@ -1388,6 +1437,10 @@ export function Conversation({
   takeBack?: (message: SentMessage) => void;
   /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
   dismiss?: (message: SentMessage) => void;
+  /** Opens the own conversation of whoever a message was written to. */
+  openSession?: (session: string) => void;
+  /** Opens the form that starts a run with a message's words as its goal. Left out while a run is open. */
+  asGoal?: (text: string) => void;
   /** How current the page's data is: a message is sent again only by current data. */
   fresh?: Fresh;
 }) {
@@ -1422,6 +1475,7 @@ export function Conversation({
     );
   }
   const when = (at: number) => <time dateTime={new Date(at).toISOString()}>{clock(at)}</time>;
+  const newest = items.findLast((i) => i.kind === "owner" && i.sent)?.id;
   return (
     <ol className="team-talk" aria-label="Team conversation">
       {earlier}
@@ -1447,6 +1501,7 @@ export function Conversation({
           );
         if (i.kind === "owner") {
           const failed = i.sent ? undelivered(i.sent) : false;
+          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest);
           // Where sending it again would go, said on the button; or why it isn't offered.
           const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
           // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
@@ -1456,16 +1511,38 @@ export function Conversation({
               ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, leading: resend.leading }])
               : "";
           return (
-            <li key={i.id} className="team-line team-line--owner" data-state={i.sent?.state}>
-              <div className="team-meta">
+            <li key={i.id} className={`team-line team-line--owner${i.id === newest ? " team-line--newest" : ""}`} data-state={i.sent?.state}>
+              {/* Whom it was written to is that message's own, and stays when another session leads. */}
+              <div className="team-meta team-sent-to">
                 You · {clock(i.at)}
                 {i.goal ? " · Run goal" : ""}
-                {i.to && i.to !== data.leader?.session ? ` · to ${sessionName(data, i.to)}` : ""}
+                {i.to && ` · to ${sessionName(data, i.to)}`}
+                {i.sent?.state === "started" && !stands ? " · Delivered" : ""}
+                {i.to && openSession && (
+                  <PressIcon
+                    size="sm"
+                    label={`Open ${sessionName(data, i.to)}'s own conversation`}
+                    icon={<OpenIcon />}
+                    subject={i.to}
+                    onPress={() => i.to && openSession(i.to)}
+                  />
+                )}
+                {!i.goal && !failed && asGoal && (
+                  <PressButton size="sm" variant="quiet" className="team-as-goal" subject={pressOn(data, ["goal", i.text])} onPress={() => asGoal(i.text)}>
+                    Use as run goal…
+                  </PressButton>
+                )}
               </div>
               <p className="team-bubble">{i.text}</p>
-              {i.sent && i.sent.state !== "started" && (
-                <FieldMessage tone={failed ? "danger" : "info"} urgent={failed}>
+              {i.sent && failed && (
+                <FieldMessage tone="danger" urgent>
                   {sentNote(i.sent)}
+                </FieldMessage>
+              )}
+              {stands && (
+                <FieldMessage tone={stands.tone}>
+                  {stands.text}
+                  {stands.since !== null && <Since at={stands.since} />}
                 </FieldMessage>
               )}
               {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
@@ -2436,23 +2513,32 @@ export function RunStatus({
   );
 }
 
+const goalKey = (project: string) => `goal:${project}`;
+const goalFromKey = (project: string) => `goal-from:${project}`;
+
 export function StartRun({
   data,
   send,
   control,
   outcome,
   openMessaging,
+  sent = [],
   done,
 }: Shared & {
   openMessaging: () => void;
-  /** Told once the run started, so a dialog around the form can close. */
-  done?: () => void;
+  /** What the owner sent from the room: a goal that the leader was already asked for is said to be one. */
+  sent?: readonly SentMessage[];
+  /** Told once the run started, with its goal, so a dialog around the form can close. */
+  done?: (goal: string) => void;
 }) {
   const off = messagingOff(data);
   const { leaders, why, without } = startLeaders(data);
   // Everything the owner entered here is the window's, and none of it this form's: the goal, the limit and the leader
   // are still there when the dialog around the form was closed, by them or to open something else, and opened again.
-  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(`goal:${data.project}`);
+  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(goalKey(data.project));
+  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(data.project));
+  const asked = alreadyAsked(goal, from, sent);
+  const over = goal.trim().length - TEAM_LIMITS.goalChars;
   const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${data.project}`);
   const keys = [...new Set(leaders.map(leaderKey))];
   const pick = usePick(data.project, "", keys, `start-leader:${data.project}`);
@@ -2476,8 +2562,33 @@ export function StartRun({
         disabled={busy}
         maxLength={TEAM_LIMITS.goalChars}
         value={goal}
+        // A message can be longer than a goal: none of it is cut without the owner.
+        error={over > 0 ? `This is ${over} characters over what a goal can have. Shorten it to start the run.` : undefined}
         onChange={(e) => setGoal(e.target.value)}
       />
+      {asked && (
+        <FieldMessage tone="warning">
+          You already sent this to {sessionName(data, asked.session)} at {clock(asked.at)}. It may be working on it, and a run with the same request can do that
+          work twice. Wait for its answer, or make the goal what is still to do.
+        </FieldMessage>
+      )}
+      {from && from.before !== null && (
+        <div className="team-kept-goal">
+          <FieldMessage tone="info">The goal you had typed here is kept.</FieldMessage>
+          <PressButton
+            size="sm"
+            variant="quiet"
+            disabled={busy}
+            subject={pressOn(data, ["goal-back", from.before])}
+            onPress={() => {
+              setGoal(from.before ?? undefined);
+              setFrom(undefined);
+            }}
+          >
+            Put it back
+          </PressButton>
+        </div>
+      )}
       {leaders.length > 0 && (
         <PickSelect label="Leader" pick={pick} options={keys} name={(k) => leaderLabel(data, leaders.find((l) => leaderKey(l) === k)!)} disabled={busy} />
       )}
@@ -2499,7 +2610,7 @@ export function StartRun({
         <PressButton
           variant="primary"
           {...control("start")}
-          disabled={control("start").disabled || !goal.trim() || !valid || !leader || why !== null}
+          disabled={control("start").disabled || !goal.trim() || over > 0 || !valid || !leader || why !== null}
           // Also the run that is shown though it has ended: one started and ended meanwhile is another state to start from.
           subject={pressOn(data, start, data.run?.id ?? null)}
           onPress={async () => {
@@ -2508,7 +2619,8 @@ export function StartRun({
               savedGoal(goal);
               setLimit(undefined);
               pick.forget();
-              done?.();
+              setFrom(undefined);
+              done?.(goal.trim());
             }
           }}
         >
