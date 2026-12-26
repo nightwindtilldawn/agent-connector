@@ -1264,6 +1264,29 @@ test("workstream delivery blocks uncharged traffic in both directions while a fo
   assert.deepEqual(s.used(), [0, 0, 0]);
 });
 
+test("workstream delivery retains an uncertain mixed debit in the receiving project after journal expiry", async () => {
+  const s = scoped();
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  const legacy = s.runs.start(s.ids.P2, { goal: "Legacy", leader });
+  s.projects.allow(s.ids.P1, s.ids.P2);
+  s.projects.approvePair("alpha:a1", "beta:b1");
+  const sent = await s.send(A1, toB1, "check later");
+  assert.equal(sent.state, "queued");
+  s.beta.evidence.set(sent.id!, "unknown");
+  s.messenger.follow();
+  s.runs.stop(legacy.id);
+  s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+  assert.equal(deliveryDraining(s.db, "beta:b1"), true);
+  const [held] = s.runs.execution(s.ids.P2).unresolved!;
+  assert.equal(held.run, legacy.id);
+  await assert.rejects(s.runs.resolveHandoff(s.ids.P1, held.id), { code: "stale" });
+  await s.runs.resolveHandoff(s.ids.P2, held.id);
+  assert.equal(deliveryDraining(s.db, "beta:b1"), false);
+  assert.equal(s.runs.run(legacy.id)!.turnsUsed, 1);
+  s.db.close();
+});
+
 test("workstream delivery into a single-mode project charges its sole run, preserving sender pause and generation", async () => {
   const s = scoped({ policy: { firstContactApproval: true } });
   s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });

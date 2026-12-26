@@ -42,14 +42,14 @@ export function teamDeliverySchema(db: Db): void {
     -- Called by the membership guard, including for legacy and owner traffic already waiting in a native queue.
     -- A read is not proof that a queued prompt was taken. A dismissed uncertain wake no longer holds a session.
     CREATE VIEW team_delivery_draining AS
-      SELECT m.to_agent || ':' || m.to_session AS session, b.run, m.id AS message
+      SELECT m.to_agent || ':' || m.to_session AS session, coalesce(b.run,b.single_run) AS run, m.id AS message
       FROM agent_messages m LEFT JOIN team_delivery_bindings b ON b.message = m.id
       LEFT JOIN team_wakes w ON w.message = m.id
       WHERE m.state IN ('accepted','queued','uncertain') AND w.dismissed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=m.id)
       UNION ALL
-      SELECT b.recipient, b.run, b.message FROM team_delivery_bindings b
-      JOIN team_turns t ON t.message = b.message AND t.run = b.run AND t.state <> 'returned'
+      SELECT b.recipient, coalesce(b.run,b.single_run), b.message FROM team_delivery_bindings b
+      JOIN team_turns t ON t.message = b.message AND t.run = coalesce(b.run,b.single_run) AND t.state <> 'returned'
       LEFT JOIN team_wakes w ON w.message = b.message
       WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=b.message);

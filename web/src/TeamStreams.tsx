@@ -11,8 +11,46 @@ import { room } from "./team-window.ts";
 import { confirmSends, NameOf, PressButton, pressSends, type Shared } from "./TeamParts.tsx";
 import { Actions, Badge, Card, Confirm, Dialog, EmptyState, FieldMessage, Notice, ProgressBar } from "./ui/index.ts";
 
-export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open: (scope: string) => void; openSession: (session: string) => void }) {
+export function UnresolvedDeliveries({ openSession, ...shared }: Shared & { openSession: (session: string) => void }) {
   const { data, control, outcome } = shared;
+  return (
+    <>
+      {data.execution?.unresolved?.map((entry) => {
+        const key = `handoff:${entry.id}`;
+        const run = data.history?.find((r) => r.id === entry.run);
+        return (
+          <Notice
+            key={key}
+            tone="warning"
+            title="Delivery status unknown"
+            actions={
+              <Actions>
+                <PressButton size="sm" subject={entry.session} onPress={() => openSession(entry.session)}>
+                  Open conversation
+                </PressButton>
+                <Confirm
+                  size="sm"
+                  danger
+                  label="Resolve delivery…"
+                  confirmLabel="I checked the client"
+                  question="Confirm you checked that the client stopped and has no queued prompt. This frees the session for other work."
+                  disabled={control(key).disabled}
+                  {...confirmSends(shared, key, { to: "runs", change: { action: "resolve-handoff", project: data.project, id: entry.id } }, entry)}
+                />
+              </Actions>
+            }
+          >
+            {sessionName(data, entry.session)} · {clock(entry.sentAt)} {run && ` · ${goalOf(run.goal)}`}
+            {outcome(key)}
+          </Notice>
+        );
+      })}
+    </>
+  );
+}
+
+export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open: (scope: string) => void; openSession: (session: string) => void }) {
+  const { data } = shared;
   const projectLeader = data.execution?.targets.find((t) => t.scope === null)?.session;
   const rows = (data.streams ?? []).filter(({ scope, run }) => run || !data.workstreams.find((w) => w.id === scope)?.archived);
   return (
@@ -26,36 +64,7 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
             </PressButton>
           </Actions>
         )}
-        {data.execution?.unresolved?.map((entry) => {
-          const key = `handoff:${entry.id}`;
-          const run = data.history?.find((r) => r.id === entry.run);
-          return (
-            <Notice
-              key={key}
-              tone="warning"
-              title="Delivery status unknown"
-              actions={
-                <Actions>
-                  <PressButton size="sm" subject={entry.session} onPress={() => openSession(entry.session)}>
-                    Open conversation
-                  </PressButton>
-                  <Confirm
-                    size="sm"
-                    danger
-                    label="Resolve delivery…"
-                    confirmLabel="I checked the client"
-                    question="Confirm you checked that the client stopped and has no queued prompt. This frees the session for other work."
-                    disabled={control(key).disabled}
-                    {...confirmSends(shared, key, { to: "runs", change: { action: "resolve-handoff", project: data.project, id: entry.id } }, entry)}
-                  />
-                </Actions>
-              }
-            >
-              {sessionName(data, entry.session)} · {clock(entry.sentAt)} {run && ` · ${goalOf(run.goal)}`}
-              {outcome(key)}
-            </Notice>
-          );
-        })}
+        <UnresolvedDeliveries {...shared} openSession={openSession} />
         {rows.length === 0 && <EmptyState>Create a workstream to choose its leader and start a run.</EmptyState>}
         <div className="team-streams">
           {rows.map(({ scope, run, tasks }) => {

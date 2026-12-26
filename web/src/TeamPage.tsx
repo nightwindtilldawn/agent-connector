@@ -158,7 +158,7 @@ import {
 } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
-import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory } from "./TeamStreams.tsx";
+import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
   Actions,
@@ -1373,6 +1373,7 @@ export function TeamPage({
             onChange={() => refresh.dispatchEvent(new Event("change"))}
           />
         )}
+        {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}
         {(!independent || overview) && <ExecutionSetting {...shared} />}
       </aside>
 
