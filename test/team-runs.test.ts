@@ -1197,6 +1197,72 @@ test("workstream delivery holds a conflicting checkout until the previous queue 
   assert.deepEqual(s.used(), [1, 1, 0]);
 });
 
+test("workstream delivery blocks uncharged traffic in both directions while a former participant drains", async () => {
+  const s = scoped();
+  const toFree = { agent: "beta", sessionId: "free" };
+  const queued = await s.send(A2, toA1, "earlier run");
+  assert.equal(queued.state, "queued");
+  s.runs.stop(s.a.id);
+  assert.equal((await s.send(A1, toFree, "outgoing")).state, "denied");
+  assert.equal((await s.send(unassigned, toA1, "incoming")).state, "denied");
+  assert.equal((await s.send(unassigned, toFree, "unrelated")).state, "queued");
+  assert.deepEqual(s.used(), [1, 0, 0]);
+  s.alpha.evidence.set(queued.id!, { failed: "never submitted" });
+  s.messenger.follow();
+  assert.equal((await s.send(A1, toFree, "released sender")).state, "queued");
+  assert.equal((await s.send(unassigned, toA1, "released recipient")).state, "queued");
+  assert.deepEqual(s.used(), [0, 0, 0]);
+});
+
+test("workstream delivery into a single-mode project charges its sole run, preserving sender pause and generation", async () => {
+  const s = scoped({ policy: { firstContactApproval: true } });
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  const legacy = s.runs.start(s.ids.P2, { goal: "Legacy", leader });
+  s.projects.allow(s.ids.P1, s.ids.P2);
+  s.projects.approvePair("alpha:a1", "beta:b1");
+  const allowed = await s.send(A1, toB1, "legacy recipient");
+  assert.equal(allowed.state, "queued", allowed.reason);
+  s.seen(s.beta, allowed.id!);
+  s.runs.pause(s.a.id);
+  assert.equal((await s.send(A1, toB1, "paused sender")).state, "denied");
+  s.runs.resume(s.a.id);
+  s.runs.pause(legacy.id);
+  assert.equal((await s.send(A1, toB1, "paused receiver")).state, "denied");
+  s.runs.resume(legacy.id);
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  const waiting = s.send(A1, toB1, "delayed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(s.runs.run(legacy.id)!.turnsUsed, 2);
+  s.remove(s.a.id);
+  s.restore(s.a);
+  g.open();
+  assert.equal((await waiting).state, "failed");
+  assert.equal(s.runs.run(legacy.id)!.turnsUsed, 1);
+  assert.deepEqual(s.used(), [0, 0, 0]);
+  const next = gate();
+  s.beta.state.preparing = next.promise;
+  const stale = s.send(A1, toB1, "delayed again");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(s.runs.run(legacy.id)!.turnsUsed, 2);
+  s.runs.stop(legacy.id);
+  const replacement = s.runs.start(s.ids.P2, { goal: "Replacement", leader });
+  next.open();
+  assert.equal((await stale).state, "failed");
+  assert.equal(s.runs.run(legacy.id)!.turnsUsed, 1);
+  assert.equal(s.runs.run(replacement.id)!.turnsUsed, 0);
+  s.projects.allow(s.ids.P2, s.ids.P1);
+  s.projects.approvePair("beta:b1", "alpha:a1");
+  const incoming = await s.send(who("beta", "b1", P2), toA1, "scoped recipient");
+  assert.equal(incoming.state, "queued", incoming.reason);
+  s.seen(s.alpha, incoming.id!);
+  assert.deepEqual(s.used(), [1, 0, 0]);
+  assert.equal(s.runs.run(replacement.id)!.turnsUsed, 0);
+  s.runs.stop(replacement.id);
+  assert.equal((await s.send(A1, toB1, "no legacy budget")).state, "denied");
+});
+
 // ---- Team off changes nothing ----
 
 /**

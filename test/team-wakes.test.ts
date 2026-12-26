@@ -526,6 +526,34 @@ test("workstream wakes keep simultaneous worker blockers separate and a late rec
   assert.deepEqual([s.used(a.id), s.used(b.id)], [1, 0]);
 });
 
+test("workstream wakes preserve their original generation after journal cleanup, including departure and return", async () => {
+  for (const reassigned of [true, false]) {
+    const s = setup({ showsPlan: true });
+    s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+    s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+    const run = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+    await s.tick();
+    const wake = s.wakes.list()[0]!;
+    const state = () => [s.wakes.wake(wake.id)!.state, s.db.prepare("SELECT state FROM team_wake_causes WHERE run = ?").get(run.id)?.state];
+    assert.deepEqual(state(), ["sent", "sent"]);
+    assert.throws(() => s.db.prepare("UPDATE team_wakes SET recipient_epoch = NULL WHERE id = ?").run(wake.id), /original recipient generation/);
+    s.alpha.evidence.set(wake.messageId!, "observed");
+    s.messenger.follow();
+    if (reassigned) {
+      s.db.prepare("UPDATE team_runs SET leader=NULL WHERE id=?").run(run.id);
+      s.db.prepare("UPDATE team_runs SET leader=? WHERE id=?").run(run.leader, run.id);
+      s.wakes.seen("alpha:a1", { project: s.ids.P1 }, s.wakes.mark());
+      assert.deepEqual(state(), ["sent", "sent"]);
+    }
+    s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+    assert.equal(s.messenger.journal.get(wake.messageId!), undefined);
+    s.wakes.seen("alpha:a1", { project: s.ids.P2 }, s.wakes.mark());
+    assert.deepEqual(state(), ["sent", "sent"]);
+    s.wakes.seen("alpha:a1", { project: s.ids.P1 }, s.wakes.mark());
+    assert.deepEqual(state(), reassigned ? ["sent", "sent"] : ["answered", "seen"]);
+  }
+});
+
 // ---- storage ----
 
 test("migration 44 exactly, after every earlier milestone's, and an upgrade keeps a run it finds", async () => {

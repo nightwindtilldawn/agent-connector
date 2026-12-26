@@ -20,6 +20,12 @@ export function teamDeliverySchema(db: Db): void {
              WHERE b.message = NEW.message AND b.run = NEW.run AND m.run = b.run AND m.epoch = b.recipient_epoch))
       BEGIN SELECT RAISE(ABORT, 'A Team turn needs the original run and recipient.'); END;
     CREATE INDEX team_delivery_recipient ON team_delivery_bindings(recipient);
+    -- Wake history outlives the journal. Keep its scoped attribution through retention, including a
+    -- departure and return to the same run. Older and single-mode wake-ups have no scoped generation.
+    ALTER TABLE team_wakes ADD COLUMN recipient_epoch INTEGER;
+    CREATE TRIGGER team_wake_generation_fixed BEFORE UPDATE OF recipient_epoch ON team_wakes
+      WHEN OLD.message IS NOT NULL OR NEW.state <> 'sending'
+      BEGIN SELECT RAISE(ABORT, 'A sent wake-up keeps its original recipient generation.'); END;
     -- A missing receipt after queuing leaves a used turn. An interruption can leave a reserved turn.
     -- The journal decides uncertainty in both cases, and the hold survives metadata retention.
     CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages

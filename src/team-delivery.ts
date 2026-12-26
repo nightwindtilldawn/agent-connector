@@ -19,13 +19,21 @@ const changed = (): LimitRefusal => ({
   reason: "The original Team assignment cannot be confirmed. Check the current participants and start a new exchange.",
 });
 
-function live(db: Db, { from, to }: DeliveryIntent): Binding | null {
+// Leaving a workstream does not make its outstanding prompt ordinary traffic. Exclude just this delivery
+// when rechecking it: its accepted journal row is itself a hold, even after all prior work has drained.
+function unavailable(db: Db, session: string, message?: string): boolean {
+  return !!db
+    .prepare("SELECT 1 FROM team_unavailable WHERE session = ? AND previous IS NOT NULL AND (message IS NULL OR message IS NOT ?)")
+    .get(session, message ?? null);
+}
+
+function live(db: Db, { from, to }: DeliveryIntent, message?: string): Binding | null {
   const recipient = sessionKey(to);
   const sender = from.kind === "agent-session" ? sessionKey(from) : null;
   const toRuns = participantRuns(db, recipient);
   const fromRuns = sender ? participantRuns(db, sender) : [];
   if (toRuns.length > 1 || fromRuns.length > 1) return null;
-  return {
+  const b = {
     recipient,
     run: toRuns[0] ?? null,
     recipient_epoch: participationEpoch(db, recipient),
@@ -33,6 +41,9 @@ function live(db: Db, { from, to }: DeliveryIntent): Binding | null {
     sender_run: fromRuns[0] ?? null,
     sender_epoch: sender ? participationEpoch(db, sender) : 0,
   };
+  if (!b.run && b.recipient_epoch && unavailable(db, recipient, message)) return null;
+  if (sender && !b.sender_run && b.sender_epoch && unavailable(db, sender)) return null;
+  return b;
 }
 
 function stored(db: Db, message: string): Binding | undefined {
@@ -94,7 +105,7 @@ export function boundDelivery(db: Db, message: string): boolean {
 
 /** Re-read *both* endpoints, even after a run ended and even if no runs are left. */
 export function deliveryBinding(db: Db, request: DeliveryRequest): Binding | LimitRefusal {
-  const b = live(db, request);
+  const b = live(db, request, request.messageId);
   return b && matches(b, stored(db, request.messageId)) ? b : changed();
 }
 

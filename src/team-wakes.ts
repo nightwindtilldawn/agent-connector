@@ -164,6 +164,7 @@ interface WakeRow {
   id: string;
   run: string;
   recipient: string;
+  recipient_epoch: number | null;
   state: WakeState;
   hold: WakeHold | null;
   message: string | null;
@@ -678,10 +679,7 @@ export class TeamWakes {
           if (
             scoped &&
             row.wake &&
-            !this.db
-              .prepare(`SELECT 1 FROM team_wakes w JOIN team_delivery_bindings b ON b.message = w.message
-            WHERE w.id = ? AND b.run = ? AND b.recipient = ? AND b.recipient_epoch = ?`)
-              .get(row.wake, id, recipient, epoch)
+            !this.db.prepare("SELECT 1 FROM team_wakes WHERE id = ? AND run = ? AND recipient = ? AND recipient_epoch = ?").get(row.wake, id, recipient, epoch)
           )
             continue;
           if (!this.shown(row, recipient, run, answer)) continue;
@@ -693,8 +691,7 @@ export class TeamWakes {
         const flight = this.inFlight.get(row.id);
         // Its handoff is over and its result was lost: what the journal says of it is recorded first.
         if (row.state === "sending" && !flight) n += this.record(row, this.journal(row), now, null) ? 1 : 0;
-        const bound = this.db.prepare("SELECT recipient_epoch FROM team_delivery_bindings WHERE message = ? AND run = ?").get(row.message, row.run);
-        if (bound && (!shown.has(row.id) || epoch !== Number(bound.recipient_epoch))) continue;
+        if (row.recipient_epoch !== null && (!shown.has(row.id) || epoch !== Number(row.recipient_epoch))) continue;
         if (!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${SINCE}`).get(row.id, mark)) continue;
         if (flight) flight.read = now;
         else
@@ -1603,9 +1600,12 @@ export class TeamWakes {
           accepted: (messageId) => {
             this.db
               .prepare(
-                "UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?, causes = ?, sending_at = ?, handed_at = ?, upto = ? WHERE id = ? AND state = 'waiting'",
+                `UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?,
+                   recipient_epoch = (SELECT b.recipient_epoch FROM team_delivery_bindings b
+                     WHERE b.message = ? AND b.run = team_wakes.run AND b.recipient = team_wakes.recipient),
+                   causes = ?, sending_at = ?, handed_at = ?, upto = ? WHERE id = ? AND state = 'waiting'`,
               )
-              .run(messageId, JSON.stringify(going.map(causeOf)), now, now, JSON.stringify(this.ledgerPlace(runId, recipient)), id);
+              .run(messageId, messageId, JSON.stringify(going.map(causeOf)), now, now, JSON.stringify(this.ledgerPlace(runId, recipient)), id);
             const sent = this.db.prepare(
               "UPDATE team_wake_causes SET state = 'sent', wake = ?, leader = ?, settled_at = ? WHERE seq = ? AND state = 'waiting'",
             );
