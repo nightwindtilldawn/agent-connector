@@ -96,7 +96,7 @@ export function nativeRead(call: Record<string, unknown>) {
 }
 
 // The client repeats a short file several times in one message.
-const LARGEST_READ = 1024 * 1024;
+export const LARGEST_READ = 1024 * 1024;
 
 /**
  * Whether a read stays on an ordinary file inside the workspace. A path that does not exist yet is
