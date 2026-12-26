@@ -817,8 +817,8 @@ function Agents({
         name="DeepSeek Harness"
         warn={dsh[0] === "warning"}
         states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
-        approvalsNote="Permission requests and questions need a running plugin. Its loaded version is unverified."
-        can={["Sessions and balance", "Permission requests and questions (plugin)", "Replies (plugin)"]}
+        approvalsNote="A running plugin can show questions and permission requests. Replies are disabled in every billing mode."
+        can={["Sessions and balance", "Permission requests and questions (plugin)"]}
         details={
           <>
             <p>
