@@ -45,6 +45,9 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
   let stopped = "",
     unreliable = false;
   let at = now();
+  // A poll can observe time advancing without new usage. Never let the next
+  // dispatch go back behind that poll, or use it to refresh an old report.
+  let latest = at;
   const month = new Date(at).toISOString().slice(0, 7);
   function stop(reason: string) {
     stopped ||= reason || "Stopped.";
@@ -55,16 +58,18 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
   }
   function check() {
     try {
+      const allowed = current();
       const time = now();
-      if (!current()) stop("Permission or route qualification changed.");
+      if (!allowed) stop("Permission or route qualification changed.");
       else if (
         !Number.isSafeInteger(time) ||
-        time < at ||
+        time < latest ||
         time - at >= 10_000 ||
         [...attempts.values()].some((request) => request.receipt === undefined && (time < request.sentAt || time - request.sentAt >= 10_000))
       )
         stop("Usage is out of date.");
       else if (new Date(time).toISOString().slice(0, 7) !== month) stop("The billing month ended.");
+      else latest = time;
     } catch {
       stop("The reservation could not be verified.");
     }
@@ -88,7 +93,7 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
     estimate += cents;
     entry.receipt = cents;
     entry.usage = usage;
-    at = now();
+    at = latest;
     if (cents > entry.ceiling) pause("Reported usage exceeded the request allowance.");
     else if (estimate >= stopAt) stop("The stop threshold was reached.");
     return "counted";
@@ -115,7 +120,7 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
       stop("The next request would exceed the stop threshold.");
       return "blocked";
     }
-    const entry = { ceiling, identity, sentAt: now() };
+    const entry = { ceiling, identity, sentAt: latest };
     attempts.set(attempt, entry);
     held += ceiling;
     pending++;
@@ -144,7 +149,7 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
     forward,
     meter,
     stop,
-    snapshot: () => ({ id, reserved, stopAt, estimate, held, pending, requests: attempts.size, stopped, unreliable }),
+    snapshot: () => ({ id, reserved, stopAt, estimate, at, held, pending, requests: attempts.size, stopped, unreliable }),
   };
 }
 

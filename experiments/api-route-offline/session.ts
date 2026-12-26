@@ -33,6 +33,8 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
   let closed = false;
   let approval: { id: string; expires: number } | undefined;
   let opening = false;
+  let dispatchUntil: number | undefined;
+  let lastEstimate = 0;
   const route = { id: sampleRoute, name: claudeAgent.name };
   const view = () => billing.view([route]);
   const eligible = () => !closed && owner() === true && queries.every((q) => dimensionState(registry.resolve(q)) === "confirmed");
@@ -40,7 +42,17 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     sources: ["api"],
     async read(id, signal) {
       if (!prompt) throw Error("Unknown prompt.");
-      return prompt.meter.read(id, signal);
+      const sample = prompt.snapshot();
+      // The guard polls on a timer. A denial can precede its first poll.
+      // Pass the last unreported estimate through once at its original time
+      // even after a stop. It cannot unlock the gateway or settle the task.
+      if (!opening && !signal.aborted && sample.id === id && sample.stopped && sample.estimate > lastEstimate) {
+        lastEstimate = sample.estimate;
+        return { id, currency: "USD", source: "api", kind: "estimate", cents: lastEstimate, at: sample.at };
+      }
+      const reading = await prompt.meter.read(id, signal);
+      lastEstimate = reading.cents;
+      return reading;
     },
     async cancel(id) {
       if (!prompt) throw Error("Unknown prompt.");
@@ -53,54 +65,57 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
   // still belong to that live, unchanged reservation.
   // Constructing a guard recovers pending tasks. Install it only after the
   // exclusive open check, never for a second view of an active session.
-  const guard = () => billing.guard({
-    ...route,
-    workbench: { desktopOnly: true },
-    billing: {
-      meter,
-      verify(key, id) {
-        if (key !== session || prompt || !eligible()) return { source: "unknown" };
-        const status = view();
-        const row = status.providers[0];
-        const rule = row.override ?? status.rule;
-        if (row.blocked || row.pending || rule.mode !== "monitored") return { source: "unknown" };
-        const ref = registry.reference(queries);
-        reference = ref.id;
-        const unchanged = () => {
-          if (!eligible() || status.revision !== view().revision) return false;
-          return ref.items.every((item) => {
-            const resolved = registry.resolve(item);
-            return dimensionState(resolved) === "confirmed" && JSON.stringify(resolved.seqs) === JSON.stringify(item.resolved.seqs);
+  const guard = () =>
+    billing.guard({
+      ...route,
+      workbench: { desktopOnly: true },
+      billing: {
+        meter,
+        verify(key, id) {
+          if (key !== session || prompt || !eligible()) return { source: "unknown" };
+          const status = view();
+          const row = status.providers[0];
+          const rule = row.override ?? status.rule;
+          if (row.blocked || row.pending || rule.mode !== "monitored") return { source: "unknown" };
+          const ref = registry.reference(queries);
+          reference = ref.id;
+          const unchanged = () => {
+            if (!eligible() || status.revision !== view().revision) return false;
+            return ref.items.every((item) => {
+              const resolved = registry.resolve(item);
+              return dimensionState(resolved) === "confirmed" && JSON.stringify(resolved.seqs) === JSON.stringify(item.resolved.seqs);
+            });
+          };
+          prompt = promptGateway(id, { rule, charged: row.charged, acceptOvershoot: true }, () => {
+            if (!unchanged()) return false;
+            if (opening) return true;
+            const current = view().providers[0];
+            return (
+              !current.blocked &&
+              current.pending === 1 &&
+              !!db
+                .prepare(
+                  "SELECT 1 FROM billing_tasks WHERE id=? AND provider=? AND integration=? AND source='api' AND mode='monitored' AND charged IS NULL AND stopping=0 AND reserved=?",
+                )
+                .get(id, sampleRoute, sampleRoute, prompt!.snapshot().reserved) &&
+              (dispatchUntil === undefined || Date.now() < dispatchUntil)
+            );
           });
-        };
-        prompt = promptGateway(id, { rule, charged: row.charged, acceptOvershoot: true }, () => {
-          if (!unchanged()) return false;
-          if (opening) return true;
-          const current = view().providers[0];
-          return (
-            !current.blocked &&
-            current.pending === 1 &&
-            !!db
-              .prepare(
-                "SELECT 1 FROM billing_tasks WHERE id=? AND provider=? AND integration=? AND source='api' AND mode='monitored' AND charged IS NULL AND stopping=0 AND reserved=?",
-              )
-              .get(id, sampleRoute, sampleRoute, prompt!.snapshot().reserved)
-          );
-        });
-        return { source: "api", currency: "USD" };
+          return { source: "api", currency: "USD" };
+        },
       },
-    },
-    replies: {
-      status: () => undefined,
-      async send(key, text, id, ownerCurrent) {
-        opening = false;
-        if (!prompt || prompt.snapshot().id !== id || key !== session || text !== "sample" || !ownerCurrent?.(key)) return { error: "Owner request required." };
-        if (!(await request("initial")) || !eligible() || prompt.snapshot().stopped) return { error: "Stopped before approval." };
-        approval = { id: randomUUID(), expires: Date.now() + 5000 };
-        return { id };
+      replies: {
+        status: () => undefined,
+        async send(key, text, id, ownerCurrent) {
+          opening = false;
+          if (!prompt || prompt.snapshot().id !== id || key !== session || text !== "sample" || !ownerCurrent?.(key))
+            return { error: "Owner request required." };
+          if (!(await request("initial")) || !eligible() || prompt.snapshot().stopped) return { error: "Stopped before approval." };
+          approval = { id: randomUUID(), expires: Date.now() + 5000 };
+          return { id };
+        },
       },
-    },
-  });
+    });
   async function request(attempt: string) {
     if (!prompt) return false;
     return loopbackRequest(prompt, attempt, transport);
@@ -130,12 +145,20 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     async decide(id: string, allow: boolean) {
       expire();
       if (!approval || approval.id !== id) return false;
+      const { expires } = approval;
       approval = undefined;
       if (allow !== true) {
         prompt?.stop("Declined.");
         return false;
       }
-      return request("follow-up");
+      // Connecting to the loopback endpoint yields. Carry the deadline to
+      // the gateway's final synchronous permission check after that wait.
+      dispatchUntil = expires;
+      try {
+        return await request("follow-up");
+      } finally {
+        dispatchUntil = undefined;
+      }
     },
     close() {
       closed = true;

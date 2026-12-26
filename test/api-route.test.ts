@@ -287,6 +287,55 @@ test("a refused second open must not run recovery against the first prompt", asy
   active.close();
 });
 
+test("a rollback behind a successful meter poll stops a dispatch even if usage is older", async () => {
+  let clock = Date.UTC(2026, 0, 1);
+  const g = promptGateway(
+    "rollback",
+    budget,
+    () => true,
+    () => clock,
+  );
+  clock += 4000;
+  const estimate = await g.meter.read("rollback", new AbortController().signal);
+  assert.equal(estimate.at, clock - 4000);
+  clock -= 3000;
+  assert.equal(g.forward("one", 1, unexpected), "blocked");
+  assert.equal(g.snapshot().requests, 0);
+});
+
+test("an approval that expires while the loopback connection opens cannot dispatch", async (t) => {
+  const f = fixture(t);
+  f.authorize();
+  f.qualify();
+  const s = f.launch();
+  assert.ok("id" in (await s.open()));
+  const id = s.state().approval!;
+  t.mock.timers.setTime(Date.now() + 4999);
+  const result = s.decide(id, true);
+  t.mock.timers.setTime(Date.now() + 1);
+  assert.equal(await result, false);
+  assert.equal(f.calls(), 1);
+  assert.equal(s.state().usage?.requests, 1);
+  s.close();
+});
+
+test("denying before the first poll keeps the last estimate and leaves the entire reservation unsettled", async (t) => {
+  const f = fixture(t);
+  f.authorize();
+  f.qualify();
+  const s = f.launch();
+  assert.ok("id" in (await s.open()));
+  const { approval, usage } = s.state();
+  assert.equal(await s.decide(approval!, false), false);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(1000);
+    await setImmediate();
+  }
+  const row = f.db.prepare("SELECT estimate,observed,reserved,charged,stopping FROM billing_tasks WHERE id=?").get(usage!.id)!;
+  assert.deepEqual({ ...row }, { estimate: 2, observed: usage!.at, reserved: 10, charged: null, stopping: 1 });
+  s.close();
+});
+
 for (const cause of ["expire", "close", "deny", "owner", "billing", "registry"]) {
   test("no follow-up after " + cause, async (t) => {
     const f = fixture(t);
