@@ -137,6 +137,17 @@ test("default, opt-in, explicit overrides and owner-only control", async (t) => 
   assert.equal(f.view().rule.mode, "monitored");
   assert.ok(f.edit({ provider: null, rule: strict, revision: 0 }));
 });
+test("a leader changes during the billing read: neither a reservation nor an owner prompt leaves", async (t) => {
+  const f = fixture(t);
+  f.save(strict);
+  let current = true;
+  const queued = f.registry.get("future")!.replies!.send("s", "concealed", undefined, undefined, () => (current ? undefined : "Leader changed"));
+  current = false;
+  assert.deepEqual(await queued, { error: "Leader changed" });
+  assert.deepEqual(f.runs, []);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM billing_tasks").get()!.n, 0);
+});
+
 test("strict requires a complete guaranteed ceiling and the specific source", async (t) => {
   const tick = clock(t),
     f = fixture(t);

@@ -90,6 +90,7 @@ import {
   type TurnLogs,
 } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
+import { executionError, executionMode, requireTarget, targetEpoch } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type OfferRow, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
@@ -974,6 +975,7 @@ export class WorkClaims {
       reviewSeparation?: unknown;
       reviewTrust?: unknown;
       team?: unknown;
+      expectedRuns?: unknown;
       organize?: unknown;
       limits?: unknown;
     },
@@ -997,6 +999,12 @@ export class WorkClaims {
       if (!(REVIEW_TRUSTS as readonly unknown[]).includes(reviewTrust))
         throw new ClaimError("invalid", `reviewTrust must be one of ${REVIEW_TRUSTS.join(", ")}.`);
       const team = change.team ?? current.team;
+      if (current.team !== "off" && current.mode !== "off" && (team === "off" || mode === "off") && executionMode(this.db, project) === "workstreams") {
+        const expected = change.expectedRuns;
+        const live = this.rows<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND state<>'ended' ORDER BY id", project).map((r) => r.id);
+        if (!Array.isArray(expected) || !expected.every((id) => typeof id === "string") || JSON.stringify([...expected].sort()) !== JSON.stringify(live))
+          throw new ClaimError("stale", "The set of open runs changed. Review all runs before turning this off.");
+      }
       if (!(TEAM_MODES as readonly unknown[]).includes(team)) throw new ClaimError("invalid", `team must be one of ${TEAM_MODES.join(", ")}.`);
       if (team === "auto" && current.team !== "auto")
         throw new ClaimError("invalid", "team can't be set to auto yet: a plan that starts without your approval isn't built. Use ask.");
@@ -3125,18 +3133,43 @@ export class WorkClaims {
    * Every reply comes here, also with Team off: so it is a plain read first, and one row where there is an answer.
    */
   replying(session: string): ((id?: string) => void) | undefined {
-    if (!reportedBlocked(this.db, session)) return undefined;
+    // Keep delivery ownership independent of blocker credit. A controlled queue may outlive
+    // a leader's designation, a stopped run or the process that handed the prompt over.
+    const owner = this.row<{ project: string; run: string | null }>(
+      `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run WHERE m.session=?
+      UNION ALL SELECT d.project,NULL FROM work_designations d JOIN team_parallel p ON p.project=d.project
+        JOIN work_project_settings s ON s.project=p.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
+      session,
+      session,
+    );
+    const blocked = reportedBlocked(this.db, session);
+    if (!blocked && !owner) return undefined;
     // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
     const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
     const ref = `reply:${session}:${randomUUID()}`;
-    if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
+    const answering = blocked && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
+    if (!answering && !owner) return undefined;
+    if (owner)
+      this.db
+        .prepare(`INSERT INTO team_owner_handoffs(id,project,session,run,sent_at,after_turn)
+      VALUES (?,?,?,?,?,(SELECT coalesce(max(id),0) FROM turn_records))`)
+        .run(ref, owner.project, session, owner.run, this.clock());
     this.handing.add(ref);
     return (id) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
-      if (id === undefined) replyFailed(this.db, ref);
-      else {
-        replyReceipt(this.db, ref, id);
-        this.followReply(ref, id);
+      if (owner) {
+        if (id === undefined) this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(ref);
+        else {
+          this.db.prepare("UPDATE team_owner_handoffs SET receipt=? WHERE id=?").run(id, ref);
+          this.followHandoffs();
+        }
+      }
+      if (answering) {
+        if (id === undefined) replyFailed(this.db, ref);
+        else {
+          replyReceipt(this.db, ref, id);
+          this.followReply(ref, id);
+        }
       }
       this.deps.onChange?.();
     };
@@ -3195,7 +3228,33 @@ export class WorkClaims {
     this.hearTeam();
   }
   /** What became of the owner's replies that are on their way, at each pass. */
+  private followHandoffs() {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number; after_turn: number }>(
+      "SELECT * FROM team_owner_handoffs",
+    )) {
+      if (this.handing.has(h.id)) continue;
+      const split = h.session.indexOf(":");
+      let state: string | undefined;
+      try {
+        state = h.started ? "started" : h.receipt ? this.deps.teamWork?.reply?.(h.session.slice(0, split), h.session.slice(split + 1), h.receipt) : undefined;
+      } catch {
+        continue;
+      }
+      // Once a client reports a start and the engine has its turn, turn_records protects
+      // that session until it ends. Missing receipts on restart require an owner check.
+      if (state === "refused" || (state === "started" && this.row("SELECT 1 FROM turn_records WHERE session=? AND id>? AND late=0", h.session, h.after_turn)))
+        this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(h.id);
+      else {
+        const uncertain = state === "waiting" || state === "taken" ? 0 : 1;
+        this.db
+          .prepare("UPDATE team_owner_handoffs SET uncertain=?,started=? WHERE id=? AND (uncertain<>? OR started<>?)")
+          .run(uncertain, Number(state === "started"), h.id, uncertain, Number(state === "started"));
+      }
+    }
+  }
+
   private followReplies() {
+    this.followHandoffs();
     for (const { ref, receipt } of unsettledReplies(this.db)) this.followReply(ref, receipt);
   }
   /**
@@ -3324,6 +3383,11 @@ export class WorkClaims {
 
   private scopePreview(request: ScopeRequest) {
     const { project, scope, kind } = request;
+    if (request.epoch !== undefined) {
+      if (kind !== "grant" || typeof scope !== "string" || !scope || typeof project !== "string")
+        throw new ClaimError("invalid", "Choose a workstream leader.");
+      requireTarget(this.db, project, scope, request.epoch);
+    }
     if (typeof project !== "string" || !project || typeof scope !== "string" || !["delegate", "suspend", "grant", "remove"].includes(kind))
       throw new ClaimError("invalid", "Check the scope and action.");
     const stream = this.row<{ name: string; revision: number; state: string }>(
@@ -3389,7 +3453,7 @@ export class WorkClaims {
     };
     const serial = this.row<{ value: number }>("SELECT value FROM work_scope_serial WHERE id=1")?.value;
     const stamp = createHash("sha256")
-      .update(JSON.stringify([summary, identity, stream, serial, this.settings(project)]))
+      .update(JSON.stringify([summary, identity, stream, serial, this.settings(project), targetEpoch(this.db, project, scope)]))
       .digest("hex");
     return { summary, stamp, identity };
   }
@@ -3419,7 +3483,13 @@ export class WorkClaims {
         throw new ClaimError("stale", "Work or permissions changed. Review the action again.");
       return next.identity;
     };
-    if (r.kind === "grant") return this.designate(r.project, r.session, r.role, { scope: r.scope, verify });
+    if (r.kind === "grant") {
+      const leads =
+        r.epoch === undefined
+          ? undefined
+          : this.row<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'", r.project, r.scope);
+      return this.designate(r.project, r.session, r.role, { scope: r.scope, verify }, leads);
+    }
     return this.tx(() => {
       const at = this.clock();
       this.settleDue(at);
@@ -3495,6 +3565,16 @@ export class WorkClaims {
     const d = this.delegation(task);
     if (!t?.project || !d) throw new ClaimError("invalid", "Task unavailable.");
     const suspend = reason !== "delegate";
+    if (
+      !suspend &&
+      this.row(
+        `SELECT 1 FROM team_run_tasks t JOIN team_runs r ON r.id=t.run JOIN team_parallel p ON p.project=r.project
+      WHERE t.task=? AND r.state<>'ended' AND r.leader_scope<>?`,
+        task,
+        scope,
+      )
+    )
+      throw new ClaimError("task-moved", "Stop the workstream run before changing its task's delegation.");
     const actor: Actor = reason === "identity-changed" ? { kind: "engine", component: "scope-identity" } : { kind: "owner" };
     if (!suspend && this.scopeWork(task).length) throw new ClaimError("busy", "Resolve active work before changing delegation.");
     for (const r of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE task=? AND state='pending'", task))
@@ -3644,7 +3724,7 @@ export class WorkClaims {
       }
     }, true);
     if (this.changed) this.deps.onChange?.();
-    if (failed) throw failure;
+    if (failed) throw executionError(failure);
     if (asks) this.readSoon();
     return result as T;
   }
@@ -3790,8 +3870,9 @@ export class WorkClaims {
       } catch (error) {
         this.db.exec("ROLLBACK TO work_agent_write");
         this.db.exec("RELEASE work_agent_write");
-        if (!(error instanceof ClaimError)) throw error;
-        return call.refuse(error);
+        const refusal = executionError(error);
+        if (!(refusal instanceof ClaimError)) throw refusal;
+        return call.refuse(refusal);
       }
       if (!outcome.ok) {
         this.db.exec("ROLLBACK TO work_agent_write");
@@ -4429,8 +4510,11 @@ export class WorkClaims {
   /** The project's run that hasn't ended, when one of these designations leads it and agents and Team are on there, or null. */
   private runLedBy(grants: DesignationRow[], project: string, settings: ProjectWorkSettings): { id: string; leader: string } | null {
     if (settings.mode === "off" || settings.team === "off") return null;
-    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
-    return run?.leader && grants.some((d) => d.id === run.leader) ? { id: run.id, leader: run.leader } : null;
+    const runs = this.rows<{ id: string; leader: string }>(
+      "SELECT id,leader FROM team_runs WHERE project=? AND state<>'ended' AND leader IS NOT NULL",
+      project,
+    ).filter((run) => grants.some((d) => d.id === run.leader));
+    return runs.length === 1 ? runs[0] : null;
   }
 
   /**

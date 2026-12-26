@@ -608,7 +608,7 @@ export class Billing {
       ...(replies && {
         replies: {
           ...replies,
-          send: async (session, text, _billingId, ownerCurrent) => {
+          send: async (session, text, _billingId, ownerCurrent, beforePrompt) => {
             const failed = (error: unknown) => console.error(`[reply] not recorded for ${i.id}: ${(error as Error).message}`);
             let noted: ((id?: string) => void) | undefined;
             try {
@@ -621,8 +621,9 @@ export class Billing {
               result = await run<{ id: string } | { error: string }>(
                 session,
                 "reply",
-                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
+                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined, beforePrompt),
                 (error) => ({ error }),
+                { lastLook: beforePrompt },
               );
               return result;
             } finally {

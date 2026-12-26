@@ -1,0 +1,35 @@
+// The message owns its binding. There is no second delivery queue or source of truth for settlement.
+import type { Db } from "./db.ts";
+
+export function teamDeliverySchema(db: Db): void {
+  db.exec(`
+    CREATE TABLE team_delivery_bindings (
+      message TEXT PRIMARY KEY, recipient TEXT NOT NULL, run TEXT, recipient_epoch INTEGER NOT NULL,
+      sender TEXT, sender_run TEXT, sender_epoch INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TRIGGER team_delivery_fixed BEFORE UPDATE ON team_delivery_bindings
+      BEGIN SELECT RAISE(ABORT, 'A delivery never changes its original run.'); END;
+    CREATE INDEX team_delivery_recipient ON team_delivery_bindings(recipient);
+    -- As with the turn record, an unresolved handoff can outlive retained journal text and metadata.
+    CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages
+      WHEN OLD.state <> 'uncertain' OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state = 'uncertain')
+      BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
+
+    -- Called by the membership guard, including for legacy and owner traffic already waiting in a native queue.
+    -- A read is not proof that a queued prompt was taken. A dismissed uncertain wake no longer holds a session.
+    CREATE VIEW team_delivery_draining AS
+      SELECT m.to_agent || ':' || m.to_session AS session, b.run, m.id AS message
+      FROM agent_messages m LEFT JOIN team_delivery_bindings b ON b.message = m.id
+      LEFT JOIN team_wakes w ON w.message = m.id
+      WHERE m.state IN ('accepted','queued','uncertain') AND w.dismissed_at IS NULL
+      UNION ALL
+      SELECT b.recipient, b.run, b.message FROM team_delivery_bindings b
+      JOIN team_turns t ON t.message = b.message AND t.run = b.run AND t.state = 'uncertain'
+      LEFT JOIN team_wakes w ON w.message = b.message
+      WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL;
+  `);
+}
+
+export function deliveryDraining(db: Db, session: string): boolean {
+  return !!db.prepare("SELECT 1 FROM team_delivery_draining WHERE session = ? LIMIT 1").get(session);
+}

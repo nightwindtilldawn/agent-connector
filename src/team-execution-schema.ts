@@ -1,0 +1,149 @@
+// Team's opt-in execution boundary (ADR 0009). The live relationships already have
+// authoritative records. A session generation tracks when their UNION changes, including
+// a departure and return to the same run. It never grants a role or permission.
+import type { Db } from "./db.ts";
+
+export function teamExecutionSchema(db: Db) {
+  db.exec(`
+    CREATE TABLE team_execution (
+      project TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('single','workstreams')),
+      revision INTEGER NOT NULL CHECK(revision > 0)
+    ) WITHOUT ROWID;
+    CREATE TABLE team_target_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, scope TEXT, cause TEXT NOT NULL
+    );
+    CREATE INDEX team_target_scope ON team_target_events(project,scope,seq);
+    CREATE TRIGGER team_execution_new AFTER INSERT ON team_execution BEGIN
+      INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NULL,NEW.mode);
+    END;
+    CREATE TRIGGER team_execution_changed AFTER UPDATE OF mode ON team_execution BEGIN
+      INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NULL,NEW.mode);
+    END;
+    CREATE TRIGGER team_execution_kept BEFORE DELETE ON team_execution
+      BEGIN SELECT RAISE(ABORT,'Keep the execution mode and revision.'); END;
+    CREATE TRIGGER team_execution_fixed BEFORE UPDATE ON team_execution
+      WHEN NEW.project IS NOT OLD.project OR NEW.revision <> OLD.revision + 1
+      BEGIN SELECT RAISE(ABORT,'Invalid execution revision.'); END;
+
+    CREATE VIEW team_parallel AS SELECT project FROM team_execution WHERE mode='workstreams';
+    CREATE TABLE team_membership (
+      session TEXT PRIMARY KEY, run TEXT, previous TEXT, epoch INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX team_membership_run ON team_membership(run) WHERE run IS NOT NULL;
+    CREATE VIEW team_participants AS
+      WITH current AS (
+        SELECT t.run,t.task,t.agent,t.reviewer FROM team_run_tasks t
+          JOIN team_ruled_tasks g ON g.task=t.task AND g.run=t.run
+      )
+      SELECT r.id AS run,d.session FROM team_runs r JOIN work_designations d ON d.id=r.leader
+        WHERE r.state <> 'ended'
+      UNION SELECT run,agent FROM current WHERE agent IS NOT NULL
+      UNION SELECT run,reviewer FROM current WHERE reviewer IS NOT NULL
+      UNION SELECT t.run,c.session FROM current t JOIN work_claims c ON c.task=t.task WHERE c.state='active'
+      UNION SELECT t.run,o.session FROM current t JOIN work_offers o ON o.task=t.task WHERE o.state='pending'
+      UNION SELECT t.run,v.session FROM current t JOIN work_reviews v ON v.task=t.task WHERE v.state='active';
+
+    CREATE TABLE team_owner_handoffs (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
+      after_turn INTEGER NOT NULL, uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+    CREATE INDEX team_owner_handoffs_session ON team_owner_handoffs(session);
+    CREATE VIEW team_draining AS
+      SELECT recipient AS session FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
+      UNION ALL SELECT session FROM team_owner_handoffs
+      UNION ALL SELECT session FROM team_delivery_draining
+      UNION ALL SELECT session FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
+
+    CREATE VIEW team_unavailable AS
+      SELECT DISTINCT d.session, m.previous FROM team_draining d LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
+  `);
+  for (const [suffix, action] of [
+    ["new", "INSERT"],
+    ["change", "UPDATE"],
+  ] as const) {
+    db.exec(`
+      CREATE TRIGGER team_execution_idle_${suffix} BEFORE ${action} ON team_execution
+        WHEN EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')
+          OR EXISTS(SELECT 1 FROM team_owner_handoffs WHERE project=NEW.project)
+          OR EXISTS(SELECT 1 FROM team_runs r JOIN team_wakes w ON w.run=r.id WHERE r.project=NEW.project AND w.settled_at IS NULL)
+          OR EXISTS(SELECT 1 FROM team_unavailable u JOIN team_runs r ON r.id=u.previous WHERE r.project=NEW.project)
+        BEGIN SELECT RAISE(ABORT,'Team is still draining.'); END;
+    `);
+  }
+
+  // The generation must change even if the same session is reappointed, or a run
+  // starts and ends while the owner's composer is waiting for its next read.
+  for (const [name, action, source, scope] of [
+    ["designation", "INSERT", "work_designations", "scope"],
+    ["withdrawal", "UPDATE OF state", "work_designations", "scope"],
+    ["archive", "UPDATE OF state", "workstreams", "id"],
+    ["start", "INSERT", "team_runs", "leader_scope"],
+    ["lead", "UPDATE OF leader", "team_runs", "leader_scope"],
+    ["end", "UPDATE OF state", "team_runs", "leader_scope"],
+  ] as const) {
+    db.exec(`
+      CREATE TRIGGER team_target_${name} AFTER ${action} ON ${source}
+        WHEN NEW.project IN (SELECT project FROM team_parallel)
+          AND EXISTS(SELECT 1 FROM work_project_settings WHERE project=NEW.project AND team <> 'off' AND mode <> 'off')
+          ${name === "end" ? "AND NEW.state = 'ended'" : ""}
+        BEGIN INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NEW.${scope},'${name}'); END;
+    `);
+  }
+  db.exec(`
+    CREATE TRIGGER team_target_policy AFTER UPDATE OF mode,team ON work_project_settings
+      WHEN NEW.project IN (SELECT project FROM team_parallel) AND (NEW.team <> OLD.team OR NEW.mode <> OLD.mode)
+        AND (NEW.team <> 'off' OR OLD.team <> 'off')
+      BEGIN INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NULL,'policy'); END;
+    CREATE TRIGGER team_run_single BEFORE INSERT ON team_runs
+      WHEN NEW.project NOT IN (SELECT project FROM team_parallel)
+           AND EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')
+      BEGIN SELECT RAISE(ABORT,'UNIQUE constraint failed: team_runs.project'); END;
+    CREATE TRIGGER team_run_scope BEFORE INSERT ON team_runs
+      WHEN (NEW.project IN (SELECT project FROM team_parallel) AND
+          (NEW.leader_scope='' OR NOT EXISTS(SELECT 1 FROM workstreams w
+             LEFT JOIN team_workstream_notes n ON n.workstream=w.id
+             WHERE w.id=NEW.leader_scope AND w.project=NEW.project AND w.state='active' AND coalesce(n.hidden,0)=0)))
+      BEGIN SELECT RAISE(ABORT,'Invalid scope or another run is open in this project.'); END;
+    CREATE TRIGGER team_run_archive BEFORE UPDATE OF state ON workstreams
+      WHEN NEW.state <> 'active' AND NEW.project IN (SELECT project FROM team_parallel)
+        AND EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND leader_scope=NEW.id AND state <> 'ended')
+      BEGIN SELECT RAISE(ABORT,'Stop this workstream run before archiving it.'); END;
+  `);
+
+  // Refresh the affected run only. A change of role within it (offer → claim,
+  // for example) is not a second membership. SQLite serializes all writers.
+  for (const [name, event, table, run] of [
+    ["started", "INSERT", "team_runs", "NEW.id"],
+    ["changed", "UPDATE OF leader,state", "team_runs", "NEW.id"],
+    ["task", "INSERT", "team_run_tasks", "NEW.run"],
+    ["named", "UPDATE OF agent,reviewer", "team_run_tasks", "NEW.run"],
+    ["moved", "UPDATE OF body", "work_tasks", "(SELECT run FROM team_run_tasks WHERE task=NEW.id)"],
+    ...["work_offers", "work_claims", "work_reviews"].flatMap((table) =>
+      ["INSERT", "UPDATE OF state"].map((event, i) => [table + i, event, table, "(SELECT run FROM team_run_tasks WHERE task=NEW.task)"]),
+    ),
+  ]) {
+    db.exec(`
+      CREATE TRIGGER team_other_run_${name} AFTER ${event} ON ${table}
+      WHEN EXISTS(SELECT 1 FROM team_parallel) AND EXISTS(
+          SELECT 1 FROM team_participants p JOIN team_membership m ON p.session=m.session WHERE p.run=${run}
+          AND m.run IS NOT NULL AND m.run<>p.run)
+        BEGIN SELECT RAISE(ABORT,'Team session unavailable.'); END;
+      CREATE TRIGGER team_participation_${name} AFTER ${event} ON ${table}
+      WHEN EXISTS(SELECT 1 FROM team_parallel) AND EXISTS(
+        SELECT 1 FROM team_runs WHERE id=${run} AND project IN (SELECT project FROM team_parallel))
+      BEGIN
+        UPDATE team_membership SET previous=run, run=NULL, epoch=epoch+1
+          WHERE run=${run} AND session NOT IN (SELECT session FROM team_participants WHERE run=${run});
+        SELECT RAISE(ABORT, 'Team session unavailable.') WHERE EXISTS(
+          SELECT 1 FROM team_participants p WHERE p.run=${run} AND (
+            EXISTS(SELECT 1 FROM team_participants other WHERE other.session=p.session AND other.run<>p.run)
+            OR EXISTS(SELECT 1 FROM team_unavailable u WHERE u.session=p.session AND u.previous IS NOT p.run)
+          )
+        );
+        INSERT INTO team_membership(session,run,epoch)
+          SELECT session,run,1 FROM team_participants WHERE run=${run}
+          ON CONFLICT(session) DO UPDATE SET run=excluded.run,epoch=epoch+1 WHERE team_membership.run IS NULL;
+      END;
+    `);
+  }
+}

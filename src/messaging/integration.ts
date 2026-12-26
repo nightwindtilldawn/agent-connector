@@ -244,6 +244,8 @@ export interface WorkbenchReplies {
     text: string,
     billingId?: string,
     ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
+    /** An owner message conditional on the same leader. Recheck after waits and in any local queue. */
+    beforePrompt?: () => string | undefined,
   ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */

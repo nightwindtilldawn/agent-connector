@@ -1,0 +1,97 @@
+// ADR 0009. Scope comes from the recorded run and delegation, never from the room's
+// filter, automatic placement, a branch name, or a thread marker.
+import type { Db } from "./db.ts";
+import { Projects } from "./messaging/projects.ts";
+import { directoryId } from "./messaging/project-consent.ts";
+import { verifyCheckout } from "./workstream-checkouts.ts";
+import { ClaimError } from "./working-errors.ts";
+
+export type ExecutionMode = "single" | "workstreams";
+export interface ExecutionTarget {
+  project: string;
+  scope: string | null;
+  run: string | null;
+  designation: string | null;
+  session: string | null;
+  epoch: number;
+}
+
+export function executionPolicy(db: Db, project: string): { mode: ExecutionMode; revision: number } {
+  return (
+    (db.prepare("SELECT mode,revision FROM team_execution WHERE project=?").get(project) as { mode: ExecutionMode; revision: number } | undefined) ?? {
+      mode: "single",
+      revision: 0,
+    }
+  );
+}
+
+export const executionMode = (db: Db, project: string) => executionPolicy(db, project).mode;
+
+export function targetEpoch(db: Db, project: string, scope: string): number {
+  return Number(db.prepare("SELECT max(seq) AS epoch FROM team_target_events WHERE project=? AND (scope IS NULL OR scope=?)").get(project, scope)?.epoch ?? 0);
+}
+
+export function requireTarget(db: Db, project: string, scope: string, epoch: unknown) {
+  if (typeof epoch !== "number" || executionMode(db, project) !== "workstreams" || epoch !== targetEpoch(db, project, scope))
+    throw new ClaimError("stale", "The workstream or its leader changed. Refresh Team and try again.");
+}
+
+export function participantRuns(db: Db, session: string): string[] {
+  const run = db.prepare("SELECT run FROM team_membership WHERE session=?").get(session)?.run;
+  return typeof run === "string" ? [run] : [];
+}
+
+export function participationEpoch(db: Db, session: string): number {
+  return Number(db.prepare("SELECT epoch FROM team_membership WHERE session=?").get(session)?.epoch ?? 0);
+}
+
+export const participantRefusal = () =>
+  new ClaimError(
+    "participant-unavailable",
+    "This session has work in another run or an unresolved handoff. Choose a different session or wait for that work to finish.",
+  );
+
+export function executionError(error: unknown) {
+  if (error instanceof Error) {
+    if (error.message === "Team session unavailable.") return participantRefusal();
+    if (error.message === "Team is still draining.")
+      return new ClaimError("run-open", "Finish open runs, deliveries and turns before changing execution mode.");
+  }
+  return error;
+}
+
+export function assertParticipant(db: Db, run: string, session: string) {
+  if (!db.prepare("SELECT 1 FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run)) return;
+  if (
+    db.prepare("SELECT 1 FROM team_participants WHERE session=? AND run<>?").get(session, run) ||
+    db.prepare("SELECT 1 FROM team_unavailable WHERE session=? AND previous IS NOT ?").get(session, run)
+  )
+    throw participantRefusal();
+}
+
+// A folder hold in parallel mode spans the whole checkout and the interval between
+// journal reservation and observation of the turn. Unverified roots serialize. Each
+// placement is read afresh, so a display binding is never a delivery permission.
+export function checkoutHeld(db: Db, run: string, recipient: string, listed: string | null): boolean {
+  const project = db.prepare("SELECT project FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run)?.project;
+  if (typeof project !== "string") return false;
+  const occupied = db
+    .prepare(`SELECT DISTINCT live.session, coalesce(l.folder,t.folder,s.cwd) folder
+    FROM team_draining live LEFT JOIN team_membership m ON m.session=live.session
+    LEFT JOIN turn_records l ON l.session=live.session AND l.ended_at IS NULL AND l.idle_at IS NULL
+    LEFT JOIN team_delivery_draining d ON d.session=live.session
+    LEFT JOIN team_turns t ON t.message=d.message AND t.run=d.run
+    LEFT JOIN sessions s ON s.key=live.session
+    JOIN team_runs r ON r.id=coalesce(d.run,m.run,m.previous)
+    WHERE live.session<>? AND r.project=? AND r.id<>?`)
+    .all(recipient, project, run);
+  if (!occupied.length) return false;
+  if (!listed) return true;
+  const deps = { projects: new Projects(db), identify: directoryId };
+  const mine = verifyCheckout(deps, listed);
+  if (!mine || mine.project !== project) return true;
+  return occupied.some(({ folder }) => {
+    const other = typeof folder === "string" ? verifyCheckout(deps, folder) : null;
+    return !other || other.project !== project || other.identity === mine.identity || other.root === mine.root;
+  });
+}

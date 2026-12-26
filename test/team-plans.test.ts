@@ -20,11 +20,11 @@ import { type AgentIntegration, Integrations } from "../src/messaging/integratio
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects, type Whereabouts } from "../src/messaging/projects.ts";
-import { MIGRATIONS } from "../src/migrations.ts";
+import { migrate, MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { NO_PLAN_REQUEST, needsPlan, PLAN_KEY_LIMIT, PLAN_RECEIVED, type PlanCard, planProposal, planTaskId, TeamPlans } from "../src/team-plans.ts";
-import { approvedRunTaskOf, TeamRuns } from "../src/team-runs.ts";
+import { approvedRunTaskOf, TeamRuns, leadingRefusal } from "../src/team-runs.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -1278,6 +1278,178 @@ test("a revision the owner wrote doesn't go stale when the leader changes, and i
 });
 
 // ---- a leader of one workstream ----
+
+test("workstream migration preserves a paused leaderless legacy run, debits and 55 prior goals, refuses downgrade and rolls back only when idle", () => {
+  const before = MIGRATIONS.filter((m) => m.version < 46);
+  const db = openDb(":memory:", before);
+  recordRoles(db, BASE_ROLES);
+  const placed = new Projects(db);
+  placed.register(P1);
+  placed.register(P2);
+  const project = placed.placeUncached(P1)!.project!.id;
+  db.prepare(`INSERT INTO work_project_settings(project,mode,acceptance,offers,review_separation,review_trust,team,limits,updated_at)
+    VALUES (?,'ask','owner','designated','session','corroborated','ask','{}',1)`).run(project);
+  const leader = "22222222-2222-4222-8222-222222222222";
+  db.prepare(`INSERT INTO work_designations(id,project,session,integration,role,label,schema,actions,exclusive,state,created_at,scope,scope_identity)
+    SELECT ?,?,'alpha:a1','alpha',id,label,schema,actions,exclusive,'live',1,'',NULL FROM work_roles WHERE id='leader-2'`).run(leader, project);
+  for (let i = 1; i <= 56; i++) {
+    db.prepare(`INSERT INTO team_runs(id,project,leader,goal,state,turn_limit,started_at) VALUES(?,?,?,?,'running',12,?)`).run(
+      "r" + i,
+      project,
+      leader,
+      "old goal " + i,
+      i,
+    );
+    if (i < 56) db.prepare("UPDATE team_runs SET state='ended',reason='stopped',ended_at=? WHERE id=?").run(i, "r" + i);
+  }
+  db.exec(`INSERT INTO team_turns(message,run,state,reserved_at) VALUES('old','r56','reserved',60);
+    UPDATE team_turns SET state='uncertain',settled_at=61 WHERE message='old';
+    UPDATE team_runs SET state='paused',leader=NULL,paused_at=62 WHERE id='r56'`);
+  const snapshot = () =>
+    JSON.stringify(
+      ["team_runs", "team_turns", "work_designations", "work_project_settings"].map((name) => db.prepare("SELECT * FROM " + name + " ORDER BY 1").all()),
+    );
+  const original = snapshot();
+  migrate(db);
+  assert.equal(snapshot(), original);
+  assert.throws(() => migrate(db, before), /newer/);
+  const s = setup({ db });
+  assert.equal(s.runs.execution(project).mode, "single");
+  assert.equal(s.runs.execution(s.ids.P2).mode, "single");
+  assert.equal(s.runs.openRun(project)?.leader, null);
+  assert.equal(s.runs.openRun(project)?.turnsUsed, 1);
+  assert.equal(
+    code(() => s.runs.setExecution(project, "workstreams", 0)),
+    "run-open",
+  );
+  s.runs.stop("r56");
+  s.runs.setExecution(project, "workstreams", 0);
+  assert.equal(s.runs.list(project, -1).length, 56);
+  assert.equal(s.runs.list(project, -1).at(-1)?.goal, "old goal 1");
+  assert.equal(s.runs.setExecution(project, "single", 1).revision, 2);
+  assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+  db.close();
+});
+
+test("independent workstreams keep three goals, leaders, plan histories, reservations and budgets through a handover and stale actions", async () => {
+  const s = setup();
+  const project = s.ids.P1;
+  const { claims, runs, db, plans } = s;
+  claims.setSettings(project, { mode: "ask", team: "ask" });
+  const first = await claims.designate(project, "alpha:a5", TEAM_LEADER);
+  assert.deepEqual(runs.execution(project), { mode: "single", revision: 0, targets: [] });
+  // Only in this isolated fixture until the delivery gate passes.
+  db.exec("DROP INDEX team_runs_one_open; CREATE UNIQUE INDEX team_runs_one_per_scope ON team_runs(project,leader_scope) WHERE state<>'ended'");
+  runs.setExecution(project, "workstreams", 0);
+  const at = (scope: string | null) => runs.execution(project).targets.find((t) => t.scope === scope)!;
+  const principals = [A1, A2, A4];
+  const keys = ["alpha:a1", "alpha:a2", "alpha:a4"];
+  const spans = [];
+  for (const [i, person] of principals.entries()) {
+    const scope = s.stream(project, "Workstream " + i);
+    assert.equal(at(scope).session, null);
+    const request = { kind: "grant" as const, project, scope, role: TEAM_LEADER, session: keys[i], epoch: at(scope).epoch };
+    await claims.applyScope(claims.previewScope(request).token);
+    const target = at(scope);
+    const goal = "Goal " + i;
+    assert.equal(leadingRefusal(runs, target, keys[i]), null);
+    const run = runs.start(project, { goal, scope, leader: target.designation, epoch: target.epoch, turnLimit: i + 2 });
+    assert.ok(leadingRefusal(runs, target, keys[i]));
+    assert.ok(leadingRefusal(runs, { project, run: run.id }, keys[i]));
+    assert.equal(at(scope).run, run.id);
+    const named = { run: run.id, designation: run.leader };
+    const proposal = plan({ workstream: { existing: scope }, tasks: [task("parse")] });
+    assert.deepEqual(await s.propose(person, proposal, named), { ok: true, state: "received" });
+    spans.push({ scope, person, named, proposal, goal, run, target: at(scope), one: s.waiting(run.id) });
+  }
+  assert.equal(runs.openRun(project), null);
+  assert.equal(runs.list(project).length, 3);
+  assert.equal(at(null).designation, first.designation);
+  assert.equal(
+    code(() => runs.setExecution(project, "single", 1)),
+    "run-open",
+  );
+  for (const [i, x] of spans.entries()) {
+    const view = (await s.call(x.person, "list_tasks")).run as { id: string; goal: string };
+    assert.deepEqual([view.id, view.goal, x.run.turnLimit, x.one.revision], [x.run.id, x.goal, 2 + i, 1]);
+    assert.equal(leadingRefusal(runs, x.target, keys[i]), null);
+    assert.ok(leadingRefusal(runs, x.target, keys[(i + 1) % 3]));
+    assert.equal(
+      code(() => runs.start(project, { goal: x.goal, scope: x.scope, leader: x.run.leader, epoch: x.target.epoch })),
+      "run-open",
+    );
+  }
+  const [a, b, c] = spans;
+  const oldOwner = claims.replying(keys[1])!;
+  oldOwner("unknown-after-restart");
+  const handoff = runs.execution(project).unresolved![0];
+  assert.equal(handoff.session, keys[1]);
+  assert.deepEqual(await s.propose(a.person, b.proposal, b.named), REFUSED);
+  await s.propose(a.person, a.proposal, a.named);
+  assert.equal(s.waiting(a.run.id).revision, 2);
+  assert.equal(s.waiting(b.run.id).id, b.one.id);
+  runs.pause(a.run.id);
+  assert.equal(runs.run(b.run.id)?.state, "running");
+  const clash = claims.previewScope({ kind: "grant", project, scope: b.scope, session: keys[0], role: TEAM_LEADER, epoch: b.target.epoch });
+  await assert.rejects(() => claims.applyScope(clash.token), /session has work/);
+  assert.deepEqual(at(b.scope), b.target);
+  const replace = { kind: "grant" as const, project, scope: b.scope, session: "beta:b2", role: TEAM_LEADER, epoch: b.target.epoch };
+  const pending = claims.previewScope(replace);
+  await claims.applyScope(claims.previewScope(replace).token);
+  await assert.rejects(() => claims.applyScope(pending.token), /changed/);
+  assert.ok(leadingRefusal(runs, b.target, keys[1]));
+  assert.equal(at(b.scope).session, "beta:b2");
+  assert.equal(
+    code(() => runs.setAgent("missing", keys[1])),
+    "unknown",
+  );
+  const held = () =>
+    claims.applyScope(claims.previewScope({ kind: "grant", project, scope: c.scope, session: keys[1], role: TEAM_LEADER, epoch: c.target.epoch }).token);
+  await assert.rejects(held, /session has work/);
+  runs.resolveHandoff(project, handoff.id);
+  assert.equal(
+    code(() => runs.resolveHandoff(project, handoff.id)),
+    "stale",
+  );
+  assert.equal(at(null).designation, first.designation);
+  assert.equal(s.waiting(c.run.id).id, c.one.id);
+  assert.equal(s.waiting(a.run.id).revision, 2);
+  assert.equal(plans.waitingFor(b.run.id), null);
+  const approved = plans.approve(c.one.id, 1);
+  assert.ok(approved);
+  const id = runs.tasks(c.run.id)[0].task;
+  runs.setAgent(id, keys[1]);
+  assert.equal(
+    code(() => runs.setReviewer(id, keys[1])),
+    "independent-review",
+  );
+  assert.equal(
+    code(() => runs.setReviewer(id, keys[0])),
+    "participant-unavailable",
+  );
+  assert.equal(
+    code(() => runs.setAgent(id, "beta:b2")),
+    "participant-unavailable",
+  );
+  runs.stop(b.run.id);
+  assert.equal(runs.run(a.run.id)?.state, "paused");
+  assert.equal(runs.run(c.run.id)?.state, "running");
+  const previouslyOpen = spans.map((x) => x.run.id);
+  assert.equal(
+    code(() => claims.setSettings(project, { team: "off", expectedRuns: previouslyOpen })),
+    "stale",
+  );
+  claims.setSettings(project, { team: "off", expectedRuns: [c.run.id, a.run.id] });
+  assert.ok(runs.list(project).every((r) => r.state === "ended"));
+  assert.equal(s.count("SELECT count(*) n FROM team_membership WHERE run IS NOT NULL"), 0);
+  claims.setSettings(project, { team: "ask" });
+  assert.equal(runs.setExecution(project, "single", 1).revision, 2);
+  assert.equal(
+    code(() => runs.setExecution(project, "workstreams", 1)),
+    "stale",
+  );
+  db.close();
+});
 
 test("a leader of one workstream plans for that workstream only, creates none, and its tasks are delegated there", async () => {
   const s = setup();

@@ -83,6 +83,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
   // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
   const teamRuns = new TeamRuns(db, {
+    scopeIdentity: (project) => nativeRoot(projects, project),
     settings: (project) => workClaims.settings(project),
     // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
     reviewerChanged: (change) => workClaims.reviewerChanged(change),

@@ -166,10 +166,17 @@ export class CodexOutbox {
     this.enqueue = enqueue;
   }
 
-  async send(thread: string, text: string, file?: string, command?: string[], wake?: (url: string) => void): Promise<{ id: string } | { error: string }> {
+  async send(
+    thread: string,
+    text: string,
+    file?: string,
+    command?: string[],
+    wake?: (url: string) => void,
+    beforePrompt?: () => string | undefined,
+  ): Promise<{ id: string } | { error: string }> {
     const words = text.trim();
     if (!words) return { error: "Nothing to send." };
-    const result = await this.enqueue(thread, words, command, wake, { mayWake: true });
+    const result = await this.enqueue(thread, words, command, wake, { mayWake: true, ...(beforePrompt && { lastLook: beforePrompt }) });
     if ("error" in result) return result;
     const id = randomUUID();
     const reason = result.woke ? "Woke the thread in the Codex app" : undefined;

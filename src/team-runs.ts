@@ -28,6 +28,7 @@ import {
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { executionMode, executionPolicy, executionError, assertParticipant, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { askFirst } from "./transaction.ts";
 import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
@@ -74,6 +75,9 @@ export const TEAM_REFUSALS = {
 } as const;
 
 export interface TeamRunsDeps {
+  /** The same fresh project instance check used for a workstream grant. */
+  scopeIdentity?: (project: string) => string | null;
+
   /** The project's settings as they stand now (src/working-claims.ts). */
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
   /**
@@ -272,9 +276,30 @@ export interface LeadingRefusal {
  * run's id or null: anything else is refused as invalid, never guessed at. Without Team in this engine, and with
  * Team off in the project, nobody leads it: refused.
  */
-export function leadingRefusal(runs: Pick<TeamRuns, "messagesTo"> | undefined, leading: unknown, session: string): LeadingRefusal | null {
+export function leadingRefusal(
+  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget">>) | undefined,
+  leading: unknown,
+  session: string,
+): LeadingRefusal | null {
   const named = leading !== null && typeof leading === "object" && !Array.isArray(leading) ? (leading as Record<string, unknown>) : null;
   const { project, run } = named ?? {};
+  if (
+    named &&
+    Object.keys(named).length === 6 &&
+    ["project", "scope", "run", "session", "designation", "epoch"].every((k) => Object.hasOwn(named, k)) &&
+    typeof project === "string" &&
+    project.trim() &&
+    project.length <= 1024 &&
+    (named.scope === null || typeof named.scope === "string") &&
+    (run === null || typeof run === "string") &&
+    typeof named.session === "string" &&
+    typeof named.designation === "string" &&
+    Number.isSafeInteger(named.epoch)
+  ) {
+    return runs?.matchesTarget?.(named as unknown as ExecutionTarget, session)
+      ? null
+      : { status: 409, code: "not-leading", error: "The workstream, run or leader changed. Nothing was sent." };
+  }
   if (
     !named ||
     Object.keys(named).length !== 2 ||
@@ -333,12 +358,98 @@ export class TeamRuns {
 
   // ---- the owner's decisions ----
 
+  execution(project: string) {
+    const policy = executionPolicy(this.db, project);
+    const targets: ExecutionTarget[] = [];
+    if (policy.mode === "workstreams") {
+      const scopes = this.db.prepare("SELECT id FROM workstreams WHERE project=? AND state='active' ORDER BY position,id").all(project);
+      for (const scope of ["", ...scopes.map((s) => String(s.id))]) targets.push(this.target(project, scope));
+    }
+    const unresolved = this.db
+      .prepare("SELECT id,session,run,sent_at AS sentAt FROM team_owner_handoffs WHERE project=? AND uncertain=1 ORDER BY sent_at")
+      .all(project);
+    return { ...policy, targets, ...(unresolved.length && { unresolved }) };
+  }
+
+  resolveHandoff(project: unknown, id: unknown) {
+    if (typeof project !== "string" || typeof id !== "string") throw new ClaimError("invalid", "Choose the unresolved handoff.");
+    return this.tx(() => {
+      const resolved = this.db
+        .prepare(`DELETE FROM team_owner_handoffs WHERE id=? AND project=? AND uncertain=1
+        AND NOT EXISTS (SELECT 1 FROM turn_records WHERE session=team_owner_handoffs.session AND ended IS NULL AND idle_at IS NULL)`)
+        .run(id, project);
+      if (!resolved.changes) throw new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
+      this.audit.record({ kind: "user" }, "work-resolve-handoff", id, "resolved", null, this.clock());
+      this.changed = true;
+      return { id };
+    });
+  }
+
+  private target(project: string, scope: string): ExecutionTarget {
+    const run = this.db.prepare("SELECT id,leader FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'").get(project, scope);
+    const d = run
+      ? typeof run.leader === "string"
+        ? leaderOf(this.db, run.leader)
+        : null
+      : (
+          this.db
+            .prepare("SELECT * FROM work_designations WHERE project=? AND scope=? AND state='live' ORDER BY created_at,id")
+            .all(project, scope) as unknown as DesignationRow[]
+        ).find((d) => leads(d) || grants(d, "offer"));
+    const valid = d && (!scope || !this.deps.scopeIdentity || d.scope_identity === this.deps.scopeIdentity(project));
+    return {
+      project,
+      scope: scope || null,
+      run: run ? String(run.id) : null,
+      designation: valid ? d.id : null,
+      session: valid ? d.session : null,
+      epoch: targetEpoch(this.db, project, scope),
+    };
+  }
+
+  matchesTarget(expected: ExecutionTarget, session: string): boolean {
+    const { project, scope } = expected;
+    const settings = this.deps.settings(project);
+    if (settings.team === "off" || settings.mode === "off" || executionMode(this.db, project) !== "workstreams" || session !== expected.session) return false;
+    if (scope !== null && (!scope || !this.db.prepare("SELECT 1 FROM workstreams WHERE id=? AND project=? AND state='active'").get(scope, project)))
+      return false;
+    const current = this.target(project, scope ?? "");
+    return current.session === session && current.run === expected.run && current.designation === expected.designation && current.epoch === expected.epoch;
+  }
+
+  setExecution(project: unknown, mode: unknown, revision: unknown) {
+    if (typeof project !== "string" || !project.trim() || project.length > 1024 || (mode !== "single" && mode !== "workstreams"))
+      throw new ClaimError("invalid", "Choose a project and its execution mode.");
+    return this.tx(() => {
+      const policy = executionPolicy(this.db, project);
+      if (policy.revision !== revision) throw new ClaimError("stale", "The execution setting changed. Read it again.");
+      const settings = this.deps.settings(project);
+      if (settings.team === "off" || settings.mode === "off") throw new ClaimError("team-off", "Turn Team and agent claims on first.");
+      if (mode === policy.mode) return policy;
+      if (mode === "workstreams" && this.deps.scopeIdentity && !this.deps.scopeIdentity(project))
+        throw new ClaimError("scope-unavailable", "The project's folder cannot be verified.");
+      if (policy.revision === 0) this.db.prepare("INSERT INTO team_execution(project,mode,revision) VALUES(?,?,1)").run(project, mode);
+      else this.db.prepare("UPDATE team_execution SET mode=?,revision=revision+1 WHERE project=?").run(mode, project);
+      this.changed = true;
+      return executionPolicy(this.db, project);
+    });
+  }
+
+  /** A stale header must never silently retarget an otherwise valid designation. */
+  chooseLeader(run: unknown, designation: unknown, epoch?: unknown) {
+    return this.tx(() => {
+      const r = this.open(run);
+      if (epoch !== undefined || executionMode(this.db, r.project) === "workstreams") requireTarget(this.db, r.project, r.leader_scope, epoch);
+      return this.setLeader(r.id, designation);
+    });
+  }
+
   /**
    * The owner starts a run: a goal in the owner's words, the one designation that leads it and a turn limit. It needs
-   * the project's Team setting and agent claims on, that designation live in the project, and no other run there
-   * that hasn't ended. Everything is read and written in one transaction.
+   * the project's Team setting and agent claims on, a live designation and the correct execution scope.
+   * Everything is read and written in one transaction.
    */
-  start(project: unknown, input: { goal?: unknown; leader?: unknown; turnLimit?: unknown }): TeamRun {
+  start(project: unknown, input: { goal?: unknown; leader?: unknown; turnLimit?: unknown; scope?: unknown; epoch?: unknown }): TeamRun {
     if (typeof project !== "string" || !project.trim() || project.length > 1024) throw new ClaimError("invalid", "A project is required.");
     const goal = typeof input?.goal === "string" ? input.goal.trim() : "";
     if (!goal || goal.length > TEAM_LIMITS.goalChars || goal.includes("\0"))
@@ -359,7 +470,16 @@ export class TeamRuns {
           "run-leader-hidden",
           `That session leads one workstream, "${hidden}", which you hid from agents, so it couldn't plan. Show the workstream to agents, or choose another leader.`,
         );
-      if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
+      const scoped = executionMode(this.db, project) === "workstreams";
+      if (scoped) {
+        if (!leader.scope || leader.scope !== input.scope) throw new ClaimError("run-leader", "Choose the leader of this workstream.");
+        requireTarget(this.db, project, leader.scope, input.epoch);
+        if (this.target(project, leader.scope).designation !== leader.id)
+          throw new ClaimError("run-leader", "Check the workstream leader and project identity.");
+        if (this.db.prepare("SELECT 1 FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'").get(project, leader.scope))
+          throw new ClaimError("run-open", "This workstream already has an open run.");
+      } else if (input.scope !== undefined || input.epoch !== undefined) throw new ClaimError("stale", "The project now uses single-run execution.");
+      else if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
         throw new ClaimError("run-open", "This project already has a run that hasn't ended. Stop it before you start another.");
       const id = randomUUID();
       this.db
@@ -428,6 +548,11 @@ export class TeamRuns {
     return this.tx(() => {
       const r = this.open(run);
       const leader = this.leading(designation, r.project);
+      if (executionMode(this.db, r.project) === "workstreams") {
+        assertParticipant(this.db, r.id, leader.session);
+        if (this.deps.scopeIdentity && this.deps.scopeIdentity(r.project) !== leader.scope_identity)
+          throw new ClaimError("scope-unavailable", "Check project identity.");
+      }
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
       // A plan the owner hasn't approved goes with the leader who proposed it, so the new one has to write its own.
       if (leader.id !== r.leader && !this.planApproved(r.id)) this.canPlan(leader);
@@ -518,6 +643,7 @@ export class TeamRuns {
     const at = this.clock();
     return this.tx(() => {
       const { row, to, revision } = this.naming(task, reviewer);
+      if (to && to === row.agent && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose an independent reviewer.");
       if (to !== row.reviewer) {
         const written = this.db
           .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision) VALUES (?, 'set-reviewer', ?, ?, ?, ?)")
@@ -540,6 +666,7 @@ export class TeamRuns {
     const at = this.clock();
     return this.tx(() => {
       const { row, to } = this.naming(task, agent);
+      if (to && to === row.reviewer && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose a different worker or reviewer.");
       if (to !== row.agent) {
         this.db.prepare("UPDATE team_run_tasks SET agent = ? WHERE task = ?").run(to, row.task);
         this.event(row.run, "set-agent", "owner", { task: row.task, from: row.agent, to }, at);
@@ -550,6 +677,10 @@ export class TeamRuns {
   }
 
   /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */
+  private parallelTask(run: string) {
+    return !!this.db.prepare("SELECT 1 FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run);
+  }
+
   private naming(task: unknown, session: unknown): { row: RunTaskRow; to: string | null; revision: number } {
     const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
@@ -560,6 +691,7 @@ export class TeamRuns {
       | { revision: number; project: string | null }
       | undefined;
     if (placed?.project !== run.project) throw new ClaimError("task-moved", "That task is no longer in the run's project, so it isn't one of the run's tasks.");
+    if (session) assertParticipant(this.db, row.run, session);
     return { row, to: session, revision: Number(placed.revision) };
   }
 
@@ -688,6 +820,7 @@ export class TeamRuns {
 
   /** The project's run that hasn't ended, or null. */
   openRun(project: string): TeamRun | null {
+    if (executionMode(this.db, project) === "workstreams") return null;
     const r = this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined;
     return r ? runOf(this.db, r) : null;
   }
@@ -711,7 +844,7 @@ export class TeamRuns {
    * leader whose calls aren't identified well enough to oversee just now is still where the owner's words go.
    */
   messagesTo(project: string): { run: string | null; session: string | null } | null {
-    if (this.deps.settings(project).team === "off") return null;
+    if (this.deps.settings(project).team === "off" || executionMode(this.db, project) === "workstreams") return null;
     const run = this.openRun(project);
     if (run) return { run: run.id, session: run.leaderSession };
     const live = this.db
@@ -1068,7 +1201,7 @@ export class TeamRuns {
       this.db.exec("COMMIT");
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
+      throw executionError(error);
     }
     if (this.changed) this.deps.onChange?.();
     return out;

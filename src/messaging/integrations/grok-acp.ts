@@ -922,9 +922,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       },
     },
     replies: {
-      async send(id, text) {
+      async send(id, text, _billingId, _ownerCurrent, beforePrompt) {
         const messageId = randomUUID();
-        const result = await delivery.dispatch(id, { id: messageId, text }, { mayWake: false });
+        const result = await delivery.dispatch(id, { id: messageId, text }, { mayWake: false, ...(beforePrompt && { lastLook: beforePrompt }) });
         return result.state === "queued" ? { id: messageId } : { error: result.reason };
       },
       status(id, messageId) {

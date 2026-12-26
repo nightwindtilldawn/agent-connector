@@ -6,6 +6,8 @@
 // version than this list knows) is refused rather than written to.
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
+import { teamExecutionSchema } from "./team-execution-schema.ts";
+import { teamDeliverySchema } from "./team-delivery-schema.ts";
 import { seedUnverifiedNames } from "./initiative-names.ts";
 
 export interface Migration {
@@ -3316,6 +3318,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 46,
+    description: "Team: explicit execution scopes, participation and delivery generations",
+    up(db) {
+      teamDeliverySchema(db);
+      teamExecutionSchema(db);
+    },
+  },
 ];
 
 /**
@@ -3366,6 +3376,9 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["organized_workstreams", "project"],
   ["session_places", "project"],
   ["session_purposes", "project"],
+  ["team_execution", "project"],
+  ["team_target_events", "project"],
+  ["team_owner_handoffs", "project"],
   ["team_runs", "project"],
   ["work_claim_requests", "project"],
   ["work_claims", "project"],

@@ -711,6 +711,7 @@ export function startServer({
                   reviewSeparation: body?.reviewSeparation,
                   reviewTrust: body?.reviewTrust,
                   team: body?.team,
+                  expectedRuns: body?.expectedRuns,
                   organize: body?.organize,
                   limits: body?.limits,
                 });
@@ -727,12 +728,19 @@ export function startServer({
           // agent tool reads or changes a run.
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
             const project = url.searchParams.get("project");
+            const execution = project ? teamRuns.execution(project) : undefined;
+            const scoped = url.searchParams.get("scoped") === "1";
+            if (!scoped && execution?.mode === "workstreams")
+              return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
+            const parallel = execution?.mode === "workstreams";
             return json(res, 200, {
+              ...(scoped && execution && { execution }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
-              runs: teamRuns.list(project).map((run) => ({
+              runs: teamRuns.list(project, parallel ? -1 : undefined).map((run) => ({
                 ...run,
+                ...(parallel && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
                 ...teamRuns.record(run.id),
                 tasks: teamRuns.tasks(run.id),
                 work: workClaims?.runTasks(run.id) ?? [],
@@ -770,6 +778,23 @@ export function startServer({
           }
           // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
           if (teamRuns && path === "/api/v1/working-state/runs/pause" && method === "GET") return json(res, 200, teamRuns.pausedAll());
+          if (teamRuns && path === "/api/v1/working-state/runs/scoped" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              if (body?.action === "resolve-handoff") result = teamRuns.resolveHandoff(body.project, body.id);
+              else if (body?.action === "execution") result = teamRuns.setExecution(body.project, body.mode, body.revision);
+              else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch))
+                result = teamRuns.start(body.project, body);
+              else if (body?.action === "set-leader" && Number.isSafeInteger(body.epoch)) result = teamRuns.chooseLeader(body.run, body.leader, body.epoch);
+              else return json(res, 400, { error: "Check the workstream, action and leader revision." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {
               const body = await readBody(req);
@@ -784,7 +809,7 @@ export function startServer({
               else if (body?.action === "resume") result = teamRuns.resume(body.run);
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
               else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
-              else if (body?.action === "set-leader") result = teamRuns.setLeader(body.run, body.leader);
+              else if (body?.action === "set-leader") result = teamRuns.chooseLeader(body.run, body.leader);
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
@@ -1258,22 +1283,21 @@ export function startServer({
             )
               return json(res, 403, { error: "This request requires the exact desktop owner confirmation." });
           }
+          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error : undefined;
           const ownerCurrent =
             desktopOwner && desktopSession(key)
               ? (sessionId: string) => {
                   if (sessionId !== to.id || res.destroyed || res.writableEnded || !desktopSession(key) || replyTarget(key)?.replies !== to.replies)
                     return false;
                   const fresh = auth.check(req);
-                  return fresh.ok && fresh.via === "app";
+                  return fresh.ok && fresh.via === "app" && !beforePrompt?.();
                 }
               : undefined;
           if (ownerCurrent && statement) Object.assign(ownerCurrent, { attestation: statement });
-          // Only a request that every check above let through is asked whether its session still leads: the condition
-          // narrows what is sent and opens nothing. Who leads can change between this look and the send, and then the
-          // message went to the session that led when the engine looked.
+          // Repeated after billing and at the channel's last reversible step. This never grants desktop consent.
           const notLeader = conditional ? leadingRefusal(teamRuns, leading, key) : null;
           if (notLeader) return json(res, notLeader.status, { error: notLeader.error, code: notLeader.code });
-          const left = await to.replies.send(to.id, text, undefined, ownerCurrent);
+          const left = await to.replies.send(to.id, text, undefined, ownerCurrent, beforePrompt);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);
           return json(res, 200, left);
