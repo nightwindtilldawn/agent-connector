@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
+import { ApiAgentCard } from "./ApiRoute.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
@@ -774,6 +775,8 @@ function Agents({
           </>
         }
       />
+
+      <ApiAgentCard />
 
       <AgentCard
         agent="codex"

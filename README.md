@@ -151,6 +151,9 @@ Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are 
 
 ## Usage & Billing
 
+**Claude Agent API billing** is available as an [offline budget example](docs/api-funded-routes.md) in Settings → Usage & Billing.
+Try a sample approval, simultaneous requests or a missing usage report. Live requests remain off.
+
 **Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity Desktop sends and Claude memory tasks remain unavailable even after configuration.
 
 See the [provider qualification and compatibility report](docs/billing-qualification.md) for tested client capabilities, remaining gaps and the rollout decision.

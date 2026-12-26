@@ -131,6 +131,14 @@ app
             if (clipped) failures.push(theme + " " + size + " clipped compatibility advice");
           }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
+          if (page === "agents" || page === "billing") await require("./api-route.cjs")({
+            run, wait, shot, page, prefix: `${LABEL}-${theme}-${size}`,
+            key: keyCode => {
+              w.webContents.sendInputEvent({ type: "keyDown", keyCode });
+              if (keyCode === "Enter") w.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
+              w.webContents.sendInputEvent({ type: "keyUp", keyCode });
+            },
+          });
           if (page === "billing") {
             const rows = "Array.from(document.querySelectorAll('.billing-name'))";
             await wait(`${rows}.some(el => el.textContent.includes('Antigravity CLI'))`, "separate CLI billing row");

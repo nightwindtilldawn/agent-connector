@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
+import { claudeAgent } from "../../src/api-routes/claude-agent.ts";
 import { Actions, Button, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
@@ -200,6 +201,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
                 {x.name}
               </option>
             ))}
+            <option disabled value={claudeAgent.id}>
+              {claudeAgent.name} · API (live requests off)
+            </option>
           </Select>
           {!option ? (
             <p>No native provider is available.</p>

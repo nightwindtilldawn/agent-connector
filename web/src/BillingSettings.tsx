@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { accountSignals, paidLabels, threshold, type Rule, type PaidSource, type BillingView, type BillingChange } from "../../src/billing-types.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { ApiBilling } from "./ApiRoute.tsx";
 import { api } from "./api.ts";
 import { Group, PageRefresh, SettingRow, Switch } from "./settingsParts.tsx";
 import { Button, Checkbox, Disclosure, FieldMessage, Footnote, Notice } from "./ui/index.ts";
@@ -357,6 +358,7 @@ export function BillingSettings() {
           );
         })}
       </Group>
+      <ApiBilling editable={view.editable} />
       <Footnote>Usage is a snapshot. Agent Connector never buys credits.</Footnote>
     </div>
   );
