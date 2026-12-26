@@ -121,8 +121,8 @@ node experiments/grok-acp/grok-setup.mjs review
 
 Each step is the owner's, in the app, after `review` and a restart:
 
-1. **Settings → Usage & Billing → Grok:** Provider Managed.
-2. **Settings → Agents → Grok Build · Trusted Local setup:** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+1. **Settings → Agents → Grok Build · Trusted Local setup:** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+2. **Settings → Usage & Billing → Grok** now offers Provider Managed. Review the charges and save the override if you accept them. Return to **Agents**.
 3. **Session duration:** the default is 60 seconds in all, startup included. Set up to 3,600 seconds for the session and 600 for a prompt while no session is open.
 4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration, tick the separate acknowledgement that approved agents can start turns that can be charged.
 5. Close the session when done. Closing ends consent. A restart of the app clears the selection.

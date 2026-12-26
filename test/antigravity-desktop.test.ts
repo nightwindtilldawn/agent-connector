@@ -143,7 +143,7 @@ function fixture(t: TestContext) {
       );
   }
   const integration = scriptedDesktop(db, peer, () => now.ms);
-  const acp = { id: "antigravity-acp", billing: { provider: "antigravity", providerManaged: true, ownerLaunch: true } } as const;
+  const acp = { id: "antigravity-acp", billing: { provider: "antigravity-cli", providerManaged: true, ownerLaunch: true } } as const;
   const integrations = new Integrations({ billing: policy }).register(integration).register(acp);
   const all = integrations.all();
   const change = (provider: string, enabled: boolean) =>
@@ -186,7 +186,7 @@ test("Desktop is owner reply only and the ordinary engine has no opt-in", async 
 
 test("Desktop and ACP require independent overrides, fresh authorization and an unchanged revision", async (t) => {
   const f = fixture(t);
-  const acpReady = () => f.policy.providerReady("antigravity", f.acp.billing);
+  const acpReady = () => f.policy.providerReady("antigravity-cli", f.acp.billing);
   for (const mode of ["strict", "monitored", "subscription"]) {
     const all = f.integrations.all();
     assert.equal(
@@ -204,10 +204,10 @@ test("Desktop and ACP require independent overrides, fresh authorization and an 
     );
     assert.ok("error" in (await f.send()));
   }
-  f.change("antigravity", true);
+  f.change("antigravity-cli", true);
   assert.ok(acpReady());
   assert.ok("error" in (await f.send()));
-  f.change("antigravity", false);
+  f.change("antigravity-cli", false);
   f.change(desktop, true);
   assert.equal(acpReady(), false);
   assert.ok("id" in (await f.send()));
@@ -529,7 +529,7 @@ test("installed Desktop peer requires explicit registration and pinned paths, an
   const register = (requested = true) =>
     workbenchIntegrations(f.db, { antigravity: channel, ...(requested && { antigravityOwnerReplies: true as const }) }).get("antigravity")!;
   assert.equal(register().billing?.providerManaged, undefined);
-  f.change("antigravity", true);
+  f.change("antigravity-cli", true);
   assert.equal(register().billing?.providerManaged, undefined);
   f.change(desktop, true);
   assert.equal(register().billing?.providerManaged, undefined);
@@ -591,7 +591,7 @@ function probeFixture(t: TestContext) {
   writeImages();
   signal();
   const register = (session = "one") => workbenchIntegrations(f.db, { antigravity: channel, antigravityOwnerReplies: { probe: session } });
-  f.change("antigravity", true);
+  f.change("antigravity-cli", true);
   assert.equal(register().get("antigravity")!.replies!.ownerStatement, undefined);
   f.change(desktop, true);
   const integrations = register();

@@ -151,7 +151,7 @@ Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are 
 
 ## Usage & Billing
 
-**Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity sends and Claude memory tasks remain unavailable even after configuration.
+**Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity Desktop sends and Claude memory tasks remain unavailable even after configuration.
 
 See the [provider qualification and compatibility report](docs/billing-qualification.md) for tested client capabilities, remaining gaps and the rollout decision.
 
@@ -166,7 +166,7 @@ Only the desktop owner can save changes in **Settings → Usage & Billing**. A p
 
 Both budget modes allow verified local inference. In those modes purchased credits, overage and API billing require separate source selection and positive USD budgets. Each Connector-started turn counts as one task. The UTC month at admission owns the charge. A change requests cancellation of affected paid work. The ledger retains each reservation through failure, stop and restart until a final task-specific charge replaces it, including overshoot. Unresolved prior months block new paid starts.
 
-**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. The Grok override covers [Grok Build sessions you open yourself](#your-own-grok-build-sessions). No other native queue is supported. Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
+**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. The Grok override covers [Grok Build sessions you open yourself](#your-own-grok-build-sessions). The Antigravity CLI override covers [reviewed CLI sessions](#antigravity-cli). Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
 
 Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. The AppContainer launcher for Grok Build refuses turns in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
 
@@ -190,7 +190,7 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ### Your own Grok Build sessions
 
-On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, set Grok to Provider Managed, selected the release under **Settings → Agents** and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Each session needs fresh trust, and an engine restart clears the selection. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Agents**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Each session needs fresh trust, and an engine restart clears the selection. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
@@ -217,6 +217,12 @@ from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots
 conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
+## Antigravity CLI
+
+New Antigravity sessions run through `agy acp` and open from **Settings → Agents → Antigravity CLI** after your own review:
+conversations, coding with a card for each edit and command, and collaboration with other agents. The billing row is
+`antigravity-cli`. No live session has run yet. [Antigravity CLI sessions](docs/antigravity-cli.md) has the setup steps.
+
 ## Antigravity Desktop
 
 Antigravity Desktop conversations and their indexed user and assistant messages are read from
@@ -226,7 +232,7 @@ top bar. Statistics reads token usage from each conversation’s own file.
 
 Workbench replies and peer delivery are disabled. The [offline Desktop rehearsal](docs/antigravity-desktop.md)
 uses a disposable ledger and a scripted peer. Its `antigravity-desktop` billing row is separate from
-the experimental ACP route’s `antigravity` row. Neither authorizes a live Desktop conversation.
+the Antigravity CLI’s `antigravity-cli` row. Neither authorizes a live Desktop conversation.
 
 ## DeepSeek Harness
 

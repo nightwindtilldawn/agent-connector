@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
 import {
+  antigravityCli,
   antigravityDesktopServer,
   codexAppLocation,
   nativeCodexPath,
@@ -117,6 +118,14 @@ export const clientAdapters: readonly ClientAdapter[] = [
       const server = antigravityDesktopServer();
       return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
     },
+  },
+  {
+    provider: "Antigravity CLI",
+    channel: "antigravity-cli",
+    binary: "agy.exe",
+    publisher: "Google LLC",
+    // Passive file checks only. Its version command could update the client or use the shared sign-in.
+    locate: async () => antigravityCli(),
   },
   {
     provider: "Muse Code",
