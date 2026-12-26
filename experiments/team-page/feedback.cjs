@@ -2,7 +2,7 @@
 // work"), run by itself with `capture.mjs --only room --room feedback`: before it is sent, delivered with no run open,
 // queued behind an earlier turn, and taken as the goal of a run whose plan is then approved. room.cjs hands it the
 // window and the page's parts. Every session is made up (test/team-page-world.ts), and what the owner does is pressed.
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, composer, sleep, THEMES }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, inSight, click, type, button, labelled, field, says, composer, sleep, THEMES }) => {
   const AT = [
     [1440, 900],
     [1280, 720],
@@ -10,12 +10,14 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   ];
   const now = ".team-now";
   /** The strip, the field and the way to send are on the page whole, whatever is said in the strip. */
-  const seen = async (name) => {
+  const whole = async (name) => {
     const away = await run(`(() => { const h = document.documentElement.clientHeight;
       return [".team-now", ".team-compose textarea", ".team-compose .ui-composer-acts"].filter((q) => { const r = document.querySelector(q)?.getBoundingClientRect(); return !r || r.height < 8 || r.top < 0 || r.bottom > h + 1; }); })()`);
     check(!away.length, `${name}: not whole on the page: ${away.join(", ")}`);
-    const feed = await run(`document.querySelector(".team-scroll")?.getBoundingClientRect().height ?? 0`);
-    check(feed >= 120, `${name}: ${Math.round(feed)}px are left for the conversation`);
+    // What is drawn with nothing over it, not how high its box is: a box can lie under the strip.
+    const { clear, mixed } = await inSight();
+    check(clear >= 120, `${name}: ${clear}px of the conversation can be seen`);
+    check(!mixed.length, `${name}: words of the conversation run into something else: ${mixed.slice(0, 4).join(" | ")}`);
   };
   const both = async (name, ready, prepare = async () => {}) => {
     for (const theme of THEMES)
@@ -28,7 +30,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
         await sleep(150);
         const file = `feedback-${name}-${theme}-${at[0]}x${at[1]}`;
         await fits(file);
-        await seen(file);
+        await whole(file);
         await shot(file);
       }
     await size(AT[0]);

@@ -8,6 +8,7 @@
 // a message is applied to what the browser holds at that moment, by the message's id (`changeSent`), and what this
 // window shows is what the browser then holds. What another window recorded meanwhile stays, and is shown here when
 // the browser tells of it (`refresh`, its `storage` event) and whenever this window records something itself.
+import { threadMessage } from "./team-thread.ts";
 import {
   changeSent,
   followed,
@@ -76,7 +77,9 @@ const alike = (a: readonly SentMessage[], b: readonly SentMessage[]): boolean =>
   a.length === b.length &&
   a.every((m, i) => {
     const o = b[i];
-    return m.id === o.id && m.state === o.state && m.reason === o.reason && m.text === o.text && m.session === o.session && m.at === o.at;
+    return (
+      m.stream === o.stream && m.id === o.id && m.state === o.state && m.reason === o.reason && m.text === o.text && m.session === o.session && m.at === o.at
+    );
   });
 
 export function sentStore(deps: SentStoreDeps): SentStore {
@@ -139,15 +142,16 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async send(project, { session, text, leading }) {
+    async send(project, { session, text, leading, stream }) {
       const local = `local:${now()}:${mine}:${++made}`;
       inFlight.add(local);
-      apply(project, { type: "send", local, session, text, at: now() });
+      apply(project, { type: "send", local, session, text, stream, at: now() });
       // An answer that doesn't come is no reason to hold the composer for ever. The request stays out: if its answer
       // comes after all, the message gets it.
       const enough = after(deps.patience ?? SEND_PATIENCE, () => apply(project, { type: "unanswered", local, reason: SLOW_ANSWER }));
       try {
-        const id = (await deps.reply(session, text, leading))?.id;
+        const message = stream ? await threadMessage(stream, text) : text;
+        const id = (await deps.reply(session, message, leading))?.id;
         // Taken, by the engine's own answer. Without the delivery's id nothing more can be asked about it.
         if (typeof id === "string" && id) apply(project, { type: "accepted", local, id });
         else apply(project, { type: "unanswered", local, reason: UNREAD_ANSWER });

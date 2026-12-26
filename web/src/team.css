@@ -65,7 +65,8 @@
 @media (hover: none) { .team-rail .ui-list-row-end .ui-icon-button { visibility: visible; } }
 
 /* ---- the conversation's column ---- */
-.team-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* Where its parts need more than there is, the column scrolls as a whole (useShort in TeamPage.tsx keeps it at its end). */
+.team-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden auto; overflow-anchor: none; }
 .team-main-head {
   flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
   min-height: 56px; padding: var(--space-2) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
@@ -87,17 +88,21 @@
 .team-top:not(:empty) { padding-top: var(--space-3); }
 .team-filter { display: flex; flex-direction: column; gap: var(--space-2); }
 .team-filter .team-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
-.team-scroll-wrap { position: relative; flex: 1; display: flex; min-height: 0; }
-.team-scroll { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
+/* The least of the conversation that is always there: 120px, over the button that goes to its end. The strip gives way
+   first and scrolls in itself; nothing else is ever drawn over it. */
+.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; min-height: 162px; }
+.team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
 .team .team-scroll > * { max-width: 860px; margin-inline: auto; }
 .team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
 .team-latest { position: absolute; left: 0; right: 0; bottom: var(--space-3); display: flex; justify-content: center; pointer-events: none; }
 .team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
 .team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
 .team .team-compose > * { max-width: 860px; margin-inline: auto; }
-/* What the leader is doing and who has work: two lines over the composer that change in place, and never push it away. */
+/* What the leader is doing and who has work: two lines over the composer that change in place, and never push it away.
+   As wide as the composer under it. */
 .team-now {
-  display: flex; flex-direction: column; gap: var(--space-1); max-height: 34vh; overflow-y: auto; margin-block-end: var(--space-2);
+  box-sizing: border-box; flex: 0 9 auto; display: flex; flex-direction: column; gap: var(--space-1); width: calc(100% - 2 * var(--space-5)); max-width: 860px; min-height: 40px; max-height: 34vh; overflow-y: auto;
+  margin: 0 auto var(--space-2);
   padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised);
   font-size: var(--font-size-md);
 }
@@ -163,6 +168,41 @@
 .team:not([data-rail="inline"]) :is(.team-main-head, .team-top, .team-scroll, .team-compose) { padding-inline: var(--space-3); }
 .team:not([data-rail="inline"]) .team-main-tools { width: 100%; }
 .team:not([data-rail="inline"]) .team-leader-menu { max-width: 180px; }
+.team:not([data-rail="inline"]) .team-now { width: calc(100% - 2 * var(--space-3)); }
+/* A draft gives way to the conversation as well, and scrolls in its own field. What is left for it is measured on the
+   page (useShort in TeamPage.tsx), and it always keeps a line. */
+.team .ui-composer textarea { max-height: min(240px, 34vh, max(26px, var(--team-field, calc(100vh - 460px)))); }
+
+/* ---- a short room ---- */
+/* The page measures the room's height too (isShort in team-view.ts). Header and strip take a line each, and no part
+   shrinks under what it needs: where that is still too much, the column scrolls. */
+.team[data-short] .team-main-head { flex-wrap: nowrap; gap: var(--space-1-5); min-height: 0; padding-block: var(--space-1); }
+/* The heading, where there is room for some of it. Under 60px it wraps out of its one line, and none of it is drawn. */
+.team[data-short] .team-main-title { flex: 1 1 0; flex-flow: row wrap; align-content: flex-start; min-width: 0; height: 24px; overflow: clip; }
+.team[data-short] .team-main-title::before { content: ""; width: 0; height: 24px; }
+.team[data-short] .team-main-title h1 { flex: 1 1 60px; line-height: 24px; outline-offset: calc(-1 * var(--focus-ring-width)); }
+.team[data-short] .team-main-tools { flex: 0 1 auto; gap: var(--space-1-5); width: auto; }
+.team[data-short] .team-main-tools > .ui-menu { flex: 1 1 60px; max-width: clamp(140px, calc(100vw - 1020px), 260px); }
+.team[data-short] .team-leader-menu { max-width: 100%; }
+.team[data-short] .team-top:not(:empty) { padding-top: var(--space-1); }
+/* The button that goes to the end stands beside the conversation here, left of its scrollbar, and never over its words. */
+.team[data-short] .team-scroll-wrap { min-height: 122px; }
+.team[data-short] .team-scroll { overscroll-behavior: auto; padding-block: var(--space-2); padding-inline-end: calc(var(--space-8) + var(--space-2)); }
+.team[data-short] .team-latest { left: auto; right: 18px; bottom: var(--space-2); }
+.team[data-short] .team-now { flex: none; max-height: none; margin-block-end: var(--space-1); padding-block: var(--space-0-5); }
+.team[data-short] .team-now:not(.team-now--line) { position: relative; padding-inline-end: calc(var(--space-8) + var(--space-3)); }
+.team[data-short] .team-now:not(.team-now--line) > .team-now-opens { position: absolute; top: var(--space-0-5); right: var(--space-3); }
+.team[data-short] .team-now--line { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 0; }
+.team-now--line > :is(.ui-button, .ui-icon-button, .ui-status-dot) { flex: none; }
+.team-now--line > .team-now-who { flex: 0 1 auto; max-width: 35%; }
+.team-now--line > .team-now-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team[data-short] .team-compose { padding-block-end: var(--space-1); }
+.team[data-short] .ui-composer { padding-block: var(--space-1-5); }
+.team[data-short] .ui-composer-wrap:has(> .ui-composer-status > .sr-only) { gap: 0; }
+.team[data-short] .ui-composer-status:has(> .sr-only) { min-height: 0; }
+.team[data-short] .ui-composer-foot { flex-wrap: nowrap; }
+.team[data-short] .ui-composer-foot > .ui-composer-tools { flex-basis: 0; }
+.team[data-short] .ui-composer-tools > .ui-menu { flex: none; }
 .team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
 
 /* ---- the feed ---- */

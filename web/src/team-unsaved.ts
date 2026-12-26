@@ -2,6 +2,8 @@
 // read of a workstream. The page is taken away when the engine stops answering and when the owner looks at another
 // view, so its text is kept here instead, for as long as this window is open. Each is held under what it was typed
 // for, and whoever shows it again checks that it still is (a plan edit names its run, plan and revision).
+import type { GoalFrom } from "./team-activity.ts";
+
 const kept = new Map<string, unknown>();
 
 export const unsaved = {
@@ -16,3 +18,13 @@ export const unsaved = {
     if (kept.get(about) === sent) kept.delete(about);
   },
 };
+
+export const messageKey = (project: string, stream: string | null) => `message:${JSON.stringify([project, stream])}`;
+
+/** A project goal can be reopened from another thread. Clear only its original, unchanged draft. */
+export function usedDraft(project: string, started: string, from: GoalFrom | undefined) {
+  if (from?.kind !== "draft" || from.text !== started) return;
+  const key = messageKey(project, from.draftStream ?? null);
+  const current = unsaved.get(key);
+  if (typeof current === "string" && current.trim() === started) unsaved.saved(key, current);
+}

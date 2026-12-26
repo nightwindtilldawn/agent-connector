@@ -157,6 +157,7 @@ export interface TeamAnswers {
   /** For the run that is shown; null when there is none. */
   plans: TeamPlansAnswer | null;
   workstreams: TeamWorkstreamsAnswer["workstreams"];
+  threads?: ReadonlyMap<string, string>;
   /** The run's wake-ups, or null from an engine without them. */
   wakes: TeamWakesAnswer | null;
   /** While a run is open: the project's newest wake-ups, whichever run each was for. */
@@ -364,9 +365,9 @@ export type TeamEntry =
    * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
    * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.
    */
-  | { kind: "to-leader"; id: string; at: number; text: string; session?: string }
+  | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string }
   /** The leader's own words. Agent-reported. */
-  | { kind: "leader-said"; id: string; at: number; session: string; text: string }
+  | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string }
   /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
   | {
       kind: "update";
