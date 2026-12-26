@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
-import { connectorCall, fileKeys, judge } from "../src/messaging/integrations/acp-tools.ts";
+import { connectorCall, fileKeys, fileStamp, judge } from "../src/messaging/integrations/acp-tools.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Requests } from "../src/requests.ts";
 import { AcpAgent, type AgentScript } from "./fixtures/acp-agent.ts";
@@ -642,6 +642,49 @@ test("coding: an approval does not cover a file that changed while the card wait
   assert.equal(requests.decide(shown.id, { kind: "allow" }), undefined);
   assert.equal(await answer, "no");
   assert.match(String(texts().at(-1)![1]), /file changed/);
+});
+
+test("file snapshots distinguish new, empty and multi-block files and exclude ineligible paths", (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-stamp-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "sample.txt");
+  const stamp = () => fileStamp(root, [file]);
+  const missing = stamp();
+  assert.ok(missing);
+  writeFileSync(file, "");
+  const empty = stamp();
+  assert.ok(empty);
+  assert.notEqual(empty, missing);
+  const time = new Date("2026-01-01T00:00:00Z");
+  const bytes = Buffer.alloc(1024 * 1024, 65);
+  writeFileSync(file, bytes);
+  utimesSync(file, time, time);
+  const full = stamp();
+  assert.ok(full);
+  assert.equal(stamp(), full);
+  bytes[bytes.length - 1]++;
+  writeFileSync(file, bytes);
+  utimesSync(file, time, time);
+  assert.notEqual(stamp(), full);
+  writeFileSync(file, Buffer.alloc(bytes.length + 1));
+  assert.equal(stamp(), undefined);
+  assert.equal(fileStamp(root, [join(root, ".env")]), undefined);
+  assert.equal(fileStamp(root, [join(root, "..", "other.txt")]), undefined);
+});
+
+test("coding: an edit of the same size and timestamp invalidates the waiting approval", async (t) => {
+  const { agent, workspace, requests, send, card } = await setup(t, "coding");
+  await send("change the notes");
+  await agent.prompt(1);
+  const file = join(workspace, "notes.txt");
+  const time = new Date("2026-01-01T00:00:00Z");
+  utimesSync(file, time, time);
+  const answer = agent.ask(edit(file, "one\n", "two\n"));
+  const shown = await card();
+  writeFileSync(file, "six\n");
+  utimesSync(file, time, time);
+  assert.equal(requests.decide(shown.id, { kind: "allow" }), undefined);
+  assert.equal(await answer, "no");
 });
 
 test("coding: requests outside the scope never become a card", async (t) => {

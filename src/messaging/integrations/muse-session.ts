@@ -161,7 +161,7 @@ interface Turn {
 interface Tracked {
   /** As first written. Every check looks here, so another spelling is never taken for a change. */
   path: string;
-  stamp: string;
+  stamp: string | undefined;
   /** When the state was last explained, in order. */
   at: number;
   writers: Set<Call>;
@@ -293,7 +293,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     carded = undefined;
   }
   /** Whether a file changed that no approved call can explain. */
-  const unexplained = (turn: Turn) => reconciled(turn).some(({ path, stamp, writers }) => !writers.size && fileStamp([path]) !== stamp);
+  const unexplained = (turn: Turn) =>
+    reconciled(turn).some(({ path, stamp, writers }) => !writers.size && (stamp === undefined || fileStamp(workspace as string, [path]) !== stamp));
   let explained = 0;
   /**
    * The turn's files, with the spellings joined that by now are known to be one file. Until then its folder held no
@@ -315,7 +316,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     const key = turn.key(path);
     const known = reconciled(turn).find((file) => turn.key(file.path) === key);
     if (known) return known;
-    const file = { path, stamp: fileStamp([path]), at: ++explained, writers: new Set<Call>() };
+    const file = { path, stamp: fileStamp(workspace as string, [path]), at: ++explained, writers: new Set<Call>() };
     turn.files.push(file);
     return file;
   }
@@ -323,7 +324,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   function ended(turn: Turn, id: string, call: Call) {
     for (const file of turn.files)
       if (file.writers.delete(call)) {
-        file.stamp = fileStamp([file.path]);
+        file.stamp = fileStamp(workspace as string, [file.path]);
         file.at = ++explained;
       }
     if (call.state !== "requested") return;
@@ -588,8 +589,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     }
     if (subject.access !== "write" || call.tool === READ_TOOL || call.tool === "search_files") return decide(request, false);
     const seen = track(turn, file);
-    const stamp = fileStamp([seen.path]);
-    if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
+    const stamp = fileStamp(workspace as string, [seen.path]);
+    if (stamp === undefined || (!seen.writers.size && seen.stamp !== stamp)) return unapprovedTool();
     card(request, file, seen.path, stamp);
   }
   function decide({ turn, call, allow, deny, approvalId }: Request, granted: boolean) {
@@ -611,7 +612,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   }
   function card(request: Request, file: string, checked: string, stamp: string) {
     const { requests, turn, call } = request;
-    const unchanged = () => matchesFile(request) && ordinary(workspace as string, checked) && fileStamp([checked]) === stamp;
+    const unchanged = () => matchesFile(request) && ordinary(workspace as string, checked) && fileStamp(workspace as string, [checked]) === stamp;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
     const name = relative(workspace as string, file);
     const id = requests.add(
