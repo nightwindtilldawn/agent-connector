@@ -6,7 +6,7 @@
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { type Board, type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
@@ -177,6 +177,8 @@ import {
   TextField,
 } from "./ui/index.ts";
 import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
+import { ClaimsChange } from "./TeamSetting.tsx";
+import { CLAIMS_OFF_IN_ROOM } from "./team-setup.ts";
 import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
 import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
@@ -538,6 +540,14 @@ export function TeamPage({
     await room.press(here, id, action);
     changes.dispatchEvent(new Event("change"));
   };
+  // Agent claims from Off to Ask goes the same way, on the owner's confirmation. The keyboard goes to the room's
+  // heading once it is made: the note that held it is gone.
+  const claimsToAsk: TeamAction = { to: "claims", project: project.id, mode: "ask" };
+  const setClaims = async () => {
+    const made = await room.press(here, "claims", claimsToAsk);
+    changes.dispatchEvent(new Event("change"));
+    if (made) arriveAt(heading.current);
+  };
   const deciding = (id: string) => ({
     ...shared.control(id),
     said: sending.refused.some((r) => r.id === id) ? shared.outcome(id) : null,
@@ -773,6 +783,17 @@ export function TeamPage({
         </header>
         <div className="team-top">
           {sheet !== "who-leads" && shared.outcome("choose-leader")}
+          {/* Team on, agent claims Off: the step the project's setup has is here too, so nothing sends the owner elsewhere. */}
+          {load.state === "ready" && data.mode === "off" && (
+            <ClaimsOff
+              project={project.id}
+              board={load.answers.board}
+              on={pressOn(data, claimsToAsk)}
+              control={shared.control("claims")}
+              outcome={shared.outcome("claims")}
+              change={() => void setClaims()}
+            />
+          )}
           {unplaced.map((r) => {
             const task = aboutTask(data, r.action);
             return (
@@ -1134,6 +1155,75 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
         </>
       )}
     </section>
+  );
+}
+
+// ---- agent claims ----
+
+/**
+ * Agent claims are Off in a project that has Team on: why that stops the team, and the step that sets them to Ask,
+ * confirmed as in the project's setup. Nothing is changed by its being shown, and never to anything but Ask.
+ */
+export function ClaimsOff({
+  project,
+  board,
+  on,
+  control,
+  outcome,
+  change,
+}: {
+  project: string;
+  board: Board;
+  /** What a press here is a press on: the project, its open run and the request that sets claims to Ask (`pressOn`). */
+  on: string;
+  control: { busy: boolean; disabled: boolean };
+  outcome: ReactNode;
+  change: () => void;
+}) {
+  const [asked, ask] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const back = useRef(false);
+  // "Keep Off" takes the keyboard back to the step it came from: its own button is gone.
+  useEffect(() => {
+    if (asked || !back.current) return;
+    back.current = false;
+    arriveAt(opener.current);
+  }, [asked]);
+  if (asked)
+    return (
+      <>
+        <ClaimsChange
+          project={project}
+          board={board}
+          team
+          on={{ change: on, keep: `${on}:keep` }}
+          busy={control.busy}
+          disabled={control.disabled && !control.busy}
+          change={change}
+          keep={() => {
+            back.current = true;
+            ask(false);
+          }}
+        />
+        {outcome}
+      </>
+    );
+  return (
+    <>
+      <Notice
+        tone="warning"
+        title="Agent claims are Off for this project"
+        live={false}
+        actions={
+          <PressButton ref={opener} size="sm" variant="primary" subject={on} onPress={() => ask(true)}>
+            Set agent claims to Ask
+          </PressButton>
+        }
+      >
+        {CLAIMS_OFF_IN_ROOM}
+      </Notice>
+      {outcome}
+    </>
   );
 }
 

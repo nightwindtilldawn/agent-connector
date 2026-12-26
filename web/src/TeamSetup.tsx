@@ -5,11 +5,12 @@
 // there, and stays as it is.
 import { useEffect, useId, useRef, useState } from "react";
 import type { Board } from "../../src/api-types.ts";
-import { api } from "./api.ts";
-import { MODES, modeEffects, TEAM_SETTING } from "./project-settings.ts";
-import { TeamChange, teamSupported } from "./TeamSetting.tsx";
-import { CLAIMS_NEEDED, type SetupState, saveIfStill, setupState, type TeamProject } from "./team-setup.ts";
+import { ApiReadError, api } from "./api.ts";
+import { MODES, TEAM_SETTING } from "./project-settings.ts";
+import { ClaimsChange, TeamChange } from "./TeamSetting.tsx";
+import { CLAIMS_NEEDED, type SetupState, saveIfStill, setupState, type TeamProject, teamKept } from "./team-setup.ts";
 import { Actions, Button, EmptyState, Notice, Select, StatusItem, StatusList } from "./ui/index.ts";
+import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
 
 export const SETUP_TITLE = "Set up Team for this project";
@@ -94,8 +95,30 @@ export function TeamSetup({
   );
 }
 
+/**
+ * Whether the running engine keeps the Team setting (teamKept). Where no project's settings were ever saved the board
+ * can't say, and a Team route of the engine's own is asked: an answer says yes, no such route says no. Anything else
+ * (the engine not reached) leaves it unknown, and it is asked again when something changes.
+ */
+function useTeamKept(board: Board, changes: EventTarget): boolean | null {
+  const said = teamKept(board, null);
+  const [engine, heard] = useState<boolean | null>(null);
+  const ask = said === null;
+  useEffect(() => {
+    if (!ask) return;
+    return watchQuery(
+      changes,
+      (signal) => api.teamPause(signal),
+      () => heard(true),
+      (error) => heard(error instanceof ApiReadError && error.status === 404 ? false : null),
+    );
+  }, [ask, changes]);
+  return said ?? engine;
+}
+
 function SetupSteps({ project, board, changes, onEnabled }: { project: TeamProject; board: Board; changes: EventTarget; onEnabled?: (id: string) => void }) {
-  const { mode, team } = setupState(board, project.id);
+  const kept = useTeamKept(board, changes);
+  const { mode, team } = setupState(board, project.id, kept);
   // The step the owner pressed, shown with what it would do. Nothing is saved until they confirm it.
   const [asked, ask] = useState<Step | null>(null);
   const [busy, setBusy] = useState<Step | null>(null);
@@ -120,7 +143,14 @@ function SetupSteps({ project, board, changes, onEnabled }: { project: TeamProje
     back.current = null;
   }, [step, mode]);
 
-  if (!teamSupported(board) || team === undefined) return <Notice tone="warning">{TEAM_NEEDS_RESTART}</Notice>;
+  // Not known yet whether the engine keeps Team: nothing is offered that it might not save, and nothing is said of it.
+  if (kept === null)
+    return (
+      <p className="team-meta" role="status">
+        Reading what is saved…
+      </p>
+    );
+  if (!kept || team === undefined) return <Notice tone="warning">{TEAM_NEEDS_RESTART}</Notice>;
 
   /** Saves one step if what is saved is still what this screen shows, and has the board read again either way. */
   async function save(which: Step) {
@@ -128,20 +158,11 @@ function SetupSteps({ project, board, changes, onEnabled }: { project: TeamProje
     setBusy(which);
     tell(null);
     try {
+      const read = () => api.workspace();
       const done =
         which === "claims"
-          ? await saveIfStill(
-              () => api.workspace(),
-              project.id,
-              { mode },
-              () => api.setProjectMode(project.id, "ask"),
-            )
-          : await saveIfStill(
-              () => api.workspace(),
-              project.id,
-              { team },
-              () => api.setProjectTeam(project.id, "ask"),
-            );
+          ? await saveIfStill(read, project.id, { mode }, () => api.setProjectMode(project.id, "ask"), kept)
+          : await saveIfStill(read, project.id, { team }, () => api.setProjectTeam(project.id, "ask"), kept);
       if (done.saved && which === "team") onEnabled?.(project.id);
       if (!here.current) return;
       if (!done.saved) tell({ tone: "warning", says: changedSince(which, done.now) });
@@ -196,21 +217,15 @@ function SetupSteps({ project, board, changes, onEnabled }: { project: TeamProje
         </Actions>
       )}
       {step === "claims" && (
-        <Notice
-          title={`Not changed yet · Agent claims: ${MODES[mode].label} to ${MODES.ask.label}`}
-          actions={
-            <Actions>
-              <Button variant="primary" busy={busy === "claims"} subject={`${project.id}:claims:ask`} onClick={() => void save("claims")}>
-                Change to {MODES.ask.label}
-              </Button>
-              <Button subject={`${project.id}:claims:${mode}`} disabled={busy !== null} onClick={() => keep("claims")}>
-                Keep {MODES[mode].label}
-              </Button>
-            </Actions>
-          }
-        >
-          {[MODES.ask.says, ...modeEffects(board, project.id, "ask")].join(" ")}
-        </Notice>
+        <ClaimsChange
+          project={project.id}
+          board={board}
+          team={false}
+          busy={busy === "claims"}
+          disabled={busy !== null && busy !== "claims"}
+          change={() => void save("claims")}
+          keep={() => keep("claims")}
+        />
       )}
       {step === "team" && (
         <TeamChange

@@ -221,6 +221,8 @@ export type TeamAction =
   | { to: "scope"; request: ScopeRequest }
   /** Whether the project's sessions are placed by themselves, and the owner's decisions on places (docs/session-organization.md). */
   | { to: "organize"; project: string; organize: OrganizeMode }
+  /** Agent claims from Off to Ask, on the owner's confirmation in the room (docs/team.md, "Setting Team up"). Never another mode. */
+  | { to: "claims"; project: string; mode: "ask" }
   | { to: "organization"; request: OrganizationRequest };
 
 // ---- what the page draws ----

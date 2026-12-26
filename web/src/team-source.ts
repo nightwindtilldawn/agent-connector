@@ -184,6 +184,7 @@ async function send(a: TeamAction): Promise<TeamResult> {
       return { ok: false, message: "Not done: it would also end the role another session has there. Do it in the workstream's details, which show each." };
     await api.applyScope(would.token);
   } else if (a.to === "organize") await api.setProjectOrganize(a.project, a.organize);
+  else if (a.to === "claims") await api.setProjectMode(a.project, a.mode);
   else if (a.to === "organization") {
     // What couldn't be done any more is left out, and the engine says which and why.
     const { result } = await api.organize(a.request);
