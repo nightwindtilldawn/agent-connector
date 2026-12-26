@@ -213,6 +213,23 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await wait(says("The camera works too.", talk), `the answer in ${APP}, given after the run ended`);
   await go(SHOP);
   check(!(await feed()).includes("The camera works too."), `${SHOP} shows an answer to ${APP}`);
+  // Another session leads a run between the message and what is said next. That is nobody's answer to it: it is in the
+  // project's conversation, and the message still says that no reply can be seen.
+  await send("Is the receipt right?");
+  await wait(says("Delivered. No reply visible here yet.", talk), "the message, delivered before another's run");
+  await ask({ step: "feedback-tests" });
+  await ask({ step: "threads-other-run", goal: "Something for the app only.", name: APP });
+  await wait(says("Planning.", now), "the run that another leads");
+  await ask({ step: "run-ends" });
+  await wait(`!(${says("Planning.", now)})`, "that run, ended");
+  await ask({ step: "threads-answer", text: "Something I noticed later." });
+  await go(ALL);
+  await wait(says("Something I noticed later.", talk), `what the leader said afterwards, in ${ALL}`);
+  const later = await run(`[...document.querySelectorAll("${talk} > li")].find((l) => l.textContent.includes("Something I noticed later."))?.textContent ?? ""`);
+  check(!later.includes(` · ${SHOP}`), `${ALL} gives ${SHOP} what was said once another had led: "${later}"`);
+  await go(SHOP);
+  check(!(await feed()).includes("Something I noticed later."), `${SHOP} shows what was said once another had led`);
+  check((await feed()).includes("No reply visible"), `${SHOP} counts what was said once another had led as its reply`);
 
   // ---- a goal from a draft: the run is the project's, and only that draft is used up ----
   await watch();

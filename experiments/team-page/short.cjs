@@ -4,7 +4,7 @@
 // can see of the conversation: the rows of pixels where it is drawn and no other part of the room is, over it or under
 // it. The size of its box says nothing of that, and what is on top isn't enough: the conversation has no ground of its
 // own, so a strip under it shows through its words. Every session is made up (test/team-page-world.ts).
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, tap, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, at, tap, deaf, fits, clearly, pressable, click, type, button, labelled, says, row, item, composer, send, sleep, THEMES }) => {
   /** The window, its zoom, and what that leaves in CSS pixels. The first two are the audit's. */
   const SHORT = [
     [1280, 720, 2],
@@ -17,28 +17,10 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, t
     [1280, 660, 1],
     [760, 612, 1],
   ];
-  const FLOOR = 120;
   const now = ".team-now";
-  const at = async ([width, height, factor]) => {
-    await size([width, height]);
-    await zoom(factor);
-    return run("`${innerWidth}x${innerHeight}`");
-  };
-  /** Whether a control can be pressed where it is drawn: on the page whole, with nothing over it. */
-  const pressable = (code) =>
-    run(`(() => { const el = ${code}; if (!el) return false; const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return r.height > 0 && r.top >= -1 && r.bottom <= innerHeight + 1 && (el.contains(top) || top?.contains(el)); })()`);
-  const send = `document.querySelector(".team-compose .ui-composer-acts > :last-child")`;
   const ends = () => run(`(() => { const el = document.querySelector(".team-scroll"); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`);
   const latest = `document.querySelector(".team-latest button")`;
   const column = () => run(`document.querySelector(".team-main").scrollTop`);
-  /** What can be seen as things stand: at least the floor, and no words of the conversation under or over anything. */
-  const clearly = async (name, where) => {
-    const { clear, mixed, box } = await inSight();
-    console.log(`Short: ${name}, ${where}: ${clear}px of the conversation can be seen (its box: ${box}px)${mixed.length ? `, and words of it run into something else: ${mixed.slice(0, 3).join(" | ")}` : ""}`);
-    check(clear >= FLOOR, `${name}, ${where}: ${clear}px of the conversation can be seen`);
-    check(!mixed.length, `${name}, ${where}: words of the conversation run into something else: ${mixed.slice(0, 4).join(" | ")}`);
-  };
   /**
    * As the room opened: nothing is scrolled before it is measured. Then an owner who reads back, with the button that
    * goes to the end. `whole`: the way to write is there without scrolling anything but the conversation. `still`: so is
@@ -90,12 +72,6 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, t
         await fits(file);
         await shot(file);
       }
-  };
-
-  /** The engine stops answering what the room reads, until the page is loaded again. */
-  const deaf = async () => {
-    await run(`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input).includes("/api/v1/working-state/runs") ? Promise.reject(new TypeError("Failed to fetch")) : real(input, init)); })()`);
-    await ask({ step: "feedback-working" });
   };
 
   await open({ web: "this", replies: true });
@@ -247,4 +223,11 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, t
   // ---- the engine doesn't answer: the notice is there, and so is the conversation ----
   await each("not-updated", says("Team not updated", ".team-top"), { whole: false, prepare: deaf });
   await each("lower-not-updated", says("Team not updated", ".team-top"), { whole: false, windows: [...LOWER, [760, 560, 1], [1280, 515, 1]], prepare: deaf });
+
+  // ---- nobody can be written to: why, in its line under the field, and what to do about it ----
+  await zoom(1);
+  await size([1440, 900]);
+  await room("");
+  await ask({ step: "short-closed" });
+  await each("closed", says("The leader's session is closed.", ".team-compose"));
 };

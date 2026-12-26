@@ -270,10 +270,13 @@ const sizeOf = (el: Element) => `${el.clientWidth}x${el.clientHeight}`;
  * conversation holds still in the window: when a notice, the strip or a draft changes its height, the column scrolls
  * by what that moved the conversation. An owner who reads back keeps the line they are at. Else, when it opens, when the
  * window changes and when something comes to stand over the conversation, all of the conversation is in view, with a
- * notice over it if there is one, or with as much of the strip and the composer under it as there is room for. Only
- * while the owner writes and the draft grows does the column go to its end, where the field and the way to send are.
+ * notice over it if there is one, or with as much of the strip and the composer under it as there is room for.
+ *
+ * An owner who writes needs the end of the column, where the field and the way to send are, and the conversation there
+ * as well. So what stands under the conversation takes no more than the least of it leaves: the draft scrolls in its
+ * field from there on (--team-field), and an opened strip that doesn't fit folds once the owner is in the composer.
  */
-function useShort(room: HTMLElement | null): boolean {
+function useShort(room: HTMLElement | null, foldStrip: () => void): boolean {
   const [short, set] = useState(false);
   useLayoutEffect(() => {
     if (!room) return;
@@ -284,51 +287,102 @@ function useShort(room: HTMLElement | null): boolean {
     return () => watch.disconnect();
   }, [room]);
   useLayoutEffect(() => {
-    const main = room?.querySelector(".team-main");
+    const main = room?.querySelector<HTMLElement>(".team-main");
     if (!main) return;
     /** Where the conversation begins in what is shown of the column, or null before there is one. */
     let held: number | null = null;
-    let was = { size: "", top: 0, foot: 0, all: "" };
+    let was = { size: "", top: 0, foot: 0, strip: 0, all: "" };
+    // Nothing moves under a pointer that is down: what it was pressed on stays there until it is let go.
+    let pressed = false;
     const now = () => {
       const feed = main.querySelector<HTMLElement>(":scope > .team-scroll-wrap");
+      const strip = main.querySelector<HTMLElement>(":scope > .team-now");
       const foot = main.querySelector<HTMLElement>(":scope > .team-compose");
       const top = feed?.offsetTop ?? 0;
-      return { feed, foot, top, size: sizeOf(main), all: `${sizeOf(main)} ${main.scrollHeight} ${top}` };
+      return { feed, strip, foot, top, size: sizeOf(main), all: `${sizeOf(main)} ${main.scrollHeight} ${top}` };
+    };
+    const least = (el: HTMLElement) => Number.parseFloat(getComputedStyle(el).minHeight) || 0;
+    /** What the draft's field can take with the least of the conversation still in view over the strip and the composer. */
+    const share = () => {
+      const { feed, strip, foot, top } = now();
+      const field = foot?.querySelector("textarea");
+      // A strip that is open in a short room folds before the draft gives way.
+      if (!feed || !field || strip?.querySelector(".team-now-opens[aria-expanded=true]")) return;
+      // In a room that isn't short the strip gives way first, down to its own least.
+      const gives = strip && least(strip) ? Math.max(0, strip.offsetHeight - least(strip)) : 0;
+      const others = main.scrollHeight - top - feed.offsetHeight - field.offsetHeight - gives;
+      // One less: at a zoom of 150% a pixel of the page isn't a whole one of the window.
+      const left = `${Math.max(0, Math.floor(main.clientHeight - least(feed) - others - 1))}px`;
+      if (main.style.getPropertyValue("--team-field") !== left) main.style.setProperty("--team-field", left);
+    };
+    /** The owner is in the composer, and what is under the conversation doesn't fit with it. */
+    const makeRoom = () => {
+      const { foot } = now();
+      if (!pressed && foot?.contains(document.activeElement) && main.scrollHeight > main.clientHeight) foldStrip();
     };
     const settle = () => {
-      const { feed, foot, top, size, all } = now();
+      const { feed, strip, foot, top, size, all } = now();
       if (!feed) return;
       const scroll = feed.querySelector(".team-scroll");
       const readsBack = !!scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= 48;
-      const writes = !!foot?.contains(document.activeElement) && foot.offsetHeight !== was.foot && held !== null;
+      const [stripNow, footNow] = [strip?.offsetHeight ?? 0, foot?.offsetHeight ?? 0];
+      // The strip folded for the owner who writes, or the draft or what is said under it changed.
+      const writes = !!foot?.contains(document.activeElement) && held !== null && (footNow !== was.foot || stripNow < was.strip);
       if (writes) main.scrollTop = main.scrollHeight;
       else if (held === null || (!readsBack && (size !== was.size || top !== was.top)))
         main.scrollTop = main.querySelector(":scope > .team-top .ui-notice") ? top + feed.offsetHeight - main.clientHeight : top;
       else main.scrollTop = top - held;
       held = top - main.scrollTop;
-      was = { size, top, foot: foot?.offsetHeight ?? 0, all };
+      was = { size, top, foot: footNow, strip: stripNow, all };
+      makeRoom();
     };
     // A scroll that comes with other heights than those it was settled at isn't the owner's, and is settled next.
     const moved = () => {
       const { feed, top, all } = now();
       if (feed && all === was.all) held = top - main.scrollTop;
+      // The browser scrolls to what the keyboard comes to.
+      makeRoom();
     };
-    const sizes = new ResizeObserver(settle);
+    // The field's share is set in the next frame: within this one it would change what is being observed.
+    let frame = 0;
+    const sizes = new ResizeObserver(() => {
+      settle();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(share);
+    });
     const watch = () => {
       sizes.disconnect();
       for (const part of [main, ...main.children]) sizes.observe(part);
     };
+    share();
     settle();
     watch();
     const parts = new MutationObserver(watch);
     parts.observe(main, { childList: true });
+    const down = () => {
+      pressed = true;
+    };
+    // After the click that this belongs to.
+    const up = () => {
+      if (pressed) setTimeout(makeRoom);
+      pressed = false;
+    };
     main.addEventListener("scroll", moved);
+    main.addEventListener("focusin", makeRoom);
+    main.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
     return () => {
+      cancelAnimationFrame(frame);
       sizes.disconnect();
       parts.disconnect();
       main.removeEventListener("scroll", moved);
+      main.removeEventListener("focusin", makeRoom);
+      main.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
     };
-  }, [room]);
+  }, [room, foldStrip]);
   return short;
 }
 
@@ -508,7 +562,10 @@ export function TeamPage({
     else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
   }, [jump]);
   const [roomBox, roomRef, parts] = useParts();
-  const short = useShort(roomBox);
+  // Whether all of the strip is shown in a short room, where it is one line until the owner opens it.
+  const [stripOpen, setStripOpen] = useState(false);
+  const foldStrip = useCallback(() => setStripOpen(false), []);
+  const short = useShort(roomBox, foldStrip);
   const sideWidth = prefs.sideWidth;
   // The overview's width is the owner's while it stands beside the conversation. Over it, the stylesheet's.
   const beside = parts.includes("side");
@@ -1083,6 +1140,8 @@ export function TeamPage({
           fixed={sample ? data.at : undefined}
           narrow={!railInline}
           short={short}
+          whole={stripOpen}
+          onWhole={setStripOpen}
           list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
           openSession={sample ? undefined : openSession}
           seePlan={seePlan}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activityLine, assignments, deliveryOf, lastSeen } from "../web/src/team-activity.ts";
 import { messageKey, unsaved, usedDraft } from "../web/src/team-unsaved.ts";
-import { leaderTalk, ledSince } from "../web/src/team-compose.ts";
+import { composeTeam, type Led, leaderTalk, ledByOthers } from "../web/src/team-compose.ts";
 import {
   againAs,
   feed,
@@ -254,47 +254,155 @@ test("a turn that goes on across the start or the end of a run still answers the
     { role: "user" as const, id: "next", at: 70, text: "And the rest?" },
     { role: "assistant" as const, id: "rest", at: 80, text: "That too." },
   ];
-  const said = (since: number, until: number | null, led?: number) =>
-    leaderTalk(items, "s", since, until, threads, led).map((e) => [e.kind, "text" in e && e.text, "workstream" in e ? e.workstream : undefined]);
+  const said = (since: number, until: number | null, others?: Led[]) =>
+    leaderTalk(items, "s", since, until, threads, others).map((e) => [e.kind, "text" in e && e.text, "workstream" in e ? e.workstream : undefined]);
   // The run began at 50, while the same leader was on the message: the message stays before it, its answer keeps its thread.
-  assert.deepEqual(said(50, null, 0), [
+  assert.deepEqual(said(50, null), [
     ["leader-said", "It is fine.", a],
     ["to-leader", "And the rest?", undefined],
     ["leader-said", "That too.", undefined],
   ]);
-  // Another led between, so what was asked before isn't this leader's to answer.
-  assert.deepEqual(said(50, null, 30)[0], ["leader-said", "It is fine.", undefined]);
-  assert.deepEqual(said(50, null)[0], ["leader-said", "It is fine.", undefined]);
+  // Another led between the message and the answer, for however short a time, or does since, or did when it was asked.
+  for (const other of [
+    { from: 25, until: 30 },
+    { from: 55, until: null },
+    { from: 0, until: 11 },
+  ])
+    assert.deepEqual(said(50, null, [other])[0], ["leader-said", "It is fine.", undefined], JSON.stringify(other));
+  // Before the message, and after the answer, it is no matter who led.
+  assert.deepEqual(
+    said(50, null, [
+      { from: 0, until: 10 },
+      { from: 60, until: null },
+    ])[0],
+    ["leader-said", "It is fine.", a],
+  );
+  // It is asked of each answer, also within one session's time: what it said before the other came keeps its thread.
+  const whole = said(0, null, [{ from: 30, until: 40 }]);
+  assert.deepEqual(whole.slice(0, 2), [
+    ["to-leader", "Review my checkout.", a],
+    ["leader-said", "It is fine.", undefined],
+  ]);
+  assert.deepEqual(said(0, 30, [{ from: 30, until: 40 }])[1], ["leader-said", "Let me look.", a]);
   // Another user line before the start ends the thread there as well, also one that Agent Connector wrote or that has no text.
   for (const text of ["Something else", "[Agent Connector · automated]", ""]) {
     const between = [...items.slice(0, 2), { role: "user" as const, id: "x", at: 40, text }, ...items.slice(2)];
     assert.equal(
-      leaderTalk(between, "s", 50, null, threads, 0).find((e) => e.id === "talk:s:r" && "workstream" in e),
+      leaderTalk(between, "s", 50, null, threads).find((e) => e.id === "talk:s:r" && "workstream" in e),
       undefined,
       text,
     );
   }
 });
 
-test("a session has led since the last other leader, by the run's record during a run and the project's designation outside it", () => {
+test("who else led, and when: by the run's record during a run, and by the project's designation outside it", () => {
   const span = (session: string, from: number, until: number | null) => ({ designation: `${session}${from}`, session, from, until });
   const led = (session: string | null, from: number, until: number | null) => ({ session, from, until });
-  const never = Number.NEGATIVE_INFINITY;
-  // The project's leader starts a run it leads itself: nobody came between.
   const one = { startedAt: 50, endedAt: null, leaders: [led("s", 50, null)] };
-  assert.equal(ledSince([span("s", 0, null)], [one], "s", 50), never);
-  // Appointed again, with a moment in between: still the same leader.
-  assert.equal(ledSince([span("s", 0, 20), span("s", 21, null)], [one], "s", 50), never);
-  // Another led the project before, until this session was appointed.
-  assert.equal(ledSince([span("o", 0, 30), span("s", 30, null)], [one], "s", 50), 30);
-  // The run was given to this session, and the project had another leader until it began.
-  assert.equal(ledSince([span("o", 0, null)], [one], "s", 50), 50);
-  // Another led a part of this run, or an earlier one; a run that kept no record was led by somebody unknown.
-  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 50, endedAt: null, leaders: [led("o", 50, 60), led("s", 60, null)] }], "s", 60), 60);
-  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 10, endedAt: 25, leaders: [led("o", 10, null)] }, one], "s", 50), 25);
-  assert.equal(ledSince([span("s", 0, null)], [{ startedAt: 10, endedAt: 25 }, one], "s", 50), 25);
-  // During the run the project's own designation leads nothing, so it isn't somebody who came between.
-  assert.equal(ledSince([span("s", 0, 30), span("o", 55, null)], [{ ...one, endedAt: 90 }], "s", 90), never);
+  // The project's leader starts a run it leads itself, or is appointed again with a moment in between: nobody else.
+  assert.deepEqual(ledByOthers([span("s", 0, null)], [one], "s"), []);
+  assert.deepEqual(ledByOthers([span("s", 0, 20), span("s", 21, null)], [one], "s"), []);
+  // Another led the project until this session was appointed, or until the run was given to it.
+  assert.deepEqual(ledByOthers([span("o", 0, 30), span("s", 30, null)], [one], "s"), [{ from: 0, until: 30 }]);
+  assert.deepEqual(ledByOthers([span("o", 0, null)], [one], "s"), [{ from: 0, until: 50 }]);
+  // During the run the project's designation leads nothing, and once it ended it leads again.
+  assert.deepEqual(ledByOthers([span("s", 0, 30), span("o", 55, null)], [{ ...one, endedAt: 90 }], "s"), [{ from: 90, until: null }]);
+  assert.deepEqual(
+    ledByOthers(
+      [span("o", 0, null)],
+      [
+        { ...one, endedAt: 90 },
+        { ...one, startedAt: 20, endedAt: 40 },
+      ],
+      "s",
+    ),
+    [
+      { from: 0, until: 20 },
+      { from: 40, until: 50 },
+      { from: 90, until: null },
+    ],
+  );
+  // Another led a part of a run, or a run that comes and goes while this session leads the project; and one that kept
+  // no record was led by somebody unknown.
+  const other = { startedAt: 10, endedAt: 25, leaders: [led("o", 10, null)] };
+  assert.deepEqual(ledByOthers([span("s", 0, null)], [other], "s"), [{ from: 10, until: 25 }]);
+  assert.deepEqual(ledByOthers([span("s", 0, null)], [{ ...other, leaders: [led("s", 10, 15), led("o", 15, 20), led("s", 20, null)] }], "s"), [
+    { from: 15, until: 20 },
+  ]);
+  for (const unknown of [
+    { startedAt: 10, endedAt: 25 },
+    { ...other, leaders: [led(null, 10, null)] },
+  ])
+    assert.deepEqual(ledByOthers([span("s", 0, null)], [unknown], "s"), [{ from: 10, until: 25 }]);
+});
+
+test("a run that another leads comes and goes while one session leads the project: what it says afterwards is in no thread", async () => {
+  const project = "C:/work/shop";
+  const threads = new Map([[(await threadMessage(a, "")).slice(13, 45), a]]);
+  const actions = [{ action: "propose" }, { action: "offer" }];
+  const items = [
+    { role: "user" as const, id: "q", at: 10, text: await threadMessage(a, "Review my checkout.") },
+    { role: "assistant" as const, id: "late", at: 60, text: "Checkout inspection finished." },
+  ];
+  type Run = {
+    leaders?: Array<{ designation: string; session: string | null; from: number; until: number | null }>;
+    startedAt: number;
+    endedAt: number | null;
+  };
+  const compose = (runs: Run[]) =>
+    composeTeam(
+      {
+        board: {
+          projects: [{ project, name: "shop", team: "ask" }],
+          roles: [{ id: "lead", label: "Leader", actions: ["propose", "offer"] }],
+          designations: [{ id: "d", project, session: "claude:A", role: "lead", actions, state: "live", createdAt: 0, endedAt: null }],
+          tasks: [],
+        },
+        runs: {
+          runs: runs.map((r, i) => ({
+            id: `run-${i}`,
+            project,
+            goal: "Mobile",
+            state: r.endedAt === null ? "running" : "ended",
+            pausedAt: null,
+            tasks: [],
+            leader: null,
+            ...r,
+          })),
+          pausedAll: { paused: false },
+        },
+        plans: null,
+        workstreams: [{ id: a, name: "Checkout", purpose: "", state: "active" }],
+        threads,
+        wakes: null,
+        projectWakes: [],
+        messaging: true,
+        candidates: [],
+        updates: null,
+        unlisted: [],
+        talks: { "claude:A": { items, cut: false } },
+      } as never,
+      { project, sessions: [], placed: new Map(), requests: [], agentName: (id) => id },
+      100,
+    );
+  const answer = (runs: Run[]) => {
+    const found = compose(runs).conversation.find((e) => e.kind === "leader-said");
+    assert.ok(found?.kind === "leader-said");
+    return found.workstream;
+  };
+  const by = (session: string | null) => [{ designation: "x", session, from: 20, until: null }];
+  assert.equal(answer([]), a);
+  // It led the run itself: the turn went on across all of it.
+  assert.equal(answer([{ startedAt: 20, endedAt: 40, leaders: by("claude:A") }]), a);
+  // Another led it, or nobody can say who did.
+  assert.equal(answer([{ startedAt: 20, endedAt: 40, leaders: by("codex:B") }]), undefined);
+  assert.equal(answer([{ startedAt: 20, endedAt: 40, leaders: by(null) }]), undefined);
+  assert.equal(answer([{ startedAt: 20, endedAt: 40 }]), undefined);
+  // The same history with a run of its own begun since says the same.
+  const own = { startedAt: 50, endedAt: null, leaders: [{ designation: "d", session: "claude:A", from: 50, until: null }] };
+  assert.equal(answer([own, { startedAt: 20, endedAt: 40, leaders: by("codex:B") }]), undefined);
+  assert.equal(answer([own, { startedAt: 20, endedAt: 40, leaders: by("claude:A") }]), a);
+  assert.equal(answer([own]), a);
 });
 
 test("an answer to the message before isn't an answer to one that waited behind it", () => {

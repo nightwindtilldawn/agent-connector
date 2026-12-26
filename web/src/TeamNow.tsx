@@ -3,7 +3,7 @@
 // and without one. Every word is worked out in web/src/team-activity.ts, from what the page already read. Only the
 // ages change by themselves, by the page's one clock, and no change here is announced: a line that ticks would never
 // let a screen reader finish. What waits for the owner has its card in the overview, and a button here that goes to it.
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode } from "react";
 import { MarkdownLine } from "./markdown.tsx";
 import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
@@ -37,6 +37,8 @@ export function TeamNow({
   list,
   narrow,
   short = false,
+  whole = false,
+  onWhole,
   openSession,
   seePlan,
   seeNeed,
@@ -57,8 +59,10 @@ export function TeamNow({
   list: "open" | "folded" | "none";
   /** The conversation stands alone in a narrow room: a button there is its icon, with its name. */
   narrow: boolean;
-  /** The room is short: the strip is one line, and a press shows the whole of it. */
+  /** The room is short: the strip is one line, and a press shows the whole of it (`whole`, which the page keeps). */
   short?: boolean;
+  whole?: boolean;
+  onWhole?: (whole: boolean) => void;
   openSession?: (session: string) => void;
   seePlan: () => void;
   /** Goes to the card of what waits for the owner. */
@@ -67,7 +71,6 @@ export function TeamNow({
   seeTasks: () => void;
 }) {
   const now = useNow(fixed);
-  const [whole, setWhole] = useState(false);
   const here = sentIn(sent, stream, session);
   const doing = activityLine(data, here, now, current, stream, sent);
   const work = assignments(data, here);
@@ -96,7 +99,7 @@ export function TeamNow({
       icon={whole ? <ChevronDownIcon /> : <ChevronRightIcon />}
       aria-expanded={whole}
       subject={whole ? "now-less" : "now-more"}
-      onPress={() => setWhole(!whole)}
+      onPress={() => onWhole?.(!whole)}
     />
   );
   // One line, with the same words: how the leader stands and what waits for the owner first, since the end may be cut,

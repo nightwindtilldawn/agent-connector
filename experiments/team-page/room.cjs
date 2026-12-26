@@ -90,6 +90,28 @@ app
       w.webContents.sendInputEvent({ type: "keyUp", keyCode });
       await sleep(150);
     };
+    /** Text as the keyboard enters it, where the caret is. */
+    const insert = async (text) => {
+      await w.webContents.insertText(text);
+      await sleep(120);
+    };
+    /** The mouse, over the middle of something: down, and then up. It counts in the window's points, whatever the zoom. */
+    const mouse = async (code, whileDown) => {
+      const { x, y } = await run(`(() => { const r = ${code}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      const f = w.webContents.getZoomFactor();
+      const there = { x: Math.round(x * f), y: Math.round(y * f), button: "left", clickCount: 1 };
+      w.webContents.sendInputEvent({ type: "mouseMove", x: there.x, y: there.y });
+      w.webContents.sendInputEvent({ type: "mouseDown", ...there });
+      await sleep(150);
+      await whileDown?.();
+      w.webContents.sendInputEvent({ type: "mouseUp", ...there });
+      await sleep(200);
+    };
+    /** From here on the page has the focus, as a window that is worked in does. A hidden one hasn't, and hears of no focus that comes or goes. */
+    const focused = async () => {
+      w.webContents.debugger.attach();
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    };
     const zoom = async (factor) => {
       w.webContents.setZoomFactor(factor);
       await sleep(120);
@@ -150,6 +172,29 @@ app
         }
         return { clear, mixed, box: Math.round(b.height) };
       })()`);
+    const FLOOR = 120;
+    /** What can be seen as things stand: at least the floor, and no words of the conversation under or over anything. */
+    const clearly = async (name, where) => {
+      const { clear, mixed, box } = await inSight();
+      console.log(`Short: ${name}, ${where}: ${clear}px of the conversation can be seen (its box: ${box}px)${mixed.length ? `, and words of it run into something else: ${mixed.slice(0, 3).join(" | ")}` : ""}`);
+      check(clear >= FLOOR, `${name}, ${where}: ${clear}px of the conversation can be seen`);
+      check(!mixed.length, `${name}, ${where}: words of the conversation run into something else: ${mixed.slice(0, 4).join(" | ")}`);
+    };
+    /** Whether a control can be pressed where it is drawn: on the page whole, with nothing over it. */
+    const pressable = (code) =>
+      run(`(() => { const el = ${code}; if (!el) return false; const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.height > 0 && r.top >= -1 && r.bottom <= innerHeight + 1 && (el.contains(top) || top?.contains(el)); })()`);
+    const sends = `document.querySelector(".team-compose .ui-composer-acts > :last-child")`;
+    const at = async ([width, height, factor]) => {
+      await size([width, height]);
+      await zoom(factor);
+      return run("`${innerWidth}x${innerHeight}`");
+    };
+    /** The engine stops answering what the room reads, until the page is loaded again. */
+    const deaf = async () => {
+      await run(`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input).includes("/api/v1/working-state/runs") ? Promise.reject(new TypeError("Failed to fetch")) : real(input, init)); })()`);
+      await ask({ step: "feedback-working" });
+    };
     /** Nothing in the window may be wider than it, at any size: no column, no row, no dialog. */
     const fits = async (name) => {
       const wide = await run(`(() => { const limit = document.documentElement.clientWidth + 1;
@@ -194,7 +239,12 @@ app
     }
     // Short windows, and what can be seen of the conversation in them (short.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "short") {
-      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, tap, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES });
+      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, at, tap, deaf, fits, clearly, pressable, click, type, button, labelled, says, row, item, composer, send: sends, sleep, THEMES });
+      return done();
+    }
+    // Writing in them: the strip opened, then the field, then a draft that grows (writing.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "writing") {
+      await require("./writing.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, deaf, clearly, pressable, click, type, button, labelled, says, row, composer, scroller, send: sends, sleep, THEMES });
       return done();
     }
     // Between workstreams, each with a conversation of its own (threads.cjs).

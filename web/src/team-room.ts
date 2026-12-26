@@ -819,6 +819,13 @@ export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipie
   return { session: data.leader.session, name, leading, blocked: null, held };
 }
 
+/** Why nothing can be sent just now, in the one line a short room has for it; what can be done about it is on the button beside it. */
+export const briefly = (to: Recipient): string | null => {
+  if (to.blocked?.fix === "open-session") return "Nothing can be sent to this leader from here.";
+  if (to.blocked) return to.session === null ? "Nobody leads yet." : "The leader's session is closed. Open it in its own app.";
+  return to.held?.retry ? "Nothing is sent until the team is read again." : (to.held?.why ?? null);
+};
+
 /** One message as it leaves the room: to whom, the words, and as what that session is written to. */
 export interface Outgoing {
   stream?: string;

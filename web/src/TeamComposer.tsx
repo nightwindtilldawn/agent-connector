@@ -11,6 +11,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
 import {
+  briefly,
   followed,
   type Outgoing,
   outgoingAs,
@@ -131,7 +132,7 @@ export function TeamComposer({
   setDraft: (text: string | undefined) => void;
   /** What a message is and isn't, said under the field, with what else the owner can do from here. */
   note: ReactNode;
-  /** The room is short: that is only read aloud then, and what keeps a message from being sent is still shown. */
+  /** The room is short: that is only read aloud then, and what keeps a message from being sent is still shown, in a line. */
   shortRoom?: boolean;
   /** Opens the form that starts a run, with what is typed as its goal. Left out while a run is open: there is one at a time. */
   startRun?: () => void;
@@ -204,7 +205,7 @@ export function TeamComposer({
       status={
         to.blocked ? (
           <span className="team-compose-note" role="status">
-            {to.blocked.why}
+            {shortRoom ? briefly(to) : to.blocked.why}
             {to.blocked.fix && (
               <PressButton size="sm" variant="quiet" subject={to.blocked.fix} onPress={() => to.blocked?.fix && onFix(to.blocked.fix)}>
                 {to.blocked.fix === "choose-leader" ? "Choose a leader" : "Open its conversation"}
@@ -213,7 +214,7 @@ export function TeamComposer({
           </span>
         ) : to.held ? (
           <span className="team-compose-note" role="status">
-            {to.held.why}
+            {shortRoom ? briefly(to) : to.held.why}
             {to.held.retry && (
               <PressButton size="sm" variant="quiet" subject="refresh" onPress={() => onFix("refresh")}>
                 Try again

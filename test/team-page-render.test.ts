@@ -1070,8 +1070,8 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
   const { TeamNow } = await vite.ssrLoadModule("/src/TeamNow.tsx");
   const { TeamComposer } = await vite.ssrLoadModule("/src/TeamComposer.tsx");
   const { activityLine, assignments } = await vite.ssrLoadModule("/src/team-activity.ts");
-  const { recipient } = await vite.ssrLoadModule("/src/team-room.ts");
-  const strip = (data: ReturnType<typeof teamSample>, short: boolean) =>
+  const { briefly, recipient } = await vite.ssrLoadModule("/src/team-room.ts");
+  const strip = (data: ReturnType<typeof teamSample>, short: boolean, whole = false) =>
     renderToStaticMarkup(
       createElement(TeamNow, {
         data,
@@ -1081,6 +1081,7 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
         list: "open",
         narrow: true,
         short,
+        whole,
         seePlan() {},
         seeNeed() {},
         seeTask() {},
@@ -1107,9 +1108,12 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
     assert.match(line, /<button[^>]*aria-label="Show all of it"[^>]*>/, state);
     assert.match(line, /aria-expanded="false"/, state);
     // The last of the section either way, so a press leaves the button where it was and the keyboard on it.
-    for (const html of [line, all]) assert.equal(/aria-expanded="[^"]+"(?:(?!<button).)*<\/section>$/.test(html), html === line, state);
+    const opened = strip(data, true, true);
+    assert.match(opened, /<button[^>]*aria-label="Show one line of it"[^>]*aria-expanded="true"/, state);
+    assert.doesNotMatch(opened, /team-now--line/, state);
+    for (const html of [line, opened, all]) assert.equal(/aria-expanded="[^"]+"(?:(?!<button).)*<\/section>$/.test(html), html !== all, state);
   }
-  // Under the field, the hint is only read aloud. Why nothing can be sent is shown as before.
+  // Under the field, the hint is only read aloud. Why nothing can be sent is shown, in the one line there is for it.
   const composer = (state: "run" | "no-leader", shortRoom: boolean) => {
     const data = teamSample(state);
     const to = recipient(data);
@@ -1131,5 +1135,20 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
   };
   assert.match(composer("run", true), /<span class="sr-only">The hint\.<\/span>/);
   assert.match(composer("run", false), /<span class="team-compose-note">The hint\.<\/span>/);
-  assert.match(composer("no-leader", true), /<span class="team-compose-note" role="status">Nobody leads yet/);
+  assert.match(composer("no-leader", true), /<span class="team-compose-note" role="status">Nobody leads yet\.<button/);
+  assert.match(composer("no-leader", false), /<span class="team-compose-note" role="status">Nobody leads yet\. Choose a leader to write to\.<button/);
+  const led = teamSample("run");
+  const as = (its: { open?: boolean; replies?: boolean }) =>
+    recipient({ ...led, sessions: led.sessions.map((s) => (s.session === led.leader?.session ? { ...s, ...its } : s)) });
+  assert.equal(briefly(recipient(led)), null);
+  for (const [to, says] of [
+    [recipient(teamSample("no-leader")), /^Nobody leads yet\.$/],
+    [as({ open: false }), /session is closed\. Open it in its own app\.$/],
+    [as({ replies: false }), /^Nothing can be sent to this leader from here\.$/],
+    [recipient(led, "stale"), /^Nothing is sent until the team is read again\.$/],
+    [recipient(led, "reading"), /^Reading the team again…$/],
+  ] as const) {
+    assert.match(briefly(to), says);
+    assert.ok(briefly(to).length < 60, briefly(to));
+  }
 });

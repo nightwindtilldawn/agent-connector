@@ -664,6 +664,8 @@ test("in a short room the conversation keeps its least, and nothing that stands 
   // Where all of it is too much the column scrolls. A notice never shrinks, nor does the strip in its one line.
   assert.match(rule(".team-main"), /overflow: hidden auto;/);
   for (const part of [".team-top", ".team[data-short] .team-now"]) assert.match(rule(part), /flex: none;/, part);
+  // The draft's field takes what the page measured is left for it (useShort), and never less than its line.
+  assert.match(rule(".team .ui-composer textarea"), /max-height: min\(240px, 34vh, max\(26px, var\(--team-field, calc\(100vh - 460px\)\)\)\);/);
   // The strip stands beside the composer's footer. In it, it couldn't give way, and it lay over the conversation.
   const page = read("web/src/TeamPage.tsx");
   const [feed, strip, footer] = ["</Scroller>", "<TeamNow", '<footer className="team-compose">'].map((part) => page.indexOf(part));
@@ -771,6 +773,8 @@ test("the Team page draws no control of its own, and its stylesheet uses only to
   assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [], "a literal colour in team.css");
   assert.deepEqual(css.match(/\brgba?\(|\bhsla?\(/gi) ?? [], []);
   const known = new Set([...(read("web/src/ui/tokens.css") + read("web/src/styles.css")).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  // One is no token: what the page measures for the draft's field, and sets itself.
+  for (const [, name] of read("web/src/TeamPage.tsx").matchAll(/main\.style\.setProperty\("(--team-[\w-]+)"/g)) known.add(name);
   assert.deepEqual(
     [...new Set([...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]))].filter((name) => !known.has(name)),
     [],
