@@ -319,8 +319,14 @@ test("DeepSeek plugin presence never offers replies or a Provider Managed overri
   for (const reachable of [false, true]) {
     for (const state of ["idle", "running", "closed"]) {
       const footer = dsh.workbench!.footer!({ reachable, state } as any);
-      assert.equal(footer?.kind, "readonly");
-      assert.match(footer.title, /Continue in DeepSeek Harness/);
+      if (reachable) {
+        assert.equal(footer?.kind, "readonly");
+        assert.match(footer.title, /Continue in DeepSeek Harness/);
+      } else {
+        assert.equal(footer?.kind, "offline");
+        assert.match(footer.title, /Replies stay disabled/);
+        assert.doesNotMatch(footer.title, /open it there to reply/i);
+      }
     }
   }
   const before = policy.view(all);
