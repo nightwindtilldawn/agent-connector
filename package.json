@@ -17,6 +17,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:interface": "npm run build:web && node experiments/team-page/capture.mjs --only room --room interface --out dist/interface",
     "test:knowledge-ui": "npm run build:web && node experiments/knowledge-workbench/check.mjs",
     "lint": "biome lint .",
     "format": "biome format --write .",

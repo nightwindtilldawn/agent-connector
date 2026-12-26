@@ -154,8 +154,8 @@ app
               const s = ${form}.querySelector('select');
               s.value = 'provider'; s.dispatchEvent(new Event('change', {bubbles:true}));
             })()`);
-            const consent = `${form}.querySelector('input[type=checkbox]')`;
-            const save = `${form}.querySelector('button[type=submit]')`;
+            const consent = `${form}.querySelector('.ui-notice--warning input[type=checkbox]')`;
+            const save = `${form}.querySelector('.billing-save .ui-button--primary')`;
             await wait(`${consent} && ${save}?.disabled && ${form}.innerText.includes('automatic refills')`, "unchecked charge acceptance");
             await run(`${save}.scrollIntoView({block:'end'}); void 0`);
             await shot(`${LABEL}-${theme}-${size}-provider-managed`);
@@ -163,6 +163,8 @@ app
             await wait(`!${save}.disabled`, "explicit consent enables Save");
             await run(`${consent}.click(); void 0`);
             await wait(`${save}.disabled`, "clearing consent disables Save");
+            // Older builds photographed for comparison had no Discard.
+            await run(`${form}.querySelector('.billing-save .ui-button:not(.ui-button--primary)')?.click(); void 0`);
           }
           if (page === "agents") {
             const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
@@ -454,23 +456,23 @@ app
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
-        const only = "document.querySelector('.billing-page .billing-editor [role=switch]')";
-        await wait(only, "the Subscription Only switch");
+        const only = "document.querySelector('.billing-page .billing-editor input[name=subscription]')";
+        await wait(only, "the staged Subscription Only checkbox");
         if (await run(`${only}.disabled`)) failures.push(`${theme} billing: the editor is read-only; the window isn't signed in as the app`);
         await run(`${only}.click(); void 0`);
         await sleep(200);
-        const draft = () => run(`({ on: ${only}?.getAttribute('aria-checked'), save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+        const draft = () => run(`({ on: ${only}?.checked, save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
         const before = await draft();
-        if (before.on !== "false" || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
+        if (before.on !== false || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
         await refresh("billing");
         const kept = await draft();
-        if (kept.on !== "false" || !kept.save) failures.push(`${theme} billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
+        if (kept.on !== false || !kept.save) failures.push(`${theme} billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
         failing = "/api/v1/billing";
         await refresh("billing");
         failing = "";
         if (!(await notice("Usage and billing not updated"))) failures.push(`${theme} billing: a failed refresh said nothing`);
         const after = await draft();
-        if (after.on !== "false" || !after.save) failures.push(`${theme} billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
+        if (after.on !== false || !after.save) failures.push(`${theme} billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
         await shot(`${LABEL}-${theme}-wide-billing-refresh-failed`);
         await refresh("billing");
         if (await notice("Usage and billing not updated")) failures.push(`${theme} billing: the failure notice stayed after a refresh that worked`);
@@ -485,6 +487,7 @@ app
         await wait(ack, "the risk acknowledgement");
         await run(`${ack}.scrollIntoView({ block: 'center' }); void 0`);
         await shot(`${LABEL}-${theme}-wide-billing-acknowledgement`);
+        await require("./billing.cjs")({w, key, wait, run, open, refresh, shot, sleep, theme, label: LABEL});
 
         // Escape inside an inline confirmation cancels it and gives the focus back to its button. Settings stays open
         // until the next Escape. Nothing is withdrawn.

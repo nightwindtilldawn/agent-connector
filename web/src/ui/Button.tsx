@@ -10,6 +10,8 @@ import { useTooltip } from "./Tooltip.tsx";
 export type ButtonVariant = "secondary" | "primary" | "danger" | "danger-quiet" | "quiet";
 
 export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> {
+  /** Let a long action or rule wrap inside its available width. */
+  wrap?: boolean;
   variant?: ButtonVariant;
   size?: "sm" | "md";
   /** The action is running: a spinner replaces the icon, clicks are ignored, focus stays. */
@@ -62,6 +64,7 @@ export function usePress(subject: string | undefined, busy: boolean, own: Button
 }
 
 export function Button({
+  wrap = false,
   variant = "secondary",
   size = "md",
   busy = false,
@@ -79,7 +82,7 @@ export function Button({
     <button
       ref={ref}
       type={type}
-      className={cls("ui-button", variant !== "secondary" && `ui-button--${variant}`, size === "sm" && "ui-button--sm", className)}
+      className={cls("ui-button", variant !== "secondary" && `ui-button--${variant}`, size === "sm" && "ui-button--sm", wrap && "ui-button--wrap", className)}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
       onClick={busy ? (e) => e.preventDefault() : onClick}

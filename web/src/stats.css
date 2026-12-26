@@ -1,0 +1,82 @@
+/* Shared controls inside the usage views. The older plot and breakdown
+   styles read --muted for secondary text, including over selected surfaces. */
+.stats.pad, .limits.pad {
+  --muted: var(--color-fg-secondary);
+  --accent: var(--color-focus-ring);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.limits :is(.limits-title, .limits-who, .limit-head) { flex-wrap: wrap; }
+.limits .ui-notice { margin-top: var(--space-2); }
+
+.stats.pad { width: 100%; }
+.stats .stats-read-time { display: inline-block; }
+.stats :is(.stats-controls, .stats-custom, .stats-bucket) .ui-actions,
+.stats .ui-actions > *, .stats .stats-filter-button, .stats .stats-bucket select { max-width: 100%; }
+.stats .stats-filter-button { white-space: normal; height: auto; min-height: var(--control-height-md); }
+.stats .stats-menu { display: grid; margin: 0; min-width: min(200px, 100cqi); max-width: 100cqi; }
+.stats .stats-menu-row { padding: var(--space-1); }
+.stats .stats-bucket { margin-bottom: var(--space-3); }
+.stats :is(.stats-bucket, .stats-custom) .ui-field { flex-flow: row wrap; align-items: center; gap: var(--gap-inline); }
+.stats-figures .ui-choice-list { display: grid; grid-column: 1 / -1; grid-template-columns: inherit; gap: var(--gap-controls); }
+.stats-figures .ui-choice { min-width: 0; gap: var(--gap-inline); padding: var(--space-2); }
+.stats-figures .ui-choice-text { flex: 1; }
+.stats-figures .stats-figure-top { flex-wrap: wrap; }
+.stats-figures .stats-figure-value, .stats-figures .stats-figure-sub {
+  display: block; white-space: normal; overflow: visible; color: var(--color-fg-primary);
+}
+.stats-figures .stats-figure-sub, .stats-figures .stats-unit, .stats-figures .stats-figure-value.none { color: var(--color-fg-secondary); }
+.stats-figures .stats-unit { margin-left: 0; }
+.stats-figures .stats-delta { background: var(--color-bg-surface); color: var(--color-fg-secondary); }
+
+/* Chart keys and stacked marks share an SVG pattern. System colours keep
+   foreground and backing distinct even when the original fill disappears. */
+.stats .stats-pattern-key { flex: none; }
+.stats .stats-series, .stats .stats-pattern-key rect { stroke: var(--color-fg-primary); stroke-width: var(--border-width); }
+.stats .stats-series-under, .stats .stats-series-ink { fill: none; }
+.stats .stats-series-under { stroke: var(--color-bg-surface); stroke-width: 3; }
+.stats .stats-series-ink { stroke: var(--color-fg-primary); stroke-width: 1.25; }
+.stats .stats-series-number {
+  paint-order: stroke; stroke: var(--color-bg-surface); stroke-width: 2; fill: var(--color-fg-primary);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+}
+.stats .stats-hatch-line { stroke: var(--color-fg-muted); stroke-width: 1.5; opacity: 1; }
+.stats .stats-selected { fill: var(--color-bg-selected); stroke: var(--color-accent-fg); stroke-width: 2; }
+.stats .stats-tip { min-width: min(100%, 180px); max-width: min(100%, 260px); }
+.stats .stats-tip-row { grid-template-columns: var(--icon-size-md) minmax(0, 1fr) auto auto; }
+.stats .stats-table-wrap { scroll-padding-block: var(--space-8); }
+.stats .stats-table th .ui-button[aria-pressed="true"], .stats .ui-segmented > button[aria-checked="true"] {
+  text-decoration: underline; text-underline-offset: var(--space-0-5); font-weight: var(--font-weight-semibold);
+}
+.stats .stats-table tr:has([aria-pressed="true"]) { background: var(--color-bg-selected); }
+
+/* Each expandable row still places the label, share and amount in columns.
+   Keep the focus outline inside clipped session labels and scrolling panels. */
+.stats .stats-row.ui-button {
+  display: grid; height: auto; column-gap: var(--gap-controls); row-gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-1); color: var(--color-fg-primary); white-space: normal;
+}
+.stats .stats-row-label:has(.stats-session-link) { max-height: var(--control-height-sm); }
+.stats .stats-session-link.ui-button { display: block; padding-inline: var(--space-0-5); }
+.stats .stats-caret { width: var(--icon-size-sm); }
+.stats :is(.stats-row, .stats-session-link):focus-visible { outline-offset: var(--focus-ring-inset); }
+@container (min-width: 270px) and (max-width: 320px) {
+  .stats .stats-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 320px) {
+  .stats .stats-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .stats .stats-row-label { grid-column: 2 / -1; }
+  .stats .stats-row-share { grid-column: 2; text-align: left; }
+  .stats .stats-row-status { grid-column: 2 / -1; text-align: left; }
+  .stats .stats-bar { grid-column: 2 / -1; grid-row: 3; }
+  .stats .stats-tip { inset-inline: 0 !important; }
+}
+@media (forced-colors: active) {
+  .stats .stats-series-base { fill: Canvas; }
+  .stats .stats-series-under { stroke: Canvas; }
+  .stats .stats-series-ink, .stats .stats-series, .stats .stats-pattern-key rect, .stats .stats-hatch-line { stroke: CanvasText; }
+  .stats .stats-series-number { stroke: Canvas; fill: CanvasText; }
+  .stats .stats-selected { fill: Canvas; stroke: Highlight; stroke-dasharray: 4 2; }
+  .stats .ui-choice[aria-checked="true"] .ui-choice-mark { border-color: CanvasText; }
+  .stats .stats-bar > span, .limits .ui-progress-fill { border-block-start: var(--focus-ring-width) solid CanvasText; }
+}

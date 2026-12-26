@@ -45,6 +45,27 @@ const ratio = (a: string, b: string) => {
 
 const TEXT = 4.5;
 const NON_TEXT = 3;
+
+test("reply placeholders, activity labels, counts and strip metadata use a role that meets AA on their actual surfaces", () => {
+  for (const selector of [".composer textarea::placeholder", ".strip-age", ".strip-work-folder", ".t-live {", ".bar-count {"]) {
+    const rule = css.slice(css.indexOf(selector), css.indexOf("}", css.indexOf(selector)));
+    assert.match(rule, /color: var\(--color-fg-muted\)/, selector);
+  }
+  for (const [i, palette] of [light, dark, system].entries()) {
+    for (const name of ["composer-bg", "strip-bg", "strip-hover", "strip-press"]) {
+      const fill = [...css.matchAll(new RegExp(`--${name}:\\s*(#[a-f0-9]{6})`, "gi"))][i]?.[1];
+      assert.ok(fill && ratio(palette["fg-muted"], fill) >= TEXT, `${name} in palette ${i}`);
+    }
+  }
+});
+test("forced colors retain the provider silhouette in system ink", () => {
+  assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.agent-logo-mask, \.agent-logo-fallback \{[^}]*background: CanvasText/);
+});
+
+test("expandable request summaries keep the shared focus indicator", () => {
+  assert.match(css, /\.card summary:focus-visible \{[^}]*var\(--color-focus-ring\)/);
+});
+
 /** [foreground, backgrounds, minimum] */
 const PAIRS: Array<[string, string[], number]> = [
   ["fg-primary", ["bg-canvas", "bg-sidebar", "bg-surface", "bg-raised", "bg-inset", "bg-hover", "bg-pressed", "bg-selected", "bg-selected-hover"], TEXT],

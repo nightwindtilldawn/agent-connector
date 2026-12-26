@@ -263,7 +263,11 @@ app
       window.__fake.posts.at(-1)?.body.session === session && !!(document.querySelector("dialog[open]") ?? document.querySelector(".workspaceRoot"))?.innerText.includes(text);
     const isOffered = (selector, session) => !!document.querySelector(selector + ' option[value="' + session + '"]');
     const roleRow = (name) => [...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name));
-    const roleForm = (n) => ".inspection .board-role-form label:nth-of-type(" + n + ") ";
+    const roleForm = (n) => ".inspection .board-role-form .ui-field:nth-of-type(" + n + ") ";
+    const paneTops = () => [".rail", ".stage", ".inspection"].map((selector) => document.querySelector(selector).getBoundingClientRect().top).join() +
+      (document.querySelector(".workspaceRoot > .pad[role=status]")?.innerText ?? "");
+    const localOutcome = (role) => document.querySelectorAll(".board-roles .roleOutcome [role=" + role + "]").length === 1 &&
+      !document.querySelector(".inspectorNotice");
     const offerForm = "dialog[open] .board-role-form ";
     /** Whether a button of the open dialog is disabled; undefined when it isn't there. */
     const button = (text) => [...document.querySelectorAll("dialog[open] button")].find((b) => b.innerText === text)?.disabled;
@@ -403,13 +407,18 @@ app
     await click(".inspection .board-roles > summary");
     await wait(isOffered, "the picker names a session the Workbench lists", ...[roleForm(1), HANDOFF]);
     const held = JSON.stringify((await liveRoles(D)).map((d) => d.id));
-    await choose(roleForm(2) + "input", "codex:nobody");
+    const beforeRefusal = await c(paneTops);
+    await choose(roleForm(2) + "input", "  codex:nobody  ");
     await choose(roleForm(3) + "select", "reviewer");
     await click(".inspection .board-role-form button", "Give role");
     await wait(answered, "a session nobody knows is refused a role", ...["That session isn't listed by its agent now", "codex:nobody"]);
+    check(await c(() => document.querySelector(".board-role-form input").value === "  codex:nobody  " &&
+      document.activeElement.matches(".board-role-form [type=submit]")), "refusal preserves the exact key and focused action");
+    check(await c(localOutcome, "alert") && beforeRefusal === await c(paneTops), "one refusal beside the role form leaves all three panes in place");
     await choose(roleForm(1) + "select", HANDOFF);
     await click(".inspection .board-role-form button", "Give role");
     await wait(answered, "so is a listed session that isn't open in Codex", ...["That session isn't listed by its agent now", HANDOFF]);
+    check(await c((key) => document.querySelector(".board-role-form [name=session]").value === key, HANDOFF), "refusal preserves the selected candidate");
     check(JSON.stringify((await liveRoles(D)).map((d) => d.id)) === held, "and no role was given or ended");
     await capture("parity-roles");
     const authors = (await liveRoles(D)).find((d) => d.session === AUTHOR);
@@ -634,8 +643,12 @@ app
     await b.wait(isOffered, "the picker names the session", ...[roleForm(1), HANDOFF]);
     await b.choose(roleForm(1) + "select", HANDOFF);
     await b.choose(roleForm(3) + "select", "reviewer");
+    const beforeGrant = await b.c(paneTops);
     await b.click(".inspection .board-role-form button", "Give role");
     await b.wait(roleRow, "a role given is listed", "Synthetic handoff");
+    check(await b.c(localOutcome, "status") && beforeGrant === await b.c(paneTops), "one local success leaves all three pane tops in place");
+    check(await b.c(() => !document.querySelector(".board-role-form [name=session]").value &&
+      document.activeElement.matches(".board-role-form [name=role]")), "success clears the submitted key and leaves focus in the form");
     await b.wait(detailsSay, "with what isn't known of it yet", "Not seen since it was designated");
     await b.capture("parity-synthetic-role");
     await synthetic.openTask("w6-offer", "Ready to be offered");
@@ -693,6 +706,8 @@ app
     await set("Agent claims", "allow");
     await capture("parity-project-dark");
     await click("[data-mode-change] button", "Keep Ask");
+    // A focused inspector follows the keyboard into its drawer. Here we want both drawers closed first.
+    await c(() => document.querySelector(".crumb button").focus());
     a.win.setContentSize(680, 800);
     await pause(650);
     await click('[aria-label="Open navigation"]');
@@ -705,7 +720,9 @@ app
     await set("Agent claims", "allow");
     await fake({ refuse: "The engine refused this, for the check." });
     await click("[data-mode-change] button", "Change to Allow");
-    await wait(() => document.querySelector(".inspection .inspectorNotice")?.innerText.includes("The engine refused this") === true, "a refusal is shown above them, where the page's notice is covered");
+    await wait(() => document.querySelector(".inspection .policyEditor [role=alert]")?.innerText.includes("The engine refused this") === true &&
+      !document.querySelector(".inspectorNotice") && !document.querySelector(".workspaceRoot > .pad")?.innerText.includes("The engine refused this"),
+      "the narrow inspector shows the refusal once, beside the policy");
     await capture("parity-narrow-dark");
     nativeTheme.themeSource = "light";
     await capture("parity-narrow-light");

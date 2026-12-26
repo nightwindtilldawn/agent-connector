@@ -69,6 +69,7 @@ export function useTooltip(text: ReactNode, { describes = false }: TooltipOption
     if (native.current) return;
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape" && tip.current?.matches(":popover-open")) {
+        e.preventDefault();
         e.stopPropagation();
         hide();
       }

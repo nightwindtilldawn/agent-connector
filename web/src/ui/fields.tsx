@@ -158,7 +158,7 @@ export function TextArea({ label, help, error, className, ...area }: FieldFrame 
 }
 
 /**
- * A checkbox and its label. `help` adds a line under the label. `consent` is for a sentence or two the person
+ * A checkbox and its label. `multiline` aligns the control with the first line of a wrapping label. `help` adds a line under the label. `consent` is for a sentence or two the person
  * confirms: smaller text, with the box beside its first line. Every other attribute (`checked`, `aria-label`,
  * `value`, `disabled`) goes to the native input.
  */
@@ -166,10 +166,11 @@ export function Checkbox({
   label,
   help,
   consent,
+  multiline,
   ...input
-}: { label: ReactNode; help?: ReactNode; consent?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+}: { label: ReactNode; help?: ReactNode; consent?: boolean; multiline?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
   return (
-    <label className={consent || help ? "ui-checkbox ui-checkbox--long" : "ui-checkbox"}>
+    <label className={consent || help || multiline ? "ui-checkbox ui-checkbox--long" : "ui-checkbox"}>
       <input type="checkbox" {...input} />
       <span className={consent ? "ui-checkbox-consent" : undefined}>
         {label}
