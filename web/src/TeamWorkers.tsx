@@ -127,7 +127,7 @@ function Panel({ run, disabled, onChange }: Props) {
               <CardHelp>Start or resume a workstream with an approved plan and a scoped leader to delegate.</CardHelp>
             )}
             {task && !view.grants.some((g) => g.task === task.task) && (
-              <Grant key={task.binding} view={view} task={task} disabled={busy || !!disabled} send={send} />
+              <Grant key={JSON.stringify([task.binding, task.agent])} view={view} task={task} disabled={busy || !!disabled} send={send} />
             )}
           </>
         )}
@@ -142,23 +142,22 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
   const [minutes, duration] = useState("15");
   const [simultaneous, cap] = useState("1");
   const [total, limit] = useState("1");
-  const [replace, allowReplacement] = useState(false);
+  const [replacement, allowReplacement] = useState<string | null>(null);
   const approved = reuse.filter((s) => task.candidates.some((c) => c.session === s));
-  const submit = () =>
-    send({
-      action: "grant",
-      run: task.run,
-      task: task.task,
-      revision: task.revision,
-      designation: task.designation,
-      binding: task.binding,
-      reuse: approved,
-      choices,
-      minutes: Number(minutes),
-      simultaneous: Number(simultaneous),
-      total: Number(total),
-      replace: task.agent,
-    });
+  const command: Owner = {
+    action: "grant",
+    run: task.run,
+    task: task.task,
+    revision: task.revision,
+    designation: task.designation,
+    binding: task.binding,
+    reuse: approved,
+    choices,
+    minutes: Number(minutes),
+    simultaneous: Number(simultaneous),
+    total: Number(total),
+    replace: replacement,
+  };
   return (
     <CardSection>
       <strong>
@@ -168,8 +167,8 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
       {task.agent && (
         <Checkbox
           label={`Allow replacing ${task.agent} only when unavailable and unclaimed`}
-          checked={replace}
-          onChange={(e) => allowReplacement(e.target.checked)}
+          checked={replacement === task.agent}
+          onChange={(e) => allowReplacement(e.target.checked ? task.agent : null)}
           consent
         />
       )}
@@ -211,10 +210,10 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
       <Actions>
         <Button
           wrap
-          subject={task.binding}
+          subject={JSON.stringify(command)}
           variant="primary"
-          disabled={disabled || (!!task.agent && !replace) || (!approved.length && !choices.length) || Number(total) < Number(simultaneous)}
-          onClick={submit}
+          disabled={disabled || task.agent !== replacement || (!approved.length && !choices.length) || Number(total) < Number(simultaneous)}
+          onClick={() => send(command)}
         >
           Authorize this task
         </Button>

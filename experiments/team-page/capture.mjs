@@ -29,6 +29,7 @@
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
 //         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --themes light takes one theme, so two walks can go on side by side.
+//         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -275,6 +276,16 @@ const steps = {
     world.db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,action,state,created,updated)
       VALUES ('synthetic-request','test:lead','request','synthetic','{}',?,'check',1,'ended-leader','create','quarantined',?,?)`).run(run, Date.now(), Date.now());
     world.changed();
+  },
+  "workstreams-end": async () => {
+    for (const r of world.runs.list(world.project)) if (r.state !== "ended") world.runs.stop(r.id);
+    await world.settled();
+    world.changed();
+    return world.runs.execution(world.project).unresolved?.length ?? 0;
+  },
+  "workstreams-rolled-back": () => {
+    const { mode, revision } = world.runs.execution(world.project);
+    if (mode !== "single" || revision !== 2) throw Error("Rollback was not committed");
   },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */

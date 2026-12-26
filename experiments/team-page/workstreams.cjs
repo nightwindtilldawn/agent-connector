@@ -126,4 +126,74 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await wait("window.scopeReads >= 2","read after the stale plan response");
   await wait(labelled("Open Help pages"),"return to All after a delayed switch");
   check(!(await run(composer)),"The delayed response restored a recipient");
+  // Keep the binding fixed to exercise the UI guard independently of the engine's own consent checks.
+  // No grant reaches the private engine. Its real worker view supplies the approved checkout task.
+  await room();
+  await enter("Checkout");
+  await run(`(() => {
+    const real=window.fetch;
+    window.workerWrites=[];
+    window.workerAgent="test:first";
+    window.fetch=async(url,init)=>{
+      if(!String(url).endsWith("/api/v1/workbench/team-workers"))return real(url,init);
+      const body=JSON.parse(init.body);
+      if(body.action!=="view"){
+        window.workerWrites.push(body);
+        return Response.json({error:"Synthetic grant intercepted"},{status:409});
+      }
+      const data=await (await real(url,init)).json();
+      for(const task of data.tasks){
+        task.binding="fixed-for-consent-check";
+        task.agent=window.workerAgent;
+        task.candidates=[{session:"test:spare",title:"Spare worker"}];
+      }
+      return Response.json(data);
+    }
+  })()`);
+  const workers='[...document.querySelectorAll(".team-side summary")].find((el)=>el.textContent.includes("Worker delegation"))';
+  const task=field("Approved task",".team-side");
+  const box=(label)=>`[...document.querySelectorAll(".team-side label")].find((el)=>el.textContent.includes(${JSON.stringify(label)}))?.querySelector("input")`;
+  const offer=box("Offer to Spare worker");
+  const authorize=button("Authorize this task",".team-side");
+  await click(workers);
+  await wait(task,"approved task");
+  await type(task,await run(`${task}.options[1].value`),"checkout task");
+  await click(offer);
+  await click(box("Allow replacing test:first"));
+  await wait(authorize,"consent for the first worker");
+  await run('window.workerAgent="test:second"');
+  await click(button("Refresh workers",".team-side"));
+  const second=box("Allow replacing test:second");
+  await wait(second,"refreshed replacement");
+  const carried=await run(`${second}.checked`);
+  check(!carried,"Replacement consent survived an assignment change");
+  if(!(await run(`${offer}.checked`)))await click(offer);
+  check(!(await run(`Boolean(${authorize})`)),"Replacement enabled before fresh consent");
+  if(!carried)await click(second);
+  await click(authorize);
+  await wait("window.workerWrites.length===1","one intercepted authorization");
+  const writes=await run("window.workerWrites");
+  check(writes.length===1 && writes[0].action==="grant" && writes[0].replace==="test:second","Grant lost the replacement the owner checked");
+  await all();
+
+  // Reload to remove the intercepted response. Clear the synthetic reply hold and perform a real rollback.
+  const pending=await ask({step:"workstreams-end"});
+  await room();
+  if(pending){
+    await click(button("Resolve delivery…"));
+    await click(button("I checked the client",".ui-confirm"));
+    await wait(`!${says("Delivery status unknown",".team-main")}`,"held delivery resolved");
+  }
+  await click(button("Return to one run"));
+  await click(button("Return to one run",".ui-confirm"));
+  await wait(button("Enable independent workstreams"),"project returned to one run");
+  await ask({step:"workstreams-rolled-back"});
+  await room();
+  await click(radio("What to show","Plan"));
+  await wait(says("Ended runs (3)"),"three ended runs after rollback");
+  await click(`[...document.querySelectorAll('[aria-label="Ended runs"] button')].find((b)=>b.parentElement.textContent.includes("Verify mobile sign in."))`);
+  await wait(says("Check sign-in on mobile","dialog[open]"),"the plan after rollback");
+  await click('[...document.querySelectorAll("dialog[open] summary")].find((el)=>el.textContent.includes("Worker delegation"))');
+  await wait(says("released","dialog[open]"),"released duty after rollback");
+  await shot("workstreams-rollback-light-1440x900");
 };
