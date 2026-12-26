@@ -1289,10 +1289,14 @@ test("owner receipt policy preserves Off and records only the uncharged handoff 
       if (team === "off") {
         assert.deepEqual(actual, without, "Team Off");
       } else {
-        assert.deepEqual(actual, [[...without[0], "team_prompt_handoffs"].sort(), without[1] + 3], "reserve, attach the receipt and follow delivery");
+        assert.deepEqual(
+          actual,
+          [[...without[0], "team_prompt_handoffs", "owner_reply_receipts"].sort(), without[1] + 3],
+          "reserve, attach the receipt and follow delivery",
+        );
         assert.deepEqual(
           s.db
-            .prepare("SELECT project,session,run,started,uncertain,typeof(receipt) AS receipt FROM team_prompt_handoffs")
+            .prepare("SELECT project,session,run,started,uncertain,typeof(receipt) AS receipt FROM team_active_handoffs")
             .all()
             .map((row) => ({ ...row })),
           [{ project: s.project, session: WORKER, run: null, started: 1, uncertain: 1, receipt: "text" }],

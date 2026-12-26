@@ -1264,6 +1264,48 @@ for (const mode of ["single", "scoped"] as const)
     s.db.close();
   });
 
+test("workstream delivery keeps a desktop receipt that arrived while Team was Off until the channel drains", async () => {
+  const reached = gate(),
+    release = gate();
+  let state: "waiting" | "taken" | "refused" = "waiting";
+  const s = scoped({
+    betaProof: () => ({ source: "subscription", paidFallback: false }),
+    betaReplies: {
+      send: () => ({ id: "late" }),
+      status: (_session, id) => (id === "late" ? { id, state } : undefined),
+    },
+  });
+  const project = s.ids.P1;
+  s.integrations.beforeHandoff = () => {
+    reached.open();
+    return release.promise;
+  };
+  const sending = s.integrations.get("beta")!.replies!.send("b2", "late reply");
+  await reached.promise;
+  s.claims.setSettings(project, { team: "off", expectedRuns: [s.a.id, s.b.id, s.c.id] });
+  const holds = () => s.db.prepare("SELECT * FROM team_prompt_handoffs").all();
+  const before = holds(),
+    ref = before[0]!.id;
+  release.open();
+  assert.deepEqual(await sending, { id: "late" });
+  assert.deepEqual(holds(), before, "Team records stay frozen");
+  s.claims.setSettings(project, { team: "ask" });
+  s.beta.state.turn.b2 = false;
+  for (const step of ["waiting", "taken"] as const) {
+    state = step;
+    await assert.rejects(s.runs.resolveHandoff(project, ref), { code: "stale" });
+    s.claims.sweep();
+    assert.equal(s.runs.execution(project).unresolved, undefined);
+    assert.throws(() => deliveryRun(s.db, project, "beta:b2"), /Team session unavailable/);
+  }
+  state = "refused";
+  s.claims.sweep();
+  assert.equal(holds().length, 0);
+  assert.equal(s.count("SELECT count(*) n FROM owner_reply_receipts"), 0);
+  assert.ok(deliveryRun(s.db, project, "beta:b2"));
+  s.db.close();
+});
+
 test("workstream delivery remembers an already observed or expired prompt before idle single mode opts in", async () => {
   for (const source of ["owner", "ordinary"]) {
     for (const outcome of ["observed", "expired"]) {

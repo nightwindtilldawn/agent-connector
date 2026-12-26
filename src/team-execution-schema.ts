@@ -58,13 +58,21 @@ export function teamExecutionSchema(db: Db) {
       UNION SELECT t.run,v.session FROM current t JOIN work_reviews v ON v.task=t.task WHERE v.state='active';
 
     CREATE TABLE team_prompt_handoffs (
-      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, scope TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, scope TEXT, sent_at INTEGER NOT NULL,
       uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT, frozen INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID;
     CREATE INDEX team_prompt_handoffs_session ON team_prompt_handoffs(session);
+    -- A reply channel can acknowledge a reserved send after Team was disabled
+    -- or the originating blocker closed. Keep its opaque ID, without words or
+    -- authority, separately from those frozen records until the hold is cleared.
+    CREATE TABLE owner_reply_receipts (
+      ref TEXT PRIMARY KEY REFERENCES team_prompt_handoffs(id) ON DELETE CASCADE,
+      receipt TEXT NOT NULL
+    ) WITHOUT ROWID;
     -- An owner may turn Team off with a native call still in flight. Freeze its
     -- Team records until the project is on again, including during recovery.
-    CREATE VIEW team_active_handoffs AS SELECT h.* FROM team_prompt_handoffs h
+    CREATE VIEW team_active_handoffs AS SELECT h.*, c.receipt FROM team_prompt_handoffs h
+      LEFT JOIN owner_reply_receipts c ON c.ref=h.id
       WHERE h.project='' OR EXISTS(SELECT 1 FROM work_project_settings s WHERE s.project=h.project AND s.team<>'off' AND s.mode<>'off');
     -- An old single-run blocker stops following the owner's reply when
     -- its run ends. Preserve an outstanding dispatch for manual reconciliation
@@ -179,7 +187,8 @@ export function teamExecutionSchema(db: Db) {
           SELECT NEW.project,NULL,'policy' WHERE NEW.project IN (SELECT project FROM team_parallel);
         -- Finish record keeping at switch-off. Later observations, callbacks
         -- and retention must not write Team records for a disabled project.
-        UPDATE team_prompt_handoffs SET uncertain=1 WHERE project=NEW.project AND receipt IS NULL AND started=0
+        UPDATE team_prompt_handoffs SET uncertain=1 WHERE project=NEW.project AND started=0
+          AND NOT EXISTS (SELECT 1 FROM owner_reply_receipts c WHERE c.ref=team_prompt_handoffs.id)
           AND (NEW.team='off' OR NEW.mode='off');
         INSERT OR IGNORE INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain,folder)
           SELECT 'retained:'||d.message,NEW.project,d.session,d.run,coalesce(t.handed_at,m.accepted_at,m.created_at),1,coalesce(t.folder,l.folder)

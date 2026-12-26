@@ -3208,13 +3208,13 @@ export class WorkClaims {
     this.handing.add(ref);
     return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
+      // The channel's acknowledgement can arrive after Stop or Off. Keep it
+      // through restart even while the closed Team records remain untouched.
+      if (owner && id !== undefined) this.db.prepare("INSERT INTO owner_reply_receipts(ref,receipt) VALUES(?,?)").run(ref, id);
       if (owner && this.row("SELECT 1 FROM team_active_handoffs WHERE id=? AND frozen=0", ref)) {
         if (uncertain) this.db.prepare("UPDATE team_prompt_handoffs SET uncertain=1 WHERE id=?").run(ref);
         else if (id === undefined) this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(ref);
-        else {
-          this.db.prepare("UPDATE team_prompt_handoffs SET receipt=? WHERE id=?").run(id, ref);
-          this.followHandoffs();
-        }
+        else this.followHandoffs();
       }
       if (answering) {
         if (id === undefined) replyFailed(this.db, ref);
@@ -3229,8 +3229,22 @@ export class WorkClaims {
   /** The replies this engine is handing over right now: recorded, and their channel hasn't answered yet. */
   private readonly handing = new Set<string>();
 
+  private replyStatus(h: { session: string; receipt: string | null }) {
+    const split = h.session.indexOf(":");
+    return h.receipt ? this.deps.teamWork?.reply?.(h.session.slice(0, split), h.session.slice(split + 1), h.receipt) : undefined;
+  }
+
   replyPending(ref: string): boolean {
-    return this.handing.has(ref);
+    if (this.handing.has(ref)) return true;
+    if (!ref.startsWith("reply:")) return false;
+    const h = this.row<{ session: string; receipt: string }>("SELECT session,receipt FROM team_active_handoffs WHERE id=? AND receipt IS NOT NULL", ref);
+    if (!h) return false;
+    try {
+      const state = this.replyStatus(h);
+      return state === "waiting" || state === "taken";
+    } catch {
+      return true; // A temporarily unreadable channel may still have the prompt.
+    }
   }
 
   /**
@@ -3289,10 +3303,9 @@ export class WorkClaims {
       "SELECT * FROM team_active_handoffs WHERE started=0 AND frozen=0",
     )) {
       if (this.handing.has(h.id)) continue;
-      const split = h.session.indexOf(":");
       let state: string | undefined;
       try {
-        state = h.started ? "started" : h.receipt ? this.deps.teamWork?.reply?.(h.session.slice(0, split), h.session.slice(split + 1), h.receipt) : undefined;
+        state = this.replyStatus(h);
       } catch {
         continue;
       }

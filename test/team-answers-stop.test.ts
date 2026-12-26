@@ -248,6 +248,33 @@ async function queued(s: Setup) {
   s.during.queued = false;
   return id as string;
 }
+for (const order of ["before", "after"] as const)
+  test("local owner dispatch queued " + order + " Stop prevents reconciliation through restart until refused or started", () =>
+    within(async (s) => {
+      const { run } = await blocked(s);
+      const { answer, sent } = await onItsWay(s);
+      if (order === "after") s.teamRuns.stop(run);
+      s.during.queued = true;
+      answer("taken");
+      const reply = await sent;
+      s.during.queued = false;
+      assert.ok("id" in reply);
+      if (order === "before") s.teamRuns.stop(run);
+      await s.timers();
+      const id = s.db.prepare("SELECT id FROM team_prompt_handoffs WHERE session=? AND frozen=1").get(WORKER)!.id;
+      for (const status of ["waiting", "taken", "unreadable"] as const) {
+        s.replied.set(reply.id, status);
+        if (status === "taken") await restarted(s);
+        await assert.rejects(s.teamRuns.resolveHandoff(s.project, id), { code: "stale" });
+        assert.equal(s.teamRuns.execution(s.project).unresolved, undefined);
+        assert.throws(() => s.teamRuns.setExecution(s.project, "workstreams", 0), { code: "run-open" });
+      }
+      s.replied.set(reply.id, order === "before" ? "refused" : "started");
+      assert.equal(s.teamRuns.execution(s.project).unresolved?.[0]?.id, id);
+      await s.teamRuns.resolveHandoff(s.project, id);
+      assert.equal(s.teamRuns.setExecution(s.project, "workstreams", 0).mode, "workstreams");
+    }),
+  );
 const passes = async (s: Setup, times = 3) => {
   for (let i = 0; i < times; i++) await s.tick();
 };
