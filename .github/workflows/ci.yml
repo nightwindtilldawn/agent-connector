@@ -33,7 +33,9 @@ jobs:
   # All the tests of `npm test`, in eight parts at once: Team's run whole engines on real Git folders, and one runner
   # needs more than 45 minutes for them all. Node puts every test file in exactly one part, by its place in the sorted
   # list of files and not by how long it takes, so the parts aren't equal: with four, the slowest took 13 to 17 minutes
-  # and set how long a run takes. The numbers in `part` and the one after the slash below must stay the same count.
+  # and set how long a run takes. A part takes at least as long as its slowest file, so a test file that runs for
+  # minutes is split into several (as test/team-baselines*.test.ts and test/team-work*.test.ts are) instead of adding
+  # parts. The numbers in `part` and the one after the slash below must stay the same count.
   tests:
     runs-on: windows-latest
     timeout-minutes: 30
