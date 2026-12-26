@@ -1,3 +1,4 @@
+import { Actions, Button, FieldMessage } from "./ui/index.ts";
 import { releaseHelp, releaseLabel, outcome } from "./heldContacts.ts";
 import { useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
@@ -58,28 +59,42 @@ export function HeldMessageCard({
         </p>
       )}
       {message.text && <pre className="card-detail">{message.text}</pre>}
-      {(refused ?? error) && (
-        <div className={error ? "card-error" : "muted"} role="status">
-          {refused !== undefined ? refused : error}
-        </div>
-      )}
       {refused !== undefined ? (
-        <div className="card-actions">
-          <span className="spacer" />
-          <button type="button" onClick={onDismiss}>
-            Dismiss
-          </button>
+        <div className="muted" role="status">
+          {refused}
         </div>
       ) : (
-        <div className="card-actions">
-          <button type="button" disabled={busy} className="deny" onClick={() => decide("decline")}>
-            Decline this message
-          </button>
+        error && <FieldMessage>{error}</FieldMessage>
+      )}
+      {refused !== undefined ? (
+        <Actions block>
           <span className="spacer" />
-          <button type="button" disabled={busy} className="primary" onClick={() => decide("approve")}>
+          <Button wrap subject={JSON.stringify(["dismiss", message.id, message.decisionKey, message.pairApproved])} onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </Actions>
+      ) : (
+        <Actions block>
+          <Button
+            wrap
+            subject={JSON.stringify(["decline", message.id, message.decisionKey, message.pairApproved])}
+            disabled={busy}
+            variant="danger-quiet"
+            onClick={() => decide("decline")}
+          >
+            Decline this message
+          </Button>
+          <span className="spacer" />
+          <Button
+            wrap
+            subject={JSON.stringify(["approve", message.id, message.decisionKey, message.pairApproved])}
+            disabled={busy}
+            variant="primary"
+            onClick={() => decide("approve")}
+          >
             {releaseLabel(message.pairApproved)}
-          </button>
-        </div>
+          </Button>
+        </Actions>
       )}
     </section>
   );

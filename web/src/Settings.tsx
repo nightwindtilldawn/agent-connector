@@ -106,6 +106,9 @@ export interface Subpage {
   canLeave?: () => boolean;
 }
 
+/** A top-level editor can hold a destination until its unsaved changes have been resolved. */
+export type LeaveGuard = (proceed: () => void) => void;
+
 export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge" | "capabilities";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
@@ -126,15 +129,19 @@ const SECTIONS: Array<[SettingsSection, string]> = [
  */
 function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefObject<HTMLSpanElement | null>, open: boolean, section: string) {
   const placed = useRef(false);
+  const [orientation, setOrientation] = useState<"horizontal" | "vertical">("vertical");
   const place = useCallback(
     (animate: boolean) => {
       const bar = indicator.current;
       const tabs = list.current;
       const tab = tabs?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
       if (!bar || !tab || !tabs) return;
-      // Keep the current tab visible when the category list scrolls horizontally.
+      // Read the actual layout, including the narrow row, so assistive technology and arrows follow the same axis.
+      setOrientation(getComputedStyle(tabs).flexDirection === "row" ? "horizontal" : "vertical");
       if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
         tabs.scrollLeft = tab.offsetLeft - (tabs.clientWidth - tab.offsetWidth) / 2;
+      if (tab.offsetTop < tabs.scrollTop || tab.offsetTop + tab.offsetHeight > tabs.scrollTop + tabs.clientHeight)
+        tabs.scrollTop = tab.offsetTop - (tabs.clientHeight - tab.offsetHeight) / 2;
       // offset* are layout positions within the list, untouched by transforms (the dialog's, or the bar's own).
       const style = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
       if (!animate || !placed.current) {
@@ -176,6 +183,7 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
     for (const tab of box.querySelectorAll("[role=tab]")) watch.observe(tab);
     return () => watch.disconnect();
   }, [open, place, list]);
+  return orientation;
 }
 
 export function SettingsDialog({
@@ -206,23 +214,37 @@ export function SettingsDialog({
   const panel = useRef<HTMLDivElement>(null);
   const tabList = useRef<HTMLDivElement>(null);
   const indicator = useRef<HTMLSpanElement>(null);
-  useNavIndicator(tabList, indicator, open, section);
+  const orientation = useNavIndicator(tabList, indicator, open, section);
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
   // The header's slot for the page's own controls (SettingsHeaderActions, PageRefresh).
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
   useEffect(() => setSub(null), [section]);
-  // Switching section or closing waits for a subpage with unsaved changes, as its back button does.
+  // Tab clicks, keyboard moves, Close, Escape and the backdrop all pass the same pending destination.
   const subRef = useRef(sub);
   subRef.current = sub;
-  const mayLeave = useCallback(() => subRef.current?.canLeave?.() ?? true, []);
-  const close = useCallback(() => {
-    if (mayLeave()) onClose();
-  }, [mayLeave, onClose]);
+  const guard = useRef<LeaveGuard>(null);
+  const leave = useCallback((proceed: () => void) => {
+    if (subRef.current?.canLeave?.() === false) return;
+    if (guard.current) guard.current(proceed);
+    else proceed();
+  }, []);
+  const close = useCallback(() => leave(onClose), [leave, onClose]);
+  const focusTab = useRef<SettingsSection | null>(null);
   const choose = (s: SettingsSection) => {
-    if (s !== section && mayLeave()) onSection(s);
+    if (s === section) return;
+    leave(() => {
+      focusTab.current = s;
+      onSection(s);
+    });
   };
+  // A deferred navigation (after Discard or Save) can commit after the next frame. Follow the actual selection.
+  useLayoutEffect(() => {
+    if (focusTab.current !== section) return;
+    focusTab.current = null;
+    tabList.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+  }, [section]);
   // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
   const subHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -237,6 +259,8 @@ export function SettingsDialog({
     opener.current = document.activeElement;
     dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
     const keys = (e: KeyboardEvent) => {
+      // A native confirmation inside Settings owns its own Escape, Tab and focus return.
+      if (dialog.current?.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         // The innermost layer takes Escape first: a tooltip showing (WCAG 1.4.13), or an inline confirmation, which
         // cancels itself and consumes the key. Only the next Escape closes Settings.
@@ -269,24 +293,24 @@ export function SettingsDialog({
     };
   }, [open, close]);
   if (!open) return null;
-  // Up/Down (and Home/End) move between categories, as in a list of tabs.
   const navKeys = (e: ReactKeyboardEvent) => {
-    const at = SECTIONS.findIndex(([s]) => s === section);
+    const horizontal = orientation === "horizontal";
+    const available = SECTIONS.filter(([s]) => tabList.current?.querySelector(`#settings-tab-${s}:enabled`));
+    const at = available.findIndex(([s]) => s === section);
+    if (at < 0) return;
     const to =
-      e.key === "ArrowDown"
-        ? (at + 1) % SECTIONS.length
-        : e.key === "ArrowUp"
-          ? (at + SECTIONS.length - 1) % SECTIONS.length
+      e.key === (horizontal ? "ArrowRight" : "ArrowDown")
+        ? (at + 1) % available.length
+        : e.key === (horizontal ? "ArrowLeft" : "ArrowUp")
+          ? (at + available.length - 1) % available.length
           : e.key === "Home"
             ? 0
             : e.key === "End"
-              ? SECTIONS.length - 1
+              ? available.length - 1
               : -1;
     if (to < 0) return;
     e.preventDefault();
-    if (!mayLeave()) return;
-    onSection(SECTIONS[to][0]);
-    requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(`#settings-tab-${SECTIONS[to][0]}`)?.focus());
+    choose(available[to][0]);
   };
   const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
   return (
@@ -294,10 +318,11 @@ export function SettingsDialog({
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
           <h2 id="settings-title">Settings</h2>
-          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys} ref={tabList}>
+          <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
             <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
             {SECTIONS.map(([value, label]) => (
               <button
+                type="button"
                 key={value}
                 id={`settings-tab-${value}`}
                 role="tab"
@@ -339,7 +364,7 @@ export function SettingsDialog({
               {section === "conversations" && <Conversations />}
               {section === "notifications" && <Notifications />}
               {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
-              {section === "billing" && <BillingSettings />}
+              {section === "billing" && <BillingSettings ref={guard} />}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
               {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}

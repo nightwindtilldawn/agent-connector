@@ -71,6 +71,35 @@ export interface Periods {
   unit: Unit;
 }
 
+export const shortDate = (t: number, year = false) =>
+  new Date(t).toLocaleDateString(undefined, year ? { month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric" });
+
+/** The inclusive dates represented by half-open engine edges. */
+export function dateSpan(start: number, end: number) {
+  const last = dayStart(end - 1);
+  return last === dayStart(start) ? shortDate(start, true) : `${shortDate(start, true)} – ${shortDate(last, true)}`;
+}
+
+/** Chart ticks stay short. Choices and row headings include the year and,
+ * for hours, the UTC offset so even the two 1 ams on a fall-back day differ. */
+export function periodName(start: number, end: number, unit: Unit, long = false): string {
+  const d = new Date(start);
+  if (unit === "hour") {
+    if (!long) return d.toLocaleTimeString(undefined, { hour: "numeric" });
+    const hour = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZoneName: "shortOffset" });
+    return `${shortDate(start, true)}, ${hour}`;
+  }
+  if (!long) return shortDate(start);
+  if (unit === "week") return dateSpan(start, end);
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+}
+
+/** Remember the date, not a column index. A rolling week shifts at midnight. */
+export function selectedBucket(edges: number[], start: number | null): number | null {
+  const index = start === null ? -1 : edges.indexOf(start);
+  return index < 0 || index === edges.length - 1 ? null : index;
+}
+
 /**
  * The periods of a range, ending now: Today in hours from local midnight up to
  * the end of the current hour; otherwise whole local days, today included.
@@ -151,6 +180,44 @@ export function previousBetween(first: number, last: number, now = Date.now()): 
   return [from, now < end ? from + (now - start) : start];
 }
 
+export interface StatsSnapshot {
+  stats: Stats;
+  /** The preceding period is queried as a whole, for the change in the headline. */
+  prior: Stats;
+  unit: Unit;
+}
+
+/** Never combine a current total and an old comparison. Settle both reads
+ * before another pair starts, even when one response fails immediately. */
+export async function readStatistics(
+  range: Range,
+  custom: { first: number; last: number },
+  read: (edges: number[], signal: AbortSignal) => Promise<Stats>,
+  signal: AbortSignal,
+  now = Date.now(),
+): Promise<StatsSnapshot> {
+  const { edges, unit } = range === "custom" ? periodsBetween(custom.first, custom.last, now) : periodsFor(range, now);
+  const [from, to] = range === "custom" ? previousBetween(custom.first, custom.last, now) : previousOf(range, now);
+  const checked = async (requested: number[]) => {
+    const result = await read(requested, signal);
+    if (
+      result?.edges?.length !== requested.length ||
+      !requested.every((edge, i) => result.edges[i] === edge) ||
+      !Array.isArray(result.rows) ||
+      !result.firstAt ||
+      !result.sessions
+    )
+      throw new Error("Missing or mismatched statistics");
+    return result;
+  };
+  const [current, prior] = await Promise.allSettled([checked(edges), checked([from, Math.max(to, from + 1)])]);
+  if (current.status === "rejected") throw current.reason;
+  if (prior.status === "rejected") throw new ComparisonError("Could not load the comparison period.", { cause: prior.reason });
+  return { stats: current.value, prior: prior.value, unit };
+}
+
+export class ComparisonError extends Error {}
+
 /** Only the rows of the agents `keep` says yes to: every figure, chart and list then counts only those. */
 export function onlyAgents(stats: Stats, keep: (agent: string) => boolean): Stats {
   return { ...stats, rows: stats.rows.filter((r) => keep(r.agent)) };
@@ -164,6 +231,15 @@ export function onlyAgents(stats: Stats, keep: (agent: string) => boolean): Stat
 export function reports(stats: Pick<Stats, "reported">, agent: string, measure: Measure): boolean {
   if (measure === "output" || measure === "input") return true;
   return stats.reported?.[agent]?.[measure] ?? true;
+}
+
+/** A ledger starting later and a count an agent never sends are each
+ * different from a real, recorded zero. Use the selected period's end. */
+export function missingMeasure(stats: Stats, shown: string[], measure: Measure, end: number) {
+  const reporting = shown.filter((a) => reports(stats, a, measure));
+  if (!reporting.length) return "Not reported";
+  if (!reporting.some((a) => stats.firstAt[a] < end)) return "Not recorded";
+  return null;
 }
 
 export interface Coverage {
@@ -286,6 +362,14 @@ export function colorsFor(agents: string[], registry: Record<string, { chart?: s
   let spare = 0;
   for (const a of agents) out[a] = registry[a]?.chart ?? SPARE_COLORS[spare++] ?? OTHER_COLOR;
   return out;
+}
+
+/** One pattern per chart colour, assigned before filtering. Further series
+ * sharing OTHER_COLOR carry their own number instead of reusing a pattern. */
+const PATTERNS = ["M0 4H8", "M-2 6L6 -2M2 10L10 2", "M4 0V8", "M1 4H7M4 1V7", "M-2 2L6 10M2 -2L10 6", "M0 6L4 2L8 6", "M1 1L7 7M1 7L7 1"];
+
+export function seriesPatterns(agents: string[]) {
+  return Object.fromEntries(agents.map((agent, index) => [agent, { number: index + 1, path: PATTERNS[index] ?? null }]));
 }
 
 /**

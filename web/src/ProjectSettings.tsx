@@ -1,7 +1,7 @@
 // A project in the Workbench's inspector: whether agents may claim its tasks, who offers them, what their completion
 // needs, the owner's guidelines and the sessions' roles. The Workbench lists affected claims, offers and roles
 // before the owner confirms a write-mode change (project-settings.ts).
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { AGENT_WRITE_MODES, type AgentWriteMode, type Board } from "../../src/api-types.ts";
 import { api, type Session } from "./api.ts";
 import { ProjectGuidelines } from "./BoardGuidelines.tsx";
@@ -15,6 +15,7 @@ import { OrganizeSetting } from "./SessionOrganization.tsx";
 import { ORGANIZE_SETTING } from "./session-places.ts";
 import { TeamSetting, teamSupported, useOpenRun } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
+import { Notice } from "./ui/index.ts";
 
 type Act = (run: () => Promise<unknown>) => void;
 
@@ -99,8 +100,23 @@ export function ProjectSettings({
   changes: EventTarget;
   /** The last list of guidelines read: it says whether the running engine keeps any. */
   guidelines: GuidelinesListState;
-  act: Act;
+  act: (run: () => Promise<unknown>, local: (reason: string | null) => void) => void;
 }) {
+  // This editor is keyed by project. Keep a reply with its setting and ignore older replies if the owner
+  // changed the same setting again while a save was in flight.
+  type Policy = "claims" | "offers" | "reviews" | "team" | "organization";
+  const [outcomes, publish] = useState<Partial<Record<Policy, { reason?: string | null }>>>({});
+  const save =
+    (policy: Policy): Act =>
+    (run) => {
+      const attempt = {};
+      publish((old) => ({ ...old, [policy]: attempt }));
+      act(run, (reason) => publish((old) => (old[policy] === attempt ? { ...old, [policy]: { reason } } : old)));
+    };
+  const feedback = (policy: Policy) => {
+    const reason = outcomes[policy]?.reason;
+    return reason === undefined ? null : <Notice tone={reason ? "danger" : "success"}>{reason || "Changes saved."}</Notice>;
+  };
   const settings = board.projects.find((p) => p.project === id);
   const mode = settings?.mode ?? "off";
   if (!id) return <p>Tasks without a project have no project roles or guidelines.</p>;
@@ -163,17 +179,22 @@ export function ProjectSettings({
         )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
-          <ModeSetting project={id} board={board} changes={changes} act={act} />
-          {offers && <OffersSetting project={id} settings={settings} act={act} />}
+          <ModeSetting project={id} board={board} changes={changes} act={save("claims")} />
+          {feedback("claims")}
+          {offers && <OffersSetting project={id} settings={settings} act={save("offers")} />}
+          {feedback("offers")}
           {offers && returning && <small>{returning}</small>}
-          {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
-          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
-          <OrganizeSetting project={id} settings={settings} save={(organize) => act(() => api.setProjectOrganize(id, organize))} />
+          {reviews && <ReviewSettings project={id} settings={settings} act={save("reviews")} />}
+          {feedback("reviews")}
+          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={save("team")} />}
+          {feedback("team")}
+          <OrganizeSetting project={id} settings={settings} save={(organize) => save("organization")(() => api.setProjectOrganize(id, organize))} />
+          {feedback("organization")}
         </details>
       </section>
       <section>
         {rolesSupported(board) ? (
-          <BoardRoles project={id} board={board} sessions={input} mode={mode} changes={changes} act={act} />
+          <BoardRoles key={id} project={id} board={board} sessions={input} mode={mode} changes={changes} />
         ) : (
           <p>{ROLES_NEED_RESTART}</p>
         )}

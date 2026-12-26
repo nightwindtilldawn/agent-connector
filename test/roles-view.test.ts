@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { ROLES_NEED_RESTART, rolesFor, rolesSupported } from "../web/src/roles-view.ts";
+import { afterGrant, changeRole, roleSession, ROLES_NEED_RESTART, rolesFor, rolesSupported } from "../web/src/roles-view.ts";
 
 // The board as the engine before designations answered it: board/1 with tasks, counts and projects, and nothing else.
 const BEFORE = {
@@ -57,4 +57,48 @@ test("both role pickers offer a project only its own roles: neither lists the bo
     assert.match(source, /rolesFor\(board, project\)/, file);
     assert.doesNotMatch(source, /board\.roles\b/, file);
   }
+});
+
+const typed = { project: "one", typed: "  sample:missing  ", picked: "", role: "reviewer" };
+const picked = { ...typed, picked: "sample:listed", typed: "" };
+
+test("a role request trims the submitted key only, rejects malformed input and rechecks current candidates", () => {
+  const offered = new Set([picked.picked]);
+  assert.equal(roleSession(typed, offered), "sample:missing");
+  assert.equal(typed.typed, "  sample:missing  ");
+  assert.equal(roleSession({ ...picked, typed: "bad key" }, offered), "");
+  assert.equal(roleSession(picked, offered), picked.picked);
+  offered.clear();
+  assert.equal(roleSession(picked, offered), "");
+});
+
+test("refused, failed and unconfirmed role changes retain the exact input and selection", async () => {
+  const refused = await changeRole("live", async () => ({ ok: true, result: { state: "ended", reason: "designation-ended" } }));
+  const failed = await changeRole("live", async () => {
+    throw new Error("Session isn't listed.");
+  });
+  assert.deepEqual(refused, { applied: false, reason: "Not applied (ended) · designation ended" });
+  assert.deepEqual(failed, { applied: false, reason: "Session isn't listed." });
+  for (const result of [
+    refused,
+    failed,
+    await changeRole("live", async () => ({ ok: false, result: { state: "live" } })),
+    await changeRole("live", async () => ({ ok: true, result: { state: "ended" } })),
+    await changeRole("ended", async () => ({ ok: true, result: { state: "ended", reason: "designation-ended" } })),
+  ]) {
+    assert.equal(result.applied, false);
+    for (const draft of [typed, picked]) assert.equal(afterGrant(draft, draft, result), draft);
+  }
+});
+
+test("an applied role or exclusive replacement clears only its submitted draft and keeps the role", async () => {
+  const sent = Promise.withResolvers<{ ok: true; result: { state: string; replaced: string[] } }>();
+  const waiting = changeRole("live", () => sent.promise);
+  const newer = [{ ...typed }, { ...typed, project: "two" }, { ...typed, role: "leader" }, picked, { ...typed, typed: "sample:new" }];
+  sent.resolve({ ok: true, result: { state: "live", replaced: ["old-holder"] } });
+  const result = await waiting;
+  assert.equal(result.applied, true);
+  for (const draft of [typed, picked]) assert.deepEqual(afterGrant(draft, draft, result), { ...draft, typed: "", picked: "" });
+  for (const edit of newer) assert.equal(afterGrant(edit, typed, result), edit);
+  assert.deepEqual(await changeRole("ended", async () => ({ ok: true, result: { state: "ended" } })), { applied: true });
 });

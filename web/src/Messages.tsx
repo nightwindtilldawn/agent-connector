@@ -125,6 +125,56 @@ export function messageSessionNames(people: Map<string, Participant>, sessions: 
   return { name: (p: Participant) => names.get(address(p)) ?? agentName(p), ambiguous };
 }
 
+// In short panes the filters or addresses scroll with the content. CSS can reset
+// scrollTop to zero before ResizeObserver runs, so remember the last reading
+// position relative to the content, independent of which box owns the scroll.
+function keepMessagePosition(content: HTMLElement | null) {
+  const pane = content?.parentElement;
+  if (!content || !pane) return;
+  const host = () => (getComputedStyle(content).overflowY === "visible" ? pane : content);
+  const headerHeight = () => content.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+  let current = host();
+  let position = 0;
+  // Wheel and Page Up can leave focus on a control the reader has passed.
+  // Only follow focus through a resize if it was still in view beforehand.
+  let away = false;
+  const rememberFocus = () => {
+    const focus = document.activeElement;
+    if (!focus || focus === content || !pane.contains(focus)) return;
+    const bounds = (content.contains(focus) ? current : pane).getBoundingClientRect();
+    const rect = focus.getBoundingClientRect();
+    away = rect.bottom <= bounds.top || rect.top >= bounds.bottom;
+  };
+  const remember = () => {
+    if (!pane.clientHeight || current !== host()) return;
+    position = current === pane ? pane.scrollTop - headerHeight() : content.scrollTop;
+    rememberFocus();
+  };
+  remember();
+  const observer = new ResizeObserver(() => {
+    if (!pane.clientHeight) return;
+    const next = host();
+    if (current !== next) {
+      current = next;
+      current.scrollTop = position > 0 ? position + (current === pane ? headerHeight() : 0) : 0;
+    }
+    const focus = document.activeElement;
+    if (!away && focus && focus !== content && pane.contains(focus) && focus.matches(":focus-visible")) {
+      focus.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  });
+  observer.observe(pane);
+  pane.addEventListener("focusin", rememberFocus);
+  pane.addEventListener("scroll", remember);
+  content.addEventListener("scroll", remember);
+  return () => {
+    observer.disconnect();
+    pane.removeEventListener("focusin", rememberFocus);
+    pane.removeEventListener("scroll", remember);
+    content.removeEventListener("scroll", remember);
+  };
+}
+
 export function MessagesPage({
   changes,
   sessions,
@@ -151,6 +201,7 @@ export function MessagesPage({
   const [session, setSession] = useState<string>(() => window.history.state?.messageList?.session ?? "");
   const [state, setState] = useState<string>(() => window.history.state?.messageList?.state ?? "");
   const journal = useRef<HTMLElement>(null);
+  useLayoutEffect(() => keepMessagePosition(journal.current), []);
   const inspector = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const showInspectorButton = useRef<HTMLButtonElement>(null);
@@ -394,7 +445,7 @@ export function MessagesPage({
             </div>
           )}
         </div>
-        <div id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
+        <div key={active?.id} id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
           {panel === "details" &&
             (active && rows ? (
               <>
@@ -404,7 +455,6 @@ export function MessagesPage({
                   openSession={(key) => openSession(key, active.id)}
                   onRefused={onRefused}
                   notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
-                  key={active.id}
                   m={active}
                   rows={rows}
                   name={name}
@@ -609,7 +659,7 @@ export function MessageDetails({
   const byEngine = !("agent" in m.from) && m.from.kind === "system";
   const canAttemptAgain = undelivered && m.text !== null && !byEngine;
   return (
-    <div className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
+    <div ref={keepMessagePosition} className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
       {mobileFeedback}
       <section>
         <div className="msg-evidence">

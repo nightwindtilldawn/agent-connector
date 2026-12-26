@@ -123,7 +123,7 @@ Import them from `./ui/index.ts`.
 
 | Component | Use | Notes |
 | --- | --- | --- |
-| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. Give it a `subject` (what it does, and to what) when its page can be read again while it is held: a press then acts only if that is the same at its release as at its start, by mouse, touch, Space or Enter, and a key held down presses once. A button that writes says in its `subject` everything its request carries (which project, which run, which record, and the request itself), and sends what it was drawn with: make both from one value, as `pressSends` in `web/src/TeamParts.tsx` does, and build nothing of the request anew when the press is released. |
+| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). Use `wrap` for a long action or rule that must remain readable in a narrow card. `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. Give it a `subject` (what it does, and to what) when its page can be read again while it is held: a press then acts only if that is the same at its release as at its start, by mouse, touch, Space or Enter, and a key held down presses once. A button that writes says in its `subject` everything its request carries (which project, which run, which record, and the request itself), and sends what it was drawn with: make both from one value, as `pressSends` in `web/src/TeamParts.tsx` does, and build nothing of the request anew when the press is released. |
 | `IconButton` | An action shown only as an icon (refresh, close, back) | `label` is required. It becomes the accessible name and the tooltip. `subject`, as on `Button`, where the page can change what it does while it is held. `busy` with `spinIcon` turns the icon itself while working. |
 | `Actions` | Every group of adjacent controls | Spacing is `--gap-controls`. `align="end"` for a form's closing actions. |
 | `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. Give it a `subject` (an id, with its revision) when what it is about can change behind it: the question then closes and says so, and confirms nothing. Where confirming writes, the `subject` is everything the request carries, as on a `Button` (`confirmSends`). While it is `disabled`, an open question can only be cancelled. |
@@ -153,8 +153,8 @@ from `settingsParts.tsx`. Agents, Usage & Billing and Capabilities use it.
 - **Announcements.** Screen readers hear `progress` while a read runs. After a refresh someone asked for, they
   hear `done`.
 - **Drafts.** `refresh` resolves `true` once the page shows the new state. A refresh replaces only what the engine
-  reports. A field being edited keeps its draft unless the saved value itself changed. Key editors by the saved
-  revision, not by the read.
+  reports. A field being edited keeps its draft unless the saved value itself changed. Key replaceable editors by the saved
+  revision. Retain unsaved billing drafts across revision changes and require explicit review of the changed terms.
 - **Failure.** `refresh` resolves `false` when any of its reads fails, even if others worked. The page shows what
   it could read, keeps the rest as it was, drafts included, and shows a danger `Notice` at the top titled "<what>
   not updated". A read in the background (an engine event) stays quiet and keeps the last good state. Reads that
@@ -182,7 +182,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. |
 | `Checkbox` | An option inside a form that is saved with the form, or a consent. `consent` for a sentence or two the person confirms; `help` for a line under the label. Other attributes (`aria-label`, `value`) reach the native input. |
 | `Segmented` | One of two to four short options, applied at once. Arrow keys move the selection. `size="sm"` inside panels. |
-| `ChoiceList` | One of a few options, each needing a line of explanation. |
+| `ChoiceList` | One of a few options, each needing a line of explanation. Labels may include a measured quantity or status. Keep the label free of nested controls. |
 | `Select` | One of many options, or options that change at run time. |
 
 ### Fields
@@ -211,7 +211,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
-| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` draws it as a drawer at the right edge; `footer` for its closing actions. It renders nothing while closed. Nothing inside it opens another surface behind it, where it couldn't be reached: a control that leaves the page or opens Settings closes the dialog first, and what was entered is kept outside the form so that it is there when the dialog opens again. A second native dialog opened from inside one is drawn over it by the browser. |
+| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
 | `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
@@ -288,7 +288,7 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 - **The Settings section list** is a tablist that Settings draws itself (`role="tab"`). It is the only button a
   Settings page draws without `./ui`.
 - **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
-  `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices.
+  `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices. Provider questions that must start unanswered keep their native radio groups and use the shared `ui-checkbox` label. Multiple answers use `Checkbox`.
 - **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
   badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96),
   the tooltip's widest line (280), a dialog's widths (520, 760 wide, 560 as a drawer) and tallest (86vh), a menu's
@@ -305,16 +305,23 @@ observations). A few older Messaging and Knowledge class names that markup still
 in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
-only shrink:
+only shrink. The test counts references per file, including in files that already use a class.
 
 | Class | Files | Moves to | Owner |
 | --- | --- | --- | --- |
-| `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardRoles.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
-| `ms-input` | `BoardOffers.tsx`, `BoardRoles.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
-| `segmented` | `Stats.tsx` | `Segmented` | Statistics |
+| `wb-btn` | `GroupingPreview.tsx`, `ImportGrouping.tsx`, `InitiativePanel.tsx`, `InitiativeSettings.tsx`, `Responsibilities.tsx`, `ScopeControls.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
+| `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
+| `ms-input` | `BoardOffers.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
 | `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
 
 When a file moves over, remove it from the test's list and from this table in the same change.
+
+The Workbench list, reorder and role controls share keyboard handlers with their rows. Move each family
+when changing that workflow, and test the row action separately from nested actions. Retain the immediate
+confirmation and pending behavior of remaining offer, approval and task actions when converting them.
+The provider question form retains native radio grouping and uses the multiline option layout for
+wrapping labels. Statistics uses a native select through `Select` for its date range, with `ChoiceList` for
+the measures and `Segmented` for chart or table. The old `segmented` class is retired.
 
 ## Adding a component or variant
 
@@ -334,7 +341,7 @@ Every change to the interface is reviewed with screenshots:
    This uses a private engine with synthetic data and writes every Settings page in light and dark, wide
    (1100px) and narrow (600px). It also writes the whole Agents page, Shared Memory with the Project Trusted
    editor, and each page refresh's tooltip and failure notice. The window signs in as the desktop app does, so
-   Usage & Billing is editable, but nothing is ever saved. On Agents and Usage & Billing the checks confirm that:
+   The private renderer intercepts billing writes to exercise Save and refusal without sending any to the engine. On Agents and Usage & Billing the checks confirm that:
    - the refresh sits right before Close, and the page has no other refresh button;
    - a draft (a typed workspace, an unsaved billing change) survives both a refresh and a failed one;
    - a failed refresh shows its notice, and the next refresh that succeeds clears it;
@@ -347,6 +354,20 @@ Every change to the interface is reviewed with screenshots:
    Compare the two sets side by side.
 3. Check keyboard use by hand: Tab order, focus outline, arrow keys in segmented and choice lists, Escape.
 4. A reviewer who didn't write the change approves the screenshots and the code.
+
+### Cross-page checks
+
+Run `npm run test:interface` for the Windows CI smoke test. It builds the page, opens an offscreen window
+in a temporary profile and uses only the private preview engine. Review the pictures in `dist/interface`.
+It checks decision contrast, wrapping, Markdown, keyboard traversal and return, and preserved drafts and
+panel sizes. It includes both themes, 320 CSS pixels and page zoom through 200%. It does not change the
+Windows display scale. The 160 CSS pixel minimum for a reply is a regression threshold for these fixtures.
+
+When changing the shared primitives, also run the Settings checks above. Exercise the Workbench drawers
+with a nested dialog, keyboard and backdrop. Verify both the selected cue and the focus ring in forced
+colors. Check that long session names stay distinguishable in the rail and results after filtering. For
+short Team rooms, use the [Team checks](team.md). Review with a screen reader and native Windows display
+scaling before release. A screenshot alone cannot show where keyboard focus goes on dismissal.
 
 The screenshots from introducing this system are in `docs/screenshots/settings-agents-*`, `settings-billing-*` and
 `settings-knowledge-*`, before and after.

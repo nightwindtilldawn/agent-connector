@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
 import { claudeAgent } from "../../src/api-routes/claude-agent.ts";
-import { Actions, Button, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
+import { providerSelection } from "./native-options.ts";
+import { Actions, Button, EmptyState, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
 type Preview = Awaited<ReturnType<typeof api.nativeOptions>>;
@@ -9,9 +10,23 @@ type Models = Awaited<ReturnType<typeof api.nativeModels>>["models"];
 
 // Keep a successful launch separate from discovery. Retry only the lookup,
 // never the original launch, if indexing is slow or native setup needs input.
-export function NewSession({ projects, initial, open }: { projects: Project[]; initial: string; open: (key: string, title: string) => void }) {
-  const [choice, choose] = useState({ id: initial });
+export function NewSession({
+  projects,
+  initial,
+  open,
+  settingsOpen,
+  onCapabilities,
+}: {
+  projects: Project[];
+  initial: string;
+  open: (key: string, title: string) => void;
+  settingsOpen?: boolean;
+  onCapabilities: () => void;
+}) {
+  const form = useRef<HTMLFormElement>(null);
+  const [choice, choose] = useState<{ id: string; recovering?: string }>({ id: initial });
   const project = choice.id;
+  const current = projects.some((p) => p.id === project);
   const [preview, setPreview] = useState<Preview>();
   const [selected, select] = useState("");
   const [name, setName] = useState("");
@@ -26,6 +41,16 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
 
   const mounted = useRef(false);
   const submitted = useRef(false);
+  // Settings covers the form without unmounting it. On return discard the previous preview, never the
+  // chosen project or session name. A launched or uncertain session must stay on its own recovery path.
+  function refresh(id: string, recovering?: string) {
+    if (submitted.current) return;
+    choose({ id, recovering });
+    setPreview(undefined);
+    select("");
+    fail("");
+    failReview("");
+  }
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -34,13 +59,21 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   }, []);
   useEffect(() => {
     const project = choice.id;
-    if (!project) return;
+    if (settingsOpen || submitted.current) return;
+    if (choice.recovering !== undefined) form.current?.querySelector<HTMLElement>("[name=project]")?.focus();
+    if (!project || !current) {
+      setPreview(undefined);
+      select("");
+      return;
+    }
+    fail("");
     let active = true;
     api.nativeOptions(project).then(
       (data) => {
-        if (!active || data.project !== project) return;
+        if (!active) return;
+        if (data.project !== project) return fail("These options belong to another project. Refresh options to try again.");
         setPreview(data);
-        select(data.options.find((x) => !x.disabled)?.id ?? data.options[0]?.id ?? "");
+        select(providerSelection(data.options, choice.recovering));
       },
       (e) => {
         if (active) fail(e.message);
@@ -49,9 +82,8 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
     return () => {
       active = false;
     };
-  }, [choice]);
-  const current = projects.some((p) => p.id === project);
-  const option = preview?.options.find((x) => x.id === selected);
+  }, [choice, current, settingsOpen]);
+  const option = current && preview?.project === project ? preview.options.find((x) => x.id === selected) : undefined;
   const token = option?.models && !option.disabled ? preview?.token : undefined;
   useEffect(() => {
     setModel("");
@@ -166,25 +198,20 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
     );
   return (
     <form
+      ref={form}
       className="ui-stack"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
     >
-      <Select
-        label="Project"
-        value={project}
-        disabled={submitted.current}
-        help={project}
-        onChange={(e) => {
-          choose({ id: e.target.value });
-          setPreview(undefined);
-          select("");
-          fail("");
-        }}
-      >
+      <Select label="Project" name="project" value={project} disabled={submitted.current} help={project} onChange={(e) => refresh(e.target.value)}>
         <option value="">Choose a project</option>
+        {project && !current && (
+          <option disabled value={project}>
+            Project no longer available
+          </option>
+        )}
         {projects
           .filter((p) => p.id)
           .map((p) => (
@@ -193,23 +220,46 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
             </option>
           ))}
       </Select>
-      {preview && (
+      {current && preview && (
         <>
-          <Select label="Provider" value={selected} disabled={submitted.current} onChange={(e) => select(e.target.value)}>
-            {preview.options.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
+          {preview.options.length > 0 && (
+            <Select label="Provider" name="provider" value={selected} disabled={submitted.current} onChange={(e) => select(e.target.value)}>
+              {!selected && <option value="">Choose a provider</option>}
+              {preview.options.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+              <option disabled value={claudeAgent.id}>
+                {claudeAgent.name} · API (live requests off)
               </option>
-            ))}
-            <option disabled value={claudeAgent.id}>
-              {claudeAgent.name} · API (live requests off)
-            </option>
-          </Select>
-          {!option ? (
-            <p>No native provider is available.</p>
-          ) : option.disabled ? (
-            <p role="status">{option.disabled}</p>
-          ) : (
+            </Select>
+          )}
+          {(!preview.options.length || option?.disabled) && (
+            <EmptyState
+              action={
+                <>
+                  <Button
+                    subject={JSON.stringify(["capabilities", project, selected])}
+                    onClick={() => {
+                      refresh(project, selected);
+                      onCapabilities();
+                    }}
+                  >
+                    Check capabilities
+                  </Button>
+                  <Button subject={JSON.stringify(["options", project, selected])} onClick={() => refresh(project, selected)}>
+                    Refresh options
+                  </Button>
+                </>
+              }
+            >
+              <span role="status">{option?.disabled || `No native provider is available. Live API requests for ${claudeAgent.name} are off.`}</span>
+              <br />
+              Returning from Settings checks this project again.
+            </EmptyState>
+          )}
+          {option && !option.disabled && (
             <>
               {option.models && (
                 <Select
@@ -253,16 +303,10 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
         </>
       )}
       {project && !current && <p role="alert">This project is no longer available.</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <Notice tone="danger">{error}</Notice>}
       <Actions>
-        {error && !submitted.current && (
-          <Button
-            onClick={() => {
-              setPreview(undefined);
-              fail("");
-              choose({ id: project });
-            }}
-          >
+        {current && error && !submitted.current && (
+          <Button subject={JSON.stringify(["options", project, selected])} onClick={() => refresh(project, selected)}>
             Refresh options
           </Button>
         )}
@@ -270,7 +314,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
           {busy ? "Opening session…" : checking ? "Checking settings…" : unseen ? "Check settings" : "Create session"}
         </Button>
       </Actions>
-      {project && !preview && !error && <small role="status">Checking project and providers…</small>}
+      {project && current && !preview && !error && <small role="status">Checking project and providers…</small>}
       {unseen && !error && (
         <small role="status">
           {checking ? `Asking ${option?.name}…` : `Checking starts ${option?.name} in this project to read its settings. It creates no session.`}

@@ -4,14 +4,26 @@ const RIGHT_WIDTH_KEY = "agent-connector.details-width";
 const DEFAULT_WIDTH = 300;
 const MAX_WIDTH = 560;
 
+const CENTER_MIN = 320;
+const DETAILS_MIN = 220;
+
+/** Do not write these temporary sizes back to either saved preference. */
+export function paneLayout(viewport: number, preferred: number, minimum: number) {
+  const maxSidebar = Math.max(0, viewport - CENTER_MIN);
+  const sideDrawer = maxSidebar < minimum;
+  const sidebar = sideDrawer ? 0 : Math.min(preferred, maxSidebar);
+  const available = viewport - sidebar;
+  return { sidebar, maxSidebar, available, sideDrawer, detailsDrawer: available < CENTER_MIN + DETAILS_MIN };
+}
+
 export function rightPanelBounds(available: number) {
   // Keep 320px for the center when possible. In a tight window split the remaining space.
   const room = Math.max(0, available);
-  const max = Math.min(MAX_WIDTH, Math.max(room - 320, Math.min(220, Math.floor(room / 2))));
-  return { min: Math.min(220, Math.floor(room * 0.4)), max, reset: DEFAULT_WIDTH, step: 16 };
+  const max = Math.min(MAX_WIDTH, Math.max(room - CENTER_MIN, Math.min(DETAILS_MIN, Math.floor(room / 2))));
+  return { min: Math.min(DETAILS_MIN, Math.floor(room * 0.4)), max, reset: DEFAULT_WIDTH, step: 16 };
 }
 
-export function RightPanelDivider({ sidebarWidth, defaultWidth = DEFAULT_WIDTH }: { sidebarWidth: number; defaultWidth?: number }) {
+export function RightPanelDivider({ available, defaultWidth = DEFAULT_WIDTH }: { available: number; defaultWidth?: number }) {
   const [preferred, setPreferred] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(RIGHT_WIDTH_KEY));
@@ -19,13 +31,7 @@ export function RightPanelDivider({ sidebarWidth, defaultWidth = DEFAULT_WIDTH }
     } catch {} // Storage can be unavailable in a browser.
     return defaultWidth;
   });
-  const [viewport, setViewport] = useState(() => document.documentElement.clientWidth);
-  useLayoutEffect(() => {
-    const resize = () => setViewport(document.documentElement.clientWidth);
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-  const bounds = rightPanelBounds(viewport - sidebarWidth);
+  const bounds = rightPanelBounds(available);
   const clamp = (value: number) => Math.min(bounds.max, Math.max(bounds.min, Math.round(value)));
   const width = clamp(preferred);
   useLayoutEffect(() => {
@@ -67,6 +73,12 @@ export function ResizeHandle({
   const direction = rightPanel ? -1 : 1;
   const dragClass = rightPanel ? "resizing-right" : "resizing";
   const start = useRef<{ x: number; w: number } | null>(null);
+  useLayoutEffect(
+    () => () => {
+      if (start.current) document.documentElement.classList.remove(dragClass);
+    },
+    [dragClass],
+  );
   const stop = () => {
     start.current = null;
     document.documentElement.classList.remove(dragClass);

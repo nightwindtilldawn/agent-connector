@@ -4,67 +4,205 @@
 // A menu's rows act for the owner like buttons do, and the page under an open menu is read again like any other: each
 // row follows its press (`subject`, press-state.ts), so a press that began on a row while it stood for one thing
 // chooses nothing once it stands for another.
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button, type ButtonProps, IconButton, usePress } from "./Button.tsx";
 import { shiftInto } from "./fit.ts";
 import { CheckIcon, ChevronDownIcon, CloseIcon } from "./icons.tsx";
 
 const cls = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(" ");
 
-/**
- * A modal dialog. The browser keeps the focus inside it and gives it back on closing. `side` draws it as a panel
- * at the window's right edge, for something read beside the page. Nothing is drawn while it is closed.
- */
-export function Dialog({
-  open,
-  title,
-  onClose,
-  side = false,
-  wide = false,
-  footer,
-  children,
-}: {
-  open: boolean;
+interface DialogProps {
   title: string;
   onClose: () => void;
-  side?: boolean;
+  /** true and "right" open at the right edge. */
+  side?: boolean | "left" | "right";
+  /** Responsive pane. While docked, draw its children in the page as ordinary landmarks. */
+  docked?: boolean;
+  /** The children fill the dialog and supply their own heading and close control. */
+  panel?: boolean;
+  /** Close the native dialog temporarily, keeping the form mounted while Settings is on top. */
+  suspended?: boolean;
+  /** A preferred starting control and the fallback if the original opener is gone. */
+  initialFocus?: RefObject<HTMLElement | null>;
+  returnFocus?: RefObject<HTMLElement | null>;
+  className?: string;
   wide?: boolean;
   /** The dialog's actions, at its foot. */
   footer?: ReactNode;
   children: ReactNode;
-}) {
+}
+
+/** Native modal isolation. Close while the element is still connected so the browser can restore the opener. */
+export function Dialog({ open, ...props }: DialogProps & { open: boolean }) {
+  return open ? <OpenDialog {...props} /> : null;
+}
+
+function tabStops(root: HTMLElement) {
+  return [...root.querySelectorAll<HTMLElement>("button, a[href], input, textarea, select, summary, [tabindex], [contenteditable=true]")].filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.matches(":disabled") &&
+      !el.closest("[inert], details:not([open]) > :not(summary)") &&
+      el.getClientRects().length &&
+      getComputedStyle(el).visibility === "visible",
+  );
+}
+
+// Chromium includes overflowing regions without controls in the Tab order. Look only
+// beyond the outer controls. The browser handles everything between them, including
+// nested forms. Standard dialogs, custom panels and drawers can all have such regions.
+function tabEdge(root: HTMLElement, control: HTMLElement | undefined, start: boolean) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  if (control) walker.currentNode = control;
+  const next = () => (start && control ? walker.previousNode() : walker.nextNode());
+  let edge = control;
+  for (let el = next(); el; el = next()) {
+    if (!(el instanceof HTMLElement) || el.hasAttribute("tabindex") || (control && el.contains(control))) continue;
+    if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
+    if (el.closest("[inert], details:not([open]) > :not(summary)")) continue;
+    const { overflowX, overflowY, visibility } = getComputedStyle(el);
+    const scrolls = (value: string) => value === "auto" || value === "scroll";
+    if (visibility !== "visible") continue;
+    if ((scrolls(overflowY) && el.scrollHeight > el.clientHeight) || (scrolls(overflowX) && el.scrollWidth > el.clientWidth)) {
+      edge = el;
+      if (!control && start) break;
+    }
+  }
+  return edge;
+}
+
+// At the ends of a drawer keep Tab in the window as well as out of the underlying page. Leave movement
+// between controls (radio groups, menu rows, etc.) to the browser and to the controls themselves.
+function wrapTab(this: HTMLDialogElement, event: globalThis.KeyboardEvent) {
+  if (event.key !== "Tab" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const active = document.activeElement;
+  if (active?.closest("dialog") !== this) return;
+  const controls = tabStops(this);
+  const first = tabEdge(this, controls[0], true),
+    last = tabEdge(this, controls.at(-1), false);
+  if (active === this || active === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
+// A trigger may be rendered again only after this update. Don't override native return to a task
+// row, a new modal, or an explicit focus destination chosen by the page in the same update.
+function restoreIfLost(opener?: RefObject<HTMLElement | null>) {
+  if (opener)
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) opener.current?.focus();
+    });
+}
+
+function focusDocked(host: HTMLElement, retained: HTMLElement | null) {
+  // The modal's Close button and footer disappear when the content docks. A read-only details pane
+  // may have no controls at all, in which case land on the pane without adding a Tab stop.
+  retained?.focus();
+  if (host.contains(document.activeElement)) return;
+  const target = tabStops(host)[0] ?? host.querySelector<HTMLElement>("nav, aside, [role=region], :scope > *");
+  if (!target) return;
+  if (target.tabIndex < 0) target.tabIndex = -1;
+  target.focus();
+}
+
+function OpenDialog({ title, onClose, side = false, docked, panel, suspended, initialFocus, returnFocus, className, wide, footer, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const resume = useRef<HTMLElement | null>(null);
+  const invoker = useRef<HTMLElement | null>(null);
+  const opener = useRef(returnFocus);
+  opener.current = returnFocus;
   const heading = useId();
+  // A portal's destination stays the same across resizes. Move just its host between the ordinary page and
+  // the top layer, preserving component state, text selections, open disclosures and scroll positions.
+  const [host] = useState(() => {
+    if (docked === undefined || typeof document === "undefined") return null;
+    const node = document.createElement("div");
+    node.className = "ui-dialog-host";
+    return node;
+  });
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
-  }, [open]);
-  if (!open) return null;
+    el.addEventListener("keydown", wrapTab);
+    return () => {
+      el.removeEventListener("keydown", wrapTab);
+      const wasInside = el.open || dock.current?.contains(document.activeElement);
+      if (el.open) el.close();
+      if (wasInside) restoreIfLost(opener.current);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const current = document.activeElement;
+    const wasInside = el.contains(current);
+    const retained = current instanceof HTMLElement && host?.contains(current) ? current : null;
+    const destination = docked ? dock.current : panel ? el : body.current;
+    if (host && destination && host.parentNode !== destination) {
+      if (host.isConnected && destination.moveBefore) destination.moveBefore(host, null);
+      else destination.append(host);
+    }
+    if (docked || suspended) {
+      if (el.open) {
+        if (!docked && wasInside && current instanceof HTMLElement) resume.current = current;
+        el.close();
+        if (docked && wasInside && host) focusDocked(host, retained);
+        else restoreIfLost(opener.current);
+      } else if (!docked && retained) restoreIfLost(opener.current);
+    } else if (!el.open) {
+      // Settings can suspend a drawer and the dialog opened from it together. When the drawer
+      // reopens, its initial control has focus. Restore the original button before showModal
+      // remembers where to return. A dockable pane can have a different opener on each showing.
+      if (!host) {
+        if (invoker.current?.isConnected) invoker.current.focus({ preventScroll: true });
+        else invoker.current = current instanceof HTMLElement ? current : null;
+      }
+      el.showModal();
+      (retained ?? resume.current ?? initialFocus?.current)?.focus();
+      resume.current = null;
+    }
+  }, [host, docked, suspended, panel, initialFocus]);
+  if (!host && docked) return children;
+  const content = host ? null : children;
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes a dialog natively; the click is on its backdrop only
-    <dialog
-      ref={ref}
-      className={cls("ui-dialog", side && "ui-dialog--side", wide && "ui-dialog--wide")}
-      aria-labelledby={heading}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose();
-      }}
-    >
-      <div className="ui-dialog-box">
-        <header className="ui-dialog-head">
-          <h2 id={heading}>{title}</h2>
-          <IconButton label="Close" icon={<CloseIcon />} onClick={onClose} />
-        </header>
-        <div className="ui-dialog-body">{children}</div>
-        {footer && <footer className="ui-dialog-foot">{footer}</footer>}
-      </div>
-    </dialog>
+    <>
+      {host && <div className="ui-dialog-host" ref={dock} />}
+      {host && createPortal(children, host)}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes a dialog natively; the click is on its backdrop only */}
+      <dialog
+        ref={ref}
+        className={cls("ui-dialog", side && "ui-dialog--side", side === "left" && "ui-dialog--left", wide && "ui-dialog--wide", className)}
+        aria-label={panel ? title : undefined}
+        aria-labelledby={panel ? undefined : heading}
+        onCancel={(e) => {
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          onClose();
+        }}
+        onClick={(e) => {
+          if (e.target === ref.current) onClose();
+        }}
+      >
+        {panel ? (
+          content
+        ) : (
+          <div className="ui-dialog-box">
+            <header className="ui-dialog-head">
+              <h2 id={heading}>{title}</h2>
+              <IconButton label="Close" icon={<CloseIcon />} onClick={onClose} />
+            </header>
+            <div className="ui-dialog-body" ref={body}>
+              {content}
+            </div>
+            {footer && <footer className="ui-dialog-foot">{footer}</footer>}
+          </div>
+        )}
+      </dialog>
+    </>
   );
 }
 

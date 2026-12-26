@@ -1,4 +1,5 @@
 // What the roles panel needs from the engine's board, apart from React so it can be tested (test/roles-view.test.ts).
+import { notApplied } from "./confirmation.ts";
 
 /**
  * Whether the engine that answered knows designations. The page is read from disk and can be newer than the engine
@@ -21,6 +22,45 @@ export function rolesFor<R extends { id: string; team?: true }>(board: { roles: 
 
 /** A session as the engine names it: "<agent>:<session id>". */
 export const SESSION_KEY = /^[\w-]{1,40}:[\w-]{1,128}$/;
+
+/** Each edit creates a new draft, even when the owner types the same key again. */
+export interface RoleDraft {
+  project: string;
+  picked: string;
+  typed: string;
+  role: string;
+}
+
+/** The request trims a typed key. The field keeps the owner's exact text. Only offer a pick still listed. */
+export function roleSession({ typed, picked }: RoleDraft, offered: ReadonlySet<string>) {
+  const key = typed.trim();
+  if (key) return SESSION_KEY.test(key) ? key : "";
+  return offered.has(picked) ? picked : "";
+}
+
+export type RoleResult = { applied: true } | { applied: false; reason: string };
+
+/** A refused write can be an HTTP error or an answered decision with a reason. Require the requested state. */
+export async function changeRole(
+  expected: "live" | "ended",
+  run: () => Promise<{ ok: boolean; result: { state: string; reason?: string } }>,
+): Promise<RoleResult> {
+  try {
+    const response = await run();
+    const refusal = notApplied(response?.result ?? {});
+    if (refusal) return { applied: false, reason: refusal };
+    if (response?.ok !== true || response.result?.state !== expected)
+      return { applied: false, reason: "The change wasn't confirmed. Check the live roles before trying again." };
+    return { applied: true };
+  } catch (error) {
+    return { applied: false, reason: error instanceof Error ? error.message : "Could not change this role." };
+  }
+}
+
+/** A reply for an earlier edit, even of the same project, session and role, can't erase a new choice. */
+export function afterGrant(current: RoleDraft, submitted: RoleDraft, result: RoleResult): RoleDraft {
+  return result.applied && current === submitted ? { ...current, picked: "", typed: "" } : current;
+}
 
 /**
  * Every other session the workbench knows that could be named beside those the engine places in the project now

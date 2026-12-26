@@ -39,7 +39,7 @@ function Meter({ w, inRing }: { w: QuotaWindow; inRing: boolean }) {
           {inRing && <span className="bp-tag">In ring</span>}
         </span>
         {/* A product's share of the total is a share of use, not a limit of its own. */}
-        <strong className={part ? undefined : limitLevel(used)}>{part ? `${Math.round(used)}% of use` : `${percentText(left)} remaining`}</strong>
+        <strong className={part ? undefined : limitLevel(used)}>{part ? `${percentText(used)} of shared credits` : `${percentText(left)} remaining`}</strong>
       </div>
       {!part && (
         <div className="meter" aria-hidden="true">
@@ -48,7 +48,7 @@ function Meter({ w, inRing }: { w: QuotaWindow; inRing: boolean }) {
       )}
       {!part && (
         <div className="hc-muted" title={w.resetAt ? new Date(w.resetAt).toLocaleString() : undefined}>
-          {Math.round(used)}% used{w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : ""}
+          {percentText(used)} used{w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : " · reset time unknown"}
         </div>
       )}
     </div>
@@ -134,8 +134,9 @@ function BalancePopover({
   const spending = spendingByCurrency(q.decreases ?? []);
   const today = dayOf(Date.now());
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
-  const legend = ringSummary(q).legend;
   const ring = ringOf(q);
+  const legend =
+    ring.kind === "unmeasured" && ring.why === "none" ? (q.notice ?? "Usage unavailable. No limit or balance was reported.") : ringSummary(q).legend;
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {

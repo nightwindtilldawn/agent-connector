@@ -129,6 +129,62 @@ const proposeDone = (player, key, claim, summary) =>
 
 let more = 0;
 const steps = {
+  // Real request projection, entirely within the private preview engine. No provider is contacted.
+  "interface-diagram": () => {
+    world.say("lead", "agent", "```mermaid\nflowchart TD\nA[Review] --> B{Ready?}\nB -->|Yes| C[Accept]\nB -->|No| D[Revise]\n```");
+    world.changed();
+  },
+  // Populate the private message journal without invoking a provider or delivering anything.
+  "interface-message": () => {
+    const now = Date.now();
+    const sender = JSON.stringify({ kind: "agent-session", agent: "claude", sessionId: "lead", trust: "routing", evidence: [] });
+    const insert = world.db.prepare(
+      `INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,
+        from_agent,from_session,to_agent,to_session,text,state,created_at,updated_at)
+        VALUES (?,'agent-message/1',?,?,'preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
+    );
+    insert.run("m-preview", "x-preview", "i-preview", sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+    for (let i = 1; i <= 16; i++) {
+      const time = now - i * 1000;
+      insert.run("m-preview" + i, "x-preview" + i, "i-preview" + i, sender, "Check " + i, time, time);
+    }
+    const letter = Array.from({ length: 35 }, (_, i) => `Paragraph ${i} about the mobile reset flow and this deadline.`).join("\n\n");
+    insert.run("m-letter", "x-letter", "i-letter", sender, letter, now - 17000, now - 17000);
+    world.changed();
+  },
+  "interface-progress": async () => {
+    const claim = await world.claim("auth", "help-pages");
+    await world.call("auth", "report_progress", {
+      claim,
+      report: {
+        revision: world.state.task("help-pages").revision,
+        summary: "Moved the account and settings pages. " + "Reviewed the old addresses and checked their redirects. ".repeat(7),
+        criteria: [{ index: 0, status: "in-progress" }],
+        next: "Check links from the home page.",
+      },
+    });
+    world.changed();
+  },
+  "interface-requests": async () => {
+    const { parseClaudeRequest } = await import("../../src/agents/claude-requests.ts");
+    const request = (session_id, tool_name, tool_input) => {
+      world.requests.add("claude", parseClaudeRequest({ session_id, tool_name, tool_input }), () => {});
+    };
+    request("lead", "Read", { file_path: "C:\\Example\\my-app\\docs\\help.md" });
+    request("docs", "AskUserQuestion", {
+      questions: [{
+        header: "Order",
+        question: "Which help pages should open first?",
+        multiSelect: false,
+        options: [
+          { label: "New users", description: "Open the getting started page." },
+          { label: "Existing users", description: "Show troubleshooting and account recovery first." },
+        ],
+      }],
+    });
+    world.say("docs", "agent", "**First** review the [release notes](https://example.invalid/notes).\n\n| Part | State |\n|---|---|\n| Help | Ready |");
+    world.changed();
+  },
   // ---- one message and what follows it (feedback.cjs) ----
   /** Team on, a leader between two turns, and two sessions that work by themselves. */
   "feedback-begin": async () => {

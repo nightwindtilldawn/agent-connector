@@ -695,12 +695,13 @@ app
     // ---- dark, narrow, and read-only ----
     nativeTheme.themeSource = "dark";
     await capture("workstream-dark");
+    await c(() => document.querySelector(".crumb button").focus());
     a.win.setContentSize(680, 800);
     await pause(650);
     await click('[aria-label="Open inspector"]');
     await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Manage workstream"), "the controls fit a narrow window");
     await capture("workstream-narrow");
-    await click(".shade");
+    await click(".ui-dialog--side[open]");
     await click('[aria-label="Open navigation"]');
     await click(".newWorkstream");
     await wait(() => {
