@@ -912,6 +912,65 @@ test("Pause all is read by itself, and lifted, whatever any project's Team setti
   }
 });
 
+test("the room's claims step writes Ask only while claims are still Off and Team is on: Allow set elsewhere stays, and a claim made under it goes on", async () => {
+  const { world, sent, press } = await opened("claims-step");
+  const SETTINGS = "/api/v1/working-state/projects";
+  const claims: TeamAction = { to: "claims", project: world.project, mode: "ask" };
+  const saved = () => {
+    const { mode, team } = world.claims.settings(world.project);
+    return { mode, team };
+  };
+  const refused = async () => {
+    sent.length = 0;
+    const answer = await act(claims, "");
+    assert.deepEqual(
+      sent.map((r) => r.method),
+      ["GET"],
+      "what is saved is read, and nothing is written",
+    );
+    assert.equal(answer.ok, false);
+    return answer.ok ? "" : answer.message;
+  };
+  try {
+    // Team on, claims Off: the confirmed step reads what is saved and writes Ask, once.
+    world.claims.setSettings(world.project, { mode: "off", team: "ask" });
+    assert.deepEqual(await press(claims), [
+      { method: "GET", path: "/api/v1/working-state/board?context=workbench", body: null },
+      posted(SETTINGS, { project: world.project, mode: "ask" }),
+    ]);
+    assert.deepEqual(saved(), { mode: "ask", team: "ask" });
+
+    // The room still shows Off, with the confirmation open. Meanwhile claims are set to Allow in another window, and a
+    // corroborated session claims a task under it.
+    world.claims.setSettings(world.project, { mode: "off" });
+    world.claims.setSettings(world.project, { mode: "allow" });
+    world.task("stale-room", "Check the stale room");
+    const claim = await world.claim("lead", "stale-room");
+    const held = () => world.db.prepare("SELECT state, basis FROM work_claims WHERE id = ?").get(claim) as { state: string; basis: string };
+    assert.deepEqual({ ...held() }, { state: "active", basis: "allow-corroborated" });
+    // The owner presses "Change to Ask" on what the room showed: nothing is written, Allow stays, the claim goes on.
+    assert.match(await refused(), /^Not changed: agent claims are Allow for this project now\./);
+    assert.deepEqual(saved(), { mode: "allow", team: "ask" });
+    assert.deepEqual({ ...held() }, { state: "active", basis: "allow-corroborated" });
+
+    // Ask set elsewhere is left as it is too, and so is a project whose Team was turned off meanwhile.
+    world.claims.setSettings(world.project, { mode: "ask" });
+    assert.match(await refused(), /agent claims are Ask for this project now/);
+    world.claims.setSettings(world.project, { mode: "off", team: "off" });
+    assert.match(await refused(), /^Not changed: Team was turned off for this project elsewhere/);
+    assert.deepEqual(saved(), { mode: "off", team: "off" });
+  } finally {
+    await world.stop();
+  }
+  // No answer when what is saved is read: nothing is written, and that is said, not left unknown.
+  sent.length = 0;
+  assert.deepEqual(await act(claims, ""), { ok: false, message: "Not changed: what is saved for this project couldn't be read just now." });
+  assert.deepEqual(
+    sent.map((r) => r.method),
+    ["GET"],
+  );
+});
+
 test("only the goal is the owner's: what else reached the leader is a message to it, with nobody named as its author", async () => {
   const { world, page, run } = await running("words");
   try {

@@ -358,6 +358,25 @@ app
     await wait(`document.querySelector(".team-leader-name")?.textContent.includes("Lead the login work")`, "the leader, chosen");
     await pictures("room-configured");
 
+    // ---- a room that fell behind: claims set to Allow elsewhere while its "Off to Ask" confirmation is open ----
+    await ask({ step: "claims-off" });
+    await wait(`${ROOM} && ${says("Agent claims are Off for this project")}`, "the claims step in the first project's room, once its claims are Off");
+    await click(button("Set agent claims to Ask"), "Set agent claims to Ask, in the first project's room");
+    await wait(says("Not changed yet · Agent claims: Off to Ask"), "the confirmation, in the first project's room");
+    const { claim } = await ask({ step: "allow-and-claim-unseen" });
+    same(await ask({ step: "claim", claim }), { state: "active", basis: "allow-corroborated" }, "a claim made under Allow, elsewhere");
+    check(await run(says("Not changed yet · Agent claims: Off to Ask")), "the room that wasn't told still shows its confirmation");
+    writes = [];
+    await click(button("Change to Ask"), "Change to Ask, on what the room showed before");
+    await wait(says("Not changed: agent claims are Allow for this project now."), "why it wasn't changed");
+    same(writes, [], "a confirmation that fell behind wrote to the engine");
+    same((await ask({ step: "saved" })).first.mode, "allow", "Allow, set elsewhere, after the room's stale confirmation");
+    same(await ask({ step: "claim", claim }), { state: "active", basis: "allow-corroborated" }, "the claim made under Allow, after the room's stale confirmation");
+    // The room has read again: claims are on, so the step is gone, and why nothing changed stays until it is read.
+    await wait(`!${says("Agent claims are Off for this project")} && !${says("Not changed yet")}`, "the claims step gone, once the room read that claims are on");
+    check(await run(says("Not changed: agent claims are Allow for this project now.")), "why it wasn't changed is gone before the owner read it");
+    await shot("setup-room-claims-stale-light-1440x900");
+
     // ---- Team off again, everywhere: the button stays, and opens the setup ----
     await ask({ step: "team-off-everywhere" });
     await wait(SETUP, "the setup, once the room's project has Team off");
@@ -367,7 +386,7 @@ app
     await wait(TEAM, "Team in the top bar, with Team off everywhere again");
     await click(TEAM, "Team");
     await wait(SETUP, "the setup, from the top bar, after Team was turned off");
-    same(await run(`[${status("Agent claims")}, ${status("Team")}]`), ["Ask", "Off"], "the setup after Team was turned off");
+    same(await run(`[${status("Agent claims")}, ${status("Team")}]`), ["Allow", "Off"], "the setup after Team was turned off");
     await shot("setup-team-off-again-light-1440x900");
 
     // ---- the session-start dialog where it always was: the workspace's own, with the same buttons ----

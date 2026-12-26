@@ -2,6 +2,7 @@
 // one it opens on, and a save that is made only while what is saved is still what the owner was shown. Nothing here
 // changes a setting by itself: the screen that uses it (web/src/TeamSetup.tsx) saves on the owner's confirmation only.
 import type { AgentWriteMode, Board, ProjectWorkSettings, TeamMode } from "../../src/api-types.ts";
+import { MODES } from "./project-settings.ts";
 import { teamShown } from "./team-view.ts";
 
 /** A project the Team destination lists: `on` where its Team setting is, and its room opens. */
@@ -59,6 +60,21 @@ export const CLAIMS_NEEDED =
 /** The same, in the room of a project that has Team on and agent claims Off. */
 export const CLAIMS_OFF_IN_ROOM =
   "A team run gives each task to a session, and the session takes it by claiming it. Until agent claims are on Ask or Allow, no leader can be chosen here and no run can start.";
+
+/**
+ * Why the room's step that sets agent claims from Off to Ask can't be made by what is saved now, or null where it
+ * can: the room's counterpart of `saveIfStill`. The owner confirmed "Off to Ask" and "Nothing under way ends" for a
+ * project with Team on. Where another window set claims to Ask or Allow since, writing Ask would turn that back, and
+ * from Allow it would end the claims made under it; where Team was turned off, the step is no longer the room's.
+ */
+export function claimsStepRefused(board: Pick<Board, "projects">, project: string): string | null {
+  const settings = board.projects.find((p) => p.project === project);
+  const mode = settings?.mode ?? "off";
+  if (mode !== "off")
+    return `Not changed: agent claims are ${MODES[mode].label} for this project now. They were set elsewhere while this was open, and that is left as it is.`;
+  if (!teamShown(settings)) return "Not changed: Team was turned off for this project elsewhere while this was open. Agent claims are still Off.";
+  return null;
+}
 
 export type Saved = { saved: true } | { saved: false; now: SetupState };
 
