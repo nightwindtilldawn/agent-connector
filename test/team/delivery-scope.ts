@@ -22,5 +22,5 @@ export function deliveryRun(db: Db, project: string, session: string, limit = 10
                 VALUES (?, ?, ?, ?, ?, 'running', ?, 0, 1)`).run(id, project, leader, scope, session, limit);
     return id;
   };
-  return { id: start(), leader, start };
+  return { id: start(), leader, start, scope };
 }

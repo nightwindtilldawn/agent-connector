@@ -47,6 +47,7 @@ import { approvedRunTaskOf, freeMemoryMb, runTaskOf, TEAM_REFUSALS, TeamRuns, TU
 import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
+import { threadMessage } from "../web/src/team-thread.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { deliveryDraining } from "../src/team-delivery-schema.ts";
 import { checkouts } from "../src/workstream-checkouts.ts";
@@ -949,6 +950,32 @@ test("workstream delivery counts once, keeps three budgets independent, and neve
   assert.equal((await s.send(unassigned, { agent: "alpha", sessionId: "a2" }, "for C")).state, "queued");
   assert.deepEqual(s.used(), [12, 20, 1]);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 33);
+});
+
+test("workstream delivery ignores a forged thread and cannot follow a recipient into another approved project", async () => {
+  const s = scoped();
+  const forged = await threadMessage(s.a.scope, "for a different workstream");
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  const other = s.runs.start(s.ids.P2, { goal: "Elsewhere", leader });
+  s.projects.allow(s.ids.P1, s.ids.P2);
+  s.projects.approvePair("alpha:a2", "beta:b2");
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  s.beta.integration.sessions!.folderNow = (id) => s.beta.sessions[id] ?? null;
+  const pending = s.send(A2, toB2, forged);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(s.used(), [0, 1, 0]);
+  s.beta.sessions.b2 = P2;
+  g.open();
+  assert.equal((await pending).state, "failed");
+  assert.deepEqual(s.used(), [0, 0, 0]);
+  assert.equal(s.runs.run(other.id)!.turnsUsed, 0);
+  assert.equal(s.beta.dispatched.length, 0);
+  assert.equal((await s.send(A2, { agent: "beta", sessionId: "free" }, forged)).state, "denied");
+  s.beta.sessions.b2 = P1;
+  assert.equal((await s.send(A2, toB2, forged)).state, "queued");
+  assert.deepEqual(s.used(), [0, 1, 0]);
 });
 
 test("workstream delivery freezes both generations before eligibility and first contact, including a no-run sender", async () => {
