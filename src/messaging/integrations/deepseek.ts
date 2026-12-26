@@ -40,7 +40,7 @@ export function deepseekIntegration(channel?: ClaudeChannel, log: SessionLog = (
     workbench: {
       state: (_id, file, at) => (file ? (deepseekTurnOpen(file) && Date.now() - at < 30 * 60_000 ? "running" : "closed") : undefined),
       // Presence supports requests and turn tracking, but the plugin cannot verify billing.
-      footer: () => ({ kind: "readonly", title: "Replies are disabled in every billing mode. Continue in DeepSeek Harness." }),
+      footer: () => ({ kind: "readonly", title: "Continue in DeepSeek Harness. Billing blocks replies here." }),
     },
   };
 }

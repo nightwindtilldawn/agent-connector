@@ -132,6 +132,10 @@ app
           }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
           if (page === "billing") {
+            const rows = "Array.from(document.querySelectorAll('.billing-name'))";
+            await wait(`${rows}.some(el => el.textContent.includes('Antigravity CLI'))`, "separate CLI billing row");
+            await run(`${rows}.find(el => el.textContent.includes('Antigravity CLI')).scrollIntoView({block:'center'}); void 0`);
+            await shot(`${LABEL}-${theme}-${size}-antigravity-billing`);
             const form = "document.querySelector('[aria-labelledby=grok-inherit]').closest('form')";
             await wait("document.querySelector('[aria-labelledby=grok-inherit]')", "owner launcher billing discovery");
             await run(`${form}.closest('details').open = true; ${form}.querySelector('[aria-labelledby=grok-inherit]').click(); void 0`);

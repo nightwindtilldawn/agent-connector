@@ -68,8 +68,14 @@ const project = join(dir, "example-project");
 mkdirSync(project);
 const projects = new Projects(db);
 if (!projects.register(project).ok) throw Error("The example project did not register.");
-// Two providers for Usage & Billing to list. Neither has sessions, delivery or replies: nothing connects as either.
+// Synthetic billing rows only. No sessions, delivery or replies connect to a provider.
 const integrations = new Integrations({billing:new Billing(db)}).register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
+// Preview the two identities side by side as they appear after a CLI release selection.
+integrations.register({ id: "antigravity", name: "Antigravity Desktop", billing: { note: "History only." } });
+integrations.register({
+  id: "antigravity-acp", name: "Antigravity CLI · Trusted Local · Owner session",
+  billing: { provider: "antigravity-cli", providerManaged: true, ownerLaunch: true, note: "Owner-initiated startup and replies only." },
+});
 const access = new AgentAccess(db);
 const tools = new AgentTools();
 const agentKey = randomBytes(32).toString("hex");
