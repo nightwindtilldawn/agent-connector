@@ -19,6 +19,7 @@ import {
   elapsed,
   goalFrom,
   keptAfter,
+  keptBeside,
   lastSeen,
   QUIET_AFTER_MS,
   type SeenActivity,
@@ -28,6 +29,7 @@ import type { TeamAction, TeamPageData } from "../web/src/team-contract.ts";
 import { feed, NO_FILTER, roster, type SentMessage } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
+import { ticking } from "../web/src/team-clock.ts";
 import { clock, sessionName, taskState } from "../web/src/team-view.ts";
 import { type Player, planTask, ROLE, teamWorld, type TeamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -64,7 +66,7 @@ const message = (state: SentMessage["state"], more: Partial<SentMessage> = {}): 
 // ---- what was last seen ----
 
 test("the last activity is the newest line with a time, in the page's words: never a command, its output or the agent's own text", () => {
-  const secret = "npm test -- --token=not-for-the-page";
+  const secret = 'cd "C:/not-for-the-page" && npm test';
   const items = [
     line("u1", "user", "Assess the page."),
     call("a1", "Read", { file_path: "C:/Example/my-app/web/TeamPage.tsx" }, T + 1000),
@@ -73,7 +75,7 @@ test("the last activity is the newest line with a time, in the page's words: nev
   ];
   const seen = lastSeen(items, LEAD)!;
   assert.deepEqual(seen, { session: LEAD, at: T + 3000, now: "Running tests", was: "Last step: running tests", after: `talk:${LEAD}:u1` });
-  assert.doesNotMatch(JSON.stringify(seen), /token|npm/);
+  assert.doesNotMatch(JSON.stringify(seen), /not-for-the-page|npm/);
   // Something came back: it is no longer what the session is on, and how it went isn't said.
   const ended = lastSeen([...items, result("r2", "4 passed, output of the run", T + 9000)], LEAD)!;
   assert.deepEqual([ended.at, ended.now, ended.was], [T + 9000, null, "Last step: running tests"]);
@@ -102,10 +104,15 @@ test("only a command that is a test run and nothing else is told as one", () => 
   const as = (input: object, name = "exec_command") => lastSeen([call("a1", name, input)], LEAD)!.was;
   for (const cmd of [
     "npm test",
-    "npm run test:unit -- --grep header",
-    "node --test test/a.test.ts",
+    "pnpm run test",
+    "npm test -- test/a.test.ts",
+    "node --test test/a.test.ts test/b.test.ts",
     "npx vitest run",
-    "python -m pytest -q",
+    "npx jest src/header",
+    "npx playwright test e2e/header.spec.ts",
+    "python -m pytest -q tests/",
+    "go test ./...",
+    "cargo test",
     'cd "C:/my app" && npm test 2>&1 | tail -20',
   ])
     assert.equal(as({ cmd }), "Last step: running tests", cmd);
@@ -116,6 +123,21 @@ test("only a command that is a test run and nothing else is told as one", () => 
     "grep -rn pytest .",
     "npm run lint",
     "npm run typecheck",
+    // The same programs, listing or compiling tests or showing their settings.
+    "cargo test --no-run",
+    "npx vitest list",
+    "npx vitest list src/a.test.ts",
+    "npx jest --showConfig",
+    "npx jest --listTests",
+    "pytest --fixtures",
+    "pytest --collect-only tests/",
+    "pytest @options.txt",
+    "go test -c ./...",
+    "node --test --help",
+    "dotnet test --list-tests",
+    "npx playwright test --list",
+    "npm test -- list",
+    "npm run test:types",
     "vitest --version",
     "npm test --help",
     "echo npm test",
@@ -124,8 +146,27 @@ test("only a command that is a test run and nothing else is told as one", () => 
     "git commit -m 'npm test'",
   ])
     assert.equal(as({ cmd }), "Last step: running a command", cmd);
-  // A script's log has its text, and not which of its calls it made.
-  assert.equal(as({ code: "if (x) await tools.apply_patch(a); else await tools.exec_command({ cmd: 'npm test' })" }, "exec"), "Last step: running a script");
+  // A long command is told from one at once, however many names it has.
+  const began = performance.now();
+  assert.equal(as({ cmd: `node --test ${"test/a.b.c.d.e.test.ts ".repeat(400)}; x` }), "Last step: running a command");
+  assert.ok(performance.now() - began < 500, `${performance.now() - began} ms`);
+});
+
+test("a script is told as a script: its text names calls, and the log doesn't say that any was made", () => {
+  const script = (input: string) => {
+    const row = codex.items!(
+      { timestamp: new Date(T).toISOString(), type: "response_item", payload: { type: "custom_tool_call", name: "exec", input } } as never,
+      1,
+    );
+    const seen = lastSeen([call("a0", "exec_command", { cmd: "git status" }), result("r0", "clean"), ...row], LEAD)!;
+    return [seen.now, seen.was];
+  };
+  for (const input of [
+    'const action = () => tools.apply_patch(src); text("No changes requested")',
+    'if (false) await tools.apply_patch("*** Begin Patch\\n*** Update File: src/a.ts\\n*** End Patch")',
+    'await tools.exec_command({ cmd: "npm test" })',
+  ])
+    assert.deepEqual(script(input), ["Running a script", "Last step: running a script"], input);
 });
 
 test("a step belongs to the turn it was made in, and a result to no call by name", () => {
@@ -150,6 +191,23 @@ test("a log that never records results shows no step as going on, and one withou
 
 test("an age is one whole unit, and is never below nothing", () => {
   assert.deepEqual([-5000, 0, 18_400, 60_000, 185_000, 7_200_000, 4 * 86_400_000].map(elapsed), ["0s", "0s", "18s", "1m", "3m", "2h", "4d"]);
+});
+
+test("the clock of the ages is never more than a second behind, stands still between two ticks, and stops when nobody looks", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: T + 990 });
+  let told = 0;
+  const stop = ticking.subscribe(() => void told++);
+  // It began just before a full second: nothing is rounded away.
+  assert.equal(ticking.read(), T + 990);
+  t.mock.timers.tick(999);
+  assert.deepEqual([ticking.read(), told], [T + 990, 0]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([ticking.read(), told], [T + 1990, 1]);
+  t.mock.timers.tick(5000);
+  assert.deepEqual([ticking.read(), told], [T + 6990, 6]);
+  stop();
+  t.mock.timers.tick(5000);
+  assert.deepEqual([ticking.read(), told], [T + 11_990, 6]);
 });
 
 test("the leader's line says only what its evidence allows: the step while it is fresh, the time of the last line once it isn't", () => {
@@ -320,7 +378,12 @@ test("a goal taken from a message keeps what was typed there, and a second press
   assert.deepEqual(first, { from: { kind: "message", text: B }, kept: [A] });
   assert.deepEqual(goalFrom("message", "Another one.", B, first.from, first.kept).kept, [A]);
   assert.deepEqual(goalFrom("draft", B, "", undefined, []).kept, []);
-  assert.deepEqual(goalFrom("draft", B, B, undefined, []).kept, []);
+  // The same words, typed in both places: they stay the owner's goal when another draft takes their place.
+  const same = goalFrom("draft", A, A, undefined, []);
+  assert.deepEqual([same.kept, keptBeside(A, same.kept)], [[A], []]);
+  const other = goalFrom("draft", B, A, same.from, same.kept);
+  assert.deepEqual([other.kept, keptBeside(B, other.kept)], [[A], [A]]);
+  assert.deepEqual(goalFrom("draft", C, B, other.from, other.kept).kept, [A], "a draft nobody typed here isn't one of them");
   // It was changed to C, and the same message is taken again: both of the owner's texts are kept.
   const second = goalFrom("message", B, C, first.from, first.kept);
   assert.deepEqual(second.kept, [A, C]);

@@ -46,11 +46,25 @@ export interface SeenActivity {
 const NAME_CHARS = 60;
 const named = (name: string | undefined, otherwise: string) => (!name ? otherwise : name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}…` : name);
 
-/** A command that is a test run and nothing else: from a folder or not, and with its output cut short or not. */
-const TEST_RUN =
-  /^(?:cd (?:"[^"]*"|'[^']*'|[^\s;&|]+) && )?(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?::[\w:-]+)?|(?:npx |pnpm exec |yarn )?(?:vitest|jest|mocha|playwright test)|node --test|(?:python3? -m )?pytest|(?:cargo|go|dotnet) test)(?: [^;&|<>`$()\n]*)?(?: 2>&1)?(?: ?\| ?(?:tail|head|grep|Select-Object|Select-String)\b[^;&|<>`$()\n]*)?$/i;
-/** With these the same program only tells of itself or of its tests. */
-const TELLS_ONLY = /\s(?:-h|--help|-v|--version|--list\S*|--collect-only|--co)(?:\s|$)/i;
+/**
+ * The forms of a command that are known to run tests, and nothing else is taken for one: the same programs also list
+ * their tests, compile them or show their settings. After the form only files and folders may follow, told by a dot or
+ * a slash, since a bare word can be a subcommand and an option can turn the run into something else. It may begin in a
+ * folder, and its output may be cut short.
+ */
+const FILES = String.raw`(?: +(?![-@])(?=\S*[\\/.])[\w@*:\\/.-]+)*`;
+const TEST_RUN = new RegExp(
+  String.raw`^(?:cd +(?:"[^"$\x60]*"|'[^']*'|[\w:\\/.-]+) +&& +)?(?:` +
+    [
+      String.raw`(?:npm|pnpm|yarn|bun) (?:run )?test(?: --)?`,
+      "(?:npx |pnpm exec |yarn )?(?:vitest(?: run)?|jest|mocha|playwright test)",
+      "node --test",
+      String.raw`(?:python3? -m )?pytest(?: -(?:q|v|vv|x))*`,
+      "go test(?: -v)?",
+      "(?:cargo|dotnet) test",
+    ].join("|") +
+    String.raw`)${FILES}(?: +2>&1)?(?: *\| *(?:tail|head)(?: +-?\w+)*)?$`,
+);
 
 function commandOf(input: string | undefined): string {
   try {
@@ -71,16 +85,14 @@ function commandOf(input: string | undefined): string {
  * its name alone.
  */
 function stepOf({ name, input }: NonNullable<ConversationItem["tool"]>): string {
-  // A script can hold any number of calls, and which of them it makes isn't in the log.
-  if ((name === "exec" || name === "js") && input?.match(/\btools\.\w+\(/g)?.length !== 1) return "running a script";
+  // A script's log has its text, and not which of the calls in it were made, nor whether any was.
+  if (name === "exec" || name === "js") return "running a script";
   const v = viewTool(name, input);
   const file = named(v.path && v.target, "a file");
   switch (v.category) {
     case "test":
-    case "command": {
-      const command = commandOf(input);
-      return TEST_RUN.test(command) && !TELLS_ONLY.test(command) ? "running tests" : "running a command";
-    }
+    case "command":
+      return TEST_RUN.test(commandOf(input)) ? "running tests" : "running a command";
     case "edit":
       return `editing ${file}`;
     case "read":
@@ -356,6 +368,8 @@ const keep = (kept: readonly string[], goal: string) => [...kept.filter((k) => !
 /**
  * The form's goal taken from the owner's own words. It starts nothing and sends nothing. What they had typed there
  * isn't lost to it: it joins the goals that are kept, and each of those stays until they put it back or discard it.
+ * That holds for one with the same words as well. The field then has the owner's own words by a press, and the next
+ * press would take them for its own.
  */
 export function goalFrom(
   kind: GoalFrom["kind"],
@@ -364,8 +378,11 @@ export function goalFrom(
   last: GoalFrom | undefined,
   kept: readonly string[],
 ): { from: GoalFrom; kept: string[] } {
-  return { from: { kind, text }, kept: typedGoal(goal, last) && !sameText(goal, text) ? keep(kept, goal) : [...kept] };
+  return { from: { kind, text }, kept: typedGoal(goal, last) ? keep(kept, goal) : [...kept] };
 }
+
+/** Those that are shown beside the form: one with the words that are in it now has nothing to put back. */
+export const keptBeside = (goal: string, kept: readonly string[]): string[] => kept.filter((k) => !sameText(k, goal));
 
 /** What is kept once one of them is put back: the others, and what was typed in its place. */
 export const keptAfter = (back: string, goal: string, last: GoalFrom | undefined, kept: readonly string[]): string[] => {

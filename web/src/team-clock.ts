@@ -6,14 +6,16 @@ import { useSyncExternalStore } from "react";
 const heard = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | undefined;
 let at = 0;
-const second = () => Math.floor(Date.now() / 1000) * 1000;
 
 function subscribe(tell: () => void): () => void {
   heard.add(tell);
-  timer ??= setInterval(() => {
-    at = second();
-    for (const each of heard) each();
-  }, 1000);
+  if (!timer) {
+    at = Date.now();
+    timer = setInterval(() => {
+      at = Date.now();
+      for (const each of heard) each();
+    }, 1000);
+  }
   return () => {
     heard.delete(tell);
     if (heard.size) return;
@@ -21,13 +23,19 @@ function subscribe(tell: () => void): () => void {
     timer = undefined;
   };
 }
-/** While nobody listens the clock stands still, so it is read anew. Between two ticks it is always the same. */
+/**
+ * While nobody listens the clock stands still, so it is read anew once it is a second old. Between two ticks it is
+ * always the same. It isn't rounded: an age is rounded down where it is said, and twice would make it look younger.
+ */
 const read = (): number => {
-  if (!timer) at = second();
+  if (!timer && Date.now() - at >= 1000) at = Date.now();
   return at;
 };
 
-/** Now, to the second. `fixed`: the time that made-up data says it is. */
+/** The clock without the page, for its tests. */
+export const ticking = { subscribe, read };
+
+/** Now, and never more than a tick old. `fixed`: the time that made-up data says it is. */
 export function useNow(fixed?: number): number {
   const now = useSyncExternalStore(subscribe, read, read);
   return fixed ?? now;

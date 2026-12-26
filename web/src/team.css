@@ -118,6 +118,7 @@
 .team-now-said { overflow-wrap: anywhere; }
 .team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
 .team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.team-kept-goal-text { white-space: pre-wrap; }
 .team-sent-to { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); max-width: 100%; overflow-wrap: anywhere; text-align: end; }
 /* On every message but the newest it waits for the pointer or the keyboard, so the feed stays a conversation. */
 .team-line--owner:not(.team-line--newest) .team-as-goal { opacity: 0; }

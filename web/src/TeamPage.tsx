@@ -11,7 +11,7 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
-import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter } from "./team-activity.ts";
+import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
@@ -132,6 +132,7 @@ import {
   whyYours,
   workOf,
 } from "./team-view.ts";
+import { unsaved } from "./team-unsaved.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
 import { TeamNow } from "./TeamNow.tsx";
@@ -347,9 +348,9 @@ export function TeamPage({
   // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
   // Kept as the form keeps them (StartRun), by the project that is shown.
   const goalOf = load?.state === "sample" ? load.data.project : project.id;
-  const [goal = "", setGoal] = useUnsaved<string>(goalKey(goalOf));
-  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
-  const [keptGoals = [], setKeptGoals] = useUnsaved<string[]>(goalKeptKey(goalOf));
+  const [, setGoal] = useUnsaved<string>(goalKey(goalOf));
+  const [, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
+  const [, setKeptGoals] = useUnsaved<string[]>(goalKeptKey(goalOf));
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   // What outlasts this drawing of the room is the window's, and only read here (web/src/team-window.ts): how current
@@ -609,7 +610,9 @@ export function TeamPage({
   };
   /** Opens the form that starts a run with the owner's own words as its goal. Nothing is sent: the form's own button starts it. */
   const startFrom = (kind: GoalFrom["kind"], text: string) => {
-    const next = goalFrom(kind, text, goal, from, keptGoals);
+    // What is in the form is the form's to change, so it is read when this is pressed and not as this page last drew it.
+    const [goal, from] = [(unsaved.get(goalKey(goalOf)) as string | undefined) ?? "", unsaved.get(goalFromKey(goalOf)) as GoalFrom | undefined];
+    const next = goalFrom(kind, text, goal, from, keptGoals(goalOf));
     setKeptGoals(next.kept.length ? next.kept : undefined);
     setGoal(text);
     setFrom(next.from);
@@ -1049,7 +1052,7 @@ export function TeamPage({
           {...shared}
           openMessaging={leaving(openMessaging)}
           sent={mail.sent}
-          done={(started) => {
+          done={(started, from) => {
             setSheet(null);
             // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
             if (from?.kind === "draft" && draft.trim() === started) setDraft(undefined);
@@ -2609,6 +2612,7 @@ const goalKey = (project: string) => `goal:${project}`;
 const goalFromKey = (project: string) => `goal-from:${project}`;
 /** Goals the owner typed that others took the place of. Each stays until they put it back or discard it. */
 const goalKeptKey = (project: string) => `goal-kept:${project}`;
+const keptGoals = (project: string) => (unsaved.get(goalKeptKey(project)) as string[] | undefined) ?? [];
 const KEPT_SHOWN = 120;
 
 export function StartRun({
@@ -2623,8 +2627,8 @@ export function StartRun({
   openMessaging: () => void;
   /** What the owner sent from the room: a goal that the leader was already asked for is said to be one. */
   sent?: readonly SentMessage[];
-  /** Told once the run started, with its goal, so a dialog around the form can close. */
-  done?: (goal: string) => void;
+  /** Told once the run started, with its goal and where that was taken from, so a dialog around the form can close. */
+  done?: (goal: string, from: GoalFrom | undefined) => void;
 }) {
   const off = messagingOff(data);
   const { leaders, why, without } = startLeaders(data);
@@ -2670,9 +2674,16 @@ export function StartRun({
           what is still to do.
         </FieldMessage>
       )}
-      {kept.map((k) => (
+      {keptBeside(goal, kept).map((k) => (
         <div className="team-kept-goal" key={k}>
-          <FieldMessage tone="info">Your earlier goal is kept: “{k.length > KEPT_SHOWN ? `${k.slice(0, KEPT_SHOWN - 1)}…` : k}”</FieldMessage>
+          {k.length <= KEPT_SHOWN ? (
+            <FieldMessage tone="info">Your earlier goal is kept: “{k}”</FieldMessage>
+          ) : (
+            // Two long ones can begin alike: the whole of it can be read before it is put back or discarded.
+            <Disclosure summary={`Your earlier goal is kept: “${k.slice(0, KEPT_SHOWN - 1)}…”`}>
+              <p className="team-kept-goal-text">{k}</p>
+            </Disclosure>
+          )}
           <PressButton
             size="sm"
             variant="quiet"
@@ -2725,10 +2736,11 @@ export function StartRun({
             if (start && (await send("start", start))) {
               // The run has what was entered: the next one starts from an empty form. Goals that are kept still are.
               savedGoal(goal);
+              keepOnly(keptBeside(goal, keptGoals(data.project)));
               setLimit(undefined);
               pick.forget();
               setFrom(undefined);
-              done?.(goal.trim());
+              done?.(goal.trim(), from);
             }
           }}
         >

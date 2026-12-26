@@ -63,9 +63,9 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   check(await run(says("No Team assignments for this message", now)), "With no run, the strip doesn't say that the message made no assignment");
   const lines = await run(`document.querySelectorAll(".team-talk > li").length`);
   const age = () => run(`document.querySelector("${now}").textContent.match(/Last activity (\\d+)s ago/)?.[1]`);
-  const first = await age();
-  await sleep(2200);
-  check(Number(await age()) > Number(first), "The age of the last activity stands still");
+  const ages = [];
+  for (const began = Date.now(); Date.now() - began < 2600; await sleep(200)) ages.push([Date.now() - began, await age()]);
+  check(Number(ages.at(-1)[1]) > Number(ages[0][1]), `The age of the last activity stands still: ${JSON.stringify(ages)}`);
   check((await run(`document.querySelectorAll(".team-talk > li").length`)) === lines, "Activity added a line to the conversation");
   check(!(await run(`Boolean(document.querySelector("${now}").closest("[aria-live], [role=status], [role=log]") ?? document.querySelector("${now} [aria-live], ${now} [role=status]"))`)), "The ticking line is announced");
   await both("chat-only", says("Running tests", now), () => ask({ step: "feedback-working" }));
@@ -93,6 +93,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
     await run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; void 0`);
     await shot(`feedback-goal-prefilled-${theme}-1440x900`);
   }
+  await run(`document.documentElement.dataset.theme = ${JSON.stringify(THEMES[0])}; void 0`);
   await click(labelled("Close", "dialog[open]"), "Close");
   await wait(`!document.querySelector("dialog[open]")`, "the form closed");
   // The same from what is typed and not sent: it stays in the field.
@@ -120,21 +121,51 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await click(asGoal, "Use as run goal, again");
   await wait(`${goal}?.value === ${JSON.stringify(REQUEST)}`, "the message as the goal again");
   check(JSON.stringify(await texts()) === JSON.stringify([A, C]), `The goals that are kept: ${JSON.stringify(await texts())}`);
-  await shot("feedback-goals-kept-light-1440x900");
+  await shot(`feedback-goals-kept-${THEMES[0]}-1440x900`);
   await click(beside(A, "Put it back"), "Put it back");
   await wait(`${goal}?.value === ${JSON.stringify(A)}`, "the first goal, put back");
   check(JSON.stringify(await texts()) === JSON.stringify([C]), "Putting one goal back lost the other");
   await click(beside(C, "Discard it"), "Discard it");
   await wait(`${kept}.length === 0`, "nothing kept once it was discarded");
+  // The same words typed in the form and in the composer: another draft in its place doesn't take the goal away.
+  await click(labelled("Close", "dialog[open]"), "Close");
+  for (const draft of [A, C]) {
+    await type(composer, draft, "the composer");
+    await click(button("Start a team run…", ".team-compose"), "Start a team run");
+    await wait(`${goal}?.value === ${JSON.stringify(draft)}`, "the form with the draft as its goal");
+    check(JSON.stringify(await texts()) === JSON.stringify(draft === A ? [] : [A]), `With "${draft}" in the form, these are kept: ${JSON.stringify(await texts())}`);
+    await click(labelled("Close", "dialog[open]"), "Close");
+  }
+  await type(composer, "", "the composer");
+  // Two long goals that begin alike: each can be read in full before it is discarded.
+  const long = (end) => `${"Go through every page of the shop and write down what a new customer can't find. ".repeat(2)}${end}`;
+  await click(button("Start a run…", ".team-side"), "Start a run, in the overview");
+  await click(beside(A, "Discard it"), "Discard it");
+  for (const end of ["Include refunds.", "Exclude refunds."]) {
+    await type(goal, long(end), "a long goal");
+    await click(labelled("Close", "dialog[open]"), "Close");
+    await click(asGoal, "Use as run goal");
+  }
+  await wait(`${kept}.length === 2`, "both long goals, kept");
+  await click(`${kept}[1].querySelector("summary")`, "the second one, in full");
+  await wait(`${kept}[1].querySelector("details[open] p")?.textContent === ${JSON.stringify(long("Exclude refunds."))}`, "the whole of the second goal");
+  await shot(`feedback-goals-long-${THEMES[0]}-1440x900`);
+  for (let left = 2; left > 0; left--) {
+    await click(`[...${kept}[0].querySelectorAll("button")].find((b) => b.textContent.trim() === "Discard it")`, "Discard it");
+    await wait(`${kept}.length === ${left - 1}`, "one goal fewer");
+  }
   await type(goal, "", "the goal");
   await click(labelled("Close", "dialog[open]"), "Close");
   check((await posted()).length === 0 && (await runs()) === 0, "Keeping and putting back goals sent something");
 
   // Confirmed: a run, then a plan, then assignments, in that order.
-  await click(asGoal, "Use as run goal");
-  await wait(`${goal}?.value === ${JSON.stringify(REQUEST)}`, "the form again");
+  const GOAL = "Find what confuses people on the Team page and fix it.";
+  await type(composer, GOAL, "the composer");
+  await click(button("Start a team run…", ".team-compose"), "Start a team run");
+  await wait(`${goal}?.value === ${JSON.stringify(GOAL)}`, "the form with the draft as its goal");
   await click(button("Start run", "dialog[open]"), "Start run");
   await wait(says("Planning. Nobody is assigned until you approve a plan", now), "planning, with nobody assigned");
+  check((await run(`${composer}.value`)) === "", "The run has the draft as its goal, and it is still there to be sent as a message");
   check((await runs()) === 1, "Start run didn't make one run");
   check(!(await run(`Boolean(${button("Start a team run…", ".team-compose")})`)), "With a run open, the composer offers to start another");
   await both("planning", says("Planning. Nobody is assigned until you approve a plan", now), () => ask({ step: "feedback-working" }));
@@ -164,7 +195,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await wait(says("Docs and reviews", now), "the new leader in the strip");
   check(await run(says("No activity details available", now)), "The new leader is shown with activity that isn't its own");
   check(await run(`[...document.querySelectorAll(".team-line--owner")].some((l) => l.textContent.includes("detailed assessment") && l.textContent.includes("to Claude Code · Lead the login work"))`), "An earlier message no longer says whom it was written to");
-  await shot("feedback-other-leader-light-1440x900");
+  await shot(`feedback-other-leader-${THEMES[0]}-1440x900`);
 
   // A long silence in a turn, in a project of its own: the time of the last line, and nothing made of it.
   await open({ web: "this", replies: true });
