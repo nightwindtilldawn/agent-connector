@@ -21,10 +21,11 @@
 }
 
 .md.md { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
-.md.md > :first-child { margin-top: 0; }
-.md.md > :last-child { margin-bottom: 0; }
 .md.md :is(p, ul, ol, blockquote, .md-table, .md-code, .rich-figure) { margin: 0 0 0.8em; }
 .md.md :is(h3, h4, h5, h6) { margin: 1.25em 0 0.5em; font-weight: var(--font-weight-semibold); line-height: 1.3; letter-spacing: 0; text-transform: none; color: var(--color-fg-primary); }
+/* After the rules above, which weigh as much. */
+.md.md > :first-child { margin-top: 0; }
+.md.md > :last-child { margin-bottom: 0; }
 .md.md h3 { font-size: 1.3em; }
 .md.md h4 { font-size: 1.15em; }
 .md.md h5 { font-size: 1.04em; }
@@ -97,7 +98,8 @@
 /* ---- diagrams and charts ---- */
 .rich-figure { min-width: 0; max-width: 100%; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-surface); overflow: hidden; white-space: normal; }
 .rich-figure-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
-.rich-figure-name { min-width: 0; font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
+.rich-figure-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.rich-figure-name { font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
 .rich-figure-actions { display: flex; flex-wrap: wrap; align-items: center; margin-left: auto; }
 .md.md .rich-figure-note { margin: 0; padding: 0 var(--space-3) var(--space-2); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
 .md.md .rich-figure .md-code { margin: 0; border-width: 1px 0 0; border-radius: 0; }
@@ -111,6 +113,7 @@
 .ui-dialog-body:has(.rich-diagram--large) { overflow: auto; }
 .rich-diagram--large > img { max-width: none; max-height: none; margin: 0 auto; }
 .rich-wait { min-height: 120px; display: grid; place-items: center; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+.rich-chart[hidden] { display: none; }
 .rich-chart { padding: var(--space-1) var(--space-3) var(--space-3); font-size: var(--font-size-sm); }
 .rich-plot { position: relative; }
 .rich-plot svg { display: block; max-width: 100%; font-family: var(--font-ui); font-size: 11.5px; }
@@ -126,7 +129,7 @@
 .md.md .rich-legend > li { display: flex; align-items: center; gap: var(--space-1-5); margin: 0; padding: 0; }
 .rich-key { flex: none; width: 10px; height: 10px; border-radius: var(--radius-xs); }
 .rich-key--line { display: inline-block; width: 12px; height: 3px; margin-right: var(--space-1); vertical-align: middle; }
-.rich-chart[data-kind="pie"]:not(:has(.md-table)) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-4) var(--space-7); }
+.rich-chart[data-kind="pie"]:not([hidden], :has(.md-table)) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-4) var(--space-7); }
 .md.md .rich-legend--pie { display: grid; gap: var(--space-1-5); margin: 0; }
 .rich-legend--pie b { margin-left: auto; padding-left: var(--space-4); font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); font-variant-numeric: tabular-nums; }
 .rich-share { min-width: 3.6em; text-align: end; font-variant-numeric: tabular-nums; }

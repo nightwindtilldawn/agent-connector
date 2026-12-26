@@ -225,8 +225,8 @@ function Plan({ request, busy, send }: Props) {
       <div className="card-detail card-plan">
         <Markdown text={request.plan ?? ""} />
       </div>
-      {/* What is approved is the plan's text: it is here as the agent wrote it, links and comments included. */}
-      <Disclosure summary="As the agent wrote it">
+      {/* What is approved is the plan's text: here it is to the letter. */}
+      <Disclosure summary="Exactly as written">
         <pre className="card-detail">{request.plan}</pre>
       </Disclosure>
       <div className="card-reply">

@@ -43,7 +43,7 @@ const kindOf = (type: string) => {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}${/diagram|chart|graph|map|journey|timeline|kanban/.test(words) ? "" : " diagram"}`;
 };
 
-export function Diagram({ text, code }: { text: string; code: ReactNode }) {
+export function Diagram({ text, about, code }: { text: string; about?: string | null; code: ReactNode }) {
   const dark = useDark();
   const place = useRef<HTMLDivElement>(null);
   const refused = useRef<HTMLDivElement>(null);
@@ -67,7 +67,7 @@ export function Diagram({ text, code }: { text: string; code: ReactNode }) {
   }, [first]);
   if (drawn && "why" in drawn)
     return (
-      <Figure name="Diagram" copy={text} note={`This diagram couldn't be drawn. ${drawn.why.split("\n")[0].slice(0, 200).replaceAll("`", "'")}`}>
+      <Figure name="Diagram" about={about} copy={text} note={`This diagram couldn't be drawn. ${drawn.why.split("\n")[0].slice(0, 200).replaceAll("`", "'")}`}>
         <div ref={refused}>{code}</div>
       </Figure>
     );
@@ -85,6 +85,7 @@ export function Diagram({ text, code }: { text: string; code: ReactNode }) {
   return (
     <Figure
       name={name}
+      about={about}
       copy={text}
       actions={
         <>

@@ -2,7 +2,7 @@
 // series' place in the block and never changes with what is pointed at; every value is also in the table behind "Show data".
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../ui/index.ts";
-import { type ChartSpec, chartNumber, extent, ticks } from "./chart-spec.ts";
+import { axisNumbers, type ChartSpec, chartNumber, extent, share, ticks } from "./chart-spec.ts";
 import { Figure } from "./Figure.tsx";
 
 const colour = (i: number) => `var(--rich-series-${i + 1})`;
@@ -32,7 +32,7 @@ function Plot({ spec, width, at }: Drawing) {
   const [low, high] = extent(spec);
   const scale = ticks(low, high, spec.kind !== "line");
   const [from, to] = [scale[0], scale[scale.length - 1]];
-  const said = scale.map((t) => chartNumber(t, spec.unit, true));
+  const said = axisNumbers(scale, spec.unit);
   const n = spec.labels.length;
   const sideways = spec.horizontal;
   const names = sideways ? Math.min(width * 0.36, Math.max(...spec.labels.map(wide)) + 10) : 0;
@@ -240,10 +240,10 @@ function Data({ spec }: { spec: ChartSpec }) {
   );
 }
 
-export function Chart({ spec, source }: { spec: ChartSpec; source: string }) {
+export function Chart({ spec, about, source, code }: { spec: ChartSpec; about?: string | null; source: string; code: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
-  const [data, setData] = useState(false);
+  const [view, setView] = useState<"chart" | "data" | "code">("chart");
   const [at, setAt] = useState<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
@@ -273,15 +273,17 @@ export function Chart({ spec, source }: { spec: ChartSpec; source: string }) {
   return (
     <Figure
       name={spec.title ?? KIND[spec.kind]}
+      about={about}
       copy={source}
-      actions={
-        <Button size="sm" variant="quiet" aria-pressed={data} onClick={() => setData(!data)}>
-          {data ? "Show chart" : "Show data"}
+      actions={(["data", "code"] as const).map((one) => (
+        <Button key={one} size="sm" variant="quiet" aria-pressed={view === one} onClick={() => setView(view === one ? "chart" : one)}>
+          {view === one ? "Show chart" : `Show ${one}`}
         </Button>
-      }
+      ))}
     >
-      <div ref={box} className="rich-chart" data-kind={spec.kind}>
-        {data ? (
+      {view === "code" && code}
+      <div ref={box} className="rich-chart" data-kind={spec.kind} hidden={view === "code"}>
+        {view === "data" ? (
           <Data spec={spec} />
         ) : (
           <>
@@ -326,7 +328,7 @@ export function Chart({ spec, source }: { spec: ChartSpec; source: string }) {
                       <span className="rich-key" style={{ background: colour(i) }} />
                       <span>{label}</span>
                       <b>{chartNumber(v, spec.unit)}</b>
-                      <span className="rich-share">{Math.round((v / all) * 1000) / 10}%</span>
+                      <span className="rich-share">{share(v, all)}</span>
                     </li>
                   );
                 })}

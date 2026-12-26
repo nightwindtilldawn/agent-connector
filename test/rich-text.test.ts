@@ -7,7 +7,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { REPORT_SCHEMA } from "../src/api-types.ts";
-import { chartNumber, chartSpec, ticks } from "../web/src/rich/chart-spec.ts";
+import { axisNumbers, chartNumber, chartSpec, extent, share, ticks } from "../web/src/rich/chart-spec.ts";
+import { teamSample } from "../web/src/team-sample.ts";
 import { parseInline, parseMarkdown, webAddress } from "../web/src/rich/parse.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
@@ -114,8 +115,70 @@ test("nothing an agent wrote is left out unseen", () => {
   );
   for (const word of ["alpha", "beta", "gamma", "delta=1", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu"])
     assert.match(html, new RegExp(`\\b${word}\\b`), word);
-  assert.match(html, /title="alpha\nhttps:\/\/example\.com\/a"/);
+  assert.match(html, /this<\/a> \(alpha\)/);
   assert.match(html, /&lt;!-- gamma --&gt;/);
+});
+
+test("a definition that only an unused one names, or a link that says little, still shows everything written", () => {
+  // The first note names the second, and nothing drawn names the first.
+  const chain = draw("Words.\n\n[^a]: read [^b]\n\n[^b]: Do not publish");
+  assert.match(chain, /<p>\[\^a\]: read \[\^b\]<\/p>/);
+  assert.match(chain, /<p>\[\^b\]: Do not publish<\/p>/);
+  assert.equal(draw("Words.[^a]\n\n[^a]: read [^b]\n\n[^b]: Do not publish").match(/Do not publish/g)?.length, 1, "a note's note is drawn once");
+  assert.match(draw("[a.ts](a.ts 'Do not publish')"), /a\.ts \(Do not publish\)/);
+  assert.match(draw("[x](b.ts 'Do not publish')"), /x <code>b\.ts<\/code> \(Do not publish\)/);
+  const chart = '{"type":"bar","labels":["a"],"series":[{"values":[1]}]}';
+  assert.match(draw(`\`\`\`chart provisional totals only\n${chart}\n\`\`\``), /<svg/);
+  for (const block of [
+    `chart provisional totals only\n${chart}`,
+    "chart provisional totals only\n{}",
+    "mermaid provisional totals only\nflowchart LR\n  A --> B",
+  ])
+    assert.match(draw(`\`\`\`${block}\n\`\`\``), /provisional totals only/, block);
+  // A link whose words are another site's address says where it goes.
+  assert.match(draw("[https://example.com/a](https://elsewhere.example/b)"), /<\/a> <code>https:\/\/elsewhere\.example\/b<\/code>/);
+  assert.doesNotMatch(draw("https://example.com/a"), /<code>/);
+  // Deeper than the page draws, a reference and what it names are both there as written.
+  const deep = draw(`${Array.from({ length: 16 }, (_, i) => `${"  ".repeat(i)}- x`).join("\n")} [^z]\n\n[^z]: Do not publish`);
+  assert.match(deep, /Do not publish/);
+});
+
+test("a sign that begins a line keeps saying what it says", async () => {
+  for (const words of ["> 50 checks", "- 3 ms", "+ 4 tests", "# of checks: 5", "< 1% fail", "* only on Windows"])
+    assert.equal(line(words).replace(/&gt;/g, ">").replace(/&lt;/g, "<"), words);
+  assert.match(draw("> 50 checks **must** pass"), /<p>&gt; 50 checks <strong>must<\/strong> pass<\/p>/);
+  assert.match(draw("> 50 checks\n> and more"), /<blockquote>/);
+  const { ReportView } = await vite.ssrLoadModule("/src/ReportView.tsx");
+  const report = { schema: REPORT_SCHEMA, revision: 1, summary: "> 50 checks" };
+  assert.match(renderToStaticMarkup(createElement(ReportView, { task: { revision: 1, acceptance: [] }, progress: report })), /&gt; 50 checks/);
+});
+
+test("the Team plan that waits for approval is drawn, and is there to the letter beside Approve", async () => {
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const data = teamSample("run");
+  const { plan } = data.card!;
+  const objective = 'See [a.ts](a.ts \'Do not publish\').\n\n```chart provisional totals only\n{"type":"bar","labels":["a"],"series":[{"values":[1]}]}\n```';
+  const purpose = "Ship **1.2**";
+  const proposal = { ...plan.proposal, tasks: plan.proposal.tasks.map((t, i) => (i ? t : { ...t, objective })) };
+  const card = {
+    ...data.card!,
+    approvable: true,
+    conflicts: [],
+    plan: { ...plan, proposal },
+    workstream: { kind: "create" as const, name: "Release", purpose },
+  };
+  const html = renderToStaticMarkup(
+    createElement(PlanView, { data: { ...data, card }, send: async () => true, control: () => ({}), outcome: () => null, edit: null, setEdit() {} }),
+  );
+  const [drawn, written] = html.split("Exactly as written");
+  assert.match(drawn, /<svg/);
+  assert.match(drawn, /Ship <strong>1\.2<\/strong>/);
+  assert.equal(drawn.match(/Do not publish/g)?.length, 1);
+  assert.match(drawn, /provisional totals only/);
+  const plain = written.replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
+  assert.ok(plain.includes(`<dd>${objective}</dd>`), "the objective, to the letter");
+  assert.ok(plain.includes(`<dd>${purpose}</dd>`), "the purpose, to the letter");
+  assert.match(plain, />Approve</);
 });
 
 test("every view of an agent's words draws them, and what the owner approves to the letter is there as written", async () => {
@@ -128,7 +191,7 @@ test("every view of an agent's words draws them, and what the owner approves to 
     }),
   );
   assert.match(plan, /<h4>Steps<\/h4><ol start="1"><li><strong>Read<\/strong> it<\/li><\/ol>/);
-  assert.match(plan, /As the agent wrote it.*<pre class="card-detail">## Steps\n\n1\. \*\*Read\*\* it<\/pre>/s);
+  assert.match(plan, /Exactly as written.*<pre class="card-detail">## Steps\n\n1\. \*\*Read\*\* it<\/pre>/s);
   const { Said } = await vite.ssrLoadModule("/src/TeamParts.tsx");
   assert.match(renderToStaticMarkup(createElement(Said, { by: "Codex" }, "It is **done**")), /Codex wrote.*<strong>done<\/strong>/s);
   const { ReportView } = await vite.ssrLoadModule("/src/ReportView.tsx");
@@ -182,6 +245,10 @@ test("a paragraph with thousands of loose marks shows them as written, and the b
   const html = draw(`## Heading\n\n- item **one**\n\n${"a* ".repeat(2000)}\n\n\`\`\`\ncode\n\`\`\``);
   assert.match(html, /<h4>Heading<\/h4><ul><li>item \*\*one\*\*<\/li><\/ul><p>a\* a\* /);
   assert.match(html, /<pre><code>code<\/code><\/pre>/);
+  // A conflict and a prompt begin with signs that a stack of quotes has too.
+  const conflict = "<<<<<<< HEAD\nconst a = 1;\n=======\nconst a = 2;\n>>>>>>> main\n";
+  assert.match(draw(`## Heading\n\n\`\`\`\n${conflict.repeat(20)}\`\`\``), /<h4>Heading<\/h4><div class="md-code">/);
+  assert.match(draw(`## Heading\n\n\`\`\`python\n${">>> f(1)\n1\n".repeat(300)}\`\`\``), /<h4>Heading<\/h4><div class="md-code">/);
   // Code and tables may have as many as they like.
   assert.match(draw(`**bold**\n\n\`\`\`\n${"a[*b] = c_d\n".repeat(900)}\`\`\``), /<strong>bold<\/strong>/);
   assert.match(draw(`| a | b |\n|--|--|\n${"| **x** | [y] |\n".repeat(400)}`), /<td><strong>x<\/strong><\/td>/);
@@ -241,7 +308,74 @@ test("a chart is read in Chart.js's shape or flat, and refused where it would mi
   assert.deepEqual(ticks(0, 61, true), [0, 20, 40, 60, 80]);
   assert.deepEqual(ticks(-3, 4, true), [-4, -2, 0, 2, 4]);
   assert.deepEqual(ticks(5, 5, false), [0, 2, 4, 6]);
-  assert.deepEqual([chartNumber(-1234.5, "$"), chartNumber(12_000, " ms", true), chartNumber(0.5, "%")], ["−$1,234.5", "12K ms", "0.5%"]);
+});
+
+test("a chart draws and says every value it is given", () => {
+  const spec = (source: object) => {
+    const read = chartSpec(JSON.stringify(source));
+    assert.ok("spec" in read, JSON.stringify(read));
+    return read.spec;
+  };
+  const why = (source: object) => {
+    const read = chartSpec(JSON.stringify(source));
+    return "why" in read ? read.why : "drawn";
+  };
+  const svg = (source: object) => draw(`\`\`\`chart\n${JSON.stringify(source)}\n\`\`\``);
+  // Stacked lines: every line lies inside the picture.
+  const stacked = { type: "line", stacked: true, labels: ["A", "B"], series: [{ values: [10, 11] }, { values: [90, 99] }] };
+  assert.deepEqual([spec(stacked).kind, ...extent(spec(stacked))], ["area", 100, 110]);
+  const heights = [...svg(stacked).matchAll(/class="rich-line" d="M[\d.]+,([\d.]+)L[\d.]+,([\d.]+)"/g)].flatMap((m) => [Number(m[1]), Number(m[2])]);
+  assert.equal(heights.length, 4);
+  for (const y of heights) assert.ok(y >= 0 && y <= 240, String(y));
+  // Two scales, whichever way the bars run. A scale named as the default one is the default one.
+  const bars = (...ids: Array<string | undefined>) => ({
+    type: "bar",
+    data: { labels: ["a"], datasets: ids.map((xAxisID) => ({ data: [1], xAxisID })) },
+    options: { indexAxis: "y" },
+  });
+  assert.equal(why(bars("hours", "minutes")), "It uses two scales.");
+  assert.equal(why(bars("x", undefined)), "drawn");
+  assert.equal(
+    why({
+      type: "bar",
+      stacked: true,
+      labels: ["a"],
+      series: [
+        { values: [1], stack: "1" },
+        { values: [1], stack: "2" },
+      ],
+    }),
+    "It uses more than one stack.",
+  );
+  // Small differences stay differences.
+  assert.deepEqual(
+    [chartNumber(0.001, " s"), chartNumber(0.002, " s"), chartNumber(-1234.5678, "$"), chartNumber(1e-9, ""), chartNumber(0.5, "%")],
+    ["0.001 s", "0.002 s", "−$1,234.5678", "1e-9", "0.5%"],
+  );
+  const axis = (from: number, to: number, unit = "") => axisNumbers(ticks(from, to, false), unit);
+  assert.deepEqual(axis(0.001, 0.002), ["0.001", "0.00125", "0.0015", "0.00175", "0.002"]);
+  assert.deepEqual(axis(0, 40_000, " ms"), ["0 ms", "10K ms", "20K ms", "30K ms", "40K ms"]);
+  assert.deepEqual(axis(1_000_000, 2_000_000), ["1M", "1.25M", "1.5M", "1.75M", "2M"]);
+  for (const [from, to] of [
+    [100_000, 100_040],
+    [-5, -5],
+    [1e-9, 3e-9],
+    [1e14, 1e14 + 1],
+    [-1e90, 1e90],
+    [0, 0],
+    [0.1, 0.3],
+    [9_990, 10_010],
+  ]) {
+    const scale = ticks(from, to, false);
+    // Far less than a picture can show.
+    const slack = Math.max(Math.abs(from), Math.abs(to)) * 1e-9;
+    assert.ok(scale.length > 1 && scale.length < 14 && scale[0] <= from + slack && scale.at(-1)! >= to - slack, `${from} to ${to}: ${scale}`);
+    assert.equal(new Set(axisNumbers(scale, "")).size, scale.length, `${from} to ${to}: ${axisNumbers(scale, "")}`);
+  }
+  assert.equal(why({ type: "line", labels: ["a"], series: [{ values: [5e-324] }] }), "A value is too large or too small to draw.");
+  // A pie has all its parts, and a part that is there is never nothing.
+  assert.equal(why({ type: "pie", labels: ["a", "b"], series: [{ values: [1, null] }] }), "A pie needs a value for each part.");
+  assert.deepEqual([share(1, 10_000), share(9_999, 10_000), share(0, 5), share(5, 5), share(1, 3)], ["<0.1%", ">99.9%", "0%", "100%", "33.3%"]);
 });
 
 test("a drawn diagram has nothing in it that runs or loads, whatever its text asks for", async () => {

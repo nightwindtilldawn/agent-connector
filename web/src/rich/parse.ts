@@ -53,13 +53,16 @@ const INLINE = ["attention", "labelEnd", "labelStartImage", "labelStartLink", "g
  */
 const MAX_MARKS = 1500;
 const marks = (text: string) => text.match(/[*_~[\]]/g)?.length ?? 0;
-/** Lines that begin two or more lists or quotes at once: the reader's time grows with their square. */
-const PILED = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])){2}/gm;
-const MAX_PILED = 300;
-/** More than this begun on one line are no lists and quotes. */
-const TOWER = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])){6}/m;
+/** What begins two or more lists or quotes on one line: the reader's time grows with the square of how many there are. */
+const PILED = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])){2,}/gm;
+const MAX_PILED = 1500;
+/** More than this begun on one line are no lists and quotes. A conflict's ">>>>>>>" and a prompt's ">>>" are far below it. */
+const TOWER = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])){20}/m;
 /** Whether reading the text would take longer than anyone waits. */
-const tooMuch = (text: string) => text.split("\n", MAX_LINES + 1).length > MAX_LINES || TOWER.test(text) || (text.match(PILED)?.length ?? 0) > MAX_PILED;
+const tooMuch = (text: string) =>
+  text.split("\n", MAX_LINES + 1).length > MAX_LINES ||
+  TOWER.test(text) ||
+  (text.match(PILED) ?? []).reduce((sum, line) => sum + (line.match(/[>.)+*-]/g)?.length ?? 0), 0) > MAX_PILED;
 
 function crowded(nodes: readonly Nodes[], text: string): boolean {
   return nodes.some((node) => {
@@ -95,10 +98,11 @@ const BLOCKS = [
 
 /**
  * A short text, or the first lines of a longer one: only its inline marks are read (bold, code, links).
- * A heading's or a list's mark at its very start is dropped, since the heading or the list isn't there.
+ * A heading's "##" at its very start is dropped, since the heading isn't there. Nothing else is: "> 50 checks", "- 3 ms"
+ * and "# of checks" begin with a sign that says something.
  */
 export const parseInline = keep((source: string): { words: PhrasingContent[]; source: string } => {
-  const text = lines(source).replace(/^\s*(?:#{1,6}|[-*+]|>)\s+/, "");
+  const text = lines(source).replace(/^\s*#{2,6}[ \t]+/, "");
   if (!MARKED.test(text) || marks(text) > MAX_MARKS) return { words: [{ type: "text", value: text }], source: text };
   const tree = read(text, BLOCKS);
   const words = tree.children.flatMap((node, i): PhrasingContent[] => {
@@ -117,35 +121,21 @@ export const written = (node: Nodes, source: string): string =>
 export interface Definitions {
   links: Map<string, Definition>;
   notes: Map<string, FootnoteDefinition>;
-  /** Those the text defines and never uses. They are shown as written: nothing an agent wrote is left out unseen. */
-  unused: Set<Nodes>;
 }
 
-/** The addresses and footnotes a text defines apart from where it uses them. */
+/** The addresses and footnotes a text defines apart from where it uses them: the first of each name, as Markdown has it. */
 export function definitionsOf(root: Root): Definitions {
   const links = new Map<string, Definition>();
   const notes = new Map<string, FootnoteDefinition>();
-  const unused = new Set<Nodes>();
-  const linked = new Set<string>();
-  const noted = new Set<string>();
   const walk = (nodes: readonly Nodes[], depth: number) => {
     for (const node of nodes) {
-      if (node.type === "definition") {
-        if (links.has(node.identifier)) unused.add(node);
-        else links.set(node.identifier, node);
-      } else if (node.type === "linkReference" || node.type === "imageReference") linked.add(node.identifier);
-      else if (node.type === "footnoteReference") noted.add(node.identifier);
-      if (node.type === "footnoteDefinition") {
-        if (notes.has(node.identifier)) unused.add(node);
-        else notes.set(node.identifier, node);
-      }
+      if (node.type === "definition" && !links.has(node.identifier)) links.set(node.identifier, node);
+      if (node.type === "footnoteDefinition" && !notes.has(node.identifier)) notes.set(node.identifier, node);
       if ("children" in node && depth < MAX_DEPTH) walk(node.children, depth + 1);
     }
   };
   walk(root.children, 0);
-  for (const [id, node] of links) if (!linked.has(id)) unused.add(node);
-  for (const [id, node] of notes) if (!noted.has(id)) unused.add(node);
-  return { links, notes, unused };
+  return { links, notes };
 }
 
 /** Whether a fenced block's end has been written. While an answer is still arriving its last block has none yet. */

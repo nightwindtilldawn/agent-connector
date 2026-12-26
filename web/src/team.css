@@ -141,6 +141,9 @@
 /* An agent's answer: the shared renderer (rich/rich.css) at the feed's own size. The rest of an agent's text keeps its line breaks. */
 .team-answer { min-width: 0; line-height: 1.55; }
 .team-agent-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-exact { margin: 0; }
+.team-exact > dt { font-weight: var(--font-weight-semibold); }
+.team-exact > dd { margin: 0 0 var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-said { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .team-said > figcaption { font-size: var(--font-size-xs); color: var(--color-fg-muted); }
 .team-said > blockquote {

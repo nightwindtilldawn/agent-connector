@@ -67,12 +67,12 @@ function Fenced({ node, source }: { node: Code; source: string }) {
       <Source code={node.value} lang={lang === "mermaid" ? "" : "json"} />
     </div>
   );
-  if (lang === "mermaid") return <Diagram key={node.value} text={node.value} code={code} />;
+  if (lang === "mermaid") return <Diagram key={node.value} text={node.value} about={node.meta} code={code} />;
   if (lang === "chart" || lang === "chartjs" || lang === "chart.js") {
     const read = chartSpec(node.value);
-    if ("spec" in read) return <Chart key={node.value} spec={read.spec} source={node.value} />;
+    if ("spec" in read) return <Chart key={node.value} spec={read.spec} about={node.meta} source={node.value} code={code} />;
     return (
-      <Figure name="Chart" copy={node.value} note={`This chart couldn't be drawn. ${read.why}`}>
+      <Figure name="Chart" about={node.meta} copy={node.value} note={`This chart couldn't be drawn. ${read.why}`}>
         {code}
       </Figure>
     );
@@ -84,25 +84,48 @@ interface Context extends Definitions {
   source: string;
   /** The footnotes used, in the order the words use them. */
   used: string[];
+  /** The definitions whose link or footnote has been drawn. */
+  shown: Set<Nodes>;
 }
 
 function Link({ url, title, children }: { url: string; title?: string | null; children: ReactNode }) {
   const to = webAddress(url);
-  if (to)
-    return (
-      <a href={to} title={title ? `${title}\n${to}` : to} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    );
-  // Somewhere the page doesn't go: a file, or a scheme it doesn't open. Its words, and where it pointed.
-  return url && url !== children ? (
+  // Words that are an address themselves, and not the one the link opens, stand beside the one it does.
+  const claims = to && typeof children === "string" ? webAddress(children) : null;
+  const other = to ? claims !== null && new URL(claims).host !== new URL(to).host : url && url !== children;
+  return (
     <>
-      {children} <code>{url}</code>
+      {to ? (
+        <a href={to} title={to} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      ) : (
+        // Somewhere the page doesn't go: a file, or a scheme it doesn't open. Its words, and where it pointed.
+        children
+      )}
+      {other && (
+        <>
+          {" "}
+          <code>{to ?? url}</code>
+        </>
+      )}
       {title && ` (${title})`}
     </>
-  ) : (
-    children
   );
+}
+
+/**
+ * An address or a footnote the text defines and nothing drawn uses: shown as written. Nothing an agent wrote is left out
+ * unseen, since the owner decides on plans from this drawing. It is a component so that it is drawn after everything that
+ * could have used it, the footnotes included.
+ */
+const Unused = ({ node, c }: { node: Nodes; c: Context }) => (c.shown.has(node) ? null : <p>{written(node, c.source)}</p>);
+
+/** The definition a link or picture names, now shown by it. */
+function named(node: { identifier: string }, c: Context) {
+  const to = c.links.get(node.identifier);
+  if (to) c.shown.add(to);
+  return to;
 }
 
 /** What a link says when that is only text, to compare with where it goes. */
@@ -135,8 +158,18 @@ function draw(node: Nodes, c: Context, depth: number): ReactNode {
       return <br />;
     case "thematicBreak":
       return <hr />;
-    case "blockquote":
+    case "blockquote": {
+      // "> 50 checks" on a line of its own is a comparison, and a quote's bar would lose its sign.
+      const [only, ...more] = node.children;
+      if (only?.type === "paragraph" && !more.length && /^>[ \t]?[-+$€£¥]?\d[^\n]*$/.test(written(node, c.source)))
+        return (
+          <p>
+            {"> "}
+            {drawAll(only.children, c, depth + 2)}
+          </p>
+        );
       return <blockquote>{inside()}</blockquote>;
+    }
     case "code":
       return <Fenced node={node} source={c.source} />;
     case "list":
@@ -152,7 +185,7 @@ function draw(node: Nodes, c: Context, depth: number): ReactNode {
       );
     }
     case "linkReference": {
-      const to = c.links.get(node.identifier);
+      const to = named(node, c);
       return to ? (
         <Link url={to.url} title={to.title}>
           {said(node.children) ?? inside()}
@@ -165,7 +198,7 @@ function draw(node: Nodes, c: Context, depth: number): ReactNode {
     case "image":
       return <Link url={node.url} title={node.title}>{`Picture: ${node.alt || node.url}`}</Link>;
     case "imageReference": {
-      const to = c.links.get(node.identifier);
+      const to = named(node, c);
       return to ? <Link url={to.url} title={to.title}>{`Picture: ${node.alt || to.url}`}</Link> : written(node, c.source);
     }
     case "footnoteReference": {
@@ -177,7 +210,7 @@ function draw(node: Nodes, c: Context, depth: number): ReactNode {
       return /^<br\s*\/?>$/i.test(node.value.trim()) ? <br /> : depth <= 1 ? <p>{node.value}</p> : node.value;
     case "definition":
     case "footnoteDefinition":
-      return c.unused.has(node) ? <p>{written(node, c.source)}</p> : null;
+      return <Unused node={node} c={c} />;
     default:
       return written(node, c.source);
   }
@@ -243,7 +276,11 @@ function drawTable(node: Table, c: Context, depth: number): ReactNode {
 function drawNotes(c: Context): ReactNode {
   // A footnote may use another, which then joins the list.
   const items: ReactNode[] = [];
-  for (let i = 0; i < c.used.length; i++) items.push(<li key={c.used[i]}>{drawAll(c.notes.get(c.used[i])?.children ?? [], c, 2)}</li>);
+  for (let i = 0; i < c.used.length; i++) {
+    const note = c.notes.get(c.used[i]);
+    if (note) c.shown.add(note);
+    items.push(<li key={c.used[i]}>{drawAll(note?.children ?? [], c, 2)}</li>);
+  }
   if (!items.length) return null;
   return (
     <ol className="md-notes" aria-label="Footnotes">
@@ -276,7 +313,7 @@ const Plain = ({ text }: { text: string }) => (
 function Drawn({ text }: { text: string }) {
   if (text.length > MAX_MARKDOWN) return <Plain text={text} />;
   const tree = parseMarkdown(text);
-  const c: Context = { ...definitionsOf(tree), source: text, used: [] };
+  const c: Context = { ...definitionsOf(tree), source: text, used: [], shown: new Set() };
   const words = drawAll(tree.children, c, 1);
   return (
     <div className="md">
@@ -300,7 +337,7 @@ export const MarkdownLine = memo(function MarkdownLine({ text }: { text: string 
   if (text.length > MAX_MARKDOWN) return text;
   const { words, source } = parseInline(text);
   if (words.length === 1 && words[0].type === "text" && !words[0].value.includes("\n")) return words[0].value;
-  return <span className="md-line">{drawAll(words, { source, links: new Map(), notes: new Map(), unused: new Set(), used: [] }, 2)}</span>;
+  return <span className="md-line">{drawAll(words, { source, links: new Map(), notes: new Map(), used: [], shown: new Set() }, 2)}</span>;
 });
 
 /** An answer in a feed: folded where it is long, so what comes after it stays in sight. */

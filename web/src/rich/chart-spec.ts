@@ -51,30 +51,38 @@ export function chartSpec(source: string): { spec: ChartSpec } | { why: string }
   if (sets.length > CHART_LIMITS.series) return { why: `It has more than ${CHART_LIMITS.series} series.` };
   const most = kind === "bar" ? CHART_LIMITS.bars : kind === "pie" ? CHART_LIMITS.slices : CHART_LIMITS.points;
   if (labels.length > most) return { why: `It has more than ${most} labels.` };
-  const axes = new Set<string>();
+  // A series without a name for its scale is on the one Chart.js calls "x" or "y".
+  const scalesUsed = { x: new Set<unknown>(), y: new Set<unknown>() };
+  const stacks = new Set<unknown>();
   const series: ChartSeries[] = [];
   for (const [i, one] of sets.entries()) {
     const set = object(one);
     if (set.type !== undefined && kindOf(set.type) !== kind) return { why: "It mixes kinds of chart." };
-    axes.add(String(set.yAxisID ?? ""));
+    scalesUsed.x.add(set.xAxisID ?? "x");
+    scalesUsed.y.add(set.yAxisID ?? "y");
+    stacks.add(set.stack);
     const values = Array.isArray(set.data) ? set.data : Array.isArray(set.values) ? set.values : null;
     if (values?.length !== labels.length) return { why: "A series doesn't have one value for each label." };
     if (!values.every((v) => v === null || (typeof v === "number" && Number.isFinite(v)))) return { why: "A value isn't a number." };
+    if (values.some((v) => v && (Math.abs(v) > 1e100 || Math.abs(v) < 1e-100))) return { why: "A value is too large or too small to draw." };
     series.push({ name: text(set.label) ?? text(set.name) ?? `Series ${i + 1}`, values: values as Array<number | null> });
   }
   // Two scales on one picture suggest a relation the numbers don't have.
-  if (axes.size > 1) return { why: "It uses two scales." };
+  if (scalesUsed.x.size > 1 || scalesUsed.y.size > 1) return { why: "It uses two scales." };
   if (!series.some((s) => s.values.some((v) => v !== null))) return { why: "It has no values." };
   if (kind === "pie") {
     if (series.length > 1) return { why: "A pie shows one series." };
+    if (series[0].values.includes(null)) return { why: "A pie needs a value for each part." };
     if (series[0].values.some((v) => (v ?? 0) < 0)) return { why: "A pie can't show a value below zero." };
     if (!series[0].values.some((v) => (v ?? 0) > 0)) return { why: "Its values are all zero." };
   }
   const stacked = top.stacked === true || object(scales.y).stacked === true || object(scales.x).stacked === true;
   if (stacked && series.some((s) => s.values.some((v) => (v ?? 0) < 0))) return { why: "Values below zero can't be stacked." };
+  if (stacked && stacks.size > 1) return { why: "It uses more than one stack." };
   return {
     spec: {
-      kind,
+      // Stacked lines are read by the bands between them, so they are drawn as areas, from zero.
+      kind: kind === "line" && stacked && series.length > 1 ? "area" : kind,
       title: text(top.title) ?? text(object(object(options.plugins).title).text),
       unit: typeof top.unit === "string" ? top.unit.slice(0, 12) : "",
       labels,
@@ -86,24 +94,46 @@ export function chartSpec(source: string): { spec: ChartSpec } | { why: string }
 }
 
 const BEFORE = new Set(["$", "€", "£", "¥"]);
-/** A value as the page writes it, with its unit. `short` is for an axis: 12K for 12,000. */
-export function chartNumber(value: number, unit: string, short = false): string {
-  const digits = new Intl.NumberFormat(
-    "en-US",
-    short && Math.abs(value) >= 10_000 ? { notation: "compact", maximumFractionDigits: 1 } : { maximumFractionDigits: 2 },
-  );
-  const said = digits.format(Math.abs(value));
-  const sign = value < 0 ? "−" : "";
-  return BEFORE.has(unit.trim()) ? `${sign}${unit.trim()}${said}` : `${sign}${said}${unit}`;
+const digits = new Intl.NumberFormat("en-US", { maximumFractionDigits: 30 });
+/** All of a number's digits. One that would need a row of zeros is written with its power of ten. */
+const exact = (value: number) => (value !== 0 && (value < 1e-6 || value >= 1e15) ? String(value) : digits.format(value));
+const withUnit = (value: number, said: string, unit: string) =>
+  `${value < 0 ? "−" : ""}${BEFORE.has(unit.trim()) ? `${unit.trim()}${said}` : `${said}${unit}`}`;
+
+/** A value with its unit, exactly as the block gives it: what is rounded away can be the difference it is there to show. */
+export const chartNumber = (value: number, unit: string) => withUnit(value, exact(Math.abs(value)), unit);
+
+const near = (value: number) => Number(value.toPrecision(12));
+const SHORT = [
+  [1e12, "T"],
+  [1e9, "B"],
+  [1e6, "M"],
+  [1e3, "K"],
+] as const;
+/** The value axis's own numbers: 12K for 12,000, where that says each of them exactly. */
+export function axisNumbers(scale: number[], unit: string): string[] {
+  const most = Math.max(...scale.map(Math.abs));
+  const short = most >= 10_000 && most < 1e15 ? SHORT.find(([by]) => most >= by) : undefined;
+  const [by, mark] = short && scale.every((t) => Number.isInteger(near((t / short[0]) * 100))) ? short : [1, ""];
+  return scale.map((t) => withUnit(t, exact(near(Math.abs(t) / by)) + (t ? mark : ""), unit));
+}
+
+/** A part of a whole. One that is there is never said to be nothing. */
+export function share(part: number, whole: number): string {
+  const percent = Math.round((part / whole) * 1000) / 10;
+  if (part > 0 && percent === 0) return "<0.1%";
+  if (part < whole && percent === 100) return ">99.9%";
+  return `${percent}%`;
 }
 
 /** Round numbers for the value axis, from zero for bars and areas, that hold every value. */
 export function ticks(min: number, max: number, zero: boolean, wanted = 5): number[] {
   let from = zero ? Math.min(0, min) : min;
   let to = zero ? Math.max(0, max) : max;
-  if (from === to) {
+  // Values that are one, as far as a picture can tell, are drawn against zero.
+  if (to - from <= Math.max(Math.abs(from), Math.abs(to)) * 1e-9) {
     from = Math.min(0, from);
-    to = to === from ? from + 1 : to;
+    to = Math.max(0, to) || (from ? 0 : 1);
   }
   const rough = (to - from) / (wanted - 1);
   const power = 10 ** Math.floor(Math.log10(rough));
