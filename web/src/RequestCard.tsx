@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
 import { Markdown } from "./markdown.tsx";
-import { Disclosure } from "./ui/index.ts";
+import { Actions, Button, Checkbox, Disclosure, FieldMessage, TextField } from "./ui/index.ts";
 
 /** Agents whose answer can carry the user's words back with a denial. */
 const DENY_WITH_WORDS = new Set(["claude", "codex"]);
@@ -26,6 +26,12 @@ export function RequestCard({ request }: { request: PendingRequest }) {
       setBusy(false);
     }
   };
+  // The action and its payload are captured together. A draft or rule changed during
+  // a held press must not be sent by the release of that press.
+  const action = (decision: Decision) => ({
+    subject: JSON.stringify([request.id, request.agent, request.sessionId, request.alwaysRule, request.sessionRead, decision]),
+    onClick: () => send(decision),
+  });
   return (
     <section
       className="card"
@@ -38,17 +44,13 @@ export function RequestCard({ request }: { request: PendingRequest }) {
         <span className="card-title">{request.delivery ? "Your answers" : request.summary}</span>
       </div>
       {request.kind === "question" ? (
-        <Questions request={request} busy={busy} send={send} />
+        <Questions request={request} busy={busy} action={action} />
       ) : request.kind === "plan" ? (
-        <Plan request={request} busy={busy} send={send} />
+        <Plan request={request} busy={busy} action={action} />
       ) : (
-        <Permission request={request} busy={busy} send={send} />
+        <Permission request={request} busy={busy} action={action} />
       )}
-      {error && (!request.delivery || request.delivery.state === "failed") && (
-        <div className="card-error" role="alert">
-          {error}
-        </div>
-      )}
+      {error && (!request.delivery || request.delivery.state === "failed") && <FieldMessage urgent>{error}</FieldMessage>}
     </section>
   );
 }
@@ -56,67 +58,69 @@ export function RequestCard({ request }: { request: PendingRequest }) {
 interface Props {
   request: PendingRequest;
   busy: boolean;
-  send: (d: Decision) => void;
+  action: (decision: Decision) => { subject: string; onClick: () => void };
 }
 
-function Permission({ request, busy, send }: Props) {
+function Permission({ request, busy, action }: Props) {
   const [replying, setReplying] = useState(false);
   const [message, setMessage] = useState("");
   return (
     <>
       {request.detail && <pre className="card-detail">{request.detail}</pre>}
       {replying ? (
-        <div className="card-reply">
-          <input
+        <Actions block>
+          <TextField
             autoFocus
             aria-label="Reason for denying"
             placeholder={`Tell ${AGENTS[request.agent]?.short ?? "the agent"} why, or what to do instead (optional)`}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send({ kind: "deny", message })}
+            onKeyDown={(e) => e.key === "Enter" && !e.repeat && !e.nativeEvent.isComposing && action({ kind: "deny", message }).onClick()}
           />
-          <button type="button" disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>
+          <Button disabled={busy} variant="danger" {...action({ kind: "deny", message })}>
             Deny
-          </button>
-          <button type="button" disabled={busy} onClick={() => setReplying(false)}>
+          </Button>
+          <Button subject={`${request.id}:back`} disabled={busy} onClick={() => setReplying(false)}>
             Back
-          </button>
-        </div>
+          </Button>
+        </Actions>
       ) : (
-        <div className="card-actions">
-          <button type="button" disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>
+        <Actions block>
+          <Button disabled={busy} variant="danger-quiet" {...action({ kind: "deny" })}>
             Deny
-          </button>
+          </Button>
           {DENY_WITH_WORDS.has(request.agent) && (
-            <button type="button" disabled={busy} onClick={() => setReplying(true)}>
+            <Button subject={`${request.id}:reply`} disabled={busy} onClick={() => setReplying(true)}>
               Deny with reply…
-            </button>
+            </Button>
           )}
           <span className="spacer" />
           {request.alwaysRule && (
-            <button
-              type="button"
+            <Button
+              {...action({ kind: "always" })}
+              wrap
               disabled={busy}
-              onClick={() => send({ kind: "always" })}
               title={
                 request.sessionRead
                   ? "Desktop only. Covers later requests from any sender in this session. Expires on close."
                   : `Adds the rule ${request.alwaysRule}`
               }
             >
-              {request.sessionRead ? "Allow" : "Always allow"} <code>{request.alwaysRule}</code>
-            </button>
+              <span>
+                {request.sessionRead ? "Allow" : "Always allow"} <code>{request.alwaysRule}</code>
+              </span>
+            </Button>
           )}
-          <button type="button" disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>
+          <Button disabled={busy} variant="primary" {...action({ kind: "allow" })}>
             Allow once
-          </button>
-        </div>
+          </Button>
+        </Actions>
       )}
     </>
   );
 }
 
-function Questions({ request, busy, send }: Props) {
+function Questions({ request, busy, action }: Props) {
   const delivery = request.delivery;
   const previous = Object.entries(delivery?.answers ?? {});
   const [picked, setPicked] = useState<Record<string, string[]>>(() => Object.fromEntries(previous.map(([k, v]) => [k, v.selected ?? []])));
@@ -153,11 +157,7 @@ function Questions({ request, busy, send }: Props) {
   const complete = request.questions.every((q) => (picked[q.answerKey ?? q.question]?.length ?? 0) > 0 || custom[q.answerKey ?? q.question]?.trim());
   return (
     <>
-      {delivery && (
-        <p className="card-error" role="alert">
-          Delivery failed. {delivery.reason} Your answers are saved.
-        </p>
-      )}
+      {delivery && <FieldMessage urgent>Delivery failed. {delivery.reason} Your answers are saved.</FieldMessage>}
       {busy && <p role="status">Submitting answers…</p>}
       {request.answerBlocked && <p role="status">{request.answerBlocked}</p>}
       {request.questions.map((q) => (
@@ -165,22 +165,30 @@ function Questions({ request, busy, send }: Props) {
           <legend>
             {q.header && <span className="q-header">{q.header}</span>} {q.question}
           </legend>
-          {q.options.map((o) => (
-            <label key={o.label} className="option">
-              <input
-                type={q.multiSelect ? "checkbox" : "radio"}
-                name={request.id + ":" + (q.answerKey ?? q.question)}
-                checked={picked[q.answerKey ?? q.question]?.includes(o.label) ?? false}
-                onChange={() => toggle(q.answerKey ?? q.question, o.label, q.multiSelect)}
-              />
-              <span>
+          {q.options.map((o) => {
+            const group = q.answerKey ?? q.question;
+            const props = {
+              name: request.id + ":" + group,
+              checked: picked[group]?.includes(o.label) ?? false,
+              onChange: () => toggle(group, o.label, q.multiSelect),
+            };
+            const label = (
+              <span key={o.label}>
                 <strong>{o.label}</strong>
                 {o.description && <span className="muted"> — {o.description}</span>}
               </span>
-            </label>
-          ))}
-          <input
-            className="other"
+            );
+            // Keep native, initially unselected radios for provider-defined single-choice answers.
+            return q.multiSelect ? (
+              <Checkbox key={o.label} label={label} {...props} />
+            ) : (
+              <label key={o.label} className="ui-checkbox">
+                <input type="radio" {...props} />
+                {label}
+              </label>
+            );
+          })}
+          <TextField
             aria-label={`Other answer to: ${q.question}`}
             placeholder={q.options.length ? "Other answer (optional)" : "Your answer"}
             value={custom[q.answerKey ?? q.question] ?? ""}
@@ -188,37 +196,34 @@ function Questions({ request, busy, send }: Props) {
           />
         </fieldset>
       ))}
-      <div className="card-actions">
+      <Actions block>
         {request.canSkip !== false && (
-          <button type="button" disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
+          <Button disabled={busy} {...action({ kind: "deny", message: "The user chose not to answer." })}>
             Skip
-          </button>
+          </Button>
         )}
         <span className="spacer" />
-        <button
-          type="button"
+        <Button
           disabled={busy || !!request.answerBlocked || !complete}
-          className="primary"
-          onClick={() =>
-            send({
-              kind: "answer",
-              answers: Object.fromEntries(
-                request.questions.map((q) => [
-                  q.answerKey ?? q.question,
-                  { selected: picked[q.answerKey ?? q.question] ?? [], custom: custom[q.answerKey ?? q.question] },
-                ]),
-              ),
-            })
-          }
+          variant="primary"
+          {...action({
+            kind: "answer",
+            answers: Object.fromEntries(
+              request.questions.map((q) => [
+                q.answerKey ?? q.question,
+                { selected: picked[q.answerKey ?? q.question] ?? [], custom: custom[q.answerKey ?? q.question] },
+              ]),
+            ),
+          })}
         >
           {delivery ? "Retry answers" : "Send answers"}
-        </button>
-      </div>
+        </Button>
+      </Actions>
     </>
   );
 }
 
-function Plan({ request, busy, send }: Props) {
+function Plan({ request, busy, action }: Props) {
   const [feedback, setFeedback] = useState("");
   return (
     <>
@@ -229,26 +234,26 @@ function Plan({ request, busy, send }: Props) {
       <Disclosure summary="Exactly as written">
         <pre className="card-detail">{request.plan}</pre>
       </Disclosure>
-      <div className="card-reply">
-        <input
+      <Actions block>
+        <TextField
           aria-label="Feedback for the plan"
           placeholder="Feedback to keep planning (optional)"
           value={feedback}
           onChange={(e) => setFeedback(e.target.value)}
         />
-        <button type="button" disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>
+        <Button disabled={busy} {...action({ kind: "keep_planning", message: feedback })}>
           Keep planning
-        </button>
-      </div>
-      <div className="card-actions">
+        </Button>
+      </Actions>
+      <Actions block>
         <span className="spacer" />
-        <button type="button" disabled={busy} onClick={() => send({ kind: "approve_plan", acceptEdits: true })}>
+        <Button wrap disabled={busy} {...action({ kind: "approve_plan", acceptEdits: true })}>
           Approve and auto-accept edits
-        </button>
-        <button type="button" disabled={busy} className="primary" onClick={() => send({ kind: "approve_plan" })}>
+        </Button>
+        <Button disabled={busy} variant="primary" {...action({ kind: "approve_plan" })}>
           Approve
-        </button>
-      </div>
+        </Button>
+      </Actions>
     </>
   );
 }

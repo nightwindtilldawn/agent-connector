@@ -40,6 +40,11 @@
 }
 .ui-button[aria-busy="true"] { cursor: progress; }
 .ui-button--sm { height: var(--control-height-sm); padding: 0 var(--control-padding-inline-sm); font-size: var(--font-size-sm); }
+.ui-button--wrap {
+  min-width: 0; max-width: 100%; height: auto; min-height: var(--control-height-md);
+  white-space: normal; overflow-wrap: anywhere; line-height: var(--line-height-tight); padding-block: var(--space-1);
+}
+.ui-button--wrap.ui-button--sm { min-height: var(--control-height-sm); }
 .ui-button--primary {
   background: var(--color-accent-fill); border-color: var(--color-accent-fill); color: var(--color-accent-on); font-weight: var(--font-weight-semibold);
 }

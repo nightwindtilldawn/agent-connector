@@ -371,11 +371,23 @@ test("a permission card identifies the agent and offers persistent approval only
   assert.match(card({ agent: "claude", alwaysRule: "Bash(npm test:*)" }), /Always allow <code>Bash\(npm test:\*\)<\/code>/);
 });
 
+test("request decisions use the shared contrast pairs and fields, with space for a long approval scope", () => {
+  const permission = card({ alwaysRule: "Bash(npm test:*)" });
+  assert.match(permission, /class="ui-button ui-button--primary"[^>]*>Allow once</);
+  assert.match(permission, /class="ui-button ui-button--danger-quiet"[^>]*>Deny</);
+  assert.match(permission, /class="ui-button ui-button--wrap"[^>]*><span>Always allow <code>Bash/);
+  const plan = card({ kind: "plan", plan: "**Read this**" });
+  assert.match(plan, /class="ui-input"[^>]*aria-label="Feedback for the plan"/);
+  assert.match(plan, /ui-button--wrap"[^>]*>Approve and auto-accept edits/);
+  assert.match(plan, /Exactly as written/);
+});
+
 test("a question card displays choices and a custom answer field and requires an answer before sending", () => {
   const html = card({ kind: "question", questions: [{ question: "Which model?", options: [{ label: "Model A" }], multiSelect: false }] });
   assert.match(html, /type="radio"/);
   assert.match(html, />Model A</);
   assert.match(html, /aria-label="Other answer to: Which model\?"/);
+  assert.match(html, /class="ui-input"/);
   assert.match(html, /<button[^>]*disabled[^>]*>Send answers</);
   assert.match(html, />Skip</);
 });
