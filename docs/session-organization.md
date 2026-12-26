@@ -119,10 +119,12 @@ Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/wo
 
 `test/team-organized.test.ts` serves the same project and checks that the Team room, the Workbench and the engine have every session in the same place, before and after an approval and an undo.
 
-`npm run build:web`, then `npm run team:rehearsal`, uses organization and Team together as the owner would, in the real page in a hidden window: sessions organize themselves, an independent one does a task, a run is planned under one leader and finished under another, and a place is corrected and one undone. It checks eight points and names each that fails. `-- --shots <folder>` keeps pictures of the page.
+`npm run build:web`, then `npm run team:rehearsal`, uses organization and Team together as the owner would, in the real page in a hidden window: sessions organize themselves, an independent one does a task, a run is planned under one leader and finished under another, and a place is corrected and one undone. A message written while another window changes the leader, and a press on Send held while the run ends, reach nobody. It checks eight points and names each that fails. `-- --shots <folder>` keeps pictures of the page.
 
 What the agents say is written in these tests. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
 
 ## Not covered
 
 One Team run can be open in a project, and a plan names one workstream. Organization covers every workstream at once and doesn't depend on a run, but it doesn't lift that limit.
+
+Reviews that run without a window (`codex exec`, for example) can crowd a project. Each is a session of its own to Agent Connector: it has no role, it is listed as independent, and at most its Git worktree places it, in the workstream of the work it reviewed. Many rounds of review make many rows. Archive those you don't need. Nothing groups them yet.

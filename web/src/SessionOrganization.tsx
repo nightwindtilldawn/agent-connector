@@ -6,22 +6,28 @@ import type { Organization, OrganizationRequest, OrganizeMode, ProjectWorkSettin
 import { api } from "./api.ts";
 import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedAs, WAITS, waitingGroups } from "./session-places.ts";
 import { Actions, Badge, Button, Card, CardHelp, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
+import { usePick } from "./TeamParts.tsx";
 import { watchQuery } from "./watchQuery.ts";
-import { useDraft } from "./Workstreams.tsx";
 
-/** Shown with Team on, and only by an engine that keeps the setting. */
+/**
+ * Shown with Team on, and only by an engine that keeps the setting. `keptAs`: a choice that isn't saved yet is the
+ * window's and not this form's (`usePick`), so it is still there when the dialog the form stands in is opened again.
+ */
 export function OrganizeSetting({
   project,
   settings,
   act,
+  keptAs,
 }: {
   project: string;
   settings: ProjectWorkSettings | undefined;
   act: (run: () => Promise<unknown>) => void;
+  keptAs?: string;
 }) {
   const saved = settings?.organize ?? "off";
-  const [draft, choose] = useDraft(saved);
-  const next = draft as OrganizeMode;
+  // Dropped when the setting changes elsewhere, so nothing is saved over unseen.
+  const { value, choose } = usePick(saved, saved, null, keptAs);
+  const next = value as OrganizeMode;
   if (typeof settings?.organize !== "string" || settings.team === "off") return null;
   return (
     <>
@@ -142,6 +148,13 @@ export function OrganizationPanel({
     </Button>
   );
   const has = coverage(now);
+  // What a press on a decision is a press on, and what it sends, are the one request: it goes out as it was drawn or not
+  // at all. No run is in it, since a place is the project's. `shown`: what the owner reads it to be about.
+  const decides = (request: OrganizationRequest, shown: unknown = null) => ({
+    busy,
+    subject: JSON.stringify([request, shown]),
+    onClick: () => void decide(request),
+  });
   return (
     <div className="organized">
       {part !== "waiting" && (
@@ -153,7 +166,7 @@ export function OrganizationPanel({
       {said.length > 0 && <Notice tone="warning">{said.join(" ")}</Notice>}
       {groups.map((g) => {
         const ids = g.rows.map((r) => r.id);
-        const subject = ids.join(" ");
+        const shown = [g.workstream, g.name];
         return (
           <Card key={g.key} title={g.name} status={<Badge tone="warning">{g.workstream ? "Suggested place" : "New workstream"}</Badge>}>
             {g.purpose && <CardHelp>{g.purpose}</CardHelp>}
@@ -168,10 +181,10 @@ export function OrganizationPanel({
               ))}
             </ul>
             <Actions>
-              <Button variant="primary" size="sm" busy={busy} subject={subject} onClick={() => void decide({ project, action: "approve", ids })}>
+              <Button variant="primary" size="sm" {...decides({ project, action: "approve", ids }, shown)}>
                 {g.workstream ? "Place" : "Create and place"}
               </Button>
-              <Button size="sm" busy={busy} subject={subject} onClick={() => void decide({ project, action: "decline", ids })}>
+              <Button size="sm" {...decides({ project, action: "decline", ids }, shown)}>
                 Decline
               </Button>
             </Actions>
@@ -190,7 +203,7 @@ export function OrganizationPanel({
                   {c.ended ? ` · ${endedAs(c)}` : ` · ${placedAs(c.by)}`}
                 </small>
                 {!c.ended && (
-                  <Button size="sm" busy={busy} subject={c.id} onClick={() => void decide({ project, action: "undo", ids: [c.id] })}>
+                  <Button size="sm" {...decides({ project, action: "undo", ids: [c.id] })}>
                     Undo
                   </Button>
                 )}

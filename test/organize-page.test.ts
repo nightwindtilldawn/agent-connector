@@ -3,6 +3,7 @@
 import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -220,4 +221,34 @@ test("the panel asks once for each workstream, names what was placed, and says n
   assert.equal(setting({ team: "off", organize: "off" }), "");
   assert.equal(setting({ team: "ask" }), "");
   assert.match(setting({ team: "ask", organize: "suggest" }), /Session organization.*Each place and each new workstream waits for you/);
+});
+
+test("a setting chosen in Team's dialog and not saved is there when the dialog is opened again, and gone once the setting changed elsewhere", async () => {
+  const { OrganizeSetting } = await vite.ssrLoadModule("/src/SessionOrganization.tsx");
+  const { unsaved } = await vite.ssrLoadModule("/src/team-unsaved.ts");
+  const form = (organize: string, keptAs?: string) =>
+    renderToStaticMarkup(createElement(OrganizeSetting, { project: "P", settings: { team: "ask", mode: "ask", organize }, act() {}, keptAs }));
+  const chosen = (html: string) => html.match(/<option value="([^"]*)" selected="">/)?.[1];
+  // The owner chose Auto over Off, and the dialog closed under it: a session was opened from its list.
+  unsaved.set("organize:P", { about: "off", value: "auto", dropped: null });
+  assert.equal(chosen(form("off", "organize:P")), "auto");
+  assert.match(form("off", "organize:P"), /Not changed yet · Off to Auto/);
+  // Project details holds its own, as it does for everything else in that form.
+  assert.equal(chosen(form("off")), "off");
+  // Meanwhile it was set to Suggest: the choice was made over something else, and isn't offered to be saved.
+  const moved = form("suggest", "organize:P");
+  assert.equal(chosen(moved), "suggest");
+  assert.doesNotMatch(moved, /Not changed yet/);
+  unsaved.set("organize:P", undefined);
+});
+
+test("a press on a decision is a press on its whole request, and sends that request", () => {
+  const source = readFileSync(new URL("../web/src/SessionOrganization.tsx", import.meta.url), "utf8");
+  assert.match(source, /subject: JSON\.stringify\(\[request, shown\]\),\s+onClick: \(\) => void decide\(request\),/);
+  // Nothing else in the panel sends one, but "Undo all", whose question is about the revision it sends.
+  assert.equal([...source.matchAll(/\bdecide\(/g)].length, 2);
+  assert.match(
+    source,
+    /subject=\{`\$\{project\}:\$\{now\.revision\}`\}[\s\S]{0,400}decide\(\{ project, action: "undo", ids: "all", revision: now\.revision \}\)/,
+  );
 });

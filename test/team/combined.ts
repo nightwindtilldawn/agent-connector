@@ -18,7 +18,7 @@ import type { AutomaticPlaces, Organization } from "../../src/api-types.ts";
 import type { Script } from "./agents.ts";
 import { Harness, pageBuilt, NO_PAGE, ROUTED, STEADY } from "./harness.ts";
 import { leader, reviewer, worker } from "./scripts.ts";
-import { teamPlan } from "./team.ts";
+import { TEAM_LEADER, teamPlan } from "./team.ts";
 
 const POINTS = [
   "Automatic session organization",
@@ -127,6 +127,12 @@ class Page {
   }
 
   /** As a person's input reaches React: the field's own setter, then the event. */
+  /** Space goes down on it, or comes up again. It presses at the release, as a browser does it. */
+  async space(code: string, way: "down" | "up") {
+    const key = (type: string) => `el.dispatchEvent(new KeyboardEvent(${q(type)}, { key: " ", code: "Space", bubbles: true, cancelable: true }))`;
+    await this.run(`(() => { const el = ${code}; ${way === "down" ? `el.focus(); ${key("keydown")}` : `if (${key("keyup")}) el.click()`}; })()`);
+  }
+
   async type(code: string, text: string, what: string) {
     await this.until(code, what);
     await this.run(`(() => { const el = ${code}; const of = { TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement }[el.tagName] ?? HTMLInputElement;
@@ -149,6 +155,8 @@ const item = (text: string) => `[...document.querySelectorAll("[role=menu] [role
 const leaderButton = `document.querySelector(".team-leader-menu")`;
 const composer = `document.querySelector(".team-compose textarea")`;
 const enter = `${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); void 0`;
+const sendButton = labelled("Send", ".team-compose");
+const canSend = `${sendButton}?.getAttribute("aria-disabled") !== "true" && ${sendButton}?.getAttribute("aria-busy") !== "true"`;
 const mine = (text: string) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${q(text)})`;
 const chip = (text: string) => `[...document.querySelectorAll('[aria-label="What to show"] [role=radio]')].find((b) => b.textContent === ${q(text)})`;
 /** One line of the conversation that has all of these. */
@@ -210,14 +218,16 @@ const id = (n: number) => `00000000-0000-4000-8000-0000000000${String(n).padStar
 // ---- the rehearsal ----
 
 const results: Array<{ point: string; failed: string | null }> = [];
-async function point(name: (typeof POINTS)[number], run: () => Promise<string>) {
+/** `when`: more of a point that was tried before, where it takes something that comes later. The point fails with it. */
+async function point(name: (typeof POINTS)[number], run: () => Promise<string>, when = "") {
+  if (!results.some((r) => r.point === name)) results.push({ point: name, failed: null });
+  const at = results.findIndex((r) => r.point === name);
   try {
-    results.push({ point: name, failed: null });
-    say(`${results.length}. ${name}: ${await run()}`);
+    say(`${at + 1}. ${name}${when}: ${await run()}`);
   } catch (error) {
     const failed = error instanceof Error ? error.message : String(error);
-    (results.at(-1) as (typeof results)[number]).failed = failed;
-    say(`${results.length}. ${name}: FAILED. ${failed}`);
+    results[at].failed ??= failed;
+    say(`${at + 1}. ${name}${when}: FAILED. ${failed}`);
   }
 }
 
@@ -496,6 +506,12 @@ try {
     await p.press(button("Approve", ".team-main"), "Approve");
     await p.press(chip("Conversation"), "Conversation");
     await p.until(line("You approved the plan"), "the approval is in the conversation");
+    // Space goes down on Send in the run, and comes up only when the run is over.
+    const held = "Also mention the fees.";
+    await p.type(composer, held, "the composer");
+    await p.until(canSend, "Send, in the run");
+    await p.space(sendButton, "down");
+    const before = (await posts("/reply")).length;
     // The agents do the rest. The reviewer sends one task back, and the worker does it again.
     await p.until(`${row("Checkout")}?.innerText.includes("3 of 3 done")`, "all three tasks are done in the left column", 240);
     const [run] = await owner.runs(project);
@@ -506,6 +522,21 @@ try {
       ["the end of the run", ["The run ended"]],
     ] as const)
       await p.until(line(...texts), `${what} is in the conversation`);
+    await p.until(`document.querySelector(".team").dataset.state === "ended" && ${canSend}`, "the room read again after the run");
+    await p.space(sendButton, "up");
+    await sleep(800);
+    assert.equal((await posts("/reply")).length, before, "a press that began in the run sends nothing after it");
+    assert.equal(await p.run(`${composer}.value`), held, "what was typed is still there");
+    // A whole press on what is shown now does.
+    await p.space(sendButton, "down");
+    await p.space(sendButton, "up");
+    await p.until(line("The second leader here.", held), "the leader's answer after the run");
+    const after = (await posts("/reply")).slice(before);
+    assert.deepEqual(
+      after.map((s) => [s.path, JSON.parse(s.body).leading]),
+      [[`/api/sessions/${second}/reply`, { project, run: null }]],
+      "one message, to the one who leads the project outside a run",
+    );
     // The independent session's work was reviewed too. Its completion is the owner's word, asked for in Team.
     await p.until(has("Move the help pages over", ".team-side"), "its completion waits under Needs you");
     await p.shot("7-needs-you");
@@ -526,8 +557,48 @@ try {
       "the composer writes to the leader after the run",
     );
     await p.shot("7-done");
-    return "the plan was approved in Team, 3 of 3 tasks were done and one of them sent back once, and the owner confirmed the independent session's work.";
+    return "the plan was approved in Team, 3 of 3 tasks were done and one of them sent back once, and the owner confirmed the independent session's work. A press on Send held while the run ended sent nothing.";
   });
+
+  await point(
+    "Switching leaders",
+    async () => {
+      // The owner changes the leader in another window while a message is on its way from this one, which still shows
+      // the one before.
+      await team();
+      const before = agents.trace.length;
+      const text = "Please begin with the refunds.";
+      await p.type(composer, text, "the composer");
+      await p.until(canSend, "Send");
+      await p.hold("/reply");
+      await p.run(enter);
+      await eventually("the message is on its way", async () => (await p.held()) === 1);
+      await owner.designate(project, lead, TEAM_LEADER);
+      await p.release();
+      await p.until(`${mine(text)}?.dataset.state === "failed"`, "the page says that it wasn't sent");
+      await p.until(has("That session no longer leads this project's team. Nothing was sent.", ".team-talk"), "and why");
+      await p.until(`${leaderButton}.textContent.includes("Lead the shop")`, "the header names who leads now");
+      await p.shot("5-refused");
+      // Nobody got it. The owner takes it back, and sends it to the one who leads.
+      await sleep(800);
+      assert.deepEqual(
+        agents.trace.slice(before).filter((t) => t.woken.includes("owner")),
+        [],
+        "no session got it",
+      );
+      await p.press(button("Edit it", ".team-line--owner"), "Edit it");
+      await p.until(`${composer}.value === ${q(text)} && ${canSend}`, "it is back in the composer");
+      await p.run(enter);
+      await p.until(line("The first leader here.", text), "the answer of the one who leads");
+      assert.deepEqual(
+        [...new Set(agents.trace.slice(before).flatMap((t) => (t.woken.includes("owner") ? [t.session] : [])))],
+        [lead],
+        "it went to the one who leads alone",
+      );
+      return "a message written while another window changed the leader reached nobody. The page said so, and the owner sent it to the new leader.";
+    },
+    ", in another window",
+  );
 
   await point("Manual placement corrections and undo", async () => {
     // The owner moves one that placed itself. Its next word changes nothing.
@@ -553,8 +624,21 @@ try {
     await team();
     await inTeam("Answer common questions", "Launch");
     // An automatic place is taken back in Team, and it isn't made again.
-    await p.press(button("Session organization: Auto", ".team-rail"), "Session organization");
-    await p.press(`document.querySelector("dialog[open] summary")`, "Placed automatically");
+    const places = async () => {
+      await p.press(button("Session organization: Auto", ".team-rail"), "Session organization");
+      await p.press(`document.querySelector("dialog[open] summary")`, "Placed automatically");
+    };
+    await places();
+    // Looked at first, from the list: the dialog is gone then, and a setting that was chosen and not saved isn't.
+    const setting = field("Session organization", "dialog[open]");
+    await p.type(setting, "suggest", "the setting");
+    await p.press(button(`${STEADY.id} · Rebuild the search index`, "dialog[open]"), "the session, in the list");
+    await p.until(`document.querySelector(".sessionTitle h2")?.textContent === "Rebuild the search index"`, "the session is open");
+    assert.equal(await p.run(`Boolean(document.querySelector("dialog[open]"))`), false, "no dialog is left over it");
+    await team();
+    await places();
+    await p.until(`${setting}?.value === "suggest"`, "the choice is still there");
+    await p.press(button("Keep Auto", "dialog[open]"), "Keep Auto");
     const undo = `[...document.querySelectorAll("dialog[open] li")].find((l) => l.innerText.includes("Rebuild the search index"))?.querySelector("button:last-of-type")`;
     await p.until(`${undo}?.textContent.trim() === "Undo"`, "its place can be undone");
     await p.shot("8-undo");
@@ -562,8 +646,8 @@ try {
     await eventually("it is in no workstream", async () => (await placeOf(quiet))?.in === null);
     await p.press(labelled("Close", "dialog[open]"), "Close");
     await inTeam("Rebuild the search index", "Not organized yet");
-    await owner.say(second, "Who is working on what now?");
-    await p.until(line("The second leader here.", "Who is working on what now?"), "the leader looked again");
+    await owner.say(lead, "Who is working on what now?");
+    await p.until(line("The first leader here.", "Who is working on what now?"), "the leader looked again");
     assert.equal((await placeOf(quiet))?.in, null, "what the owner took back isn't placed again");
     await inWorkbench("Rebuild the search index", "General sessions");
     // Given back to Agent Connector, the first one goes where its next word puts it.

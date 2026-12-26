@@ -512,7 +512,7 @@ export function TeamPage({
   const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
   const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
   const settings = load.state === "ready" ? load.answers.board.projects.find((p) => p.project === project.id) : undefined;
-  const places = { nameOf: (s: string) => sessionName(data, s), open: openSession };
+  const nameOf = (s: string) => sessionName(data, s);
   const shared: Shared = {
     data,
     send,
@@ -959,7 +959,7 @@ export function TeamPage({
                   </ul>
                 </Card>
               )}
-              {asked && <OrganizationPanel now={asked} part="waiting" {...organizing} {...places} />}
+              {asked && <OrganizationPanel now={asked} part="waiting" {...organizing} nameOf={nameOf} open={openSession} />}
             </div>
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
@@ -977,9 +977,9 @@ export function TeamPage({
       </Dialog>
       <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
         <div className="ui-stack">
-          <OrganizeSetting project={project.id} settings={settings} act={(run) => void setting.act(run)} />
+          <OrganizeSetting project={project.id} settings={settings} act={(run) => void setting.act(run)} keptAs={`organize:${project.id}`} />
           {setting.said.length > 0 && <Notice tone="warning">{setting.said.join(" ")}</Notice>}
-          {organization && <OrganizationPanel now={organization} part="placed" {...setting} said={[]} {...places} />}
+          {organization && <OrganizationPanel now={organization} part="placed" {...setting} said={[]} nameOf={nameOf} open={leaving(openSession)} />}
         </div>
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>
