@@ -1,4 +1,4 @@
-// The Team page: one project's leader, its one conversation, its plan, its workstreams, tasks with their rubrics, what
+// The Team page: one project's leader, its workstream conversations, its plan, its workstreams, tasks with their rubrics, what
 // waits for the owner, and the run's status (docs/team.md, "The Team page"). It appears only where the owner turned
 // Team on for the project, and it is not the default view.
 //
@@ -40,8 +40,10 @@ import {
   type RoomPrefs,
   roster,
   seenElsewhere,
+  seenIn,
   type SentMessage,
   sendAgain,
+  sentIn,
   sentNote,
   SIDE_WIDTH,
   undelivered,
@@ -134,7 +136,7 @@ import {
   whyYours,
   workOf,
 } from "./team-view.ts";
-import { unsaved } from "./team-unsaved.ts";
+import { messageKey, unsaved, usedDraft } from "./team-unsaved.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
 import { TeamNow } from "./TeamNow.tsx";
@@ -350,11 +352,8 @@ export function TeamPage({
     return () => window.removeEventListener("storage", kept);
   }, []);
   const place = placeOf(prefs, project.id);
-  // The mark of what is new stays where it was when the room opened, while the owner reads on.
-  const [seenAtOpen] = useState(place.seen);
   // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
   const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
-  const [draft = "", setDraft] = useUnsaved<string>(`message:${sampleState() === null ? project.id : "sample"}`);
   // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
   // Kept as the form keeps them (StartRun), by the project that is shown.
   const goalOf = load?.state === "sample" ? load.data.project : project.id;
@@ -430,6 +429,15 @@ export function TeamPage({
       : load.state === "ready"
         ? composeTeam(load.answers, { ...context, project: project.id })
         : null;
+  const rows = data ? streamRows(data) : [];
+  const team = data ? roster(data) : null;
+  const shown = team?.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
+  const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
+  const seen = seenIn(place, shown);
+  const [opened, setOpened] = useState({ stream: shown, seen });
+  if (opened.stream !== shown) setOpened({ stream: shown, seen });
+  const seenAtOpen = opened.stream === shown ? opened.seen : seen;
+  const [draft = "", setDraft] = useUnsaved<string>(messageKey(here, shown));
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
   // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
   // read, the read works out itself from the board it is answered (team-source.ts): nothing an earlier read showed
@@ -510,7 +518,7 @@ export function TeamPage({
         <Notice tone="neutral">Reading the team…</Notice>
       </div>
     );
-  if (!data)
+  if (!data || !team)
     return (
       <div className="team team--plain">
         <h1>{project.name}</h1>
@@ -527,10 +535,6 @@ export function TeamPage({
     );
 
   const state = pageState(data);
-  const rows = streamRows(data);
-  const team = roster(data);
-  const shown = team.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
-  const only = team.sessions.some((s) => s.session === place.session) ? place.session : null;
   const waiting = needs(data, shown);
   // What session organization asks: every question, or those about the workstream or the session that is shown.
   const organization = data.organization ?? null;
@@ -581,6 +585,7 @@ export function TeamPage({
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
     keep((now) => withPlace(now, project.id, next));
+    setSearch(null);
     setDrawer(null);
   };
   const railInline = parts.includes("streams");
@@ -625,7 +630,7 @@ export function TeamPage({
     const next = goalFrom(kind, text, goal, from, keptGoals(goalOf));
     setKeptGoals(next.kept.length ? next.kept : undefined);
     setGoal(text);
-    setFrom(next.from);
+    setFrom(kind === "draft" ? { ...next.from, draftStream: shown } : next.from);
     setSheet("start");
   };
   // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
@@ -648,7 +653,8 @@ export function TeamPage({
     streamSaved(typed);
     setSheet((now) => (now === "new-stream" ? null : now));
   };
-  const to = recipient(data, fresh);
+  const destination = (state: Fresh) => ({ ...recipient(data, state), stream: shown ?? undefined });
+  const to = destination(fresh);
   const options = leaderOptions(data);
   const items = feed(data, { stream: shown, session: only, text: search ?? "" }, mail.sent, seenAtOpen);
   const end = feedEnd(items);
@@ -884,8 +890,8 @@ export function TeamPage({
               {filteredBy !== null && (
                 <p className="team-meta">
                   {only !== null
-                    ? `Only what ${filteredBy} said, and what was written to it.`
-                    : `Only updates about ${filteredBy}, with what you and the leader said.`}
+                    ? `Team activity for ${filteredBy}.`
+                    : `Messages and updates for ${filteredBy}. The leader receives a thread code with your message.`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                     Show everything
                   </PressButton>
@@ -896,10 +902,11 @@ export function TeamPage({
         </div>
         {tab === "talk" ? (
           <Scroller
+            key={JSON.stringify([shown, only])}
             stamp={`${items.length}:${items.at(-1)?.id}`}
-            unread={unreadCount(items, Math.max(place.seen, seenAtOpen))}
+            unread={unreadCount(items, Math.max(seen, seenAtOpen))}
             onEnd={() => {
-              if (end > place.seen) keep((now) => readTo(now, project.id, end));
+              if (end > seen && !only && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
             }}
           >
             <Conversation
@@ -907,6 +914,7 @@ export function TeamPage({
               filter={shown}
               items={items}
               narrowed={filteredBy !== null || !!search?.trim()}
+              searching={!!search?.trim()}
               seeTask={seeTask}
               seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)}
               seeNeed={seeNeed}
@@ -927,7 +935,16 @@ export function TeamPage({
               dismiss={(m) => mail.dismiss(m.id)}
               takeBack={(m) => {
                 mail.dismiss(m.id);
-                setDraft(draft.trim() ? `${draft.trimEnd()}\n${m.text}` : m.text);
+                // Editing a failed thread send from All must restore it to that thread's draft.
+                const stream = m.stream ?? null;
+                const key = messageKey(here, stream);
+                const previous = unsaved.get(key) as string | undefined;
+                const next = previous?.trim() ? `${previous.trimEnd()}\n${m.text}` : m.text;
+                if (stream === shown) setDraft(next);
+                else {
+                  unsaved.set(key, next);
+                  setPlace({ stream, session: null });
+                }
                 arriveAt(field.current);
               }}
             />
@@ -943,7 +960,7 @@ export function TeamPage({
         <footer className="team-compose">
           <TeamNow
             data={data}
-            sent={mail.sent}
+            sent={sentIn(mail.sent, shown, only)}
             current={sample || fresh !== "stale"}
             fixed={sample ? data.at : undefined}
             narrow={!railInline}
@@ -960,7 +977,7 @@ export function TeamPage({
           <TeamComposer
             data={data}
             to={to}
-            toNow={() => recipient(data, fresh === "stale" ? fresh : room.fresh())}
+            toNow={() => destination(fresh === "stale" ? fresh : room.fresh())}
             sent={mail.sent}
             send={mail.send}
             draft={draft}
@@ -1065,7 +1082,7 @@ export function TeamPage({
           done={(started, from) => {
             setSheet(null);
             // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
-            if (from?.kind === "draft" && draft.trim() === started) setDraft(undefined);
+            usedDraft(here, started, from);
           }}
         />
       </Dialog>
@@ -1506,6 +1523,7 @@ export function Conversation({
   filter,
   items = feed(data, { ...NO_FILTER, stream: filter }),
   narrowed = filter !== null,
+  searching = false,
   seeTask,
   seeEarlier,
   seeNeed,
@@ -1523,6 +1541,7 @@ export function Conversation({
   items?: FeedItem[];
   /** A filter or a search is on, so an empty feed isn't an empty conversation. */
   narrowed?: boolean;
+  searching?: boolean;
   seeTask: (task: string) => void;
   /** Reads more of the run's updates than are shown. */
   seeEarlier?: () => void;
@@ -1557,13 +1576,15 @@ export function Conversation({
   if (!items.length) {
     const nothing = (
       <EmptyState>
-        {narrowed
-          ? earlier
-            ? "Nothing in the updates read so far matches."
-            : "Nothing in the conversation matches."
-          : data.leader
-            ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
-            : "No conversation yet. Choose a leader, then write to it or start a run."}
+        {filter !== null && !searching && !earlier
+          ? "No messages or updates in this workstream yet."
+          : narrowed
+            ? earlier
+              ? "Nothing in the updates read so far matches."
+              : "Nothing in the conversation matches."
+            : data.leader
+              ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
+              : "No conversation yet. Choose a leader, then write to it or start a run."}
       </EmptyState>
     );
     if (!narrowed || !earlier) return nothing;
@@ -1599,6 +1620,7 @@ export function Conversation({
               )}
             </li>
           );
+        const thread = filter === null && "stream" in i && i.stream ? ` · ${streamName(data, i.stream)}` : "";
         if (i.kind === "owner") {
           const failed = i.sent ? undelivered(i.sent) : false;
           const stands = i.sent && deliveryOf(data, i.sent, i.id === newest);
@@ -1608,13 +1630,14 @@ export function Conversation({
           // in the project and the run that are shown. Either acts only while that is what it was when it began.
           const resendOn =
             i.sent && resend && resend.session !== null
-              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, leading: resend.leading }])
+              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, stream: i.sent.stream, leading: resend.leading }])
               : "";
           return (
             <li key={i.id} className={`team-line team-line--owner${i.id === newest ? " team-line--newest" : ""}`} data-state={i.sent?.state}>
               {/* Whom it was written to is that message's own, and stays when another session leads. */}
               <div className="team-meta team-sent-to">
                 You · {clock(i.at)}
+                {thread}
                 {i.goal ? " · Run goal" : ""}
                 {i.to && ` · to ${sessionName(data, i.to)}`}
                 {i.sent?.state === "started" && !stands ? " · Delivered" : ""}
@@ -1684,7 +1707,10 @@ export function Conversation({
         if (i.kind === "note")
           return (
             <li key={i.id} className="team-line team-line--note">
-              <div className="team-meta">Message to the leader · {clock(i.at)}</div>
+              <div className="team-meta">
+                Message to the leader · {clock(i.at)}
+                {thread}
+              </div>
               <Long>{i.text}</Long>
             </li>
           );
@@ -1703,7 +1729,7 @@ export function Conversation({
             <li key={i.id} className="team-msg">
               <Avatar agent={agent} />
               <div className="team-msg-body">
-                {head("Leader")}
+                {head("Leader", thread && <span className="team-meta">{thread}</span>)}
                 <Long>{i.text}</Long>
               </div>
             </li>

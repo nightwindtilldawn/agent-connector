@@ -9,6 +9,7 @@
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
 import { lastSeen } from "./team-activity.ts";
+import { readThread } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
@@ -135,20 +136,34 @@ const framed = (text: string) => transcriptFrame(text) !== null || text.trimStar
  * it said between tool calls, its tool calls, and what Agent Connector put there are left out: the leader's
  * conversation has them all.
  */
-export function leaderTalk(items: readonly ConversationItem[], session: string, since: number, until: number | null): TeamEntry[] {
+export function leaderTalk(
+  items: readonly ConversationItem[],
+  session: string,
+  since: number,
+  until: number | null,
+  threads?: TeamAnswers["threads"],
+): TeamEntry[] {
   const out: TeamEntry[] = [];
+  let workstream: string | undefined;
   let last: Extract<TeamEntry, { kind: "leader-said" }> | null = null;
   const close = () => {
     if (last) out.push(last);
     last = null;
   };
   for (const item of items) {
-    if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
+    // Even a framed, empty or undated user turn ends the previous thread.
     if (item.role === "user") {
       close();
-      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text, session });
+      workstream = undefined;
+    }
+    if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
+    if (item.role === "user") {
+      if (framed(item.text)) continue;
+      const line = readThread(item.text, threads);
+      workstream = line.workstream;
+      out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, ...line, session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
-      last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text };
+      last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text, ...(workstream && { workstream }) };
   }
   close();
   return out;
@@ -390,7 +405,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       const first = talk?.items.find((x) => x.at !== undefined)?.at;
       const why = l.session === null ? "unkept" : !talk ? "unread" : talk.cut && (first === undefined || first > l.from) ? "cut" : null;
       if (why) leads.push({ kind: "missing", id: `leader:${i}:missing`, at: l.from, of: l.session, why });
-      if (talk && l.session !== null) leads.push(...leaderTalk(talk.items, l.session, l.from, l.until));
+      if (talk && l.session !== null) leads.push(...leaderTalk(talk.items, l.session, l.from, l.until, answers.threads));
       // The next leader and the run's end each have a line of their own.
       if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
@@ -415,7 +430,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const ledProject = projectLeaders(board, project);
   for (const [i, l] of ledProject.entries()) {
     const talk = answers.talks[l.session];
-    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at)));
+    if (talk) between(leaderTalk(talk.items, l.session, l.from, l.until, answers.threads).filter((e) => !duringRun(e.at)));
     // The same session appointed again is no change of leader, and a change during a run is in that run's record.
     const last = ledProject[i - 1];
     if (last && last.session !== l.session && !duringRun(l.from)) between([{ kind: "leader-changed", id: `led:${l.designation}`, at: l.from, to: l.session }]);
@@ -426,7 +441,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
     for (const l of r.leaders ?? []) {
       const talk = l.session === null ? null : answers.talks[l.session];
-      if (talk && l.session !== null) between(leaderTalk(talk.items, l.session, l.from, l.until ?? r.endedAt));
+      if (talk && l.session !== null) between(leaderTalk(talk.items, l.session, l.from, l.until ?? r.endedAt, answers.threads));
     }
   }
   before.sort((a, b) => a.at - b.at);

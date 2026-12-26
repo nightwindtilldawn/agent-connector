@@ -571,9 +571,10 @@ test("the conversation says who said each thing, marks where the leader changed,
     `Codex · Mobile \\| Worker \\| Mobile app \\| Blocked \\| Needs you \\|${at} \\| The photo upload screen is done except for taking a new picture\\. That needs the camera package, and installing it requires approval\\. \\| View rubric \\| Full note \\| Codex · Mobile wrote \\| The photo upload screen is done except for taking a new picture\\. \\| That needs the camera package, and installing it requires approval\\. \\| I stopped there and made no other changes\\.`,
   ])
     assert.match(drawn, new RegExp(line));
-  // A workstream's filter leaves the same conversation, with that workstream's updates and no other's.
+  // A workstream omits the project goal and other workstreams' updates.
   const mobile = written(await part("Conversation", teamSample("run"), { filter: "ws-mobile" }));
-  assert.match(mobile, /Get login stable by Friday.*Codex · Mobile \| Worker \| Mobile app \| Blocked/);
+  assert.doesNotMatch(mobile, /Get login stable by Friday/);
+  assert.match(mobile, /Codex · Mobile \| Worker \| Mobile app \| Blocked/);
   assert.doesNotMatch(mobile, /Login fixes \| Ready for review|Docs cleanup \| Approved/);
   // A reviewer's verdict names it as the reviewer.
   assert.match(drawn, /Claude Code · Docs and reviews \| Reviewer \| Docs cleanup \| Approved \|/);

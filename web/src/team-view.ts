@@ -1801,13 +1801,12 @@ export type Block =
 
 /**
  * The conversation as the page draws it: one list, in the order it was put together (oneConversation in
- * team-compose.ts), with neighbouring updates gathered. A workstream filter drops the updates about other workstreams.
- * What the owner and the leader said, and the run's own lines, are about the whole run, so they stay.
+ * team-compose.ts), with neighbouring updates gathered. A workstream keeps its own turns and task updates.
  */
 export function conversation(data: TeamPageData, filter: Filter): Block[] {
   const out: Block[] = [];
   for (const entry of data.conversation) {
-    if (filter !== null && entry.kind === "update" && entry.workstream !== filter) continue;
+    if (filter !== null && (!("workstream" in entry) || entry.workstream !== filter)) continue;
     if (entry.kind !== "update") {
       out.push({ kind: "entry", entry });
       continue;

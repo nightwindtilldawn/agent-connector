@@ -413,9 +413,8 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   const shape = (filter: string | null) =>
     conversation(data, filter).map((b) => (b.kind === "updates" ? `updates:${b.entries.map((e) => e.id).join("+")}` : `${b.entry.kind}:${b.entry.id}`));
   assert.deepEqual(shape(null), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6+c7+c8", "leader-said:c9"]);
-  // Filtered: what was said and the run's own lines are about the whole run, so they stay; other workstreams' updates go.
-  assert.deepEqual(shape("ws-mobile"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c7", "leader-said:c9"]);
-  assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6", "leader-said:c9"]);
+  assert.deepEqual(shape("ws-mobile"), ["updates:c7"]);
+  assert.deepEqual(shape("ws-login"), ["updates:c6"]);
   // Its parts are shown together oldest first, and updates apart in time by another line stay apart.
   const sent = (id: string, at: number): TeamEntry => ({
     kind: "update",

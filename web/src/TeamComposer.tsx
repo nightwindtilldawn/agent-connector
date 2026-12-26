@@ -23,6 +23,7 @@ import {
   undelivered,
   sentStep,
 } from "./team-room.ts";
+import { streamName } from "./team-view.ts";
 import { sentStore } from "./team-sent.ts";
 import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
@@ -87,7 +88,7 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
       const { session, text } = message;
       const local = `local:${Date.now()}:${++made}`;
       setPretend((before) =>
-        sentStep(sentStep(before, { type: "send", local, session, text, at: Date.now() }), {
+        sentStep(sentStep(before, { type: "send", local, session, text, stream: message.stream, at: Date.now() }), {
           type: "failed",
           local,
           reason: "This page shows made-up data. Nothing is sent.",
@@ -137,7 +138,7 @@ export function TeamComposer({
 }) {
   // Only a message this page is sending now is `sending`: one an earlier page left so is settled when it is read.
   const busy = sent.some((m) => m.state === "sending");
-  const last = sent.at(-1);
+  const last = sent.findLast((m) => m.stream === to.stream);
   const short = to.name.split(" · ")[0];
   const submit = async () => {
     // What goes out is what this drawing shows, which is what the press began with (`sendOn`): who leads, in which
@@ -154,7 +155,9 @@ export function TeamComposer({
     <Composer
       ref={field}
       label={to.blocked ? "Message the leader" : `Message ${to.name}`}
-      placeholder={to.blocked ? "Choose a leader to write to…" : `Message ${short} about your team…`}
+      placeholder={
+        to.blocked ? "Choose a leader to write to…" : to.stream ? `Message ${short} in ${streamName(data, to.stream)}…` : `Message ${short} about your team…`
+      }
       value={draft}
       onChange={(v) => setDraft(v || undefined)}
       onSend={submit}

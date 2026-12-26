@@ -250,7 +250,7 @@ export function deliveryOf(data: TeamPageData, m: SentMessage, newest: boolean):
   if (m.state === "waiting") return { text: `Not picked up by ${sessionOf(data, m.session)?.agentName ?? "its session"} yet.`, tone: "info", since: m.at };
   if (m.state === "taken") return { text: sentNote(m), tone: "info", since: m.at };
   if (undelivered(m) || !newest) return null;
-  const answered = data.conversation.some((e) => e.kind === "leader-said" && e.session === m.session && e.at >= m.at);
+  const answered = data.conversation.some((e) => e.kind === "leader-said" && e.session === m.session && e.workstream === m.stream && e.at >= m.at);
   return answered ? null : { text: "Delivered. No reply visible here yet.", tone: "info", since: null };
 }
 
@@ -381,6 +381,8 @@ function assignmentOf(data: TeamPageData, t: TeamTask): Assignment {
 
 /** Where the goal in the form that starts a run was taken from. `message`: one that was sent. `draft`: what is in the composer and wasn't. */
 export interface GoalFrom {
+  /** Where a draft came from, even if the project goal is reopened in another conversation. */
+  draftStream?: string | null;
   kind: "message" | "draft";
   text: string;
 }

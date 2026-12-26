@@ -1,11 +1,11 @@
-// The Team room's left column: the project, its workstreams, and the sessions in the team. A workstream or a session
-// pressed here filters the one conversation; pressed again, the filter is lifted. It draws a `Roster`
+// Workstreams open their own threads. Agent rows open the native history in the Workbench.
+// A separate action keeps the session's Team activity filter. The rail draws a Roster
 // (web/src/team-room.ts), whose shape a later organization answer can fill without this column changing.
 import { type ReactNode, useId, useState } from "react";
 import type { RoomPlace } from "./team-room.ts";
 import { presenceName, type Roster, type RosterSession } from "./team-roster.ts";
 import { PressButton, PressIcon, SessionName } from "./TeamParts.tsx";
-import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, OpenIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
+import { Avatar, Badge, type DotTone, LeaderIcon, ListRow, ListIcon, PlusIcon, ProgressRing, Select } from "./ui/index.ts";
 
 const DOT: Record<Roster["sessions"][number]["state"], DotTone> = { running: "success", silent: "off", open: "info", closed: "off", unknown: "off" };
 
@@ -116,17 +116,17 @@ export function TeamRail({
                   </>
                 }
                 help={does(s)}
-                title={`${s.name}\n${headed ? does(s) : `${s.role} · ${s.activity}`}`}
+                title={`${openSession ? "Open conversation · " : ""}${s.name}\n${headed ? does(s) : `${s.role} · ${s.activity}`}`}
                 selected={place.session === s.session}
-                onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
+                onSelect={() => (openSession ? openSession(s.session) : onPlace({ stream: null, session: place.session === s.session ? null : s.session }))}
                 end={
                   openSession && (
                     <PressIcon
                       size="sm"
-                      label={`Open ${s.name}'s own conversation`}
-                      icon={<OpenIcon />}
-                      subject={`open:${s.session}`}
-                      onPress={() => openSession(s.session)}
+                      label={`Filter Team activity for ${s.name}`}
+                      icon={<ListIcon />}
+                      subject={`activity:${s.session}`}
+                      onPress={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
                     />
                   )
                 }
