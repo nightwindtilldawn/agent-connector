@@ -66,17 +66,39 @@ const TEST_RUN = new RegExp(
     String.raw`)${FILES}(?: +2>&1)?(?: *\| *(?:tail|head)(?: +-?\w+)*)?$`,
 );
 
+/** The shells that run the one argument after these options: ["bash", "-lc", "npm test"]. With any other option it may only be read. */
+const SHELL_RUNS = [
+  /^(?:ba|z|da)?sh(?:\.exe)? -(?:c|lc|ic|lic)$/,
+  /^(?:powershell|pwsh)(?:\.exe)?(?: -(?:nologo|noprofile|noninteractive))* -(?:c|command)$/i,
+  /^cmd(?:\.exe)? \/c$/i,
+];
+
+/** The command line a call runs, or nothing where that can't be told for certain. */
 function commandOf(input: string | undefined): string {
   try {
     const value = JSON.parse(input ?? "");
     const command = value?.command ?? value?.cmd;
-    // A shell that is given its command as an argument: ["bash", "-lc", "npm test"].
-    if (Array.isArray(command)) return command.length === 3 && /^-\w*c$/i.test(command[1]) ? String(command[2]).trim() : command.join(" ");
-    return typeof command === "string" ? command.trim() : "";
+    if (typeof command === "string") return command.trim();
+    if (!Array.isArray(command) || !command.length || !command.every((part) => typeof part === "string")) return "";
+    const [program, ...rest] = command as string[];
+    const start = [program.replace(/^.*[\\/]/, ""), ...rest.slice(0, -1)].join(" ");
+    if (rest.length && SHELL_RUNS.some((shell) => shell.test(start))) return rest[rest.length - 1].trim();
+    // A program with its arguments. One with a space in it is a single argument, which a line of words can't show.
+    return command.some((part) => /\s/.test(part)) ? "" : command.join(" ");
   } catch {
     return "";
   }
 }
+
+/**
+ * Tools that are something else than their kind says. A session's own to-do list is no list of the team's tasks, and
+ * is never called one here.
+ */
+const OWN_WORDS = new Map([
+  ["bashoutput", "checking a command's output"],
+  ["killshell", "stopping a command"],
+  ...["taskcreate", "taskupdate", "todowrite", "update_plan"].map((tool) => [tool, "updating its own to-do list"] as const),
+]);
 
 /**
  * One call in a few words: what it does, and never that it did it. A log shows that a call was made and that something
@@ -87,6 +109,8 @@ function commandOf(input: string | undefined): string {
 function stepOf({ name, input }: NonNullable<ConversationItem["tool"]>): string {
   // A script's log has its text, and not which of the calls in it were made, nor whether any was.
   if (name === "exec" || name === "js") return "running a script";
+  const own = OWN_WORDS.get(name.toLowerCase());
+  if (own) return own;
   const v = viewTool(name, input);
   const file = named(v.path && v.target, "a file");
   switch (v.category) {
@@ -98,7 +122,7 @@ function stepOf({ name, input }: NonNullable<ConversationItem["tool"]>): string 
     case "read":
       return `reading ${file}`;
     case "search":
-      return "searching files";
+      return "looking through files";
     case "browser":
       return "using the browser";
     case "web":
@@ -108,7 +132,7 @@ function stepOf({ name, input }: NonNullable<ConversationItem["tool"]>): string 
     case "agent":
       return v.label.startsWith("Use skill") ? "using a skill" : "running a subagent";
     case "wait":
-      return "waiting for a step of its own";
+      return "waiting";
     default:
       return `using a tool (${named(v.label, "not named")})`;
   }

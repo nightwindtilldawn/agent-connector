@@ -116,7 +116,40 @@ test("only a command that is a test run and nothing else is told as one", () => 
     'cd "C:/my app" && npm test 2>&1 | tail -20',
   ])
     assert.equal(as({ cmd }), "Last step: running tests", cmd);
-  assert.equal(as({ command: ["bash", "-lc", "npm test"] }, "shell"), "Last step: running tests");
+  // A program with its arguments, through Codex's own adapter: only a shell that is told to run a line runs it.
+  const local = (command: unknown[]) => {
+    const row = codex.items!(
+      { timestamp: new Date(T).toISOString(), type: "response_item", payload: { type: "local_shell_call", action: { type: "exec", command } } } as never,
+      1,
+    );
+    const seen = lastSeen([call("a0", "exec_command", { cmd: "git status" }), result("r0", "clean"), ...row], LEAD)!;
+    assert.equal(seen.was, `Last step: ${seen.now![0].toLowerCase()}${seen.now!.slice(1)}`);
+    return seen.now;
+  };
+  for (const command of [
+    ["bash", "-lc", "npm test"],
+    ["/bin/sh", "-c", "npm test"],
+    ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-Command", "npm test"],
+    ["cmd.exe", "/c", "npm test"],
+    ["node", "--test", "test/a.test.ts"],
+    ["npm", "test"],
+  ])
+    assert.equal(local(command), "Running tests", command.join(" "));
+  for (const command of [
+    ["rg", "-c", "npm test"],
+    ["rg", "-c", "pytest"],
+    ["grep", "-c", "npm test"],
+    ["bash", "-nc", "npm test"],
+    ["bash", "-c", "echo $0", "npm test"],
+    ["bash", "npm test"],
+    ["pwsh", "-File", "npm test"],
+    ["my-bash", "-c", "npm test"],
+    ["echo", "npm", "test"],
+    ["npm test"],
+    ["npm", "test", 1],
+    [],
+  ])
+    assert.equal(local(command), "Running a command", JSON.stringify(command));
   for (const cmd of [
     "Get-Content vitest.config.ts",
     "cat jest.config.js",
@@ -150,6 +183,30 @@ test("only a command that is a test run and nothing else is told as one", () => 
   const began = performance.now();
   assert.equal(as({ cmd: `node --test ${"test/a.b.c.d.e.test.ts ".repeat(400)}; x` }), "Last step: running a command");
   assert.ok(performance.now() - began < 500, `${performance.now() - began} ms`);
+});
+
+test("each kind of step is told as what its call is, and an agent's own to-do list never as a task of the team's", () => {
+  const as = (name: string, input: object = {}) => lastSeen([call("a1", name, input)], LEAD)!.was.replace("Last step: ", "");
+  assert.deepEqual(
+    ["BashOutput", "KillShell", "sleep", "wait", "ls", "Grep", "WebFetch", "Skill", "Task", "AskUserQuestion", "constructor"].map((name) => as(name)),
+    [
+      "checking a command's output",
+      "stopping a command",
+      "waiting",
+      "waiting",
+      "looking through files",
+      "looking through files",
+      "looking something up on the web",
+      "using a skill",
+      "running a subagent",
+      "asking you a question",
+      "using a tool (Constructor)",
+    ],
+  );
+  for (const name of ["TaskCreate", "TaskUpdate", "TodoWrite", "update_plan"])
+    assert.equal(as(name, { subject: "Fix the header" }), "updating its own to-do list", name);
+  // A tool of another server is named, and nothing it was given.
+  assert.equal(as("mcp__mail__send_letter", { to: "somebody", text: "private" }), "using a tool (Send letter)");
 });
 
 test("a script is told as a script: its text names calls, and the log doesn't say that any was made", () => {
