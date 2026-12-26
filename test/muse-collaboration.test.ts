@@ -543,6 +543,14 @@ const unapproved: Record<string, (f: Coding) => void | Promise<void>> = {
     writeFileSync(f.file, "gamma beta\n");
     f.peer.finish();
   },
+  "a silent write with identical size and timestamp": (f) => {
+    const time = new Date("2026-01-01T00:00:00Z");
+    utimesSync(f.file, time, time);
+    f.announce();
+    writeFileSync(f.file, "gamma beta\n");
+    utimesSync(f.file, time, time);
+    f.peer.finish();
+  },
   "a silent write hidden behind the original size and a cancelled turn": (f) => {
     f.announce();
     writeFileSync(f.file, "omega beta\n");
