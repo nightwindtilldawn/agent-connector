@@ -168,7 +168,7 @@ export function ProjectSettings({
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
           {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
-          <OrganizeSetting project={id} settings={settings} act={act} />
+          <OrganizeSetting project={id} settings={settings} save={(organize) => act(() => api.setProjectOrganize(id, organize))} />
         </details>
       </section>
       <section>

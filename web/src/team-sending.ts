@@ -8,6 +8,8 @@ export interface Refused {
   id: string;
   action: TeamAction;
   message: string;
+  /** The change was made all the same, and the message is what was left out of it or came with it. */
+  done?: true;
 }
 
 export interface Sending {
@@ -54,7 +56,8 @@ export function oneAtATime(send: (action: TeamAction) => Promise<TeamResult>, sh
       }
       set({ busy: id, refused: [] });
       const outcome = await send(action);
-      set({ busy: null, refused: outcome.ok ? now.refused : [...without(id), { id, action, message: outcome.message }] });
+      const told = outcome.ok ? outcome.note && { message: outcome.note, done: true as const } : { message: outcome.message };
+      set({ busy: null, refused: told ? [...without(id), { id, action, ...told }] : now.refused });
       return outcome.ok;
     },
     /** The owner has read why. */

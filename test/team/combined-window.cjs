@@ -13,11 +13,14 @@ const sent = [];
 /** Requests that stay on their way: those whose path has `part`, and how each goes on. */
 let holding = null;
 const held = [];
+/** What the page asks to read and gets no answer to: requests whose path ends so. */
+let cut = null;
 const errors = [];
 
 app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeRequest((details, go) => {
     const { pathname } = new URL(details.url);
+    if (cut && details.method === "GET" && pathname.endsWith(cut)) return void go({ cancel: true });
     if (details.method !== "GET") {
       const body = Buffer.concat((details.uploadData ?? []).map((d) => d.bytes ?? Buffer.alloc(0))).toString("utf8");
       sent.push({ method: details.method, path: decodeURIComponent(pathname), body });
@@ -33,7 +36,8 @@ app.whenReady().then(() => {
     webPreferences: { offscreen: true, backgroundThrottling: false },
   });
   w.webContents.on("console-message", (event) => {
-    if (event.level === "error") errors.push(event.message);
+    // The browser writes down a read that was cut. That one is the rehearsal's.
+    if (event.level === "error" && !event.message.includes("ERR_BLOCKED_BY_CLIENT")) errors.push(event.message);
   });
   const does = {
     load: ({ url }) => w.loadURL(url).then(() => null),
@@ -46,6 +50,9 @@ app.whenReady().then(() => {
       holding = part;
     },
     held: () => held.length,
+    cut: ({ part }) => {
+      cut = part;
+    },
     release: () => {
       holding = null;
       for (const go of held.splice(0)) go();

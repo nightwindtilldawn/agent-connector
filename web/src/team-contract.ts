@@ -16,6 +16,8 @@ import type {
   LiveState,
   NeedsOwnerReason,
   Organization,
+  OrganizationRequest,
+  OrganizeMode,
   PlanProposal,
   ProgressReport,
   ProjectUpdates,
@@ -216,7 +218,10 @@ export type TeamAction =
    */
   | { to: "designate"; project: string; session: string; role: string; run: string | null }
   /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
-  | { to: "scope"; request: ScopeRequest };
+  | { to: "scope"; request: ScopeRequest }
+  /** Whether the project's sessions are placed by themselves, and the owner's decisions on places (docs/session-organization.md). */
+  | { to: "organize"; project: string; organize: OrganizeMode }
+  | { to: "organization"; request: OrganizationRequest };
 
 // ---- what the page draws ----
 

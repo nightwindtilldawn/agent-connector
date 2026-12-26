@@ -1,10 +1,10 @@
 // Session organization for one project (docs/adr/0008-session-organization.md): the setting, what waits for the owner,
 // and what was placed lately, each with its undo. Project details and Team show the same panel. The engine decides
 // everything; this only asks it, and says what it answered.
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Organization, OrganizationRequest, OrganizeMode, ProjectWorkSettings } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { coverage, endedAs, ORGANIZE_SETTING, organizeEffects, placedAs, WAITS, waitingGroups } from "./session-places.ts";
+import { coverage, endedAs, ORGANIZE_SETTING, organizationSaid, organizeEffects, placedAs, WAITS, waitingGroups } from "./session-places.ts";
 import { Actions, Badge, Button, Card, CardHelp, Confirm, Disclosure, Notice, Select } from "./ui/index.ts";
 import { usePick } from "./TeamParts.tsx";
 import { watchQuery } from "./watchQuery.ts";
@@ -12,16 +12,21 @@ import { watchQuery } from "./watchQuery.ts";
 /**
  * Shown with Team on, and only by an engine that keeps the setting. `keptAs`: a choice that isn't saved yet is the
  * window's and not this form's (`usePick`), so it is still there when the dialog the form stands in is opened again.
+ * `disabled`: it can't be saved just now, since what is shown may be out of date or another change is under way.
  */
 export function OrganizeSetting({
   project,
   settings,
-  act,
+  save,
+  busy = false,
+  disabled = false,
   keptAs,
 }: {
   project: string;
   settings: ProjectWorkSettings | undefined;
-  act: (run: () => Promise<unknown>) => void;
+  save: (organize: OrganizeMode) => void;
+  busy?: boolean;
+  disabled?: boolean;
   keptAs?: string;
 }) {
   const saved = settings?.organize ?? "off";
@@ -49,7 +54,7 @@ export function OrganizeSetting({
           title={`Not changed yet · ${ORGANIZE_SETTING[saved].label} to ${ORGANIZE_SETTING[next].label}`}
           actions={
             <Actions>
-              <Button variant="primary" subject={`${project}:${next}`} onClick={() => act(() => api.setProjectOrganize(project, next))}>
+              <Button variant="primary" busy={busy} disabled={disabled} subject={`${project}:${next}`} onClick={() => save(next)}>
                 Change to {ORGANIZE_SETTING[next].label}
               </Button>
               <Button subject={`${project}:${saved}`} onClick={() => choose(saved)}>
@@ -93,54 +98,60 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
   return <OrganizationPanel key={project} now={now} {...deciding} {...shown} />;
 }
 
-/** The owner's decisions, one at a time, and what the last one couldn't do. */
-export function useOrganizing(changes: EventTarget) {
+/** What the panel needs to send the owner's decisions. */
+interface Deciding {
+  busy: boolean;
+  /** Nothing can be decided just now: what is shown may be out of date, or another change is under way. */
+  disabled?: boolean;
+  /** What the last decision couldn't do, as it is shown, or null. */
+  said: ReactNode;
+  decide: (request: OrganizationRequest) => unknown;
+}
+
+/**
+ * The owner's decisions in Project details, one at a time, and what the last one couldn't do. Team has its own way for
+ * all its changes, by data that is current (web/src/team-window.ts), and sends these by it.
+ */
+function useOrganizing(changes: EventTarget): Deciding {
   const [busy, setBusy] = useState(false);
-  const [said, say] = useState<string[]>([]);
-  const act = async (run: () => Promise<unknown>) => {
+  const [said, say] = useState("");
+  const decide = async (request: OrganizationRequest) => {
     setBusy(true);
-    say([]);
+    say("");
     try {
-      await run();
+      say(organizationSaid((await api.organize(request)).result));
     } catch (error) {
-      say([error instanceof Error ? error.message : "It couldn't be done."]);
+      say(error instanceof Error ? error.message : "It couldn't be done.");
     } finally {
       setBusy(false);
       changes.dispatchEvent(new Event("change"));
     }
   };
-  const decide = (request: OrganizationRequest) =>
-    act(async () => {
-      const { result } = await api.organize(request);
-      say([...new Set([...result.skipped.map((s) => s.reason), ...result.notes])]);
-    });
-  return { busy, said, decide, act };
+  return { busy, said: said ? <Notice tone="warning">{said}</Notice> : null, decide };
 }
 
 /** The same, for a page that reads the project's organization itself. */
 export function OrganizationPanel({
   now,
   busy,
+  disabled = false,
   said,
   decide,
   nameOf,
   open,
   part,
-}: Shown & {
-  now: Organization;
-  /** Only what waits for the owner, or only what was placed. Left out: both. */
-  part?: "waiting" | "placed";
-  busy: boolean;
-  /** What the last decision couldn't do, in words. */
-  said: string[];
-  decide: (request: OrganizationRequest) => Promise<unknown>;
-}) {
+}: Shown &
+  Deciding & {
+    now: Organization;
+    /** Only what waits for the owner, or only what was placed. Left out: both. */
+    part?: "waiting" | "placed";
+  }) {
   const { project } = now;
   // Those that can be taken back one by one below. An older place can stand beyond them, and one that came from
   // elsewhere goes back there, which "Undo all" doesn't do.
   const undoable = now.recent.filter((c) => !c.ended).length;
   const groups = part === "placed" ? [] : waitingGroups(now);
-  if (part === "waiting" ? !groups.length && !said.length : now.policy === "off" && !groups.length && !now.recent.length) return null;
+  if (part === "waiting" ? !groups.length && !said : now.policy === "off" && !groups.length && !now.recent.length) return null;
   const name = (id: string, after = false) => now.workstreams.find((w) => w.id === id)?.name ?? `${after ? "an" : "An"} archived workstream`;
   const session = (key: string) => (
     <Button variant="quiet" size="sm" onClick={() => open(key)}>
@@ -152,6 +163,7 @@ export function OrganizationPanel({
   // at all. No run is in it, since a place is the project's. `shown`: what the owner reads it to be about.
   const decides = (request: OrganizationRequest, shown: unknown = null) => ({
     busy,
+    disabled,
     subject: JSON.stringify([request, shown]),
     onClick: () => void decide(request),
   });
@@ -163,7 +175,7 @@ export function OrganizationPanel({
           {has.automatic > 0 && <>, {has.automatic} of them placed automatically</>}.
         </p>
       )}
-      {said.length > 0 && <Notice tone="warning">{said.join(" ")}</Notice>}
+      {said}
       {groups.map((g) => {
         const ids = g.rows.map((r) => r.id);
         const shown = [g.workstream, g.name];
@@ -214,7 +226,7 @@ export function OrganizationPanel({
             <Confirm
               label="Undo all"
               size="sm"
-              disabled={busy}
+              disabled={busy || disabled}
               subject={`${project}:${now.revision}`}
               question="Every automatic place in this project is taken back, and none of these workstreams is given to those sessions again by itself. What you placed stays."
               onConfirm={() => decide({ project, action: "undo", ids: "all", revision: now.revision })}

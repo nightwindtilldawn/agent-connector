@@ -6,7 +6,7 @@
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
@@ -176,7 +176,7 @@ import {
   TextArea,
   TextField,
 } from "./ui/index.ts";
-import { OrganizationPanel, OrganizeSetting, useOrganizing } from "./SessionOrganization.tsx";
+import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
 import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
 import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
@@ -466,8 +466,6 @@ export function TeamPage({
     setPlaced((ids) => [...ids, id]);
     return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
   }, []);
-  const organizing = useOrganizing(changes);
-  const setting = useOrganizing(changes);
   const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
   const again = (
     <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
@@ -523,11 +521,24 @@ export function TeamPage({
       sending.refused
         .filter((r) => r.id === id)
         .map((r) => (
-          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY} place={place_}>
+          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY || r.done === true} place={place_}>
             {r.message}
           </RefusedHere>
         )),
   };
+  // Session organization goes the way of every change of the room's. The Workbench shows places too, so it reads them
+  // again. What a press on one of these is a press on is made where they are drawn (SessionOrganization.tsx).
+  const organize = async (id: string, action: TeamAction) => {
+    await room.press(here, id, action);
+    changes.dispatchEvent(new Event("change"));
+  };
+  const deciding = (id: string) => ({
+    ...shared.control(id),
+    said: sending.refused.some((r) => r.id === id) ? shared.outcome(id) : null,
+    decide: (request: OrganizationRequest) => void organize(id, { to: "organization", request }),
+  });
+  const asking = deciding("organization");
+  const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
     keep((now) => withPlace(now, project.id, next));
@@ -761,8 +772,8 @@ export function TeamPage({
             return (
               <Notice
                 key={r.id}
-                tone={r.message === SAMPLE_ONLY ? "info" : "danger"}
-                title={task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                tone={r.message === SAMPLE_ONLY || r.done ? "info" : "danger"}
+                title={r.done ? "Your last change was made" : task ? `Not done, for “${task}”` : "Your last change wasn't made"}
                 actions={
                   <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
                     OK
@@ -922,7 +933,7 @@ export function TeamPage({
           ))}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
-          {owed === 0 && !organizing.said.length ? (
+          {owed === 0 && !asking.said ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
@@ -959,7 +970,7 @@ export function TeamPage({
                   </ul>
                 </Card>
               )}
-              {asked && <OrganizationPanel now={asked} part="waiting" {...organizing} nameOf={nameOf} open={openSession} />}
+              {asked && <OrganizationPanel now={asked} part="waiting" {...asking} nameOf={nameOf} open={openSession} />}
             </div>
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
@@ -977,9 +988,15 @@ export function TeamPage({
       </Dialog>
       <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
         <div className="ui-stack">
-          <OrganizeSetting project={project.id} settings={settings} act={(run) => void setting.act(run)} keptAs={`organize:${project.id}`} />
-          {setting.said.length > 0 && <Notice tone="warning">{setting.said.join(" ")}</Notice>}
-          {organization && <OrganizationPanel now={organization} part="placed" {...setting} said={[]} nameOf={nameOf} open={leaving(openSession)} />}
+          <OrganizeSetting
+            project={project.id}
+            settings={settings}
+            {...shared.control("organize")}
+            save={(mode) => void organize("organize", { to: "organize", project: project.id, organize: mode })}
+            keptAs={`organize:${project.id}`}
+          />
+          {placing.said}
+          {organization && <OrganizationPanel now={organization} part="placed" {...placing} said={null} nameOf={nameOf} open={leaving(openSession)} />}
         </div>
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>

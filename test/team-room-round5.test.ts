@@ -376,7 +376,7 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
   assert.match(dialogs[1][0], /openSession=\{sample \? undefined : leaving\(openSession\)\}/);
   // Session organization: a placed session is opened from its dialog, and the setting chosen in it but not saved is kept.
   assert.match(dialogs[2][0], /<OrganizationPanel [^>]*\bopen=\{leaving\(openSession\)\}/);
-  assert.match(dialogs[2][0], /<OrganizeSetting [\s\S]*?keptAs=\{`organize:\$\{project\.id\}`\}/);
+  assert.match(dialogs[2][0], /<OrganizeSetting\s[\s\S]*?keptAs=\{`organize:\$\{project\.id\}`\}/);
   // The shared dialog is modal by the browser's own means, which is why: what is behind it can't be reached.
   assert.match(readFileSync(new URL("../web/src/ui/overlay.tsx", import.meta.url), "utf8"), /el\.showModal\(\)/);
 });

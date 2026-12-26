@@ -403,6 +403,22 @@ test("an independent report stands where its time puts it, and earlier ones that
     assert.ok(told.some((e) => e.kind === "update" && e.workstream !== null));
     for (const e of told) if (e.kind === "update" && holder(e.task ?? "")) assert.equal(e.workstream, home(holder(e.task ?? "")), `${e.session} on ${e.task}`);
     for (const t of nowhere.outside ?? []) if (holder(t.id)) assert.equal(t.workstream, home(holder(t.id)), t.title);
+    // One gave it up and another asks for it: the question is where the one who asks is, and the report stays where it was made.
+    const org = answers.organization as Organization;
+    const report = answers.projectUpdates!.updates.find((u) => home(u.session) && u.did !== "approved" && u.did !== "changes-requested")!;
+    const next = org.sessions.find((s) => s.place.workstream && s.place.workstream !== home(report.session))!;
+    const free = answers.board.tasks.find((t) => t.id === report.task)!;
+    for (const [how, asks] of [
+      ["it asks", { requests: [{ session: next.session }], offers: [] }],
+      ["it is offered", { requests: [], offers: [{ state: "held", to: next.session }] }],
+    ] as const) {
+      const released = { ...free, column: "ready", claim: null, proposal: null, ...asks };
+      const board = { ...answers.board, tasks: answers.board.tasks.map((t) => (t.id === free.id ? (released as never) : t)) };
+      const handed = composeTeam({ ...answers, board }, { ...context, placed: new Map() });
+      assert.equal(handed.outside?.find((t) => t.id === free.id)?.workstream, next.place.workstream, how);
+      const line = handed.conversation.find((e) => e.id === report.id);
+      assert.equal(line?.kind === "update" && line.workstream, home(report.session), how);
+    }
 
     // Under a filter that nothing read so far matches, the earlier ones can still be asked for.
     const quiet = { stream: null, session: "claude:manual", seen: 0 };

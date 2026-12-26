@@ -107,6 +107,7 @@ class Page {
   hold = (part: string) => this.ask("hold", { part });
   held = (): Promise<number> => this.ask("held");
   release = () => this.ask("release");
+  cut = (part: string | null) => this.ask("cut", { part });
 
   async shot(name: string) {
     await sleep(150);
@@ -205,6 +206,20 @@ const sorts =
     if (words.length) await turn.call("organize_sessions", { sessions: words });
   };
 
+/** Told by the owner to put a session somewhere, the one that leads asks for exactly that, whatever it was told of it. */
+const insists: Script = async (turn) => {
+  for (const { text } of turn.arrivals) {
+    const [, about, name] = /^Put “(.+)” in (.+)\.$/.exec(text) ?? [];
+    if (!about) continue;
+    const { sessions, workstreams } = (await turn.call("team_overview")).result;
+    const session = sessions.find((s: any) => `${s.name ?? ""} ${s.purpose ?? ""}`.includes(about))?.session;
+    const existing = workstreams.find((w: any) => w.name === name)?.id;
+    const { results } = (await turn.call("organize_sessions", { sessions: [{ session, workstream: { existing } }] })).result;
+    insisted.push({ session, existing, outcome: results?.[0]?.outcome });
+  }
+};
+const insisted: Array<{ session?: string; existing?: string; outcome?: string }> = [];
+
 /** The last thing it says in a turn the owner wrote to. */
 const answers =
   (name: string): Script =>
@@ -254,7 +269,7 @@ try {
     [/search index/i, "Search", "Make search fast"],
     [/manual|docs|questions/i, "Documentation", "The user documentation"],
   ];
-  const lead = open(STEADY.id, 1, "Lead the shop", all(leader({ plan }), sorts(known), answers("The first leader")));
+  const lead = open(STEADY.id, 1, "Lead the shop", all(leader({ plan }), sorts(known), insists, answers("The first leader")));
   const second = open(STEADY.id, 2, "Plan the release", all(leader({ plan }), sorts(known), answers("The second leader")));
   open(ROUTED.id, 3, "Build the checkout", worker({ sloppyFirst: ["b"] }));
   open(STEADY.id, 4, "Review the shop", reviewer());
@@ -384,21 +399,21 @@ try {
     await p.press(button("Start run", "dialog[open]"), "Start run");
     await p.until(line("The leader proposed a plan"), "the leader's plan is in the conversation", 100);
     // What was written to the leader and what it said, what the independent session reported, and the run: one list, in order.
+    // The leader's answer repeats what it was asked, so each is known by who the page says it is from.
     const parts = [
-      "Good morning. Who is working on what?",
-      "The first leader here.",
-      "Ready for review",
-      GOAL,
-      "The run started.",
-      "The leader proposed a plan",
+      ["Message to the leader", "Good morning. Who is working on what?"],
+      ["Lead the shop", "The first leader here."],
+      ["Move the help pages", "Ready for review"],
+      ["Run goal", GOAL],
+      ["The run started."],
+      ["The leader proposed a plan"],
     ];
     const lines: string[] = await p.run(`[...document.querySelectorAll(".team-talk > li")].map((l) => l.innerText)`);
-    const found = parts.map((part) => lines.findIndex((l) => l.includes(part)));
+    const found = parts.map((texts) => lines.findIndex((l) => texts.every((t) => l.includes(t))));
     assert.ok(!found.includes(-1), `all of it is in the one conversation: ${found.join(", ")} of ${JSON.stringify(lines)}`);
-    assert.deepEqual(
-      found,
-      [...found].sort((a, b) => a - b),
-      `in the order it happened: ${found.join(", ")}`,
+    assert.ok(
+      found.every((at, i) => i === 0 || at > found[i - 1]),
+      `each is a line of its own, in the order it happened: ${found.join(", ")}`,
     );
     await p.shot("3-conversation");
     return `the leader's words, an independent session's report and the run stand in one list of ${lines.length} lines, in the order they happened.`;
@@ -487,8 +502,14 @@ try {
     await p.press(row("Search"), "Search");
     await p.until(has("Only updates about Search", ".team-filter"), "the other filter is said");
     assert.equal(await p.run(`Boolean(${line("Ready for review")})`), false, "a report from Documentation isn't shown under Search");
-    await p.press(row("Rebuild the search index"), "a session");
-    await p.until(has("Rebuild the search index", ".team-filter"), "one session's filter is said");
+    // One session's: what it reported, and nothing of what others said.
+    await p.press(row("Move the help pages"), "a session");
+    await p.until(has("Move the help pages", ".team-filter"), "one session's filter is said");
+    await p.until(line("Move the help pages", "Ready for review"), "its report is shown");
+    assert.equal(await p.run(`Boolean(${line("The second leader here.")})`), false, "what the leader said isn't shown under another session");
+    await p.press(row("Rebuild the search index"), "another session");
+    await p.until(has("Rebuild the search index", ".team-filter"), "the other session's filter is said");
+    assert.equal(await p.run(`Boolean(${line("Ready for review")})`), false, "a report isn't shown under a session that didn't make it");
     await p.press(button("Show everything", ".team-filter"), "Show everything");
     await p.until(line("The run started."), "the whole conversation again");
     assert.ok(
@@ -516,7 +537,10 @@ try {
     await p.until(`${row("Checkout")}?.innerText.includes("3 of 3 done")`, "all three tasks are done in the left column", 240);
     const [run] = await owner.runs(project);
     assert.deepEqual([run.state, run.reason], ["ended", "completed"], "the run ended by itself");
+    await p.until(has("3 of 3", ".team-side"), "the overview counts them too");
     for (const [what, texts] of [
+      ["a worker that began", ["Build the checkout", "Started."]],
+      ["a worker's finished work", ["Build the checkout", "Ready for review"]],
       ["the review that asked for a change", ["Review the shop", "Changes requested"]],
       ["a review that approved", ["Review the shop", "Approved"]],
       ["the end of the run", ["The run ended"]],
@@ -638,7 +662,27 @@ try {
     await team();
     await places();
     await p.until(`${setting}?.value === "suggest"`, "the choice is still there");
-    await p.press(button("Keep Auto", "dialog[open]"), "Keep Auto");
+    // Another window turns organization off, and this one gets no answer when it reads the team again. What was left
+    // here can't be sent over that.
+    await p.cut("/working-state/runs");
+    await owner.settings(project, { organize: "off" });
+    await p.until(has("Team not updated", ".team-main"), "the page says that it may be out of date");
+    const before = (await posts("/working-state/projects")).length;
+    const change = button("Change to Suggest", "dialog[open]");
+    assert.equal(await p.run(`${change}?.disabled`), true, "the setting can't be changed from it");
+    await p.run(`${change}.click(); void 0`);
+    await sleep(500);
+    assert.equal((await posts("/working-state/projects")).length, before, "nothing was sent");
+    assert.equal((await organization()).policy, "off", "it is as the other window left it");
+    await p.shot("8-out-of-date");
+    await p.cut(null);
+    await p.until(
+      `${button("Session organization: Off", ".team-rail")} && ${setting}?.value === "off"`,
+      "read again, the page shows it, and the choice is dropped",
+    );
+    await p.type(setting, "auto", "the setting");
+    await p.press(button("Change to Auto", "dialog[open]"), "Change to Auto");
+    await p.until(button("Session organization: Auto", ".team-rail"), "organization is on Auto again");
     const undo = `[...document.querySelectorAll("dialog[open] li")].find((l) => l.innerText.includes("Rebuild the search index"))?.querySelector("button:last-of-type")`;
     await p.until(`${undo}?.textContent.trim() === "Undo"`, "its place can be undone");
     await p.shot("8-undo");
@@ -646,9 +690,19 @@ try {
     await eventually("it is in no workstream", async () => (await placeOf(quiet))?.in === null);
     await p.press(labelled("Close", "dialog[open]"), "Close");
     await inTeam("Rebuild the search index", "Not organized yet");
-    await owner.say(lead, "Who is working on what now?");
-    await p.until(line("The first leader here.", "Who is working on what now?"), "the leader looked again");
+    // The leader asks for the very place the owner took back.
+    const asked = "Put “Rebuild the search index” in Search.";
+    await owner.say(lead, asked);
+    await p.until(line("The first leader here.", asked), "the leader answered");
+    const search = (await organization()).workstreams.find((w) => w.name === "Search")?.id;
+    assert.deepEqual(
+      insisted.map((i) => [i.session, i.existing]),
+      [[quiet, search]],
+      "it asked for that session, in that workstream",
+    );
+    assert.notEqual(insisted[0].outcome, "placed", "it isn't told that it was done");
     assert.equal((await placeOf(quiet))?.in, null, "what the owner took back isn't placed again");
+    await inTeam("Rebuild the search index", "Not organized yet");
     await inWorkbench("Rebuild the search index", "General sessions");
     // Given back to Agent Connector, the first one goes where its next word puts it.
     await place("Automatic");

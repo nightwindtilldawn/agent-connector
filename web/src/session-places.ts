@@ -1,6 +1,6 @@
 // Session organization as the owner reads it (docs/adr/0008-session-organization.md): the setting's words, why a session
 // is where it is, and what waits, gathered by the workstream it is about. Plain data, no React, tested from Node.
-import type { AgentWriteMode, Organization, OrganizeMode, PlaceChange, PlaceGround, PlaceWait, WaitingPlace } from "../../src/api-types.ts";
+import type { AgentWriteMode, Organization, OrganizationResult, OrganizeMode, PlaceChange, PlaceGround, PlaceWait, WaitingPlace } from "../../src/api-types.ts";
 import { initiativeKey } from "../../src/workstream-name.ts";
 
 /** Each choice of the setting, and what it means. */
@@ -88,3 +88,7 @@ const ENDED: Record<NonNullable<PlaceChange["ended"]>, string> = {
 };
 /** What became of a place, or "" while it stands. */
 export const endedAs = (change: Pick<PlaceChange, "ended">) => (change.ended ? ENDED[change.ended] : "");
+
+/** What a decision left out, and what came with it, in the engine's words. Nothing when all of it was done. */
+export const organizationSaid = ({ skipped, notes }: Pick<OrganizationResult, "skipped" | "notes">): string =>
+  [...new Set([...skipped.map((s) => s.reason), ...notes])].join(" ");

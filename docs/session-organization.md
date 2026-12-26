@@ -119,7 +119,7 @@ Routes: `GET` and `POST /api/v1/working-state/organization`, and `GET /api/v1/wo
 
 `test/team-organized.test.ts` serves the same project and checks that the Team room, the Workbench and the engine have every session in the same place, before and after an approval and an undo.
 
-`npm run build:web`, then `npm run team:rehearsal`, uses organization and Team together as the owner would, in the real page in a hidden window: sessions organize themselves, an independent one does a task, a run is planned under one leader and finished under another, and a place is corrected and one undone. A message written while another window changes the leader, and a press on Send held while the run ends, reach nobody. It checks eight points and names each that fails. `-- --shots <folder>` keeps pictures of the page.
+`npm run build:web`, then `npm run team:rehearsal`, uses organization and Team together as the owner would, in the real page in a hidden window: sessions organize themselves, an independent one does a task, a run is planned under one leader and finished under another, and a place is corrected and one undone. A message written while another window changes the leader, and a press on Send held while the run ends, reach nobody. Nor is the setting changed from a page that couldn't read the team again. It checks eight points and names each that fails. `-- --shots <folder>` keeps pictures of the page. Where Electron's program isn't there yet, the first run downloads it.
 
 What the agents say is written in these tests. So this shows that Agent Connector does the right thing with good answers. How good a model's answers are is not measured.
 

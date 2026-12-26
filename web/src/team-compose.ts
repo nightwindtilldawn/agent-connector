@@ -274,11 +274,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
    * The workstream of a task of no run. The owner may have put it in none: then it counts to where the session that
    * does it is placed, so that a workstream's filter has what its sessions report and ask. It moves no task.
    */
-  const streamBeside = (task: string, said?: string) => {
-    const t = byId.get(task);
-    const does = t?.claim?.holder ?? did.get(task) ?? t?.requests[0]?.session ?? said;
-    return streamOf(task) ?? (does ? listed.get(does)?.place.workstream : null) ?? null;
-  };
+  const streamBeside = (task: string, does: string | undefined) => streamOf(task) ?? (does ? listed.get(does)?.place.workstream : null) ?? null;
+  /** Where a report on it is shown: with whoever has the task, or else did it last. */
+  const streamOfReport = (task: string, by: string) => streamBeside(task, byId.get(task)?.claim?.holder ?? did.get(task) ?? by);
+  /** Where a question about it is shown: with whoever asks for it now, before one that gave it up. */
+  const streamOfQuestion = (t: BoardTask) =>
+    streamBeside(t.id, t.claim?.holder ?? t.requests[0]?.session ?? t.offers.find((o) => o.state === "held")?.to ?? did.get(t.id));
   /** What a task's buttons act on, and what the card says of it: one answer's word for all of it. */
   const standing = (t: BoardTask | undefined, w: TeamTaskView | undefined): Pick<TeamTask, "column" | "holder" | "blocker" | "proposal" | "criteria"> => {
     if (!w)
@@ -367,7 +368,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // What independent sessions sent is part of the team's conversation where their places are organized. It has its own
   // order in the ledger, and stands among the run's lines by its times.
   const reports = answers.projectUpdates?.updates ?? [];
-  const independent = reports.map((u) => updateOf(u, streamBeside(u.task, u.session)));
+  const independent = reports.map((u) => updateOf(u, streamOfReport(u.task, u.session)));
   if (run) {
     work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
     for (const p of plans) {
@@ -469,7 +470,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const outside = organized
     ? board.tasks
         .filter((t) => t.project === project && t.column !== "done" && t.column !== "cancelled" && !ofRuns.has(t.id) && needsOwner(t as Task))
-        .map((t) => ({ id: t.id, title: t.title, workstream: streamBeside(t.id), sessions: about(t) }))
+        .map((t) => ({ id: t.id, title: t.title, workstream: streamOfQuestion(t), sessions: about(t) }))
     : [];
   const named = new Set<string>([...(answers.candidates?.map((c) => c.session) ?? []), ...listed.keys()]);
   for (const { d } of live) named.add(d.session);
