@@ -65,19 +65,19 @@ export function teamExecutionSchema(db: Db) {
     -- The journal's observation ends queueing but a turn may not have reached the log.
     -- Protect the session and its checkout until the client affirms it is idle.
     CREATE TRIGGER team_prompt_observed AFTER UPDATE OF state ON agent_messages
-      WHEN NEW.state='observed' AND OLD.state<>'observed' AND EXISTS(SELECT 1 FROM team_parallel)
+      WHEN NEW.state='observed' AND OLD.state<>'observed'
         AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions WHERE message=NEW.id)
       BEGIN
         INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,started,folder)
-          SELECT 'journal:'||NEW.id, x.project,NEW.to_agent||':'||NEW.to_session,coalesce(b.run,b.single_run),
+          SELECT 'journal:'||NEW.id,coalesce(l.project,r.project),NEW.to_agent||':'||NEW.to_session,coalesce(b.run,b.single_run),
                  NEW.updated_at,1,coalesce(t.folder,l.folder)
-          FROM team_parallel x
+          FROM (SELECT NEW.id) AS receipt
           LEFT JOIN team_membership m ON m.session=NEW.to_agent||':'||NEW.to_session
           LEFT JOIN team_delivery_bindings b ON b.message=NEW.id
           LEFT JOIN team_unbound_places l ON l.message=NEW.id
           LEFT JOIN team_runs r ON r.id=coalesce(b.run,b.single_run,m.run,m.previous)
           LEFT JOIN team_turns t ON t.run=r.id AND t.message=NEW.id
-          WHERE x.project=coalesce(l.project,r.project);
+          WHERE coalesce(l.project,r.project) IS NOT NULL;
       END;
     -- The previous membership locates the owner who can reconcile a hold and
     -- tells us which project must wait to downgrade. It is never attribution.
@@ -109,6 +109,14 @@ export function teamExecutionSchema(db: Db) {
     ["change", "UPDATE"],
   ] as const) {
     db.exec(`
+      -- A prompt queued before Team was turned on may still have no placement.
+      -- Carry its session hold into opt-in without assigning it to this project.
+      CREATE TRIGGER team_execution_pending_${suffix} AFTER ${action} ON team_execution
+        WHEN NEW.mode='workstreams' BEGIN
+          INSERT OR IGNORE INTO team_unbound_places(message,project)
+            SELECT d.message,'' FROM team_delivery_draining d WHERE d.run IS NULL
+              AND NOT EXISTS(SELECT 1 FROM team_unbound_places l WHERE l.message=d.message);
+        END;
       CREATE TRIGGER team_execution_idle_${suffix} BEFORE ${action} ON team_execution
         WHEN EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')
           OR EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE project=NEW.project)

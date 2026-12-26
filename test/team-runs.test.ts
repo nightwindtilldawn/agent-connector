@@ -1151,6 +1151,64 @@ test("workstream delivery keeps the checkout reserved if evidence of a queued pr
   s.db.close();
 });
 
+test("workstream delivery carries a pending legacy or owner prompt across opt-in through client idle or explicit reconciliation", async () => {
+  for (const source of ["owner", "ordinary", "upgrade"]) {
+    for (const result of ["observed", "expired"]) {
+      const legacy = source === "upgrade";
+      const db = legacy
+        ? openDb(
+            ":memory:",
+            MIGRATIONS.filter((m) => m.version < 46),
+          )
+        : openDb(":memory:");
+      if (legacy) {
+        db.prepare(`INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,
+          to_agent,to_session,state,created_at,updated_at,accepted_at)
+          VALUES('pending','v1','old','old','old','{}','beta','b2','queued',1,1,1)`).run();
+        migrate(db);
+      }
+      const s = setup({ db });
+      const p = s.ids.P1;
+      s.claims.setSettings(p, { team: "ask", mode: "ask" });
+      const id = legacy ? "pending" : (source === "owner" ? await s.owner(toB2, "owner") : await s.send(A1, toB2, "ordinary")).id!;
+      assert.equal(s.messenger.journal.get(id)!.state, "queued");
+      const enable = () => s.runs.setExecution(p, "workstreams", 0);
+      if (legacy) enable();
+      else assert.throws(enable, { code: "run-open" });
+      const assign = () => deliveryRun(db, p, "beta:b2");
+      if (legacy) assert.throws(assign, /Team session unavailable/);
+      if (result === "observed") {
+        s.beta.state.turn.b2 = true;
+        if (legacy) db.prepare("UPDATE agent_messages SET state='observed' WHERE id=?").run(id);
+        else s.seen(s.beta, id);
+        await settleStarted(db, s.integrations);
+        if (legacy) assert.throws(assign, /Team session unavailable/);
+        else assert.throws(enable, { code: "run-open" });
+        s.beta.state.turn.b2 = false;
+        await settleStarted(db, s.integrations);
+      } else {
+        if (legacy) db.prepare("UPDATE agent_messages SET state='uncertain' WHERE id=?").run(id);
+        else {
+          s.beta.evidence.set(id, "unknown");
+          s.messenger.follow();
+        }
+        s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+        assert.equal(s.messenger.journal.get(id), undefined);
+        if (legacy) assert.throws(assign, /Team session unavailable/);
+        else assert.throws(enable, { code: "run-open" });
+        const [held] = s.runs.execution(p).unresolved!;
+        assert.equal(!!held.unplaced, legacy);
+        assert.equal(held.run, null);
+        await s.runs.resolveHandoff(p, held.id);
+      }
+      if (!legacy) enable();
+      assert.ok(assign());
+      assert.equal(s.count("SELECT count(*) n FROM team_turns"), 0);
+      db.close();
+    }
+  }
+});
+
 test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold or exchange cannot follow a new membership", async () => {
   for (const outcome of ["accepted", "queued", "observed", "held"] as const) {
     const s = setup({ policy: { firstContactApproval: outcome === "held" } });

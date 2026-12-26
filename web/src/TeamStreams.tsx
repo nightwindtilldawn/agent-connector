@@ -22,7 +22,7 @@ export function UnresolvedDeliveries({ openSession, ...shared }: Shared & { open
           <Notice
             key={key}
             tone="warning"
-            title="Delivery status unknown"
+            title={entry.unplaced ? "Delivery status unknown · project unknown" : "Delivery status unknown"}
             actions={
               <Actions>
                 <PressButton size="sm" subject={entry.session} onPress={() => openSession(entry.session)}>

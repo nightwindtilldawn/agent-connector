@@ -40,6 +40,15 @@ export function teamDeliverySchema(db: Db): void {
     CREATE TABLE team_unbound_places (
       message TEXT PRIMARY KEY, project TEXT NOT NULL, folder TEXT
     ) WITHOUT ROWID;
+    -- Earlier journals did not store a verified project. A single historical
+    -- debit can locate it. Otherwise the empty project denotes an unplaced hold.
+    -- Do not infer ownership from a session's current folder or change charges.
+    INSERT INTO team_unbound_places(message,project,folder)
+      SELECT m.id,CASE WHEN count(DISTINCT r.project)=1 THEN min(r.project) ELSE '' END,
+        CASE WHEN count(DISTINCT t.folder)=1 THEN min(t.folder) END
+      FROM agent_messages m LEFT JOIN team_turns t ON t.message=m.id AND t.state<>'returned'
+      LEFT JOIN team_runs r ON r.id=t.run
+      WHERE m.state IN ('accepted','queued','uncertain') GROUP BY m.id;
     CREATE TRIGGER team_unbound_cleanup AFTER DELETE ON agent_messages
       BEGIN DELETE FROM team_unbound_places WHERE message=OLD.id; END;
 
@@ -70,13 +79,12 @@ export function teamDeliverySchema(db: Db): void {
       WHERE (m.id IS NULL OR m.state='uncertain') AND t.state IN ('uncertain','used')
         AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message)
       UNION ALL
-      SELECT 'delivery:'||d.message,d.message,d.session,NULL,x.project,coalesce(m.accepted_at,m.created_at)
+      SELECT 'delivery:'||d.message,d.message,d.session,NULL,coalesce(l.project,r.project),coalesce(m.accepted_at,m.created_at)
       FROM team_delivery_draining d JOIN agent_messages m ON m.id=d.message
       LEFT JOIN team_unbound_places l ON l.message=d.message
       LEFT JOIN team_membership p ON p.session=d.session
       LEFT JOIN team_runs r ON r.id=coalesce(p.run,p.previous)
-      JOIN team_parallel x ON x.project=coalesce(l.project,r.project)
-      WHERE d.run IS NULL AND m.state='uncertain'
+      WHERE d.run IS NULL AND m.state='uncertain' AND coalesce(l.project,r.project) IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message);
   `);
 }

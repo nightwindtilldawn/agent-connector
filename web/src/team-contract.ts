@@ -55,7 +55,7 @@ export interface TeamExecution {
   mode: "single" | "workstreams";
   revision: number;
   targets: TeamTarget[];
-  unresolved?: Array<{ id: string; session: string; run: string | null; sentAt: number }>;
+  unresolved?: Array<{ id: string; session: string; run: string | null; sentAt: number; unplaced?: number }>;
 }
 
 /** GET /api/v1/working-state/runs?project=…&scoped=1 */

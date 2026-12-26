@@ -387,10 +387,12 @@ export class TeamRuns {
 
   private unresolved(project: string) {
     return this.db
-      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_prompt_handoffs h WHERE uncertain=1 AND
-        (project=? OR (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')))
-        UNION ALL SELECT id,session,run,sent_at FROM team_unresolved_deliveries WHERE project=? ORDER BY sentAt`)
-      .all(project, project, project);
+      .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_prompt_handoffs h WHERE uncertain=1 AND
+        (project=? OR (project='' AND (EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')
+          OR ((id LIKE 'retained:%' OR id LIKE 'journal:%') AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)))))
+        UNION ALL SELECT id,session,run,sent_at,project='' FROM team_unresolved_deliveries
+          WHERE project=? OR (project='' AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)) ORDER BY sentAt`)
+      .all(project, project, project, project, project);
   }
 
   async resolveHandoff(project: unknown, id: unknown) {
@@ -411,7 +413,7 @@ export class TeamRuns {
       const resolved = id.startsWith("delivery:")
         ? this.db
             .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
-          SELECT message,run,session,? FROM team_unresolved_deliveries WHERE id=? AND project=?`)
+          SELECT message,run,session,? FROM team_unresolved_deliveries WHERE id=? AND (project=? OR project='')`)
             .run(this.clock(), id, project)
         : this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND uncertain=1").run(id);
       if (!resolved.changes) throw stale();
@@ -1120,9 +1122,16 @@ export class TeamRuns {
     // native admission and refresh it on the last look, including recipients
     // which have never held a role. Pull reads bypass admission altogether.
     const unbound = () => {
-      if (!this.db.prepare("SELECT 1 FROM team_parallel LIMIT 1").get()) return;
+      // A single-mode Team can opt in while this prompt is still in its
+      // native queue. Record placement now so the mode switch can wait.
+      if (!this.db.prepare("SELECT 1 FROM work_project_settings WHERE team<>'off' LIMIT 1").get()) return;
       const place = request.where();
-      if (place.projects.length !== 1 || !place.project || place.projects[0] !== place.project || executionMode(this.db, place.project) !== "workstreams")
+      if (
+        place.projects.length !== 1 ||
+        !place.project ||
+        place.projects[0] !== place.project ||
+        !this.db.prepare("SELECT 1 FROM work_project_settings WHERE project=? AND team<>'off'").get(place.project)
+      )
         return;
       this.db
         .prepare(`INSERT INTO team_unbound_places(message,project,folder) VALUES(?,?,?)
