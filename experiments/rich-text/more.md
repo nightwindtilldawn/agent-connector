@@ -37,4 +37,4 @@ flowchart LR
 { "type": "line", "labels": ["a", "b"], "series": [ { "name": "x", "values": [1, 2] , "yAxisID": "left"}, { "name": "y", "values": [900, 100], "yAxisID": "right" } ] }
 ```
 
-HTML stays text: <b>not bold</b> <img src=x onerror=alert(1)>, a [script](javascript:alert(1)) isn't a link, [a file](src/jobs/retry.ts:12) says where it is, and ![a picture](https://example.com/pixel.png) isn't loaded.
+HTML stays text: <b>not bold</b> <img src=x onerror=alert(1)>, a [script](javascript:alert(1)) isn't a link, [a file](../../web/src/markdown.tsx) says where it is, and ![a picture](https://example.com/pixel.png) isn't loaded.
