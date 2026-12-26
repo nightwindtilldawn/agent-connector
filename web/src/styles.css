@@ -189,6 +189,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   gap: var(--space-2); padding: var(--space-1) var(--space-2); background: var(--color-bg-surface);
   border-bottom: var(--border-width) solid var(--color-border-subtle);
 }
+.pane-tools:has(~ .msg-layout) { grid-column: 2 / -1; justify-content: flex-start; }
 .pane-tools > :first-child:not(:only-child) { margin-inline-end: auto; }
 .pane-drawer.ui-dialog { width: min(100vw, 420px); }
 .pane-drawer .ui-dialog-body { padding: 0; }

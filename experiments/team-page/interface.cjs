@@ -132,6 +132,8 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await shot("restored");
   await size([390, 720]);
   await load("?view=messages", "light");
+  await wait(el(".msg-header .msg-narrow"));
+  check(await run('document.querySelector(".pane-tools").clientWidth === document.querySelector(".msg-layout").clientWidth'), "toolbar must span both message views");
   await focus(".msg-header .msg-narrow");
   await key("Space");
   await wait('document.activeElement.matches(".msg-inspector .msg-narrow")', "message inspector return control");
