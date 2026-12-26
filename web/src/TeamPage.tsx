@@ -2736,10 +2736,10 @@ export function StartRun({
             if (start && (await send("start", start))) {
               // The run has what was entered: the next one starts from an empty form. Goals that are kept still are.
               savedGoal(goal);
-              keepOnly(keptBeside(goal, keptGoals(data.project)));
               setLimit(undefined);
               pick.forget();
               setFrom(undefined);
+              keepOnly(keptBeside(goal, keptGoals(data.project)));
               done?.(goal.trim(), from);
             }
           }}
