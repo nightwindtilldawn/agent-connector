@@ -137,6 +137,39 @@ test("default, opt-in, explicit overrides and owner-only control", async (t) => 
   assert.equal(f.view().rule.mode, "monitored");
   assert.ok(f.edit({ provider: null, rule: strict, revision: 0 }));
 });
+test("owner dispatch requires a durable handoff and retains uncertain or thrown delivery outcomes", async (t) => {
+  const f = fixture(t);
+  f.proof(included);
+  const send = f.registry.get("future")!.replies!.send;
+  const failed = Object.assign(() => undefined, {
+    record: () => {
+      throw Error("synthetic storage failure");
+    },
+  });
+  assert.ok("error" in (await send("s", "concealed", undefined, undefined, failed)));
+  assert.equal(f.runs.length, 0);
+  const outcomes: boolean[] = [];
+  for (const throws of [false, true]) {
+    const adapter = {
+      ...f.adapter,
+      replies: {
+        status: () => undefined,
+        send: () => {
+          if (throws) throw Error("after dispatch");
+          return { error: "no answer", uncertain: true };
+        },
+      },
+    };
+    const target = f.policy.guard(adapter, undefined, () => (_id, uncertain) => {
+      outcomes.push(!!uncertain);
+    });
+    const reply = async () => target.replies!.send("s", "concealed");
+    if (throws) await assert.rejects(reply, /after dispatch/);
+    else assert.ok("error" in (await reply()));
+  }
+  assert.deepEqual(outcomes, [true, true]);
+});
+
 test("a leader changes during the billing read: neither a reservation nor an owner prompt leaves", async (t) => {
   const f = fixture(t);
   f.save(strict);

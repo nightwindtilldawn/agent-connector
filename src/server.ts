@@ -1315,6 +1315,10 @@ export function startServer({
           // Repeated after billing and at the channel's last reversible step. This never grants desktop consent.
           const notLeader = conditional ? leadingRefusal(teamRuns, leading, key) : null;
           if (notLeader) return json(res, notLeader.status, { error: notLeader.error, code: notLeader.code });
+          if (beforePrompt && workClaims && leading && typeof leading === "object" && Object.hasOwn(leading, "epoch")) {
+            const target = leading as import("./team-execution.ts").ExecutionTarget;
+            Object.assign(beforePrompt, { record: () => workClaims.replying(key, target) });
+          }
           const left = await to.replies.send(to.id, text, undefined, ownerCurrent, beforePrompt);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);

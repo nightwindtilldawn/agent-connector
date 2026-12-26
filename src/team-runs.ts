@@ -379,8 +379,9 @@ export class TeamRuns {
       for (const scope of ["", ...scopes.map((s) => String(s.id))]) targets.push(this.target(project, scope));
     }
     const unresolved = this.db
-      .prepare("SELECT id,session,run,sent_at AS sentAt FROM team_owner_handoffs WHERE project=? AND uncertain=1 ORDER BY sent_at")
-      .all(project);
+      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_owner_handoffs h WHERE uncertain=1 AND
+        (project=? OR (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live'))) ORDER BY sent_at`)
+      .all(project, project);
     return { ...policy, targets, ...(unresolved.length && { unresolved }) };
   }
 
@@ -388,9 +389,10 @@ export class TeamRuns {
     if (typeof project !== "string" || typeof id !== "string") throw new ClaimError("invalid", "Choose the unresolved handoff.");
     return this.tx(() => {
       const resolved = this.db
-        .prepare(`DELETE FROM team_owner_handoffs WHERE id=? AND project=? AND uncertain=1
+        .prepare(`DELETE FROM team_owner_handoffs WHERE id=? AND (project=? OR
+          (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=team_owner_handoffs.session AND d.project=? AND d.state='live'))) AND uncertain=1
         AND NOT EXISTS (SELECT 1 FROM turn_records WHERE session=team_owner_handoffs.session AND ended IS NULL AND idle_at IS NULL)`)
-        .run(id, project);
+        .run(id, project, project);
       if (!resolved.changes) throw new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
       this.audit.record({ kind: "user" }, "work-resolve-handoff", id, "resolved", null, this.clock());
       this.changed = true;
@@ -409,7 +411,9 @@ export class TeamRuns {
             .prepare("SELECT * FROM work_designations WHERE project=? AND scope=? AND state='live' ORDER BY created_at,id")
             .all(project, scope) as unknown as DesignationRow[]
         ).find((d) => leads(d) || grants(d, "offer"));
-    const valid = d && (!scope || !this.deps.scopeIdentity || d.scope_identity === this.deps.scopeIdentity(project));
+    const participant = d && this.db.prepare("SELECT run FROM team_membership WHERE session=?").get(d.session)?.run;
+    const valid =
+      d && (!participant || participant === run?.id) && (!scope || !this.deps.scopeIdentity || d.scope_identity === this.deps.scopeIdentity(project));
     return {
       project,
       scope: scope || null,
@@ -439,6 +443,8 @@ export class TeamRuns {
       const settings = this.deps.settings(project);
       if (settings.team === "off" || settings.mode === "off") throw new ClaimError("team-off", "Turn Team and agent claims on first.");
       if (mode === policy.mode) return policy;
+      if (mode === "workstreams" && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='team_runs_one_per_scope'").get())
+        throw new ClaimError("unsupported", "The workstream isolation migration is required before enabling independent runs.");
       if (mode === "workstreams" && this.deps.scopeIdentity && !this.deps.scopeIdentity(project))
         throw new ClaimError("scope-unavailable", "The project's folder cannot be verified.");
       if (policy.revision === 0) this.db.prepare("INSERT INTO team_execution(project,mode,revision) VALUES(?,?,1)").run(project, mode);

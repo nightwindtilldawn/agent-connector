@@ -90,7 +90,7 @@ import {
   type TurnLogs,
 } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
-import { executionError, executionMode, requireTarget, targetEpoch } from "./team-execution.ts";
+import { executionError, executionMode, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type OfferRow, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
@@ -217,6 +217,7 @@ export interface ClaimDeps {
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
    */
   team?: {
+    matchesTarget?(target: ExecutionTarget, session: string): boolean;
     replacing(designations: readonly string[]): (by: string, at: number) => void;
     /** The owner names a run's leader. Refuses one the run can't take. Joins this module's transaction. */
     setLeader(run: unknown, designation: string): unknown;
@@ -3171,33 +3172,41 @@ export class WorkClaims {
    * has the journal's record instead: the statement that records that it arrived records the answer (migration 44).
    * Every reply comes here, also with Team off: so it is a plain read first, and one row where there is an answer.
    */
-  replying(session: string): ((id?: string) => void) | undefined {
-    // Keep delivery ownership independent of blocker credit. A controlled queue may outlive
-    // a leader's designation, a stopped run or the process that handed the prompt over.
-    const owner = this.row<{ project: string; run: string | null }>(
-      `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run WHERE m.session=?
-      UNION ALL SELECT d.project,NULL FROM work_designations d JOIN team_parallel p ON p.project=d.project
-        JOIN work_project_settings s ON s.project=p.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
-      session,
-      session,
-    );
+  replying(session: string, target?: ExecutionTarget): import("./messaging/integration.ts").ReplyReceipt | undefined {
+    if (target && !this.deps.team?.matchesTarget?.(target, session)) throw new ClaimError("not-leading", "The leader changed before handoff.");
+    // The conditional route carries the exact target already validated. An ordinary
+    // owner reply still reserves an unassigned recipient while the prompt is queued.
+    let owner = target
+      ? { project: target.project, run: target.run }
+      : this.row<{ project: string; run: string | null }>(
+          `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run WHERE m.session=?
+       UNION ALL SELECT d.project,NULL FROM work_designations d JOIN team_parallel p ON p.project=d.project
+       JOIN work_project_settings s ON s.project=p.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
+          session,
+          session,
+        );
+    if (!owner && this.row("SELECT 1 FROM team_parallel LIMIT 1")) {
+      const cwd = this.row<{ cwd: string | null }>("SELECT cwd FROM sessions WHERE key=?", session)?.cwd;
+      const project = cwd ? this.deps.projectOf(cwd) : null;
+      if (!project || executionMode(this.db, project) === "workstreams") owner = { project: project ?? "", run: null };
+    }
     const blocked = reportedBlocked(this.db, session);
     if (!blocked && !owner) return undefined;
     // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
     const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
     const ref = `reply:${session}:${randomUUID()}`;
-    const answering = blocked && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
-    if (!answering && !owner) return undefined;
     if (owner)
       this.db
-        .prepare(`INSERT INTO team_owner_handoffs(id,project,session,run,sent_at,after_turn)
-      VALUES (?,?,?,?,?,(SELECT coalesce(max(id),0) FROM turn_records))`)
+        .prepare("INSERT INTO team_owner_handoffs(id,project,session,run,sent_at) VALUES (?,?,?,?,?)")
         .run(ref, owner.project, session, owner.run, this.clock());
+    const answering = blocked && (!target || !!target.run) && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
+    if (!answering && !owner) return undefined;
     this.handing.add(ref);
-    return (id) => {
+    return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
       if (owner) {
-        if (id === undefined) this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(ref);
+        if (uncertain) this.db.prepare("UPDATE team_owner_handoffs SET uncertain=1 WHERE id=?").run(ref);
+        else if (id === undefined) this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(ref);
         else {
           this.db.prepare("UPDATE team_owner_handoffs SET receipt=? WHERE id=?").run(id, ref);
           this.followHandoffs();
@@ -3268,9 +3277,7 @@ export class WorkClaims {
   }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followHandoffs() {
-    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number; after_turn: number }>(
-      "SELECT * FROM team_owner_handoffs",
-    )) {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_owner_handoffs")) {
       if (this.handing.has(h.id)) continue;
       const split = h.session.indexOf(":");
       let state: string | undefined;
@@ -3279,10 +3286,10 @@ export class WorkClaims {
       } catch {
         continue;
       }
-      // Once a client reports a start and the engine has its turn, turn_records protects
-      // that session until it ends. Missing receipts on restart require an owner check.
-      if (state === "refused" || (state === "started" && this.row("SELECT 1 FROM turn_records WHERE session=? AND id>? AND late=0", h.session, h.after_turn)))
-        this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(h.id);
+      // A channel receipt proves processing for its blocker. It does not name a specific
+      // turn record. Two prompts may have the same cutoff, so never infer ownership
+      // from a later turn or use one ended turn to release multiple handoffs.
+      if (state === "refused") this.db.prepare("DELETE FROM team_owner_handoffs WHERE id=?").run(h.id);
       else {
         const uncertain = state === "waiting" || state === "taken" ? 0 : 1;
         this.db

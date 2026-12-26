@@ -241,6 +241,9 @@ export interface AgentIntegration {
   refuseCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }): string | undefined;
 }
 
+export type ReplyReceipt = (id?: string, uncertain?: boolean) => void;
+export type ReplyCheck = (() => string | undefined) & { record?: () => ReplyReceipt | undefined };
+
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
   /** Exact, explicit statement required on the same desktop-only request. */
@@ -252,8 +255,8 @@ export interface WorkbenchReplies {
     billingId?: string,
     ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
     /** An owner message conditional on the same leader. Recheck after waits and in any local queue. */
-    beforePrompt?: () => string | undefined,
-  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+    beforePrompt?: ReplyCheck,
+  ): { id: string } | { error: string; uncertain?: boolean } | Promise<{ id: string } | { error: string; uncertain?: boolean }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */
   read?(sessionId: string, id: string): ReplyStatus | undefined;
@@ -310,7 +313,7 @@ export class Integrations {
    * and an engine that stops right after the handoff would have none of it. What this returns is told what became of
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
-  replying?: (agent: string, sessionId: string) => ((id?: string) => void) | undefined;
+  replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {

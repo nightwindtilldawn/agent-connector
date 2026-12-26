@@ -29,6 +29,18 @@ export function teamExecutionSchema(db: Db) {
     CREATE TABLE team_membership (
       session TEXT PRIMARY KEY, run TEXT, previous TEXT, epoch INTEGER NOT NULL
     ) WITHOUT ROWID;
+    -- An inactive designation also becomes stale if the session leaves and returns
+    -- through a different run. Advance only the affected designations' targets.
+    CREATE TRIGGER team_target_join AFTER INSERT ON team_membership BEGIN
+      INSERT INTO team_target_events(project,scope,cause)
+        SELECT d.project,d.scope,'joined' FROM work_designations d JOIN team_parallel p ON p.project=d.project
+        WHERE d.session=NEW.session AND d.state='live';
+    END;
+    CREATE TRIGGER team_target_transfer AFTER UPDATE OF epoch ON team_membership BEGIN
+      INSERT INTO team_target_events(project,scope,cause)
+        SELECT d.project,d.scope,'participation' FROM work_designations d JOIN team_parallel p ON p.project=d.project
+        WHERE d.session=NEW.session AND d.state='live';
+    END;
     CREATE INDEX team_membership_run ON team_membership(run) WHERE run IS NOT NULL;
     CREATE VIEW team_participants AS
       WITH current AS (
@@ -45,7 +57,7 @@ export function teamExecutionSchema(db: Db) {
 
     CREATE TABLE team_owner_handoffs (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
-      after_turn INTEGER NOT NULL, uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0
+      uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID;
     CREATE INDEX team_owner_handoffs_session ON team_owner_handoffs(session);
     CREATE VIEW team_draining AS
