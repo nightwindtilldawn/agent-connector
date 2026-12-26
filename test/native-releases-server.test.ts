@@ -37,6 +37,7 @@ async function fixture(t: TestContext) {
   const state: NativeReleaseView = { provider: "example", revision: "first", selected: null, choices: [choice] };
   const status: LauncherView["native"] = { ...identity, billingReady: true, current: true };
   const nativeReleases = {
+    legacy: true,
     view: () => state,
     active: () => (state.selected ? installed : undefined),
     status: () => (state.selected ? status : undefined),
@@ -92,7 +93,8 @@ test("only desktop can see and change the installed release, including after sel
     return result.json();
   };
   const initial = await read();
-  assert.deepEqual(initial.releases, [f.state]);
+  assert.deepEqual(initial.releases, f.state);
+  assert.deepEqual(initial.releaseLists, [f.state]);
   assert.equal(initial.launchers.length, 1);
   assert.equal((await read(f.browser)).releases, undefined);
   assert.equal((await f.call(release, f.select, f.browser)).status, 403);
@@ -100,11 +102,13 @@ test("only desktop can see and change the installed release, including after sel
   assert.equal((await f.call(release, f.select)).status, 200);
   assert.deepEqual(f.decisions, [f.select]);
   const selected = await read();
-  assert.deepEqual(selected.releases, [f.state]);
+  assert.deepEqual(selected.releases, f.state);
+  assert.deepEqual(selected.releaseLists, [f.state]);
   assert.deepEqual(selected.launchers.find((l: LauncherView) => l.id === "installed").native, f.status);
   assert.equal(selected.launchers.find((l: LauncherView) => l.id === "ordinary").native, undefined);
   const paired = await read(f.browser);
   assert.equal(paired.releases, undefined);
+  assert.equal(paired.releaseLists, undefined);
   assert.deepEqual(paired.launchers, initial.launchers);
   assert.equal((await f.call(release, f.select)).status, 409);
   const clear = { revision: f.state.revision, id: null };

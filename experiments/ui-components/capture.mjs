@@ -137,7 +137,7 @@ const nativeReleases={
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
 const secondReleases={
-  view:()=>({provider:"Antigravity",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
+  view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
     ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
   active:()=>undefined,
   status:()=>undefined,

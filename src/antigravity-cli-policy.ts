@@ -8,7 +8,7 @@ import type { AcpDialect } from "./messaging/integrations/acp-session.ts";
 import { conversationMaxAge, fingerprint, hash, localPath, type NativeRelease } from "./native-policy.ts";
 import { nativeDescriptor, type NativeConversation } from "./native-session.ts";
 
-export const ANTIGRAVITY_CLI = Object.freeze({ provider: "antigravity", integration: "antigravity-acp" });
+export const ANTIGRAVITY_CLI = Object.freeze({ provider: "antigravity-cli", integration: "antigravity-acp" });
 export const antigravityDialect: AcpDialect = Object.freeze({
   agent: ANTIGRAVITY_CLI.integration,
   name: "Antigravity",
@@ -131,7 +131,7 @@ export function antigravityProfile(r: NativeRelease, conversation: NativeConvers
   });
   const base = Object.freeze({
     id: "antigravity-acp-" + conversation,
-    provider: "Antigravity",
+    provider: "Antigravity CLI",
     executionEnvironment: "Trusted Local",
     installation: r.installation,
     installationIdentity: identity.installationIdentity,

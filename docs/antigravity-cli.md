@@ -66,8 +66,8 @@ Everything here needs you at the window. Run it from the checkout Agent Connecto
    collaboration need it.
 7. **Review.** Quit Agent Connector from its tray icon, then `node experiments/antigravity-acp/agy-setup.mjs review`. You
    decide for each session type. `review owner` is enough for conversations alone.
-8. **Open.** Start Agent Connector. In **Settings → Usage & Billing**, set Antigravity to **Provider Managed**. In
-   **Settings → Agents → Antigravity**, choose the release, trust it and start the session.
+8. **Select the release first.** Start Agent Connector. In **Settings → Agents → Antigravity CLI**, select the reviewed release and session type. This makes its billing option available.
+9. **Review charges and start.** In **Settings → Usage & Billing**, review the **Antigravity CLI** row. If you accept the costs, save the **Provider Managed** override. Return to **Agents** to trust and start this session. The Desktop history row cannot authorize CLI sessions.
 
 The records of steps 5 and 6 hold field names and types, not text. They settle what the documentation leaves open:
 

@@ -15,6 +15,8 @@ import type { Registry } from "./registry/registry.ts";
 import { trialUnused, type NativeConversation } from "./native-session.ts";
 
 export interface NativeReleases {
+  /** Also supply the single catalog understood by the previous desktop page. */
+  legacy?: boolean;
   view(): NativeReleaseView;
   change(raw: unknown): Promise<void>;
   active(): SessionLauncher | undefined;
@@ -76,6 +78,7 @@ export function nativeReleases(
     }
   };
   return {
+    legacy: policy === grokPolicy,
     active: () => active?.launcher,
     status() {
       if (!active) return;
