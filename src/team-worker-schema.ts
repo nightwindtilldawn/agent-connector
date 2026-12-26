@@ -51,6 +51,8 @@ export function teamWorkerSchema(db: Db) {
       UPDATE team_worker_grants SET revoked=unixepoch()*1000 WHERE run IN (SELECT id FROM team_runs WHERE project=NEW.project) AND revoked IS NULL;
     END;
     CREATE TRIGGER team_worker_revoked AFTER UPDATE OF revoked ON team_worker_grants WHEN NEW.revoked IS NOT NULL BEGIN
+      -- A reservation has not contacted a client yet. Opening may already have crossed that boundary.
+      UPDATE team_worker_requests SET state='cancelled',updated=NEW.revoked WHERE permission=NEW.id AND state='reserved';
       UPDATE team_worker_requests SET state='quarantined',updated=NEW.revoked
         WHERE permission=NEW.id AND action='create' AND state IN ('opening','waiting');
     END;

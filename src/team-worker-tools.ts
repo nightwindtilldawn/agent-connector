@@ -57,6 +57,13 @@ export function attachWorkers(
       ["list_tasks", "claim_task", "report_progress", "release_task"].every((t) => offeredTool(tools, i, i, t))
     );
   };
+  const unavailableNow = (session: string) => {
+    const [agent, id] = session.split(":");
+    const delivery = integrations.get(agent)?.delivery;
+    if (!delivery) return false;
+    const availability = delivery.availability(id);
+    return !availability.ok || availability.needsWake;
+  };
   const workers = new TeamWorkers(db, {
     runs,
     wakes,
@@ -71,16 +78,14 @@ export function attachWorkers(
         const state = registry ? recordedToolStartup(registry, i.id) : null;
         return [{ id: i.id, startup: state?.phase ?? state?.status ?? "unknown" }];
       }),
+    unavailableNow,
     async unavailable(session) {
       const [agent, id] = session.split(":");
       const i = integrations.get(agent);
       if (!i?.sessions || !i.delivery) return false;
       const eligible = await i.sessions.eligibility(id);
-      if (!eligible.ok) return !eligible.unavailable;
-      const active = await i.delivery.turnActive?.(id);
-      if (active !== false) return false;
-      const availability = i.delivery.availability(id);
-      return !availability.ok || availability.needsWake;
+      if (!eligible.ok) return !eligible.unavailable && unavailableNow(session);
+      return (await i.delivery.turnActive?.(id)) === false && unavailableNow(session);
     },
     async idle(session) {
       const [agent, id] = session.split(":");

@@ -27,6 +27,8 @@ async function setup(named = false) {
     idle: true,
     probes: 0,
     unavailable: true,
+    during: {} as { unavailable?: () => Promise<void>; list?: () => void; eligibility?: () => void },
+    held: false,
     contact: true,
     current: true,
     access: true,
@@ -45,9 +47,15 @@ async function setup(named = false) {
     projectOf: (w) => w,
     projectNow: (w) => w,
     clock,
-    sessionNow: async () => ({ workspace: project }),
-    sessionsListed: async () => ["leader", "old", "existing"].map((sessionId) => ({ agent: "sample", sessionId, title: sessionId, workspace: project })),
-    contact: { check: () => (status.contact ? "allow" : "deny"), hierarchy: () => "ok" },
+    sessionNow: async () => {
+      status.during.eligibility?.();
+      return { workspace: project };
+    },
+    sessionsListed: async () => {
+      status.during.list?.();
+      return ["leader", "old", "existing"].map((sessionId) => ({ agent: "sample", sessionId, title: sessionId, workspace: project }));
+    },
+    contact: { check: () => (status.held ? "hold" : status.contact ? "allow" : "deny"), hierarchy: () => "ok" },
     related: () => "none",
   });
   claims.setSettings(project, { mode: "ask", team: "ask", offers: "designated" });
@@ -100,7 +108,11 @@ async function setup(named = false) {
       tools: () => status.tools,
       adapters: () => [{ id: "sample", startup: "unknown" }],
       wakes: { workerCapacity: () => status.capacity, workerReady: async () => status.ready, workerCurrent: () => status.ready },
-      unavailable: async () => status.unavailable,
+      unavailableNow: () => status.unavailable,
+      unavailable: async () => {
+        await status.during.unavailable?.();
+        return status.unavailable;
+      },
       idle: async () => {
         status.probes++;
         return status.idle;
@@ -398,4 +410,85 @@ test("revoking the delegation cancels an outstanding designated offer without an
   const claim = await s.claims.claimTask(s.caller("existing"), { task: s.scope.task, offer: assigned.offer });
   assert.equal(claim.ok, false);
   assert.equal(s.db.prepare("SELECT 1 FROM work_claims WHERE state='active'").get(), undefined);
+});
+
+test("replacement consent is invalid after the named worker changes", async () => {
+  const s = await setup(true);
+  const old = (await s.view()).tasks[0];
+  s.runs.setAgent(s.scope.task, "sample:new");
+  const latest = (await s.view()).tasks[0];
+  assert.notEqual(latest.binding, old.binding);
+  await assert.rejects(s.grant({ binding: old.binding, replace: "sample:new" }));
+  await assert.rejects(s.grant({ binding: latest.binding, replace: "sample:old" }));
+  assert.equal((await s.view()).grants.length, 0);
+});
+
+test("a named worker returning during recipient eligibility or the creation inventory prevents replacement", async () => {
+  for (const type of ["offer", "create"]) {
+    const s = await setup(true);
+    const grant = await s.grant();
+    const back = () => {
+      s.status.unavailable = false;
+    };
+    if (type === "offer") s.status.during.eligibility = back;
+    else s.status.during.list = back;
+    const result = type === "offer" ? await s.act({ action: "assign", grant, worker: "sample:existing" }) : await s.start(grant);
+    assert.equal(result.code, "worker-available", type);
+    assert.equal(s.runs.tasks(s.scope.run)[0].agent, "sample:old");
+    assert.equal(s.db.prepare("SELECT 1 FROM work_offers WHERE maker='designated'").get(), undefined);
+    assert.equal(s.status.launches, 0);
+  }
+});
+
+test("stop, explicit revocation or restart cancels an undispatched reservation, even without an active grant", async () => {
+  for (const change of ["stop", "revoke", "restart"]) {
+    const s = await setup(true);
+    const grant = await s.grant();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    s.status.during.unavailable = () => {
+      waiting.resolve();
+      return release.promise;
+    };
+    const start = s.start(grant);
+    await waiting.promise;
+    const request = (await s.view()).requests[0];
+    assert.equal(request.state, "reserved");
+    if (change === "stop") s.runs.stop(s.scope.run);
+    if (change === "revoke") await s.workers.owner({ action: "revoke", run: s.scope.run, grant });
+    if (change === "restart") s.make();
+    const current = (await s.view()).requests.find((row) => row.id === request.id);
+    release.resolve();
+    assert.equal((await start).ok, false);
+    assert.equal(current?.state, "cancelled", change);
+    assert.equal(s.status.launches, 0);
+    if (change !== "stop") s.runs.stop(s.scope.run);
+    s.make();
+    assert.equal(s.runs.setExecution(project, "single", 1).mode, "single");
+  }
+});
+
+test("the owner can still find a created worker with a held or pending assignment after a hundred later requests", async () => {
+  for (const held of [true, false]) {
+    const s = await setup();
+    const grant = await s.grant();
+    const created = await s.start(grant);
+    s.status.held = held;
+    const assignment = await s.act({ action: "assign", grant, worker: "sample:fresh" });
+    assert.equal(assignment.state, "assigned", JSON.stringify(assignment));
+    assert.equal(s.db.prepare("SELECT state FROM work_offers WHERE id=?").get(assignment.offer!)?.state, held ? "held" : "pending");
+    s.db
+      .prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<115)
+      INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,action,state,created,updated)
+      SELECT 'later-'||i,caller,'later-'||i,'later-'||i,'{}',run,task,revision,leader,'assign','refused',created+i,updated+i
+      FROM team_worker_requests,n WHERE id=?`)
+      .run(created.id);
+    const list = (await s.view()).requests;
+    assert.equal(list.length, 100);
+    assert.equal(list.find((r) => r.id === created.id)?.state, "assigned");
+    await s.claims.ownerWithdraws(assignment.offer);
+    await s.workers.owner({ action: "resolve", run: s.scope.run, id: created.id });
+    s.runs.stop(s.scope.run);
+    assert.equal(s.runs.setExecution(project, "single", 1).mode, "single");
+  }
 });

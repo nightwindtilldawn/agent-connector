@@ -1470,7 +1470,7 @@ export class WorkClaims {
   async assignTask(
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
-    beforeOffer?: () => (result: AgentOutcome) => void,
+    delegated?: { confirmReplacement?: () => Promise<void>; beforeOffer: () => (result: AgentOutcome) => void },
   ): Promise<AgentOutcome> {
     let leader = false;
     if (args.withdraw === undefined && typeof args.task === "string" && typeof args.designation === "string") {
@@ -1485,7 +1485,9 @@ export class WorkClaims {
     }
     const reading = leader ? await this.readReservation(caller, args.task, null) : null;
     const toNow = leader ? await this.offers.eligibilityOf(args.to) : undefined;
-    return this.assign(caller, args, { reading, toNow, beforeOffer });
+    // The named worker may have returned while the new recipient's listing was being read.
+    if (delegated?.confirmReplacement) await delegated.confirmReplacement();
+    return this.assign(caller, args, { reading, toNow, beforeOffer: delegated?.beforeOffer });
   }
 
   /**

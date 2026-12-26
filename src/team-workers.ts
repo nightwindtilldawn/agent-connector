@@ -22,6 +22,7 @@ interface Dependencies {
   tools: (agent: string) => boolean;
   adapters: () => Array<{ id: string; startup: string }>;
   unavailable: (session: string) => Promise<boolean>;
+  unavailableNow: (session: string) => boolean;
   idle: (session: string) => Promise<boolean>;
   onChange: () => void;
   clock?: () => number;
@@ -404,8 +405,9 @@ export class TeamWorkers {
           const r = this.receipt(worker.id);
           if (r.permission !== grant.id || r.action !== "create") return deny();
           if (a.action === "cancel") {
-            if (r.state !== "opening" && r.state !== "waiting") return deny();
-            this.transition(r.id, "quarantined");
+            if (r.state === "reserved") this.transition(r.id, "cancelled");
+            else if (r.state === "opening" || r.state === "waiting") this.transition(r.id, "quarantined");
+            else return deny();
           } else {
             if (r.state !== "waiting" && r.state !== "assigned") return deny();
             this.unoccupied(r);
@@ -442,13 +444,23 @@ export class TeamWorkers {
     return c;
   }
 
+  /** Recheck the original reservation after the last other wait. The write and each native
+   * handoff also synchronously recheck reachability, without yielding or changing the original worker. */
+  private async confirmReplacement(caller: AgentCaller, a: WorkerAction, agent: string, id: string) {
+    writeTransaction(this.db, () => {
+      if (this.ready(caller, a).agent !== agent || this.receipt(id).state !== "reserved") return deny();
+    });
+    if (!(await this.deps.unavailable(agent))) return deny("worker-available");
+  }
+
   private async create(caller: AgentCaller, a: WorkerAction, id: string) {
     const { project, agent, grant } = writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const option = this.leases.get(grant.id)?.find((l) => l.id === a.provider && l.model === a.model);
     if (!option) return deny("model-not-permitted");
     const check = () => {
-      this.ready(caller, a);
+      if (this.ready(caller, a).agent !== agent) return deny();
+      if (agent && !this.deps.unavailableNow(agent)) return deny("worker-available");
       if (!this.deps.tools(option.id)) return deny();
       option.start.current();
       if (!this.deps.wakes.workerCapacity(openingWorkers(this.db, id))) return deny("resource-limit");
@@ -456,6 +468,7 @@ export class TeamWorkers {
     writeTransaction(this.db, check);
     // Keep the pre-launch inventory: a same-folder or resumed conversation is never a created worker.
     const known = new Set((await this.deps.claims.candidates(project)).map((c) => c.session));
+    if (agent) await this.confirmReplacement(caller, a, agent, id);
     this.write(() => {
       check();
       if (this.receipt(id).state !== "reserved") return deny();
@@ -513,28 +526,35 @@ export class TeamWorkers {
     if (!(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
-    const answer = await this.deps.claims.assignTask(caller, { designation: a.designation, task: a.task, revision: a.revision, to: worker }, () => {
-      // WorkClaims holds the write lock and a savepoint covering both the release and the new designated offer.
-      this.ready(caller, a);
-      if (this.receipt(id).state !== "reserved" || !this.possible(worker, a, project, !!creation)) return deny();
-      if (creation) {
-        const entry = this.receipt(creation.id);
-        if (entry.state !== "waiting") return deny();
-        const selected = JSON.parse(entry.payload);
-        const option = this.leases.get(grant.id)?.find((l) => l.id === selected.provider && l.model === selected.model);
-        if (!option) return deny();
-        option.start.current();
-      }
-      if (agent) {
-        this.db.prepare("UPDATE team_worker_grants SET released=? WHERE id=?").run(this.now(), grant.id);
-        this.deps.runs.setAgent(a.task, null, { grant: grant.id, designation: a.designation });
-      }
-      return (outcome) => {
-        if (!outcome.ok || typeof outcome.offer !== "string" || outcome.existing) return deny();
-        if (creation) this.transition(creation.id, "assigned", worker, outcome.offer);
-        this.transition(id, "assigned", worker, outcome.offer);
-      };
-    });
+    const answer = await this.deps.claims.assignTask(
+      caller,
+      { designation: a.designation, task: a.task, revision: a.revision, to: worker },
+      {
+        confirmReplacement: agent ? () => this.confirmReplacement(caller, a, agent, id) : undefined,
+        beforeOffer: () => {
+          // WorkClaims holds the write lock and a savepoint covering both the release and the new designated offer.
+          if (this.ready(caller, a).agent !== agent || this.receipt(id).state !== "reserved" || !this.possible(worker, a, project, !!creation)) return deny();
+          if (creation) {
+            const entry = this.receipt(creation.id);
+            if (entry.state !== "waiting") return deny();
+            const selected = JSON.parse(entry.payload);
+            const option = this.leases.get(grant.id)?.find((l) => l.id === selected.provider && l.model === selected.model);
+            if (!option) return deny();
+            option.start.current();
+          }
+          if (agent) {
+            if (!this.deps.unavailableNow(agent)) return deny("worker-available");
+            this.db.prepare("UPDATE team_worker_grants SET released=? WHERE id=?").run(this.now(), grant.id);
+            this.deps.runs.setAgent(a.task, null, { grant: grant.id, designation: a.designation });
+          }
+          return (outcome) => {
+            if (!outcome.ok || typeof outcome.offer !== "string" || outcome.existing) return deny();
+            if (creation) this.transition(creation.id, "assigned", worker, outcome.offer);
+            this.transition(id, "assigned", worker, outcome.offer);
+          };
+        },
+      },
+    );
     if (!answer.ok) return deny(answer.code);
     const assigned = this.receipt(id);
     if (assigned.state !== "assigned") return deny("request-reused");
