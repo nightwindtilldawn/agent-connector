@@ -160,23 +160,31 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
     const c = container.current;
     const b = box.current;
     if (!c || !b) return;
-    const row = selected ? c.querySelector<HTMLElement>(sel(selected)) : null;
-    if (!row?.offsetParent) {
-      b.style.opacity = "0";
-      shown.current = null;
-      return;
-    }
-    const { top, left } = offsetIn(row, c);
-    const next = { key: selected!, top, left, width: row.offsetWidth, height: row.offsetHeight };
-    const was = shown.current;
-    if (was && was.key === next.key && was.top === top && was.left === left && was.width === next.width && was.height === next.height) return;
-    const slide = was !== null && was.key !== selected && !reducedMotion();
-    b.style.transition = slide ? "transform 180ms ease-out, height 180ms ease-out" : "none";
-    b.style.transform = `translate(${left}px, ${top}px)`;
-    b.style.width = `${next.width}px`;
-    b.style.height = `${next.height}px`;
-    b.style.opacity = "1";
-    shown.current = next;
+    const position = () => {
+      const row = selected ? c.querySelector<HTMLElement>(sel(selected)) : null;
+      if (!row?.offsetParent) {
+        b.style.opacity = "0";
+        shown.current = null;
+        return;
+      }
+      const { top, left } = offsetIn(row, c);
+      const next = { key: selected!, top, left, width: row.offsetWidth, height: row.offsetHeight };
+      const was = shown.current;
+      if (was && was.key === next.key && was.top === top && was.left === left && was.width === next.width && was.height === next.height) return;
+      const slide = was !== null && was.key !== selected && !reducedMotion();
+      b.style.transition = slide ? "transform 180ms ease-out, height 180ms ease-out" : "none";
+      b.style.transform = `translate(${left}px, ${top}px)`;
+      b.style.width = `${next.width}px`;
+      b.style.height = `${next.height}px`;
+      b.style.opacity = "1";
+      shown.current = next;
+    };
+    position();
+    // The pane may have been hidden during this render. Measure again once
+    // the native drawer is visible, or its grid column changes size.
+    const observer = new ResizeObserver(position);
+    observer.observe(c);
+    return () => observer.disconnect();
   });
 }
 
@@ -264,7 +272,10 @@ function RenameField({ initial, label, onDone }: { initial: string; label: strin
         e.stopPropagation();
         if (e.key === "Enter")
           finish(value.trim() || null); // empty: the old name stays
-        else if (e.key === "Escape") finish(null);
+        else if (e.key === "Escape") {
+          e.preventDefault();
+          finish(null);
+        }
       }}
       onBlur={() => finish(value.trim() || null)}
     />
@@ -422,6 +433,8 @@ interface Bar {
 
 export function Sidebar({
   arrangement,
+  drawer = false,
+  maxWidth = WIDTH.max,
   sessions,
   onlyOpen,
   setOnlyOpen,
@@ -429,6 +442,8 @@ export function Sidebar({
   onSelect,
 }: {
   arrangement: ReturnType<typeof useSidebarPreferences>;
+  drawer?: boolean;
+  maxWidth?: number;
   sessions: Session[];
   onlyOpen: boolean;
   setOnlyOpen: (v: boolean) => void;
@@ -513,12 +528,8 @@ export function Sidebar({
     [byKey, barIdOf],
   );
 
-  // Rows shown side by side that would read the same get the end of their session id.
-  const labels = useMemo(() => {
-    const out = new Map<string, RowLabel>();
-    for (const list of [...bars.map((b) => b.sessions), ...shown.children.values()]) for (const [k, l] of distinctLabels(list, labelOf)) out.set(k, l);
-    return out;
-  }, [bars, shown, labelOf]);
+  // Keep the same cue in the expanded list and rail, including through filtering and reordering.
+  const labels = useMemo(() => distinctLabels(sessions, labelOf), [sessions, labelOf]);
 
   /** For the rail's flyout: a bar's rows and every sub-agent shown under them, with how deep each sits. */
   const railRows = useCallback((b: Bar) => withDepth(b.sessions, shown.children), [shown]);
@@ -561,7 +572,7 @@ export function Sidebar({
   );
 
   // The grid's first column follows the column's width.
-  const width = prefs.collapsed ? WIDTH.rail : prefs.width;
+  const width = drawer ? 0 : prefs.collapsed ? WIDTH.rail : Math.min(prefs.width, maxWidth);
   useLayoutEffect(() => {
     document.documentElement.style.setProperty("--side-w", `${width}px`);
   }, [width]);
@@ -770,7 +781,7 @@ export function Sidebar({
     </div>
   );
 
-  if (prefs.collapsed) {
+  if (prefs.collapsed && !drawer) {
     return (
       <nav className="sidebar rail" aria-label="Sessions">
         <div className="side-head">{toggle}</div>
@@ -787,7 +798,7 @@ export function Sidebar({
         <label className="filter">
           <input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> Open sessions only
         </label>
-        {toggle}
+        {!drawer && toggle}
       </div>
       <div className="side-scroll" ref={scroller}>
         {bars.length === 0 && <p className="muted pad">No sessions found yet.</p>}
@@ -890,7 +901,17 @@ export function Sidebar({
           </details>
         )}
       </div>
-      <ResizeHandle width={prefs.width} bounds={WIDTH} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
+      {!drawer && (
+        <ResizeHandle
+          width={width}
+          bounds={{ ...WIDTH, max: Math.min(WIDTH.max, maxWidth) }}
+          onReset={() => setPrefs((p) => ({ ...p, width: WIDTH.reset }))}
+          onWidth={(w) => {
+            const next = Math.min(maxWidth, clampWidth(w));
+            if (next !== width) setPrefs((p) => ({ ...p, width: next }));
+          }}
+        />
+      )}
       {live}
       {undoToast}
     </nav>
@@ -919,7 +940,12 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
       onMouseLeave={() => setHeld(false)}
       onFocus={() => setHeld(true)}
       onBlur={() => setHeld(false)}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
     >
       <span className="undo-text">
         <strong>{text}</strong>

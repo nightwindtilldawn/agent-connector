@@ -347,5 +347,19 @@ Every change to the interface is reviewed with screenshots:
 3. Check keyboard use by hand: Tab order, focus outline, arrow keys in segmented and choice lists, Escape.
 4. A reviewer who didn't write the change approves the screenshots and the code.
 
+### Cross-page checks
+
+Run `npm run test:interface` for the Windows CI smoke test. It builds the page, opens an offscreen window
+in a temporary profile and uses only the private preview engine. Review the pictures in `dist/interface`.
+It checks decision contrast, wrapping, Markdown, keyboard traversal and return, and preserved drafts and
+panel sizes. It includes both themes, 320 CSS pixels and page zoom through 200%. It does not change the
+Windows display scale. The 160 CSS pixel minimum for a reply is a regression threshold for these fixtures.
+
+When changing the shared primitives, also run the Settings checks above. Exercise the Workbench drawers
+with a nested dialog, keyboard and backdrop. Verify both the selected cue and the focus ring in forced
+colors. Check that long session names stay distinguishable in the rail and results after filtering. For
+short Team rooms, use the [Team checks](team.md). Review with a screen reader and native Windows display
+scaling before release. A screenshot alone cannot show where keyboard focus goes on dismissal.
+
 The screenshots from introducing this system are in `docs/screenshots/settings-agents-*`, `settings-billing-*` and
 `settings-knowledge-*`, before and after.

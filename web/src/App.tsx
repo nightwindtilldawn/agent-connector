@@ -22,7 +22,8 @@ import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingRows } from "./waiting.ts";
 import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
-import { RightPanelDivider } from "./ResizeHandle.tsx";
+import { Button, Dialog } from "./ui/index.ts";
+import { paneLayout, RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
@@ -63,12 +64,44 @@ export function App() {
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
   const [view, setView] = useState(linkedView);
+  const [drawer, setDrawer] = useState<"sessions" | "details" | null>(null);
+  const [viewport, setViewport] = useState(() => document.documentElement.clientWidth);
+  const { collapsed, width } = arrangement.prefs;
+  const layoutAt = useCallback((size: number) => paneLayout(size, collapsed ? WIDTH.rail : width, collapsed ? WIDTH.rail : WIDTH.min), [collapsed, width]);
+  const layout = layoutAt(viewport);
+  const showDetails = view !== "messages" && layout.detailsDrawer;
+  const sideButton = useRef<HTMLButtonElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const closeDrawer = () => {
+    setDrawer(null);
+    const opener = drawer === "sessions" ? sideButton : detailsButton;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) opener.current?.focus();
+    });
+  };
+  useEffect(() => {
+    const resize = () => {
+      const size = document.documentElement.clientWidth;
+      const next = layoutAt(size);
+      // When a focused pane can no longer dock, keep it open through the transition.
+      const active = document.activeElement;
+      if (next.sideDrawer && active?.closest(".sidebar")) setDrawer("sessions");
+      else if (next.detailsDrawer && active?.closest(".details:not(.msg-inspector)")) setDrawer("details");
+      setViewport(size);
+    };
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [layoutAt]);
+  useEffect(() => {
+    if ((drawer === "sessions" && !layout.sideDrawer) || (drawer === "details" && !showDetails)) setDrawer(null);
+  }, [drawer, layout.sideDrawer, showDetails]);
   const select = useCallback((key: string | null, replace = false, workspace = false) => {
     const url = sessionUrl(window.location.href, key, workspace);
     if (url.href !== window.location.href) {
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
+    setDrawer(null);
     setView(workspace ? "workspace" : null);
     setSelected(key);
   }, []);
@@ -87,6 +120,7 @@ export function App() {
     url.searchParams.set("view", next);
     window.history.pushState(null, "", url);
     setSelected(null);
+    setDrawer(null);
     setView(next);
   }, []);
   useEffect(() => {
@@ -99,6 +133,7 @@ export function App() {
     const onPop = () => {
       redirect();
       setSelected(linkedKey());
+      setDrawer(null);
       setView(linkedView());
     };
     window.addEventListener("popstate", onPop);
@@ -353,9 +388,10 @@ export function App() {
         {assignment}
       </RunInspector>
     ) : null;
+  const detailsTitle = current && view !== "stats" ? "Plan and details" : "Plan limits";
   const openSession = (key: string) => select(key, false, inWorkspace);
   return (
-    <div className={inWorkspace ? "app workspace-open" : "app"}>
+    <div className={inWorkspace ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
       <TopBar
         quotas={limits.rings}
         today={today}
@@ -421,18 +457,45 @@ export function App() {
         />
       ) : (
         <>
-          <Sidebar
-            arrangement={arrangement}
-            sessions={!listed && current ? [...sessions, current] : sessions}
-            onlyOpen={onlyOpen}
-            setOnlyOpen={setOnlyOpen}
-            selected={selected}
-            onSelect={selectFromSidebar}
-          />
+          {(layout.sideDrawer || showDetails) && (
+            <div className="pane-tools">
+              {layout.sideDrawer && (
+                <Button size="sm" variant="quiet" ref={sideButton} aria-haspopup="dialog" onClick={() => setDrawer("sessions")}>
+                  Sessions
+                </Button>
+              )}
+              {showDetails && (
+                <Button size="sm" variant="quiet" ref={detailsButton} aria-haspopup="dialog" onClick={() => setDrawer("details")}>
+                  {detailsTitle}
+                </Button>
+              )}
+            </div>
+          )}
+          <Dialog
+            open
+            title="Sessions"
+            className="pane-drawer"
+            side="left"
+            docked={!layout.sideDrawer}
+            suspended={settingsOpen || drawer !== "sessions"}
+            returnFocus={sideButton}
+            onClose={closeDrawer}
+          >
+            <Sidebar
+              drawer={layout.sideDrawer}
+              maxWidth={layout.maxSidebar}
+              arrangement={arrangement}
+              sessions={!listed && current ? [...sessions, current] : sessions}
+              onlyOpen={onlyOpen}
+              setOnlyOpen={setOnlyOpen}
+              selected={selected}
+              onSelect={selectFromSidebar}
+            />
+          </Dialog>
 
           {view === "messages" ? (
             <MessagesPage
-              divider={<RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} defaultWidth={420} />}
+              divider={<RightPanelDivider available={layout.available} defaultWidth={420} />}
               onOpenSession={select}
               changes={changes}
               sessions={sessions}
@@ -450,19 +513,30 @@ export function App() {
             />
           ) : (
             <>
-              <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
+              {!showDetails && <RightPanelDivider available={layout.available} />}
               <main className="conversation">
                 {inbox}
                 {view === "stats" ? <StatsPage changes={changes} onOpen={(key) => select(key)} /> : conversation()}
               </main>
 
-              {current && view !== "stats" ? (
-                inspector()
-              ) : (
-                <aside className="details">
-                  <LimitsPanel {...limits} />
-                </aside>
-              )}
+              <Dialog
+                open
+                title={detailsTitle}
+                className="pane-drawer"
+                side
+                docked={!showDetails}
+                suspended={settingsOpen || drawer !== "details"}
+                returnFocus={detailsButton}
+                onClose={closeDrawer}
+              >
+                {current && view !== "stats" ? (
+                  inspector(undefined, showDetails ? closeDrawer : undefined)
+                ) : (
+                  <aside className="details">
+                    <LimitsPanel {...limits} />
+                  </aside>
+                )}
+              </Dialog>
             </>
           )}
         </>

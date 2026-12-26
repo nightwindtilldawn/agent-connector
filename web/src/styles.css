@@ -179,10 +179,20 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   /* minmax(0, 1fr): the middle never grows past its share, whatever its content */
   /* The sidebar's width comes from Sidebar.tsx (--side-w): resized, or the 48px rail. */
   grid-template-columns: var(--side-w, 300px) minmax(0, 1fr) var(--details-w, 300px);
-  grid-template-rows: auto auto 1fr;
-  grid-template-areas: "top top top" "err err err" "side main details";
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-areas: "top top top" "err err err" "side tools details" "side main details";
   height: 100vh;
 }
+.app[data-compact-details] { --details-w: 0px; }
+.pane-tools {
+  grid-area: tools; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end;
+  gap: var(--space-2); padding: var(--space-1) var(--space-2); background: var(--color-bg-surface);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+.pane-tools > :first-child:not(:only-child) { margin-inline-end: auto; }
+.pane-drawer.ui-dialog { width: min(100vw, 420px); }
+.pane-drawer .ui-dialog-body { padding: 0; }
+.pane-drawer :is(.sidebar, .details) { flex: 1; min-height: 0; border: 0; }
 .topbar {
   grid-area: top;
   display: flex;
@@ -262,8 +272,12 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 /* The task keeps its room: the nickname gives way first (down to a hint), the duplicate tag never. */
 .row-primary { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-secondary, .row-provider { flex: 0 40 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); font-size: 12px; }
-.row-tag { flex: none; color: var(--color-fg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.row-title:has(.row-tag) { container-type: inline-size; }
+.row-tag { flex: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--color-fg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .row-provider { font-style: italic; }
+@container (max-width: 112px) {
+  .row-title:has(.row-tag) > .row-primary, .row-title:has(.row-tag) > .row-secondary { min-width: 0; }
+}
 /* A sub-agent's smaller mark gets a smaller status dot. */
 .row-wrap.sub .agent-logo[style*="14px"] .status-dot { width: 6px; height: 6px; top: -2px; right: -3px; box-shadow: 0 0 0 1.5px var(--color-bg-sidebar); }
 .row-wrap.active .row-secondary { font-weight: 400; }
@@ -522,6 +536,15 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .ring-value.high { color: var(--color-danger-fg); }
 
 /* Only what needs the user. */
+@media (max-width: 540px) {
+  .topbar .brand { display: none; }
+  .topbar:not(.titlebar) { padding-inline: var(--space-2); }
+  .topbar { gap: var(--space-1); flex-wrap: wrap; }
+  .topbar-left { flex-basis: 180px; }
+  .topbar .rings { margin-left: 0; padding-left: var(--space-1); }
+  .topbar .topbar-attention { margin-inline-start: auto; flex-wrap: wrap; max-width: 100%; }
+  .topbar .topbar-attention .attention { padding-inline: var(--space-1); }
+}
 .topbar-attention { display: flex; align-items: center; gap: 8px; flex: none; }
 /* Each notice is a bar control like the others (same height, hover, pressed and focus), coloured by what it
    means: warning-fg for something to do (approvals, questions, an update), danger-fg only for something broken.
@@ -812,7 +835,8 @@ button.link:disabled { color: var(--muted); cursor: default; }
 /* Floating above the composer: back to the latest, or to what waits */
 .float-chip { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5; display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 12px; font-weight: 600; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); box-shadow: 0 4px 16px #00000033; cursor: pointer; }
 .float-chip.urgent { background: var(--color-danger-fill); border-color: var(--color-danger-fill); color: var(--color-danger-on); }
-.float-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.float-chip:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
+.messages { scroll-padding-bottom: calc(var(--space-6) * 2); }
 
 /* ==== The bottom: a light composer, or one line of state ==== */
 /* The same side padding and scrollbar gutters as .messages, so both share the column's edges. */
@@ -886,6 +910,17 @@ button.link:disabled { color: var(--muted); cursor: default; }
   .pane { --col-pad: 14px; }
   .t-user { max-width: 90%; }
 }
+/* In a short window the chip must not cover the focused answer or its text. */
+@media (max-height: 420px) {
+  .pane .dock { max-height: 42%; overflow-y: auto; padding-block: var(--space-1); }
+  .composer-meta:has(> span:only-child:empty) { display: none; }
+  .pane .composer { min-height: 0; padding-block: var(--space-1); }
+  .pane .float-chip {
+    position: static; transform: none; align-self: center; flex: none;
+    margin-block: var(--space-1); padding-block: var(--space-0-5);
+  }
+  .pane .messages { padding-block: var(--space-2); scroll-padding-block: var(--space-1); }
+}
 
 
 /* The middle panel's own dark palette (the sidebars and top bar keep the app's) */
@@ -926,7 +961,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .t-live.waiting .t-live-dot { background: #e5484d; }
 @media (prefers-reduced-motion: no-preference) {
   .t-live.running .t-live-dot { animation: breathe 1.4s ease-in-out infinite; }
-  .t-live.running { background: linear-gradient(90deg, var(--muted) 0%, var(--text) 50%, var(--muted) 100%) 0 0 / 200% 100% text; -webkit-background-clip: text; color: transparent; animation: shimmer 2.4s linear infinite; }
+  .t-live.running { background: linear-gradient(90deg, var(--color-fg-muted) 0%, var(--text) 50%, var(--color-fg-muted) 100%) 0 0 / 200% 100% text; -webkit-background-clip: text; color: transparent; animation: shimmer 2.4s linear infinite; }
   .t-live.running .t-live-dot { -webkit-text-fill-color: initial; }
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
@@ -1225,7 +1260,7 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 .message-confirm { padding: 6px 10px; background: var(--code); border-radius: 5px; }
 
 .msg-layout {
-  grid-row: 3; grid-column: 2 / 4; min-height: 0; min-width: 0;
+  grid-row: main; grid-column: 2 / 4; min-height: 0; min-width: 0;
   display: grid; grid-template: "main details" minmax(0,1fr) / minmax(0,1fr) var(--details-w,420px);
   container: message-layout / inline-size;
 }

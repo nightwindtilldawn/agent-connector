@@ -273,6 +273,24 @@ test("the limits inspector distinguishes shared credit contributions, balances a
   assert.match(render({ unavailable: true }), /Could not load plan limits/);
 });
 
+test("Sessions collapses details before navigation, protecting the center even at extreme saved widths", async () => {
+  const { paneLayout, rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
+  for (const preferred of [48, 200, 300, 480]) {
+    for (const width of [320, 360, 390, 519, 520, 640, 720, 839, 840, 960, 1280]) {
+      const { available, sidebar, sideDrawer, detailsDrawer } = paneLayout(width, preferred, Math.min(200, preferred));
+      assert.equal(available + sidebar, width);
+      assert.equal(sideDrawer, sidebar === 0);
+      assert.ok(available - (detailsDrawer ? 0 : rightPanelBounds(available).max) >= 320);
+      if (width >= preferred + 540) {
+        assert.equal(sidebar, preferred);
+        assert.equal(detailsDrawer, false);
+      }
+    }
+  }
+  assert.equal(paneLayout(720, 300, 200).available, 420);
+  assert.equal(paneLayout(390, 300, 200).sideDrawer, true);
+});
+
 test("right panel bounds reserve the center after accounting for the sidebar", async () => {
   const { rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
   const wide = rightPanelBounds(1400 - 300);

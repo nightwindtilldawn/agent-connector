@@ -1,0 +1,147 @@
+// Run with npm run test:interface. Uses room.cjs's private profile, synthetic engine and offscreen window.
+// Fail on the geometry and interactions, rather than comparing antialiased text across Windows installations.
+module.exports = async function checkInterface({ ask, open, load, run, wait, check, shot, size, type, sleep, w }) {
+  await open({ web: "this", replies: true });
+  await ask({ step: "talk" });
+  await ask({ step: "interface-requests" });
+  const wc = w.webContents;
+  wc.debugger.attach("1.3");
+  await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const key = async (keyCode, modifiers = []) => {
+    for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode, modifiers });
+    await sleep(100);
+  };
+  const el = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+  const focus = async (selector) => {
+    await wait(el(selector));
+    await run(`${el(selector)}.focus()`);
+  };
+  const show = async (id, theme) => {
+    await load("?view=sessions&session=claude%3A" + id, theme);
+    await wait(el(".card .ui-actions, .card button"), "the synthetic request");
+    await wait(el(".composer textarea"), "the reply field");
+    await sleep(200);
+  };
+
+  function question() {
+    const get = (selector) => document.querySelector(selector);
+    const box = get("fieldset.question");
+    const reply = get(".composer textarea");
+    const spill = [...document.querySelectorAll(".card, .card fieldset, .card label, .card button, .card legend")].some(
+      (x) => x.scrollWidth > x.clientWidth + 1,
+    );
+    const offsets = [...box.querySelectorAll("label input[type=radio]")].map((choice) => {
+      const line = choice.nextElementSibling;
+      const r = choice.getBoundingClientRect();
+      return Math.abs(r.top + r.height / 2 - line.getBoundingClientRect().top - parseFloat(getComputedStyle(line).lineHeight) / 2);
+    });
+    return {
+      window: [innerWidth, innerHeight], card: [get(".card").clientWidth, get(".card").scrollWidth], field: [box.clientWidth, box.scrollWidth], reply: reply.clientWidth,
+      spill: spill || document.documentElement.scrollWidth > innerWidth + 1,
+      aligned: offsets.length === 2 && offsets.every((n) => n < 3),
+      transcript: !!get(".transcript strong") && !!get(".transcript table") && !!get(".transcript a"),
+    };
+  }
+
+  // These two controls have opaque foregrounds. Deny's transparent fill uses the card surface underneath.
+  function contrast() {
+    const luminance = (color) => {
+      const rgb = color.match(/[\d.]+/g).map(Number);
+      if (rgb.length !== 3) throw Error("Expected opaque sRGB for this check: " + color);
+      return rgb.reduce((l, n, i) => l + [0.2126, 0.7152, 0.0722][i] * (n <= 10.31475 ? n / 3294.6 : ((n / 255 + 0.055) / 1.055) ** 2.4), 0);
+    };
+    return ["Deny", "Allow once"].map((name) => {
+      const button = [...document.querySelectorAll(".card button")].find((x) => x.innerText === name);
+      let surface = button;
+      while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+      const fg = luminance(getComputedStyle(button).color), bg = luminance(getComputedStyle(surface).backgroundColor);
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    });
+  }
+
+  for (const [width, height, zoom, theme] of [
+    [720, 480, 1, "light"], [390, 800, 1, "dark"], [320, 640, 1, "light"], [960, 640, 1, "dark"],
+    [1280, 720, 1.25, "light"], [720, 480, 1.5, "light"], [1280, 720, 2, "dark"], [720, 480, 2, "dark"],
+  ]) {
+    await size([width, height]);
+    wc.setZoomFactor(zoom);
+    const label = `${theme}-${width}-${zoom}`;
+    if (zoom === 1 && (width === 720 || width === 960)) {
+      await show("lead", theme);
+      const ratios = await run(`(${contrast})()`);
+      console.log(label, "Deny / Allow once", ratios);
+      check(ratios.every((n) => n >= 4.5), label + " low decision contrast");
+      await shot("decision-" + label);
+    }
+    await show("docs", theme);
+    await wait(el("fieldset.question"));
+    const metrics = await run(`(${question})()`);
+    console.log(label, JSON.stringify(metrics));
+    check(Math.abs(metrics.window[0] * zoom - width) <= 2, label + " zoom not applied");
+    check(!metrics.spill && metrics.field[0] === metrics.field[1] && metrics.reply >= 160, label + " clipped question or reply");
+    check(metrics.aligned, label + " option not aligned to the first line");
+    check(metrics.transcript, label + " missing rendered Markdown in the conversation");
+    await focus("fieldset.question input[type=radio]");
+    await key("Tab");
+    check(await run('document.activeElement.matches("fieldset.question input[placeholder]")'), label + " custom field not reached");
+    check(await run(`(() => {
+      const e = document.activeElement, r = e.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e;
+    })()`), label + " focused field is covered");
+    await shot("question-" + label);
+  }
+
+  // Keep both drafts in their original DOM even as the two panes change mode.
+  wc.setZoomFactor(1);
+  await size([390, 800]);
+  const answer = el("fieldset.question input[placeholder]"), reply = el(".composer textarea");
+  await type(answer, "Keep my custom answer");
+  await type(reply, "One reply to the original session");
+  const modal = ".pane-drawer:modal";
+  for (const selector of [".pane-tools button:first-child", ".pane-tools button:last-child"]) {
+    await focus(selector);
+    await key("Space");
+    await wait(el(modal), "the pane to open");
+    await key("Tab", ["shift"]);
+    check(await run(`!!document.activeElement.closest("${modal}")`), "Shift+Tab escaped the drawer");
+    await key("Tab");
+    if (selector.endsWith("first-child")) {
+      await wait('document.querySelector(".sidebar .selection-box")?.offsetWidth > 0', "the active session highlight in the drawer");
+    }
+    await shot(selector.endsWith("first-child") ? "sessions" : "details");
+    await key("Escape");
+    await wait(`document.activeElement === ${el(selector)}`, "Escape to restore the pane opener");
+  }
+  await size([1280, 720]);
+  await focus(".side-resize");
+  await key("End");
+  await focus(".details-resize");
+  await key("Home");
+  const saved = () => run('[localStorage.getItem("agent-connector.sidebar.v1"), localStorage.getItem("agent-connector.details-width")]');
+  const before = await saved();
+  check(JSON.parse(before[0])?.width === 480 && Number(before[1]) === 220, "keyboard resize did not reach the bounds");
+  await focus(".composer textarea");
+  await run(`${reply}.setSelectionRange(4,9)`);
+  for (const width of [720, 320, 1280]) {
+    await size([width, 620]);
+    const m = await run(`(${question})()`);
+    check(m.reply >= 160 && !m.spill, "resize squeezed the conversation at " + width);
+    check(await run(`${answer}.value === "Keep my custom answer" && ${reply}.value === "One reply to the original session" && ${reply}.selectionStart === 4 && ${reply}.selectionEnd === 9`), "lost draft or selection at " + width);
+    check(JSON.stringify(before) === JSON.stringify(await saved()), "temporary clamp changed a saved width");
+  }
+  await shot("restored");
+  await size([390, 720]);
+  await load("?view=messages", "light");
+  await focus(".msg-header .msg-narrow");
+  await key("Space");
+  await wait('document.activeElement.matches(".msg-inspector .msg-narrow")', "message inspector return control");
+  await focus("#msg-tab-details");
+  await key("Right");
+  await wait('document.activeElement.matches("#msg-tab-limits")', "limits from the message inspector");
+  await shot("message-limits");
+  await focus(".msg-inspector .msg-narrow");
+  await key("Space");
+  await wait('document.querySelector(".msg-workbench").offsetWidth > 0', "the message list to return");
+  await shot("message-list");
+  wc.debugger.detach();
+};

@@ -224,6 +224,13 @@ app
       await wait(`document.querySelector(".team[data-state]")`, "the Team room");
     };
 
+    if (process.env.TEAM_PREVIEW_ROOM === "interface") {
+      await require("./interface.cjs")({ ask, open, load, run, wait, check, shot, size, type, sleep, w });
+      if (failures.length) throw Error(failures.join("\n"));
+      console.log(`Interface checks passed. ${saved.length} pictures.`);
+      return app.exit(0);
+    }
+
     const done = () => {
       if (failures.length) {
         console.error(failures.join("\n"));

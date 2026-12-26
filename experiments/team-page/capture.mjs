@@ -129,6 +129,27 @@ const proposeDone = (player, key, claim, summary) =>
 
 let more = 0;
 const steps = {
+  // Real request projection, entirely within the private preview engine. No provider is contacted.
+  "interface-requests": async () => {
+    const { parseClaudeRequest } = await import("../../src/agents/claude-requests.ts");
+    const request = (session_id, tool_name, tool_input) => {
+      world.requests.add("claude", parseClaudeRequest({ session_id, tool_name, tool_input }), () => {});
+    };
+    request("lead", "Read", { file_path: "C:\\Example\\my-app\\docs\\help.md" });
+    request("docs", "AskUserQuestion", {
+      questions: [{
+        header: "Order",
+        question: "Which help pages should open first?",
+        multiSelect: false,
+        options: [
+          { label: "New users", description: "Open the getting started page." },
+          { label: "Existing users", description: "Show troubleshooting and account recovery first." },
+        ],
+      }],
+    });
+    world.say("docs", "agent", "**First** review the [release notes](https://example.invalid/notes).\n\n| Part | State |\n|---|---|\n| Help | Ready |");
+    world.changed();
+  },
   // ---- one message and what follows it (feedback.cjs) ----
   /** Team on, a leader between two turns, and two sessions that work by themselves. */
   "feedback-begin": async () => {
