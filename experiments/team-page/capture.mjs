@@ -130,6 +130,10 @@ const proposeDone = (player, key, claim, summary) =>
 let more = 0;
 const steps = {
   // Real request projection, entirely within the private preview engine. No provider is contacted.
+  "interface-diagram": () => {
+    world.say("lead", "agent", "```mermaid\nflowchart TD\nA[Review] --> B{Ready?}\nB -->|Yes| C[Accept]\nB -->|No| D[Revise]\n```");
+    world.changed();
+  },
   "interface-requests": async () => {
     const { parseClaudeRequest } = await import("../../src/agents/claude-requests.ts");
     const request = (session_id, tool_name, tool_input) => {

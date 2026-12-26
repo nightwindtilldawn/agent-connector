@@ -148,6 +148,7 @@ test("legend and plot use the same two distinct SVG patterns, including when an 
   const markup = renderStats(snapshot);
   const keys = new Set(Array.from(markup.matchAll(/class="stats-pattern-key"><rect [^>]*fill="url\(#([^)]+)\)"/g), (m) => m[1]));
   const chart = new Set(Array.from(markup.matchAll(/class="stats-series" fill="url\(#([^)]+)\)"/g), (m) => m[1]));
+  assert.match(markup, /class="stats-coverage-key"><svg[^>]*class="stats-pattern-key"><defs><pattern[^>]*>[\s\S]*?stats-hatch-line/);
   assert.equal(keys.size, 2);
   assert.deepEqual(keys, chart);
   const paths = new Set(Array.from(markup.matchAll(/<path d="([^"]+)" class="stats-series-ink"/g), (m) => m[1]));

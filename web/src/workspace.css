@@ -1589,7 +1589,8 @@
 .projectOrganization .outline { margin-top: 6px; }
 .detailScroll .contextNote ul{margin:5px 0;padding-left:18px}
 .board-guidelines textarea:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:1px}
-.inspectorNotice{flex:none;padding:8px 20px;font-size:13px;border-bottom:1px solid var(--line-wb)}
+.paneNotices { flex: none; max-height: 30%; overflow-y: auto; overflow-wrap: anywhere; }
+.paneNotices .pad { padding: var(--space-2) var(--space-4); font-size: var(--font-size-sm); border-bottom: var(--border-width) solid var(--line-wb); }
 }
 main.workspaceRoot{overflow:auto}
 .app.workspace-open{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"top" "err" "main"}

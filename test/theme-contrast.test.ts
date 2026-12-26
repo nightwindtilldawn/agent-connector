@@ -58,6 +58,10 @@ test("reply placeholders, activity labels, counts and strip metadata use a role 
     }
   }
 });
+test("forced colors retain the provider silhouette in system ink", () => {
+  assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.agent-logo-mask, \.agent-logo-fallback \{[^}]*background: CanvasText/);
+});
+
 test("expandable request summaries keep the shared focus indicator", () => {
   assert.match(css, /\.card summary:focus-visible \{[^}]*var\(--color-focus-ring\)/);
 });

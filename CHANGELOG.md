@@ -980,6 +980,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   the editor and preserve refused input. Session creation can recheck available providers and open Capabilities.
 - Usage & Billing identifies unsaved rules and guards leaving the editor. Statistics and plan limits
   distinguish failed and stale reads, offer separate retries and name the time of the last good read.
+  Top-bar percentages clear when a refresh fails and return with a successful read.
   Chart dates work from the keyboard. Patterns match the legend in forced colors. Settings tabs follow
   their visible direction.
 

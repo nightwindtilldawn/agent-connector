@@ -593,9 +593,22 @@ function SeriesPattern({ id, color, mark }: { id: string; color: string; mark: {
   );
 }
 
-function Swatch({ id }: { id: string }) {
+function MissingPattern({ id }: { id: string }) {
+  return (
+    <pattern id={id} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="2" y1="0" x2="2" y2="6" className="stats-hatch-line" strokeDasharray="3 3" />
+    </pattern>
+  );
+}
+
+function Swatch({ id, missing }: { id: string; missing?: boolean }) {
   return (
     <svg width="16" height="16" aria-hidden="true" className="stats-pattern-key">
+      {missing && (
+        <defs>
+          <MissingPattern id={id} />
+        </defs>
+      )}
       <rect width="16" height="16" rx="2" fill={`url(#${id})`} />
     </svg>
   );
@@ -678,9 +691,7 @@ function Chart({
           {present.map((a) => (
             <SeriesPattern key={a} id={idFor(a)} color={colors[a]} mark={marks[a]} />
           ))}
-          <pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <line x1="2" y1="0" x2="2" y2="6" className="stats-hatch-line" strokeDasharray="3 3" />
-          </pattern>
+          <MissingPattern id={hatch} />
         </defs>
         {axis.map((t) => (
           <g key={t}>
@@ -1125,6 +1136,7 @@ function Sessions({ project, colors, onOpen }: { project: Breakdown["projects"][
 
 /** What the ledger holds for each agent and what each reports, folded away until asked for. */
 function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: string[]; shown: string[]; measure: Measure }) {
+  const hatch = useId();
   const silent = Object.keys(AGENTS).filter((a) => AGENTS[a].tokens === false);
   const earliest = Math.min(...agents.map((a) => stats.firstAt[a]));
   const yes = (on: boolean) => (on ? <span>Reported</span> : <span className="muted">Not reported</span>);
@@ -1150,7 +1162,7 @@ function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: str
           ))}
         </span>
         <span className="stats-coverage-key">
-          <span className="stats-swatch hatched" /> or — not recorded · 0 recorded, no usage
+          <Swatch id={hatch} missing /> or — not recorded · 0 recorded, no usage
         </span>
       </summary>
       {agents.length > 0 && (

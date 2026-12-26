@@ -170,5 +170,70 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
     await key("Escape");
     await wait(`document.activeElement === ${el(trigger)}`, part + " opener focus");
   }
+  // Archive from a modal navigation pane. Its status belongs in the active
+  // accessibility tree, not in the now-inert part of the workspace.
+  await focus('[aria-label="Open navigation"]');
+  await key("Space");
+  const general = '[...document.querySelectorAll(".rail summary")].find(e => e.innerText.trim().startsWith("General sessions"))';
+  await wait(general);
+  await run(`${general}.focus()`);
+  await key("Space");
+  await focus('.rail [aria-label^="Archive session"]');
+  await key("Space");
+  await wait('document.querySelector(".rail [role=status]")?.textContent.includes("Archiving does not stop")', "archive announcement in the drawer");
+  const tree = await wc.debugger.sendCommand("Accessibility.getFullAXTree");
+  check(tree.nodes.some(x => !x.ignored && x.name?.value?.includes("Archiving does not stop")), "archive message outside the accessibility tree");
+  await key("Escape");
+
+  // Start over with the same three short aliases. The cue should take up
+  // space only once, wherever a session appears.
+  const aliases = { "claude:lead": "Implement search", "claude:docs": "Implement caching", "codex:auth": "Implement sign-in" };
+  const sessions = Object.fromEntries(Object.entries(aliases).map(([id, name]) => [id, { name }]));
+  await run(`localStorage.setItem("agent-connector.sidebar.v1", ${JSON.stringify(JSON.stringify({ sessions }))})`);
+  await size([1000, 750]);
+  await show("lead", "light");
+  const labels = await run('Array.from(document.querySelectorAll(".row-title"), e => e.textContent)');
+  for (const name of Object.values(aliases)) check(labels.includes(name), "missing or repeated cue in " + name);
+  await size([390, 800]);
+  await focus(".pane-tools button:first-child");
+  await key("Space");
+  await focus(".sidebar .row-wrap:not(.active) .item-menu-button");
+  await key("Space");
+  await focus(".sidebar .item-menu-list button:last-child");
+  await key("Space");
+  await focus(".sidebar .undo-close");
+  await key("Space");
+  await focus(".pane-drawer:modal [aria-label=Close]");
+  await key("Tab", ["shift"]);
+  check(await run('document.activeElement.matches(".hidden-items > summary")'), "Shift+Tab stuck on a hidden Restore button");
+  await key("Escape");
+
+  await ask({ step: "team-on" });
+  await ask({ step: "lead-again" });
+  await ask({ step: "interface-diagram" });
+  await size([920, 610]);
+  await load("?view=team", "light");
+  await focus(".team-leader-menu");
+  await key("Space");
+  const leader = '[...document.querySelectorAll("button")].find(e => e.textContent.includes("Leader details"))';
+  await wait(leader);
+  await run(`${leader}.focus()`);
+  await key("Space");
+  await focus("dialog:modal [aria-label=Close]");
+  await key("Tab", ["shift"]);
+  check(await run('document.activeElement.matches("dialog:modal summary")'), "Shift+Tab did not reach the Leader disclosure");
+  await key("Escape");
+
+  await size([640, 360]);
+  await load("?view=sessions&session=claude%3Alead", "dark");
+  const larger = '[...document.querySelectorAll(".transcript button")].find(e => e.innerText === "Open larger")';
+  await wait(larger);
+  await run(`${larger}.focus()`);
+  await key("Space");
+  await focus("dialog:modal [aria-label=Close]");
+  await key("Tab");
+  await key("Down");
+  await wait('document.activeElement.matches("dialog:modal .ui-dialog-body") && document.activeElement.scrollTop > 0', "diagram scroll by keyboard");
+  await shot("diagram-scroll");
   wc.debugger.detach();
 };

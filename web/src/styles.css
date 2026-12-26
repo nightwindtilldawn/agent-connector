@@ -273,6 +273,10 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 /* The task keeps its room: the nickname gives way first (down to a hint), the duplicate tag never. */
 .row-primary { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-secondary, .row-provider { flex: 0 40 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); font-size: 12px; }
+.session-words { display: flex; align-items: baseline; }
+.session-words > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.session-words > .session-cue { flex: none; max-width: 100%; }
+.session-words > :last-child { flex: 1 1 0; }
 .row-title:has(.row-tag) { container-type: inline-size; }
 .row-tag { flex: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--color-fg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .row-provider { font-style: italic; }
@@ -448,6 +452,10 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .agent-logo img, .agent-logo-mask, .agent-logo-fallback { display: block; border-radius: 4px; }
 .agent-logo-mask { -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; }
 .agent-logo-fallback { border-radius: 50%; transform: scale(0.6); }
+@media (forced-colors: active) {
+  /* Preserve mask silhouettes using the user's system ink, including unknown providers. */
+  .agent-logo-mask, .agent-logo-fallback { forced-color-adjust: none; background: CanvasText !important; }
+}
 .status-dot { position: absolute; top: -2px; right: -3px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--panel); }
 .status-dot.running { background: #30a46c; }
 .status-dot.waiting { background: #e5484d; }
@@ -1151,7 +1159,6 @@ html:has(.strip-body), .strip-body { background: var(--strip-bg); }
 .stats-legend { display: flex; gap: 4px 14px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; color: var(--muted); min-height: 16px; }
 .stats-key { display: inline-flex; align-items: center; gap: 6px; }
 .stats-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
-.stats-swatch.hatched { box-shadow: inset 0 0 0 1px var(--line); background: repeating-linear-gradient(45deg, var(--muted) 0 1px, transparent 1px 4px); opacity: 0.7; }
 .stats-hatch-line { stroke: var(--muted); stroke-width: 1; opacity: 0.28; }
 .stats-grid-line { stroke: var(--line); stroke-width: 1; }
 .stats-axis { stroke: var(--muted); stroke-width: 1; opacity: 0.5; }

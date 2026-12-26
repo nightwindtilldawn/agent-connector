@@ -41,7 +41,11 @@ export function Dialog({ open, ...props }: DialogProps & { open: boolean }) {
 function tabStops(root: HTMLElement) {
   return [...root.querySelectorAll<HTMLElement>("button, a[href], input, textarea, select, summary, [tabindex], [contenteditable=true]")].filter(
     (el) =>
-      el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert]") && el.getClientRects().length && getComputedStyle(el).visibility === "visible",
+      el.tabIndex >= 0 &&
+      !el.matches(":disabled") &&
+      !el.closest("[inert], details:not([open]) > :not(summary)") &&
+      el.getClientRects().length &&
+      getComputedStyle(el).visibility === "visible",
   );
 }
 
@@ -52,6 +56,11 @@ function wrapTab(this: HTMLDialogElement, event: globalThis.KeyboardEvent) {
   const active = document.activeElement;
   if (active?.closest("dialog") !== this) return;
   const controls = tabStops(this);
+  // A scrollable body with no interactive children is itself a native Chromium Tab stop.
+  const body = this.querySelector<HTMLElement>(":scope > .ui-dialog-box > .ui-dialog-body");
+  if (body && (body.scrollHeight > body.clientHeight || body.scrollWidth > body.clientWidth) && !controls.some((el) => body.contains(el))) {
+    controls.splice(1, 0, body);
+  }
   const first = controls[0],
     last = controls.at(-1);
   if (active === this || active === (event.shiftKey ? first : last)) {

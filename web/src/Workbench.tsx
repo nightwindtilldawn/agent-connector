@@ -4,6 +4,7 @@ import { Activity } from "./WorkstreamActivity.tsx";
 import type { WorkstreamActivityRow } from "../../src/api-types.ts";
 import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
+import { SessionTitle } from "./SessionTitle.tsx";
 import { sessionTails } from "./session-labels.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
@@ -1027,12 +1028,8 @@ export function Workspace({
       tail = tails.get(id);
     return (
       <span className="sessionName">
-        <span className="session-title">{title}</span>
-        {tail && (
-          <span className="session-tail" aria-hidden={title.includes(tail) || undefined}>
-            {tail}
-          </span>
-        )}
+        <SessionTitle className="session-title" title={title} cue={tail} />
+        {tail && !title.includes(tail) && <span className="session-tail">{tail}</span>}
       </span>
     );
   }
@@ -2883,9 +2880,11 @@ export function Workspace({
       </>
     );
   const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
-  const inspectorTitle = (s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream") + " details";
-  return (
-    <div className="workspaceRoot">
+  // The topmost modal makes its siblings inert. Keep live updates and their
+  // actions in the active pane, with a persistent status region for archive.
+  const drawer = tiny && nav ? "navigation" : small && inspect ? "inspector" : null;
+  const notices = (
+    <>
       <span className="sr-only" role="status">
         {archiveNotice}
       </span>
@@ -2897,6 +2896,39 @@ export function Workspace({
           </button>
         </div>
       )}
+      {arranged.notice && arranged.notice !== hushed && (
+        <div className="orgNotice" role="status" data-pending={arranged.pending}>
+          <span>{arranged.notice}</span>
+          {arranged.pending ? (
+            <>
+              <button type="button" className="wb-btn outline" onClick={bringOver}>
+                {IMPORT}
+              </button>
+              <button type="button" className="wb-btn outline" onClick={() => org.chooseShared()}>
+                Use the shared grouping
+              </button>
+            </>
+          ) : (
+            <>
+              {state.problem && (
+                <button type="button" className="wb-btn outline" onClick={() => changes.dispatchEvent(new Event("change"))}>
+                  Try again
+                </button>
+              )}
+              <button type="button" className="wb-btn" onClick={() => hush(arranged.notice)}>
+                Dismiss
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+  const paneNotices = <div className="paneNotices">{notices}</div>;
+  const inspectorTitle = (s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream") + " details";
+  return (
+    <div className="workspaceRoot">
+      {!drawer && notices}
       <input ref={file} type="file" accept=".json,application/json" aria-label="Task file" hidden onChange={(e) => void importFile(e.target.files?.[0])} />
       {modal !== TASK_FORM && form && unfinished(form) && (
         <div className="orgNotice" role="status" data-task-form={form.kind}>
@@ -2928,32 +2960,6 @@ export function Workspace({
           </button>
         </div>
       )}
-      {arranged.notice && arranged.notice !== hushed && (
-        <div className="orgNotice" role="status" data-pending={arranged.pending}>
-          <span>{arranged.notice}</span>
-          {arranged.pending ? (
-            <>
-              <button type="button" className="wb-btn outline" onClick={bringOver}>
-                {IMPORT}
-              </button>
-              <button type="button" className="wb-btn outline" onClick={() => org.chooseShared()}>
-                Use the shared grouping
-              </button>
-            </>
-          ) : (
-            <>
-              {state.problem && (
-                <button type="button" className="wb-btn outline" onClick={() => changes.dispatchEvent(new Event("change"))}>
-                  Try again
-                </button>
-              )}
-              <button type="button" className="wb-btn" onClick={() => hush(arranged.notice)}>
-                Dismiss
-              </button>
-            </>
-          )}
-        </div>
-      )}
       <div className="wb">
         <Dialog
           open={nav}
@@ -2968,6 +2974,7 @@ export function Workspace({
         >
           {nav && (
             <nav className="rail" aria-label="Workspace" style={{ width: a }}>
+              {drawer === "navigation" && paneNotices}
               {navBody()}
               {!tiny && (
                 <ResizeHandle
@@ -3036,8 +3043,7 @@ export function Workspace({
                 {s && <StatusIndicator {...indicatorStatus({ session: s.key })} />}
                 <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
               </div>
-              {/* A narrow window's inspector covers the page's own notice. */}
-              {small && notice && <p className="inspectorNotice">{notice}</p>}
+              {drawer === "inspector" && paneNotices}
               <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
                 {detailBody()}
               </div>

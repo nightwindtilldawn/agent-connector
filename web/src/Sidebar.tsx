@@ -19,6 +19,7 @@ import {
   type RefObject,
 } from "react";
 import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.ts";
+import { SessionTitle } from "./SessionTitle.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
@@ -316,7 +317,8 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
   const state = rowState(s.state);
   const provider = AGENTS[s.agent]?.name ?? s.agent;
   const known = !!AGENTS[s.agent];
-  const text = [label.primary, label.secondary, label.tag].filter(Boolean).join(" · ");
+  const tag = label.tag && !label.primary.includes(label.tag) && !label.secondary?.includes(label.tag) ? label.tag : undefined;
+  const text = [label.primary, label.secondary, tag].filter(Boolean).join(" · ");
   const hidden = branch && !branch.open ? branch.attention : 0;
   // Everything the row shows, in words: the accessible name and the first lines of the tooltip.
   const full = [
@@ -381,9 +383,9 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
         >
           {mark}
           <span className="row-title">
-            <span className="row-primary">{label.primary}</span>
-            {label.secondary && <span className="row-secondary">{label.secondary}</span>}
-            {label.tag && <span className="row-tag">{label.tag}</span>}
+            <SessionTitle className="row-primary" title={label.primary} cue={label.tag} />
+            {label.secondary && <SessionTitle className="row-secondary" title={label.secondary} cue={label.tag} />}
+            {tag && <span className="row-tag">{tag}</span>}
             {/* A provider the registry doesn't know: its neutral mark, and its name in words. */}
             {!known && <span className="row-provider">{s.agent}</span>}
           </span>
