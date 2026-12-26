@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
