@@ -224,6 +224,9 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (transcript.length > 100) transcript.shift();
   }
   const calls = new Map<string, Call>();
+  // Decisions identify a requirement by approval id and source index, without its item or turn.
+  // There can be at most one accepted request per opened item, so ITEM_LIMIT bounds both sets.
+  const approvalIds = new Set<string>();
   const grant = Object.freeze({ decision: "allow" });
   const refuse = Object.freeze({ decision: "deny" });
   const changed = () => {
@@ -528,7 +531,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       params.sessionId !== nativeId ||
       params.turnId !== active.turnId ||
       typeof approvalId !== "string" ||
-      !approvalId ||
+      !approvalId.trim() ||
+      approvalId.length > 256 ||
       requirement?.approvalId !== approvalId ||
       requirement.sourceIndex !== 0 ||
       !allow ||
@@ -548,7 +552,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   function onApproval(params: MspObject) {
     if (!live()) return;
     const request = qualify(params, "announced");
-    if (!request || request.turn.approvals.length >= MAX_WAITING) return condemn(UNQUALIFIED);
+    if (!request || approvalIds.has(request.approvalId) || request.turn.approvals.length >= MAX_WAITING) return condemn(UNQUALIFIED);
+    approvalIds.add(request.approvalId);
     request.call.state = "requested";
     request.turn.approvals.push(params);
     present();
@@ -562,17 +567,26 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       judge(request);
     }
   }
+  // Both the tool arguments and the host's permission subject must identify the same eligible file.
+  function matchesFile({ call, subject, turn }: Request) {
+    const root = workspace as string;
+    const args = fields(call.args);
+    if (!ordinary(root, subject.path) || !ordinary(root, args?.path)) return false;
+    const key = turn.key(subject.path);
+    return Object.entries(args!).every(([field, value]) => !/path|file/i.test(field) || (ordinary(root, value) && turn.key(value) === key));
+  }
   /** Reads of ordinary workspace files go ahead. A change to one needs the owner. Everything else is declined. */
   function judge(request: Request) {
     const { subject, call, turn } = request;
     const { path } = subject;
-    if (subject.kind !== "fileAccess" || !ordinary(workspace as string, path)) return decide(request, false);
+    if (subject.kind !== "fileAccess" || typeof path !== "string" || !matchesFile(request)) return decide(request, false);
     const file = resolve(workspace as string, path);
     if (subject.access === "read") {
+      if (call.tool !== READ_TOOL && call.tool !== "search_files") return decide(request, false);
       call.name = "Read";
       return decide(request, true);
     }
-    if (subject.access !== "write") return decide(request, false);
+    if (subject.access !== "write" || call.tool === READ_TOOL || call.tool === "search_files") return decide(request, false);
     const seen = track(turn, file);
     const stamp = fileStamp([seen.path]);
     if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
@@ -597,6 +611,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   }
   function card(request: Request, file: string, checked: string, stamp: string) {
     const { requests, turn, call } = request;
+    const unchanged = () => matchesFile(request) && ordinary(workspace as string, checked) && fileStamp([checked]) === stamp;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
     const name = relative(workspace as string, file);
     const id = requests.add(
@@ -618,7 +633,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         carded = undefined;
         clearTimeout(decisionTimer);
         if (!live() || active !== turn || call.state !== "requested") return;
-        const granted = response === grant && Date.now() < decisionUntil && fileStamp([checked]) === stamp;
+        const granted = response === grant && Date.now() < decisionUntil && unchanged();
         if (granted) {
           call.name = "Edit";
           track(turn, file).writers.add(call);
@@ -638,7 +653,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         )
           return;
         // The file must still be the one the owner was shown.
-        return fileStamp([checked]) === stamp ? grant : undefined;
+        return unchanged() ? grant : undefined;
       },
     );
     permission = id;
@@ -810,7 +825,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
           if (permission) options.requests?.settle(permission);
           // A refusal is final for this request. A closed pipe already settled it.
           cancel(() => {
-            if (request.status.state === "waiting") request.status = { state: "refused", reason: "Muse Code refused the cancellation." };
+            if (request.status.state !== "waiting") return;
+            request.status = { state: "refused", reason: "Muse Code refused the cancellation." };
+            // Stop settled the displayed card while presentation was suspended. The turn is still live.
+            if (stop === request && live()) present();
           });
         }
         return { id: stop.id };

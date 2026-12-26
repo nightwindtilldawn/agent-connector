@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -703,6 +703,75 @@ test("ordinary workspace reads need no card, with or without a request, and any 
     g.peer.completeItem(g.peer.startItem("toolCall", { ...call, status: "inProgress" }), "toolCall", { status: "completed" });
     await g.closedFor(/without approval/);
   }
+});
+
+test("two items cannot share an approval identity, even after the first decision", async (t) => {
+  for (const answered of [false, true]) {
+    const f = await coding(t);
+    f.ask(f.announce());
+    await setImmediate();
+    if (answered) f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+    f.ask(f.announce());
+    await f.closedFor(/unqualified tool/);
+    assert.equal(
+      f.peer.decisions.some((d) => d.choiceId === "once"),
+      false,
+    );
+  }
+});
+
+test("a file subject cannot authorize another path or turn an edit into a read", async (t) => {
+  for (const [tool, access, path] of [
+    ["read_file", "read", "other.txt"],
+    ["search_files", "read", "other.txt"],
+    ["edit_file", "write", "other.txt"],
+    ["edit_file", "read", "notes.txt"],
+  ]) {
+    const f = await coding(t);
+    const args = JSON.stringify({ path: "notes.txt" });
+    f.ask(f.announce({ tool, args }), { toolName: tool, rawArgs: args }, { access, path });
+    await setImmediate();
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["no"],
+    );
+    assert.equal(f.requests.list().length, 0);
+  }
+});
+
+test("a hard link made while an edit waits voids the file's eligibility", async (t) => {
+  const f = await coding(t);
+  f.ask(f.announce());
+  await setImmediate();
+  const [card] = f.requests.list();
+  linkSync(f.file, join(f.workspace, "alias.txt"));
+  assert.match(f.requests.decide(card.id, { kind: "allow" })!, /does not fit/);
+  assert.equal(f.count("approval/decide"), 0);
+  assert.equal(f.requests.decide(card.id, { kind: "deny" }), undefined);
+});
+
+test("a refused Stop resumes the remaining approval queue", async (t) => {
+  const f = await coding(t);
+  f.peer.scenario.refuse = "turn/cancel";
+  f.ask(f.announce());
+  const edit = { path: "added.txt", content: "text" };
+  const second = f.peer.startItem("toolCall", editCall(edit));
+  f.peer.approval({ itemId: second, ...editApproval(edit, "added.txt", "approval-2") });
+  await setImmediate();
+  const stop = await f.integration.interrupt!.request(f.id);
+  assert.ok("id" in stop);
+  await setImmediate();
+  assert.equal(f.integration.interrupt!.status(f.id, stop.id)?.state, "refused");
+  assert.deepEqual(
+    f.requests.list().map((c) => c.summary),
+    ["Edit added.txt"],
+  );
+  f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+  await setImmediate();
+  assert.deepEqual(
+    f.peer.decisions.map((d) => d.choiceId),
+    ["no", "no"],
+  );
 });
 
 test("requests made together get one card after another, and a new file is shown as new", async (t) => {
