@@ -184,4 +184,4 @@ npm run team:demo -- --serve
 
 ## Next steps
 
-- **Split the two longest engine test files.** In CI, `test/team-owed-engine.test.ts` ran for more than eight minutes and `test/team-baselines.test.ts` for eight, each one test after another. Split as the rehearsal is, they would run side by side, and the parts CI runs (`.github/workflows/ci.yml`) would end sooner.
+- **Keep the engine test files short enough for CI.** CI runs the tests in eight parts at once (`.github/workflows/ci.yml`), and a part takes at least as long as its slowest file. `test/team-baselines.test.ts` and `test/team-work.test.ts` were the two that set that, and are split into seven files and three. If another file grows to several minutes, split it the same way: cut between tests, and move what the parts share to a file beside them.
