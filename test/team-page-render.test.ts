@@ -1065,3 +1065,67 @@ test("a blocked session's reason in the strip is drawn as its writer formatted i
   assert.match(said, /<code[^>]*>mail\.ts<\/code>/);
   assert.match(said, /&lt;b&gt;Not a tag&lt;\/b&gt;/);
 });
+
+test("in a short room the strip is one line that keeps how the leader stands, what waits for the owner, and the way to all of it", async () => {
+  const { TeamNow } = await vite.ssrLoadModule("/src/TeamNow.tsx");
+  const { TeamComposer } = await vite.ssrLoadModule("/src/TeamComposer.tsx");
+  const { activityLine, assignments } = await vite.ssrLoadModule("/src/team-activity.ts");
+  const { recipient } = await vite.ssrLoadModule("/src/team-room.ts");
+  const strip = (data: ReturnType<typeof teamSample>, short: boolean) =>
+    renderToStaticMarkup(
+      createElement(TeamNow, {
+        data,
+        sent: [],
+        current: true,
+        fixed: data.at,
+        list: "open",
+        narrow: true,
+        short,
+        seePlan() {},
+        seeNeed() {},
+        seeTask() {},
+        seeTasks() {},
+      }),
+    );
+  for (const state of ["run", "no-run", "no-leader", "paused"] as const) {
+    const data = teamSample(state);
+    const [line, all] = [strip(data, true), strip(data, false)];
+    const doing = activityLine(data, [], data.at);
+    const { decision, says } = assignments(data, []);
+    assert.match(line, /class="team-now team-now--line"/, state);
+    assert.doesNotMatch(all, /team-now--line|Show all of it/, state);
+    // The words are the strip's own. The leader's state and what waits come before what may be cut.
+    const words = /<p class="team-now-text">(.*?)<\/p>/.exec(line)?.[1].replace(/&quot;|“|”/g, "") ?? "";
+    const waits = decision && (decision.plan ? says : `Needs you: ${decision.text}`).replace(/[“”]/g, "");
+    const first = [doing?.state, waits ?? undefined].filter(Boolean).join("\u00a0· ");
+    assert.ok(words.startsWith(first), `${state}: ${words}`);
+    if (!waits) assert.ok(words.endsWith(says), `${state}: ${words}`);
+    // The button that goes to the decision is whole beside it, and another opens the strip.
+    assert.equal(/>(Review the plan|See it)<\/button>/.test(line), decision !== null, state);
+    assert.match(line, /<button[^>]*aria-label="Show all of it"[^>]*>/, state);
+    assert.match(line, /aria-expanded="false"/, state);
+  }
+  // Under the field, the hint is only read aloud. Why nothing can be sent is shown as before.
+  const composer = (state: "run" | "no-leader", shortRoom: boolean) => {
+    const data = teamSample(state);
+    const to = recipient(data);
+    return renderToStaticMarkup(
+      createElement(TeamComposer, {
+        data,
+        to,
+        toNow: () => to,
+        sent: [],
+        send: async () => true,
+        draft: "",
+        setDraft() {},
+        note: "The hint.",
+        shortRoom,
+        onFix() {},
+        field: { current: null },
+      }),
+    );
+  };
+  assert.match(composer("run", true), /<span class="sr-only">The hint\.<\/span>/);
+  assert.match(composer("run", false), /<span class="team-compose-note">The hint\.<\/span>/);
+  assert.match(composer("no-leader", true), /<span class="team-compose-note" role="status">Nobody leads yet/);
+});

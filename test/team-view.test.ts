@@ -27,8 +27,10 @@ import {
   needs,
   needsOwner,
   notices,
+  isShort,
   pageParts,
   ROOM_WIDTHS,
+  SHORT_ROOM,
   pageState,
   planBy,
   planTarget,
@@ -634,6 +636,32 @@ test("the room's columns stand beside the conversation where they fit, in the or
   // The page writes them in that order too: the left column, the conversation, the overview.
   const at = ["<TeamRail", '<main className="team-main">', '<aside className="team-side"'].map((part) => page.indexOf(part));
   assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2]);
+});
+
+test("in a short room the conversation keeps its least, and nothing that stands under it can lie over it", () => {
+  // The audit's two windows less the top bar, and the smallest the app opens in. Then the usual ones.
+  for (const height of [270, 309, 430, 509, SHORT_ROOM - 1]) assert.equal(isShort(height), true, String(height));
+  for (const height of [SHORT_ROOM, 669, 849]) assert.equal(isShort(height), false, String(height));
+  const css = read("web/src/team.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string) =>
+    css
+      .split("}")
+      .find((r) => r.split("{")[0].trim() === selector)
+      ?.split("{")[1] ?? "";
+  // What experiments/team-page/short.cjs measures on the page rests on these: the least of the feed is its frame's,
+  // the feed's own padding can't hold it open past that, and the strip shrinks before anything else does.
+  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 120, "the conversation's least");
+  assert.match(rule(".team-scroll"), /min-height: 0;/);
+  assert.match(rule(".team-now"), /flex: 0 [1-9]\d* auto;/);
+  assert.match(rule(".team-now"), /overflow-y: auto;/);
+  // Where all of it is too much the column scrolls. A notice never shrinks, nor does the strip in its one line.
+  assert.match(rule(".team-main"), /overflow: hidden auto;/);
+  for (const part of [".team-top", ".team[data-short] .team-now"]) assert.match(rule(part), /flex: none;/, part);
+  // The strip stands beside the composer's footer. In it, it couldn't give way, and it lay over the conversation.
+  const page = read("web/src/TeamPage.tsx");
+  const [feed, strip, footer] = ["</Scroller>", "<TeamNow", '<footer className="team-compose">'].map((part) => page.indexOf(part));
+  assert.ok(feed > 0 && feed < strip && strip < footer);
+  assert.match(page, /data-short=\{short \|\| undefined\}/);
 });
 
 test("every wake-up that waits has its reason in words, also one a later engine adds", () => {

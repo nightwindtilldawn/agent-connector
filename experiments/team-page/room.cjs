@@ -83,6 +83,11 @@ app
       await sleep(120);
     };
 
+    const zoom = async (factor) => {
+      w.webContents.setZoomFactor(factor);
+      await sleep(120);
+    };
+
     // ---- the page's parts ----
     const button = (text, inside = "") => `[...document.querySelectorAll(${JSON.stringify(`${inside} button`)})].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
     const labelled = (label, inside = "") => `document.querySelector(${JSON.stringify(`${inside} [aria-label="${label}"]`)})`;
@@ -105,10 +110,39 @@ app
     const composer = `document.querySelector(".team-compose textarea")`;
     const enter = (shift = false) => run(`${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: ${shift}, bubbles: true, cancelable: true })); void 0`);
     const scroller = `document.querySelector(".team-scroll")`;
+    /**
+     * What can be seen. `clear`: the most rows in one piece where the conversation is drawn alone, across its whole
+     * width. `mixed`: words of it that are in its box and drawn with something else. `box`: how high that box says it is.
+     */
+    const inSight = () =>
+      run(`(() => {
+        const feed = document.querySelector(".team-scroll"), b = feed.getBoundingClientRect(), H = innerHeight;
+        const others = ".team-now, .team-compose, .team-main-head, .team-top, .topbar";
+        const alone = (x, y) => { const there = document.elementsFromPoint(x, y); return feed.contains(there[0]) && !there.some((el) => el.closest(others)); };
+        const xs = [0.04, 0.25, 0.5, 0.75, 0.96].map((f) => b.left + f * feed.clientWidth);
+        let clear = 0;
+        for (let y = 0, piece = 0; y < H; y++) {
+          piece = xs.every((x) => alone(x, y + 0.5)) ? piece + 1 : 0;
+          clear = Math.max(clear, piece);
+        }
+        const mixed = [];
+        const words = document.createTreeWalker(feed, NodeFilter.SHOW_TEXT);
+        for (let n = words.nextNode(); n; n = words.nextNode()) {
+          if (!n.nodeValue.trim() || n.parentElement.closest(".sr-only")) continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) {
+            const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) || x < 0 || x > innerWidth) continue;
+            if (!alone(x, y) && !document.elementFromPoint(x, y)?.closest(".team-latest")) mixed.push(n.nodeValue.trim().slice(0, 40));
+          }
+        }
+        return { clear, mixed, box: Math.round(b.height) };
+      })()`);
     /** Nothing in the window may be wider than it, at any size: no column, no row, no dialog. */
     const fits = async (name) => {
       const wide = await run(`(() => { const limit = document.documentElement.clientWidth + 1;
-        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName));
+        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName) + " in " + String(el.parentElement?.className || el.parentElement?.tagName));
       })()`);
       const scrolls = await run("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1");
       if (wide.length || scrolls) failures.push(`${name}: wider than the window: ${wide.join(", ") || "the page scrolls sideways"}`);
@@ -144,7 +178,12 @@ app
     };
     // One message and what follows it, by itself (feedback.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "feedback") {
-      await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, composer, sleep, THEMES });
+      await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, inSight, click, type, button, labelled, field, says, composer, sleep, THEMES });
+      return done();
+    }
+    // Short windows, and what can be seen of the conversation in them (short.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "short") {
+      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, inSight, click, type, button, labelled, says, row, item, composer, sleep, THEMES });
       return done();
     }
     // Between workstreams, each with a conversation of its own (threads.cjs).

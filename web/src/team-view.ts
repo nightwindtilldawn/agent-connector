@@ -375,6 +375,14 @@ export const ROOM_WIDTHS = { rail: 760, side: 1100 } as const;
 export const pageParts = (width: number): readonly PagePart[] =>
   width >= ROOM_WIDTHS.side ? ["streams", "main", "side"] : width >= ROOM_WIDTHS.rail ? ["streams", "main"] : ["main"];
 
+/**
+ * Under this height of the room (a short window, or one zoomed in) its parts would leave too little of the
+ * conversation: the header then takes one line, the strip over the composer one line that opens, and the hint under
+ * the field is only read aloud (`data-short` in team.css). Over it, all of them fit with the conversation.
+ */
+export const SHORT_ROOM = 560;
+export const isShort = (height: number): boolean => height < SHORT_ROOM;
+
 // ---- the run ----
 
 export interface RunMeter {

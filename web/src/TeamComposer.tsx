@@ -114,6 +114,7 @@ export function TeamComposer({
   draft,
   setDraft,
   note,
+  shortRoom = false,
   startRun,
   onFix,
   field,
@@ -130,6 +131,8 @@ export function TeamComposer({
   setDraft: (text: string | undefined) => void;
   /** What a message is and isn't, said under the field, with what else the owner can do from here. */
   note: ReactNode;
+  /** The room is short: that is only read aloud then, and what keeps a message from being sent is still shown. */
+  shortRoom?: boolean;
   /** Opens the form that starts a run, with what is typed as its goal. Left out while a run is open: there is one at a time. */
   startRun?: () => void;
   /** Does what would let a message be written: opens the leader's choice or the session's own conversation, or reads the team again. */
@@ -218,13 +221,13 @@ export function TeamComposer({
             )}
           </span>
         ) : (
-          <span className="team-compose-note">
-            {note}
+          <>
+            <span className={shortRoom ? "sr-only" : "team-compose-note"}>{note}</span>
             <span className="sr-only" role="status">
               {/* One that didn't go through says so by itself, in the feed. */}
               {last && !undelivered(last) && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : ""}
             </span>
-          </span>
+          </>
         )
       }
     />

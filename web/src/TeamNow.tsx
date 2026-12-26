@@ -3,7 +3,7 @@
 // and without one. Every word is worked out in web/src/team-activity.ts, from what the page already read. Only the
 // ages change by themselves, by the page's one clock, and no change here is announced: a line that ticks would never
 // let a screen reader finish. What waits for the owner has its card in the overview, and a button here that goes to it.
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { MarkdownLine } from "./markdown.tsx";
 import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
@@ -11,7 +11,7 @@ import { useNow } from "./team-clock.ts";
 import { type SentMessage, sentIn } from "./team-room.ts";
 import { type Need, runOpen } from "./team-view.ts";
 import { NameOf, PressButton, PressIcon } from "./TeamParts.tsx";
-import { Badge, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
+import { Badge, ChevronDownIcon, ChevronRightIcon, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
 
 /** Tasks that are listed before the rest is a press away. */
 const SHOWN = 4;
@@ -36,6 +36,7 @@ export function TeamNow({
   fixed,
   list,
   narrow,
+  short = false,
   openSession,
   seePlan,
   seeNeed,
@@ -56,6 +57,8 @@ export function TeamNow({
   list: "open" | "folded" | "none";
   /** The conversation stands alone in a narrow room: a button there is its icon, with its name. */
   narrow: boolean;
+  /** The room is short: the strip is one line, and a press shows the whole of it. */
+  short?: boolean;
   openSession?: (session: string) => void;
   seePlan: () => void;
   /** Goes to the card of what waits for the owner. */
@@ -64,14 +67,53 @@ export function TeamNow({
   seeTasks: () => void;
 }) {
   const now = useNow(fixed);
+  const [whole, setWhole] = useState(false);
   const here = sentIn(sent, stream, session);
   const doing = activityLine(data, here, now, current, stream, sent);
   const work = assignments(data, here);
   const { decision, open } = work;
   // Nobody leads and no run is open: the header says both, and there is nobody to say more of.
   if (!doing && !decision && !runOpen(data)) return null;
+  const label = "What the leader is doing and who has work";
+  const decide = decision && (
+    <PressButton
+      size="sm"
+      variant={decision.plan ? "secondary" : "quiet"}
+      subject={decision.need.id}
+      onPress={() => (decision.plan ? seePlan() : seeNeed(decision.need))}
+    >
+      {decision.plan ? "Review the plan" : "See it"}
+    </PressButton>
+  );
+  const opens = short && (
+    <PressIcon
+      size="sm"
+      label={whole ? "Show one line of it" : "Show all of it"}
+      icon={whole ? <ChevronDownIcon /> : <ChevronRightIcon />}
+      aria-expanded={whole}
+      subject={whole ? "now-less" : "now-more"}
+      onPress={() => setWhole(!whole)}
+    />
+  );
+  // One line, with the same words: how the leader stands and what waits for the owner first, since the end may be cut.
+  if (short && !whole) {
+    const waits = decision && (decision.plan ? work.says : `Needs you: ${decision.text}`);
+    return (
+      <section className="team-now team-now--line" aria-label={label}>
+        <StatusDot tone={decision ? "warning" : (doing?.tone ?? "info")} />
+        {doing && (
+          <b className="team-now-who">
+            <NameOf data={data} session={doing.session} />
+          </b>
+        )}
+        <p className="team-now-text">{[doing?.state, waits, ...(doing?.seen ?? []), !waits && `${work.run}, ${work.says}`].filter(Boolean).join("\u00a0· ")}</p>
+        {decide}
+        {opens}
+      </section>
+    );
+  }
   return (
-    <section className="team-now" aria-label="What the leader is doing and who has work">
+    <section className="team-now" aria-label={label}>
       {doing && (
         <div className="team-now-row">
           <StatusDot tone={doing.tone} />
@@ -123,16 +165,8 @@ export function TeamNow({
             }}
           />
         </p>
-        {decision && (
-          <PressButton
-            size="sm"
-            variant={decision.plan ? "secondary" : "quiet"}
-            subject={decision.need.id}
-            onPress={() => (decision.plan ? seePlan() : seeNeed(decision.need))}
-          >
-            {decision.plan ? "Review the plan" : "See it"}
-          </PressButton>
-        )}
+        {decide}
+        {opens}
       </div>
       {open.length > 0 && list !== "none" && (
         <Disclosure summary="Who has what" meta={open.length === 1 ? "1 task not finished" : `${open.length} tasks not finished`} open={list === "open"}>

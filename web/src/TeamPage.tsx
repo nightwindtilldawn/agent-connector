@@ -97,6 +97,7 @@ import {
   overwrites,
   notices,
   type PagePart,
+  isShort,
   pageParts,
   type PageState,
   pageState,
@@ -259,6 +260,50 @@ function useParts(): [HTMLElement | null, (room: HTMLElement | null) => void, re
   return [room, ref, parts];
 }
 
+/** How much of itself an element shows. */
+const sizeOf = (el: Element) => `${el.clientWidth}x${el.clientHeight}`;
+
+/**
+ * Whether the room is short now, measured like its columns. At any height, where the parts of the middle column don't
+ * fit with the least of the conversation that is always kept, the column scrolls as a whole (team.css). It opens at its
+ * end, where the conversation, the strip and the composer are together, and stays there while a draft, a notice or a
+ * status grows, until the owner scrolls up to the header.
+ */
+function useShort(room: HTMLElement | null): boolean {
+  const [short, set] = useState(false);
+  useLayoutEffect(() => {
+    if (!room) return;
+    const measure = () => set(isShort(room.getBoundingClientRect().height));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(room);
+    return () => watch.disconnect();
+  }, [room]);
+  useLayoutEffect(() => {
+    const main = room?.querySelector(".team-main");
+    if (!main) return;
+    let atEnd = true;
+    let size = "";
+    const follow = () => {
+      if (atEnd) main.scrollTop = main.scrollHeight;
+      size = sizeOf(main);
+    };
+    // Only at the size it had: a scroll that comes with another size is the browser's (Scroller).
+    const moved = () => {
+      if (size === sizeOf(main)) atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 2;
+    };
+    follow();
+    const watch = new ResizeObserver(follow);
+    for (const part of [main, ...main.children]) watch.observe(part);
+    main.addEventListener("scroll", moved);
+    return () => {
+      watch.disconnect();
+      main.removeEventListener("scroll", moved);
+    };
+  }, [room]);
+  return short;
+}
+
 /**
  * The conversation's own scroll. It stays at its end while the owner is there, and where they are while they read
  * back: a line that arrives then moves nothing, and a button says that there is more and goes to it. It opens at
@@ -269,9 +314,16 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
   const atEnd = useRef(true);
   const opened = useRef(false);
   const [away, setAway] = useState(false);
+  // The size the last scroll was measured at. The browser tells of a scroll before it tells of a new size, so a scroll
+  // at another size isn't the owner's: at the end, the room stays there.
+  const size = useRef("");
   const measure = () => {
     const el = box.current;
     if (!el) return;
+    if (size.current !== sizeOf(el)) {
+      if (size.current && atEnd.current) el.scrollTop = el.scrollHeight;
+      size.current = sizeOf(el);
+    }
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     atEnd.current = end;
     setAway(!end);
@@ -290,13 +342,22 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
     measure();
   }, [stamp]);
-  // A diagram is drawn a moment after its words: at the end of the feed the room stays at the end.
+  // A diagram is drawn a moment after its words, and the window, the strip and the draft change how much of the feed is
+  // shown: at the end of the feed the room stays at the end. Elsewhere the line at the top stays where it is.
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    return onGrew(el, () => {
+    const follow = () => {
       if (atEnd.current) el.scrollTop = el.scrollHeight;
-    });
+      size.current = sizeOf(el);
+    };
+    const watch = new ResizeObserver(follow);
+    watch.observe(el);
+    const off = onGrew(el, follow);
+    return () => {
+      off();
+      watch.disconnect();
+    };
   }, []);
   return (
     <div className="team-scroll-wrap">
@@ -404,7 +465,8 @@ export function TeamPage({
     else if (jump.to === "who-leads") arriveAt(leading.current?.querySelector("select") ?? leading.current);
     else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
   }, [jump]);
-  const [, roomRef, parts] = useParts();
+  const [roomBox, roomRef, parts] = useParts();
+  const short = useShort(roomBox);
   const sideWidth = prefs.sideWidth;
   // The overview's width is the owner's while it stands beside the conversation. Over it, the stylesheet's.
   const beside = parts.includes("side");
@@ -685,6 +747,7 @@ export function TeamPage({
       ref={roomRef}
       data-state={state}
       data-sample={sample || undefined}
+      data-short={short || undefined}
       data-rail={railInline ? "inline" : drawer === "rail" ? "open" : "closed"}
       data-side={sideInline ? (prefs.side ? "inline" : "hidden") : drawer === "side" ? "open" : "closed"}
     >
@@ -725,8 +788,10 @@ export function TeamPage({
             />
           )}
           <div className="team-main-title">
-            <h1 ref={heading}>{title}</h1>
-            <p className="team-meta" title={about}>
+            <h1 ref={heading} title={short ? `${title} · ${about}` : undefined}>
+              {title}
+            </h1>
+            <p className={short ? "sr-only" : "team-meta"} title={about}>
               {about}
             </p>
           </div>
@@ -890,7 +955,7 @@ export function TeamPage({
                 <p className="team-meta">
                   {only !== null
                     ? `Team activity for ${filteredBy}.`
-                    : `Messages and updates for ${filteredBy}. The leader receives a thread code with your message.`}
+                    : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                     Show everything
                   </PressButton>
@@ -956,25 +1021,26 @@ export function TeamPage({
             </div>
           </div>
         )}
+        <TeamNow
+          data={data}
+          sent={mail.sent}
+          stream={shown}
+          session={only}
+          current={sample || fresh !== "stale"}
+          fixed={sample ? data.at : undefined}
+          narrow={!railInline}
+          short={short}
+          list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
+          openSession={sample ? undefined : openSession}
+          seePlan={seePlan}
+          seeNeed={seeCard}
+          seeTask={seeTask}
+          seeTasks={() => {
+            setPlace({ stream: null, session: null });
+            setTab("tasks");
+          }}
+        />
         <footer className="team-compose">
-          <TeamNow
-            data={data}
-            sent={mail.sent}
-            stream={shown}
-            session={only}
-            current={sample || fresh !== "stale"}
-            fixed={sample ? data.at : undefined}
-            narrow={!railInline}
-            list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
-            openSession={sample ? undefined : openSession}
-            seePlan={seePlan}
-            seeNeed={seeCard}
-            seeTask={seeTask}
-            seeTasks={() => {
-              setPlace({ stream: null, session: null });
-              setTab("tasks");
-            }}
-          />
           <TeamComposer
             data={data}
             to={to}
@@ -984,6 +1050,7 @@ export function TeamPage({
             draft={draft}
             setDraft={setDraft}
             note={note}
+            shortRoom={short}
             // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
             startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
             field={field}
