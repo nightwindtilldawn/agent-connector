@@ -1,11 +1,12 @@
 // What a standard ACP client says about a tool, and what each session type may do with it.
 // Only fields the protocol defines decide anything. Provider details are shown to the owner, never trusted.
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, type BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
-import { workspaceRead } from "./grok-read.ts";
+import { LARGEST_READ, workspaceRead } from "./grok-read.ts";
 
 /** One tool as announced, updated and requested so far. */
 export interface AcpTool {
@@ -210,18 +211,43 @@ export function ordinaryRead(tool: AcpTool, workspace: string) {
   return paths?.length && paths.every((path) => workspaceRead(workspace, path)) ? [...new Set(paths.map((path) => resolve(workspace, path)))] : undefined;
 }
 
-/** Changes when a file on a waiting card changes, so an approval covers what the owner saw. */
-export function fileStamp(files: readonly string[]) {
-  return JSON.stringify(
-    files.map((file) => {
-      try {
-        const s = lstatSync(file, { bigint: true });
-        return [file, String(s.ino), String(s.mtimeNs), String(s.size)];
-      } catch {
-        return [file];
+// A fast rewrite can preserve both byte length and timestamp. Compare the contents too.
+// Read only eligible workspace files, through a checked handle, and retain only an in-memory digest.
+// A missing file can be created. An unreadable or changing file cannot support an approval.
+export function fileStamp(workspace: string, files: readonly string[]): string | undefined {
+  const stamps: string[][] = [];
+  try {
+    for (const file of files) {
+      if (!workspaceRead(workspace, file)) return;
+      const before = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!before) {
+        stamps.push([file]);
+        continue;
       }
-    }),
-  );
+      if (!before.isFile() || before.nlink !== 1n || !before.ino || before.size > BigInt(LARGEST_READ)) return;
+      const same = (s: BigIntStats) =>
+        s.isFile() && s.nlink === 1n && s.dev === before.dev && s.ino === before.ino && s.size === before.size && s.mtimeNs === before.mtimeNs;
+      const fd = openSync(file, "r");
+      try {
+        if (!same(fstatSync(fd, { bigint: true })) || !workspaceRead(workspace, file)) return;
+        const content = createHash("sha256");
+        const buffer = Buffer.allocUnsafe(Math.min(65536, Number(before.size)));
+        for (let left = Number(before.size); left > 0; ) {
+          const count = readSync(fd, buffer, 0, Math.min(buffer.length, left), null);
+          if (!count) return;
+          content.update(buffer.subarray(0, count));
+          left -= count;
+        }
+        if (!same(fstatSync(fd, { bigint: true })) || !same(lstatSync(file, { bigint: true })) || !workspaceRead(workspace, file)) return;
+        stamps.push([file, String(before.dev), String(before.ino), String(before.mtimeNs), String(before.size), content.digest("hex")]);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return JSON.stringify(stamps);
+  } catch {
+    return;
+  }
 }
 
 /** What a request with a change says besides it. The texts and the path that the change already shows are left out. */

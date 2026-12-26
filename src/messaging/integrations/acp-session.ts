@@ -548,8 +548,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     }
     const requests = options.requests;
     if (!requests || cards.size >= MAX_CARDS) return refuse("Too many requests were waiting.");
-    const stamp = fileStamp(verdict.files);
-    const same = () => canonical(judge(tool, conversation, workspace, SERVER)) === canonical(verdict) && fileStamp(verdict.files) === stamp;
+    const stamp = fileStamp(workspace, verdict.files);
+    if (stamp === undefined) return refuse("The requested files could not be verified.");
+    const same = () => canonical(judge(tool, conversation, workspace, SERVER)) === canonical(verdict) && fileStamp(workspace, verdict.files) === stamp;
     tool.state = "requested";
     const ready = () => live() && pipe.waiting && active === turn && !turn.cancelling && tool.state === "requested";
     const card = requests.add(
