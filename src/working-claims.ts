@@ -1513,7 +1513,7 @@ export class WorkClaims {
           !finish &&
           args.withdraw === undefined &&
           typeof args.to === "string" &&
-          this.db.prepare("SELECT 1 FROM team_worker_requests WHERE action='create' AND state IN ('waiting','quarantined') AND session=?").get(args.to)
+          this.db.prepare("SELECT 1 FROM team_worker_requests WHERE action='create' AND state<>'released' AND session=?").get(args.to)
         )
           throw new ClaimError("reserved", "A temporary worker needs an authorized task offer.");
         finish?.(result);

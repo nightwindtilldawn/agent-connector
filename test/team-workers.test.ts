@@ -426,6 +426,53 @@ test("revoking the delegation cancels an outstanding designated offer without an
   const claim = await s.claims.claimTask(s.caller("existing"), { task: s.scope.task, offer: assigned.offer });
   assert.equal(claim.ok, false);
   assert.equal(s.db.prepare("SELECT 1 FROM work_claims WHERE state='active'").get(), undefined);
+
+  for (const mode of ["allow", "ask"] as const) {
+    const temporary = await setup();
+    temporary.claims.setSettings(project, { mode });
+    const { designation, task, revision, run } = temporary.scope;
+    const grant = await temporary.grant();
+    const created = await temporary.start(grant);
+    const assigned = await temporary.act({ action: "assign", grant, worker: "sample:fresh" });
+    assert.equal(assigned.state, "assigned");
+    await temporary.workers.owner({ action: "revoke", grant, run });
+    const offer = (to: string) => temporary.claims.assignTask(temporary.caller(), { designation, task, revision, to });
+    const retry = await offer("sample:fresh");
+    assert.ok(!retry.ok && retry.code === "reserved", JSON.stringify(retry));
+    assert.equal(temporary.db.prepare("SELECT 1 FROM work_offers WHERE state IN ('pending','held')").get(), undefined);
+    const ordinary = await offer("sample:existing");
+    assert.ok(ordinary.ok);
+    const withdrew = await temporary.claims.assignTask(temporary.caller(), { designation, withdraw: ordinary.offer });
+    assert.ok(withdrew.ok && withdrew.state === "withdrawn");
+    await temporary.workers.owner({ action: "resolve", id: created.id, run });
+    const released = await offer("sample:fresh");
+    assert.ok(released.ok);
+    const accepted = await temporary.claims.claimTask(temporary.caller("fresh"), { task, offer: released.offer });
+    assert.ok(accepted.ok && accepted.state === (mode === "allow" ? "active" : "pending-approval"));
+    temporary.db.close();
+  }
+});
+
+test("withdrawal and a live claim remain available during temporary worker duties", async () => {
+  for (const withdraw of [true, false]) {
+    const s = await setup();
+    s.claims.setSettings(project, { mode: "allow" });
+    const grant = await s.grant();
+    await s.start(grant);
+    const assigned = await s.act({ action: "assign", grant, worker: "sample:fresh" });
+    const { designation, task, run } = s.scope;
+    if (withdraw) {
+      const ended = await s.claims.assignTask(s.caller(), { designation, withdraw: assigned.offer });
+      assert.ok(ended.ok && ended.state === "withdrawn");
+    } else {
+      const held = await s.claims.claimTask(s.caller("fresh"), { task, offer: assigned.offer });
+      assert.ok(held.ok && held.state === "active");
+      await s.workers.owner({ action: "revoke", grant, run });
+      const progress = s.claims.report(s.caller("fresh"), { claim: held.claim, note: "Still working" });
+      assert.ok(progress.ok, JSON.stringify(progress));
+    }
+    s.db.close();
+  }
 });
 
 test("replacement consent is invalid after the named worker changes", async () => {
