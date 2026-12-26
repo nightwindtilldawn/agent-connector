@@ -222,7 +222,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .chev { display: inline-block; transition: transform 120ms ease-out; font-size: 10px; }
 .bar-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bar-count { margin-left: auto; font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--muted); background: var(--code); border-radius: 999px; padding: 0 7px; flex: none; }
+.bar-count { margin-left: auto; font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--color-fg-muted); background: var(--code); border-radius: 999px; padding: 0 7px; flex: none; }
 .rename { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 4px 6px; margin: 2px 0; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--text); }
 .item-menu { position: relative; flex: none; }
 .item-menu-list { position: absolute; right: 0; top: 30px; z-index: 20; min-width: 140px; display: flex; flex-direction: column; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
@@ -394,6 +394,7 @@ dl { margin: 0; }
 .card-detail.card-plan { max-height: min(560px, 60vh); padding: var(--space-3); white-space: normal; font-size: var(--font-size-lg); line-height: 1.55; }
 .card .ui-actions > .ui-field { flex: 1 1 22ch; }
 .card .spacer { flex: 1; }
+.card summary:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
 .card code { font-size: var(--font-size-sm); }
 .card .question { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--gap-inline); min-inline-size: 0; }
 .question legend { max-inline-size: 100%; font-weight: var(--font-weight-semibold); margin-bottom: var(--space-1); }
@@ -925,7 +926,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .t-row.pending .t-label { color: var(--text); }
 
 /* The one live indicator, at the end of the transcript */
-.t-live { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); padding: 2px 8px; min-height: 24px; }
+.t-live { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--color-fg-muted); padding: 2px 8px; min-height: 24px; }
 .t-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #30a46c; flex: none; }
 .t-live.waiting .t-live-dot { background: #e5484d; }
 @media (prefers-reduced-motion: no-preference) {

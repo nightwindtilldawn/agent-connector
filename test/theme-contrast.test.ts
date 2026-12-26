@@ -46,8 +46,8 @@ const ratio = (a: string, b: string) => {
 const TEXT = 4.5;
 const NON_TEXT = 3;
 
-test("reply placeholders and strip metadata use a role that meets AA on their actual surfaces", () => {
-  for (const selector of [".composer textarea::placeholder", ".strip-age", ".strip-work-folder"]) {
+test("reply placeholders, activity labels, counts and strip metadata use a role that meets AA on their actual surfaces", () => {
+  for (const selector of [".composer textarea::placeholder", ".strip-age", ".strip-work-folder", ".t-live {", ".bar-count {"]) {
     const rule = css.slice(css.indexOf(selector), css.indexOf("}", css.indexOf(selector)));
     assert.match(rule, /color: var\(--color-fg-muted\)/, selector);
   }
@@ -58,6 +58,10 @@ test("reply placeholders and strip metadata use a role that meets AA on their ac
     }
   }
 });
+test("expandable request summaries keep the shared focus indicator", () => {
+  assert.match(css, /\.card summary:focus-visible \{[^}]*var\(--color-focus-ring\)/);
+});
+
 /** [foreground, backgrounds, minimum] */
 const PAIRS: Array<[string, string[], number]> = [
   ["fg-primary", ["bg-canvas", "bg-sidebar", "bg-surface", "bg-raised", "bg-inset", "bg-hover", "bg-pressed", "bg-selected", "bg-selected-hover"], TEXT],

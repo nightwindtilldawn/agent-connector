@@ -384,7 +384,9 @@ test("request decisions use the shared contrast pairs and fields, with space for
 
 test("a question card displays choices and a custom answer field and requires an answer before sending", () => {
   const html = card({ kind: "question", questions: [{ question: "Which model?", options: [{ label: "Model A" }], multiSelect: false }] });
-  assert.match(html, /type="radio"/);
+  assert.match(html, /class="ui-checkbox ui-checkbox--long"><input[^>]*type="radio"/);
+  const multi = card({ kind: "question", questions: [{ question: "Which models?", options: [{ label: "Model A" }], multiSelect: true }] });
+  assert.match(multi, /class="ui-checkbox ui-checkbox--long"><input[^>]*type="checkbox"/);
   assert.match(html, />Model A</);
   assert.match(html, /aria-label="Other answer to: Which model\?"/);
   assert.match(html, /class="ui-input"/);

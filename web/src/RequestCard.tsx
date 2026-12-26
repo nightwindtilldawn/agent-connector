@@ -180,9 +180,9 @@ function Questions({ request, busy, action }: Props) {
             );
             // Keep native, initially unselected radios for provider-defined single-choice answers.
             return q.multiSelect ? (
-              <Checkbox key={o.label} label={label} {...props} />
+              <Checkbox multiline key={o.label} label={label} {...props} />
             ) : (
-              <label key={o.label} className="ui-checkbox">
+              <label key={o.label} className="ui-checkbox ui-checkbox--long">
                 <input type="radio" {...props} />
                 {label}
               </label>
