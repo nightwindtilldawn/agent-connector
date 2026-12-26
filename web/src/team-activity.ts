@@ -23,6 +23,7 @@ import {
   sessionName,
   sessionOf,
   stoppedAs,
+  streamName,
   taskState,
   type Tone,
   waitsAs,
@@ -183,6 +184,8 @@ export interface ActivityLine {
   seen: string[];
   /** Whose activity this is, as far as a message of the owner's is concerned. */
   about: string;
+  /** The same in a few words, for a strip of one line: activity is never shown there without it. */
+  brief: string;
 }
 
 /** Whether a session works now, by its agent's word. One said to be in a turn, of which nothing was heard for a while, is neither working nor done. */
@@ -200,13 +203,20 @@ function stateOf(s: TeamSession | undefined): Pick<ActivityLine, "state" | "tone
  * whether what was seen came after one of them or before. Without a message it can be told of, it is the session's own
  * activity and nothing more. `current`: whether the page's data is; a session's state isn't, once it is not.
  */
-export function activityLine(data: TeamPageData, sent: readonly SentMessage[], now: number, current = true): ActivityLine | null {
+export function activityLine(
+  data: TeamPageData,
+  sent: readonly SentMessage[],
+  now: number,
+  current = true,
+  stream: string | null = null,
+  all = sent,
+): ActivityLine | null {
   if (!data.leader) return null;
   const { session } = data.leader;
   const as = current ? stateOf(sessionOf(data, session)) : { state: "Not updated", tone: "off" as const };
-  const about = aboutOf(data, session, sent);
+  const about = aboutOf(data, session, sent, stream, all);
   const line = data.seen?.session === session ? data.seen : null;
-  if (!line) return { session, ...as, seen: ["No activity details available"], about };
+  if (!line) return { session, ...as, seen: ["No activity details available"], ...about };
   const s = sessionOf(data, session);
   const age = now - line.at;
   const quiet = age >= QUIET_AFTER_MS;
@@ -217,17 +227,32 @@ export function activityLine(data: TeamPageData, sent: readonly SentMessage[], n
   ];
   // A turn that has gone quiet is told as that, and as nothing else: it may be in a long step, or over.
   if (quiet && (s?.working || s?.state === "running")) seen.push("Nothing seen since");
-  return { session, ...as, seen, about };
+  return { session, ...as, seen, ...about };
 }
 
-/** What an activity has to do with the owner's messages, by the order of the session's own log and by nothing else. */
-function aboutOf(data: TeamPageData, session: string, sent: readonly SentMessage[]): string {
+/**
+ * What an activity has to do with the owner's messages, by the order of the session's own log and by nothing else.
+ * `sent`: those of the conversation that is shown. A leader has one log for all of them, so the message it is on is
+ * looked for in `all`, and where that one was written elsewhere, the conversation is named.
+ */
+function aboutOf(
+  data: TeamPageData,
+  session: string,
+  sent: readonly SentMessage[],
+  stream: string | null,
+  all: readonly SentMessage[],
+): Pick<ActivityLine, "about" | "brief"> {
   const waits = sent.findLast((m) => m.session === session && (m.state === "sending" || m.state === "waiting" || m.state === "taken"));
   // How that message stands is said beside it, and not here again.
-  if (waits) return `Not tied to your message from ${clock(waits.at)}`;
+  if (waits) return { about: `Not tied to your message from ${clock(waits.at)}`, brief: `Not tied to your message from ${clock(waits.at)}` };
   const after = data.seen?.session === session ? data.seen.after : null;
-  const mine = after === null ? undefined : matchSent(data.conversation, sent).mine.get(after);
-  return mine ? `Since your message from ${clock(mine.at)} reached it` : "Session activity, not tied to a message of yours";
+  const mine = after === null ? undefined : matchSent(data.conversation, all).mine.get(after);
+  if (!mine) return { about: "Session activity, not tied to a message of yours", brief: "Not tied to a message of yours" };
+  const elsewhere = (mine.stream ?? null) === stream ? "" : ` in ${mine.stream ? streamName(data, mine.stream) : "All workstreams"}`;
+  return {
+    about: `Since your message from ${clock(mine.at)}${elsewhere} reached it`,
+    brief: `Since your message ${elsewhere ? elsewhere.trimStart() : `from ${clock(mine.at)}`}`,
+  };
 }
 
 // ---- how a message stands ----
@@ -243,14 +268,18 @@ export interface Delivery {
  * How one message stands, for the line under it, or null where the feed's own words are enough. Queued is only that:
  * whether its session is in a turn, and that it will surely arrive, isn't known by it. Delivered is no answer. That
  * there is none is said of this page alone, since a conversation can be one that isn't read here, and only under the
- * newest message.
+ * newest message. `line`: the line of the conversation that is this message, where one is. What was said before it
+ * answers an earlier message, also when this one was written, and queued, before that was said.
  */
-export function deliveryOf(data: TeamPageData, m: SentMessage, newest: boolean): Delivery | null {
+export function deliveryOf(data: TeamPageData, m: SentMessage, newest: boolean, line?: string): Delivery | null {
   if (m.state === "sending") return { text: sentNote(m), tone: "info", since: null };
   if (m.state === "waiting") return { text: `Not picked up by ${sessionOf(data, m.session)?.agentName ?? "its session"} yet.`, tone: "info", since: m.at };
   if (m.state === "taken") return { text: sentNote(m), tone: "info", since: m.at };
   if (undelivered(m) || !newest) return null;
-  const answered = data.conversation.some((e) => e.kind === "leader-said" && e.session === m.session && e.at >= m.at);
+  const own = data.conversation.findIndex((e) => e.kind === "to-leader" && e.id === line);
+  const answered = data.conversation.some(
+    (e, i) => e.kind === "leader-said" && e.session === m.session && e.workstream === m.stream && (own < 0 ? e.at >= m.at : i > own),
+  );
   return answered ? null : { text: "Delivered. No reply visible here yet.", tone: "info", since: null };
 }
 
@@ -381,6 +410,8 @@ function assignmentOf(data: TeamPageData, t: TeamTask): Assignment {
 
 /** Where the goal in the form that starts a run was taken from. `message`: one that was sent. `draft`: what is in the composer and wasn't. */
 export interface GoalFrom {
+  /** Where a draft came from, even if the project goal is reopened in another conversation. */
+  draftStream?: string | null;
   kind: "message" | "draft";
   text: string;
 }

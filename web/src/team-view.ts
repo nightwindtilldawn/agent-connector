@@ -375,6 +375,14 @@ export const ROOM_WIDTHS = { rail: 760, side: 1100 } as const;
 export const pageParts = (width: number): readonly PagePart[] =>
   width >= ROOM_WIDTHS.side ? ["streams", "main", "side"] : width >= ROOM_WIDTHS.rail ? ["streams", "main"] : ["main"];
 
+/**
+ * Under this height of the room (a short window, or one zoomed in) its parts would leave too little of the
+ * conversation: the header then takes one line, the strip over the composer one line that opens, and the hint under
+ * the field is only read aloud (`data-short` in team.css). Over it, all of them fit with the conversation.
+ */
+export const SHORT_ROOM = 560;
+export const isShort = (height: number): boolean => height < SHORT_ROOM;
+
 // ---- the run ----
 
 export interface RunMeter {
@@ -1801,13 +1809,12 @@ export type Block =
 
 /**
  * The conversation as the page draws it: one list, in the order it was put together (oneConversation in
- * team-compose.ts), with neighbouring updates gathered. A workstream filter drops the updates about other workstreams.
- * What the owner and the leader said, and the run's own lines, are about the whole run, so they stay.
+ * team-compose.ts), with neighbouring updates gathered. A workstream keeps its own turns and task updates.
  */
 export function conversation(data: TeamPageData, filter: Filter): Block[] {
   const out: Block[] = [];
   for (const entry of data.conversation) {
-    if (filter !== null && entry.kind === "update" && entry.workstream !== filter) continue;
+    if (filter !== null && (!("workstream" in entry) || entry.workstream !== filter)) continue;
     if (entry.kind !== "update") {
       out.push({ kind: "entry", entry });
       continue;

@@ -1,4 +1,4 @@
-// The Team page: one project's leader, its one conversation, its plan, its workstreams, tasks with their rubrics, what
+// The Team page: one project's leader, its workstream conversations, its plan, its workstreams, tasks with their rubrics, what
 // waits for the owner, and the run's status (docs/team.md, "The Team page"). It appears only where the owner turned
 // Team on for the project, and it is not the default view.
 //
@@ -40,8 +40,10 @@ import {
   type RoomPrefs,
   roster,
   seenElsewhere,
+  seenIn,
   type SentMessage,
   sendAgain,
+  unsentIn,
   sentNote,
   SIDE_WIDTH,
   undelivered,
@@ -96,6 +98,7 @@ import {
   overwrites,
   notices,
   type PagePart,
+  isShort,
   pageParts,
   type PageState,
   pageState,
@@ -134,7 +137,7 @@ import {
   whyYours,
   workOf,
 } from "./team-view.ts";
-import { unsaved } from "./team-unsaved.ts";
+import { messageKey, unsaved, usedDraft } from "./team-unsaved.ts";
 import { ReportView } from "./ReportView.tsx";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
 import { TeamNow } from "./TeamNow.tsx";
@@ -258,19 +261,164 @@ function useParts(): [HTMLElement | null, (room: HTMLElement | null) => void, re
   return [room, ref, parts];
 }
 
+/** How much of itself an element shows. */
+const sizeOf = (el: Element) => `${el.clientWidth}x${el.clientHeight}`;
+
+/**
+ * Whether the room is short now, measured like its columns. At any height, where the parts of the middle column don't
+ * fit with the least of the conversation that is always kept, the column scrolls as a whole (team.css), and the
+ * conversation holds still in the window: when a notice, the strip or a draft changes its height, the column scrolls
+ * by what that moved the conversation. An owner who reads back keeps the line they are at. Else, when it opens, when the
+ * window changes and when something comes to stand over the conversation, all of the conversation is in view, with a
+ * notice over it if there is one, or with as much of the strip and the composer under it as there is room for.
+ *
+ * An owner who writes needs the end of the column, where the field and the way to send are, and the conversation there
+ * as well. So what stands under the conversation takes no more than the least of it leaves: the draft scrolls in its
+ * field from there on (--team-field), and an opened strip that doesn't fit folds once the owner is in the composer.
+ */
+function useShort(room: HTMLElement | null, foldStrip: () => void): boolean {
+  const [short, set] = useState(false);
+  useLayoutEffect(() => {
+    if (!room) return;
+    const measure = () => set(isShort(room.getBoundingClientRect().height));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(room);
+    return () => watch.disconnect();
+  }, [room]);
+  useLayoutEffect(() => {
+    const main = room?.querySelector<HTMLElement>(".team-main");
+    if (!main) return;
+    /** Where the conversation begins in what is shown of the column, or null before there is one. */
+    let held: number | null = null;
+    let was = { size: "", top: 0, foot: 0, strip: 0, all: "" };
+    // Nothing moves under a pointer that is down: what it was pressed on stays there until it is let go.
+    let pressed = false;
+    const now = () => {
+      const feed = main.querySelector<HTMLElement>(":scope > .team-scroll-wrap");
+      const strip = main.querySelector<HTMLElement>(":scope > .team-now");
+      const foot = main.querySelector<HTMLElement>(":scope > .team-compose");
+      const top = feed?.offsetTop ?? 0;
+      return { feed, strip, foot, top, size: sizeOf(main), all: `${sizeOf(main)} ${main.scrollHeight} ${top}` };
+    };
+    const least = (el: HTMLElement) => Number.parseFloat(getComputedStyle(el).minHeight) || 0;
+    /** What the draft's field can take with the least of the conversation still in view over the strip and the composer. */
+    const share = () => {
+      const { feed, strip, foot, top } = now();
+      const field = foot?.querySelector("textarea");
+      // A strip that is open in a short room folds before the draft gives way.
+      if (!feed || !field || strip?.querySelector(".team-now-opens[aria-expanded=true]")) return;
+      // In a room that isn't short the strip gives way first, down to its own least.
+      const gives = strip && least(strip) ? Math.max(0, strip.offsetHeight - least(strip)) : 0;
+      const others = main.scrollHeight - top - feed.offsetHeight - field.offsetHeight - gives;
+      // One less: at a zoom of 150% a pixel of the page isn't a whole one of the window.
+      const left = `${Math.max(0, Math.floor(main.clientHeight - least(feed) - others - 1))}px`;
+      if (main.style.getPropertyValue("--team-field") !== left) main.style.setProperty("--team-field", left);
+    };
+    /** The owner is in the composer, and what is under the conversation doesn't fit with it. */
+    const makeRoom = () => {
+      const { foot } = now();
+      if (!pressed && foot?.contains(document.activeElement) && main.scrollHeight > main.clientHeight) foldStrip();
+    };
+    const settle = () => {
+      const { feed, strip, foot, top, size, all } = now();
+      if (!feed) return;
+      const scroll = feed.querySelector(".team-scroll");
+      const readsBack = !!scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= 48;
+      const [stripNow, footNow] = [strip?.offsetHeight ?? 0, foot?.offsetHeight ?? 0];
+      // The strip folded for the owner who writes, or the draft or what is said under it changed.
+      const writes = !!foot?.contains(document.activeElement) && held !== null && (footNow !== was.foot || stripNow < was.strip);
+      if (writes) main.scrollTop = main.scrollHeight;
+      else if (held === null || (!readsBack && (size !== was.size || top !== was.top)))
+        main.scrollTop = main.querySelector(":scope > .team-top .ui-notice") ? top + feed.offsetHeight - main.clientHeight : top;
+      else main.scrollTop = top - held;
+      held = top - main.scrollTop;
+      was = { size, top, foot: footNow, strip: stripNow, all };
+      makeRoom();
+    };
+    // A scroll that comes with other heights than those it was settled at isn't the owner's, and is settled next.
+    const moved = () => {
+      const { feed, top, all } = now();
+      if (feed && all === was.all) held = top - main.scrollTop;
+      // The browser scrolls to what the keyboard comes to.
+      makeRoom();
+    };
+    // The field's share is set in the next frame: within this one it would change what is being observed.
+    let frame = 0;
+    const sizes = new ResizeObserver(() => {
+      settle();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(share);
+    });
+    const watch = () => {
+      sizes.disconnect();
+      for (const part of [main, ...main.children]) sizes.observe(part);
+    };
+    share();
+    settle();
+    watch();
+    const parts = new MutationObserver(watch);
+    parts.observe(main, { childList: true });
+    const down = () => {
+      pressed = true;
+    };
+    // After the click that this belongs to.
+    const up = () => {
+      if (pressed) setTimeout(makeRoom);
+      pressed = false;
+    };
+    main.addEventListener("scroll", moved);
+    main.addEventListener("focusin", makeRoom);
+    main.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      sizes.disconnect();
+      parts.disconnect();
+      main.removeEventListener("scroll", moved);
+      main.removeEventListener("focusin", makeRoom);
+      main.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
+  }, [room, foldStrip]);
+  return short;
+}
+
 /**
  * The conversation's own scroll. It stays at its end while the owner is there, and where they are while they read
  * back: a line that arrives then moves nothing, and a button says that there is more and goes to it. It opens at
  * the mark of what is new, or at the end.
  */
-function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: number; onEnd: () => void; children: ReactNode }) {
+function Scroller({
+  stamp,
+  unread,
+  short,
+  onEnd,
+  children,
+}: {
+  stamp: string;
+  unread: number;
+  /** In a short room the button has a place of its own beside the conversation, and is its icon. */
+  short: boolean;
+  onEnd: () => void;
+  children: ReactNode;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const opened = useRef(false);
   const [away, setAway] = useState(false);
+  // The size the last scroll was measured at. The browser tells of a scroll before it tells of a new size, so a scroll
+  // at another size isn't the owner's: at the end, the room stays there.
+  const size = useRef("");
   const measure = () => {
     const el = box.current;
     if (!el) return;
+    if (size.current !== sizeOf(el)) {
+      if (size.current && atEnd.current) el.scrollTop = el.scrollHeight;
+      size.current = sizeOf(el);
+    }
     const end = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     atEnd.current = end;
     setAway(!end);
@@ -289,14 +437,25 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
     measure();
   }, [stamp]);
-  // A diagram is drawn a moment after its words: at the end of the feed the room stays at the end.
+  // A diagram is drawn a moment after its words, and the window, the strip and the draft change how much of the feed is
+  // shown: at the end of the feed the room stays at the end. Elsewhere the line at the top stays where it is.
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    return onGrew(el, () => {
+    const follow = () => {
       if (atEnd.current) el.scrollTop = el.scrollHeight;
-    });
+      size.current = sizeOf(el);
+    };
+    const watch = new ResizeObserver(follow);
+    watch.observe(el);
+    const off = onGrew(el, follow);
+    return () => {
+      off();
+      watch.disconnect();
+    };
   }, []);
+  const latest = unread > 0 ? `${unread} new · Jump to latest` : "Jump to latest";
+  const toLatest = () => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
   return (
     <div className="team-scroll-wrap">
       <div className="team-scroll" ref={box} onScroll={measure}>
@@ -304,14 +463,13 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
       </div>
       {away && (
         <div className="team-latest">
-          <PressButton
-            size="sm"
-            icon={<ChevronDownIcon />}
-            subject="latest"
-            onPress={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
-          >
-            {unread > 0 ? `${unread} new · Jump to latest` : "Jump to latest"}
-          </PressButton>
+          {short ? (
+            <PressIcon size="sm" label={latest} icon={<ChevronDownIcon />} subject="latest" onPress={toLatest} />
+          ) : (
+            <PressButton size="sm" icon={<ChevronDownIcon />} subject="latest" onPress={toLatest}>
+              {latest}
+            </PressButton>
+          )}
         </div>
       )}
     </div>
@@ -350,11 +508,8 @@ export function TeamPage({
     return () => window.removeEventListener("storage", kept);
   }, []);
   const place = placeOf(prefs, project.id);
-  // The mark of what is new stays where it was when the room opened, while the owner reads on.
-  const [seenAtOpen] = useState(place.seen);
   // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
   const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
-  const [draft = "", setDraft] = useUnsaved<string>(`message:${sampleState() === null ? project.id : "sample"}`);
   // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
   // Kept as the form keeps them (StartRun), by the project that is shown.
   const goalOf = load?.state === "sample" ? load.data.project : project.id;
@@ -406,7 +561,11 @@ export function TeamPage({
     else if (jump.to === "who-leads") arriveAt(leading.current?.querySelector("select") ?? leading.current);
     else arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
   }, [jump]);
-  const [, roomRef, parts] = useParts();
+  const [roomBox, roomRef, parts] = useParts();
+  // Whether all of the strip is shown in a short room, where it is one line until the owner opens it.
+  const [stripOpen, setStripOpen] = useState(false);
+  const foldStrip = useCallback(() => setStripOpen(false), []);
+  const short = useShort(roomBox, foldStrip);
   const sideWidth = prefs.sideWidth;
   // The overview's width is the owner's while it stands beside the conversation. Over it, the stylesheet's.
   const beside = parts.includes("side");
@@ -430,6 +589,23 @@ export function TeamPage({
       : load.state === "ready"
         ? composeTeam(load.answers, { ...context, project: project.id })
         : null;
+  const rows = data ? streamRows(data) : [];
+  const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
+  // An archived workstream with unsent words in it is listed, and stays open until the owner leaves it: when its draft
+  // was cleared or went out, what is typed next isn't another conversation's.
+  const unsent = data ? unsentIn(data, (stream) => unsaved.get(messageKey(here, stream)), mail.sent) : null;
+  const [stays, setStays] = useState<string | null>(null);
+  const holds = place.stream !== null && (place.stream === stays || unsent?.has(place.stream)) ? place.stream : null;
+  if (holds !== stays) setStays(holds);
+  const team = data ? roster(data, new Set([...(unsent ?? []), ...(holds === null ? [] : [holds])])) : null;
+  const canOpen = (stream: string | null) => stream === null || !!team?.workstreams.some((w) => w.id === stream) || rows.some((r) => r.id === stream);
+  const shown = canOpen(place.stream) ? place.stream : null;
+  const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
+  const seen = seenIn(place, shown);
+  const [opened, setOpened] = useState({ stream: shown, seen });
+  if (opened.stream !== shown) setOpened({ stream: shown, seen });
+  const seenAtOpen = opened.stream === shown ? opened.seen : seen;
+  const [draft = "", setDraft] = useUnsaved<string>(messageKey(here, shown));
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
   // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
   // read, the read works out itself from the board it is answered (team-source.ts): nothing an earlier read showed
@@ -497,7 +673,6 @@ export function TeamPage({
     setPlaced((ids) => [...ids, id]);
     return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
   }, []);
-  const mail = useSent(project.id, sampleState() !== null, () => refresh.dispatchEvent(new Event("change")));
   const again = (
     <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
       Try again
@@ -510,7 +685,7 @@ export function TeamPage({
         <Notice tone="neutral">Reading the team…</Notice>
       </div>
     );
-  if (!data)
+  if (!data || !team)
     return (
       <div className="team team--plain">
         <h1>{project.name}</h1>
@@ -527,10 +702,6 @@ export function TeamPage({
     );
 
   const state = pageState(data);
-  const rows = streamRows(data);
-  const team = roster(data);
-  const shown = team.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
-  const only = team.sessions.some((s) => s.session === place.session) ? place.session : null;
   const waiting = needs(data, shown);
   // What session organization asks: every question, or those about the workstream or the session that is shown.
   const organization = data.organization ?? null;
@@ -581,6 +752,7 @@ export function TeamPage({
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
     keep((now) => withPlace(now, project.id, next));
+    setSearch(null);
     setDrawer(null);
   };
   const railInline = parts.includes("streams");
@@ -625,7 +797,7 @@ export function TeamPage({
     const next = goalFrom(kind, text, goal, from, keptGoals(goalOf));
     setKeptGoals(next.kept.length ? next.kept : undefined);
     setGoal(text);
-    setFrom(next.from);
+    setFrom(kind === "draft" ? { ...next.from, draftStream: shown } : next.from);
     setSheet("start");
   };
   // Nothing inside a dialog opens another surface behind it (docs/ui-components.md, "Dialogs"): a dialog is modal, and
@@ -648,7 +820,8 @@ export function TeamPage({
     streamSaved(typed);
     setSheet((now) => (now === "new-stream" ? null : now));
   };
-  const to = recipient(data, fresh);
+  const destination = (state: Fresh) => ({ ...recipient(data, state), stream: shown ?? undefined });
+  const to = destination(fresh);
   const options = leaderOptions(data);
   const items = feed(data, { stream: shown, session: only, text: search ?? "" }, mail.sent, seenAtOpen);
   const end = feedEnd(items);
@@ -680,6 +853,7 @@ export function TeamPage({
       ref={roomRef}
       data-state={state}
       data-sample={sample || undefined}
+      data-short={short || undefined}
       data-rail={railInline ? "inline" : drawer === "rail" ? "open" : "closed"}
       data-side={sideInline ? (prefs.side ? "inline" : "hidden") : drawer === "side" ? "open" : "closed"}
     >
@@ -720,8 +894,10 @@ export function TeamPage({
             />
           )}
           <div className="team-main-title">
-            <h1 ref={heading}>{title}</h1>
-            <p className="team-meta" title={about}>
+            <h1 ref={heading} title={short ? `${title} · ${about}` : undefined}>
+              {title}
+            </h1>
+            <p className={short ? "sr-only" : "team-meta"} title={about}>
               {about}
             </p>
           </div>
@@ -884,8 +1060,8 @@ export function TeamPage({
               {filteredBy !== null && (
                 <p className="team-meta">
                   {only !== null
-                    ? `Only what ${filteredBy} said, and what was written to it.`
-                    : `Only updates about ${filteredBy}, with what you and the leader said.`}
+                    ? `Team activity for ${filteredBy}.`
+                    : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                     Show everything
                   </PressButton>
@@ -896,10 +1072,12 @@ export function TeamPage({
         </div>
         {tab === "talk" ? (
           <Scroller
+            short={short}
+            key={JSON.stringify([shown, only])}
             stamp={`${items.length}:${items.at(-1)?.id}`}
-            unread={unreadCount(items, Math.max(place.seen, seenAtOpen))}
+            unread={unreadCount(items, Math.max(seen, seenAtOpen))}
             onEnd={() => {
-              if (end > place.seen) keep((now) => readTo(now, project.id, end));
+              if (end > seen && !only && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
             }}
           >
             <Conversation
@@ -907,6 +1085,7 @@ export function TeamPage({
               filter={shown}
               items={items}
               narrowed={filteredBy !== null || !!search?.trim()}
+              searching={!!search?.trim()}
               seeTask={seeTask}
               seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)}
               seeNeed={seeNeed}
@@ -925,9 +1104,21 @@ export function TeamPage({
                 mail.send(go);
               }}
               dismiss={(m) => mail.dismiss(m.id)}
+              canEdit={(m) => canOpen(m.stream ?? null)}
               takeBack={(m) => {
+                // Editing a failed thread send from All must restore it to that thread's draft. Where that can't be
+                // shown, the record stays: it has the only copy of the words.
+                const stream = m.stream ?? null;
+                if (!canOpen(stream)) return;
                 mail.dismiss(m.id);
-                setDraft(draft.trim() ? `${draft.trimEnd()}\n${m.text}` : m.text);
+                const key = messageKey(here, stream);
+                const previous = unsaved.get(key) as string | undefined;
+                const next = previous?.trim() ? `${previous.trimEnd()}\n${m.text}` : m.text;
+                if (stream === shown) setDraft(next);
+                else {
+                  unsaved.set(key, next);
+                  setPlace({ stream, session: null });
+                }
                 arriveAt(field.current);
               }}
             />
@@ -940,32 +1131,38 @@ export function TeamPage({
             </div>
           </div>
         )}
+        <TeamNow
+          data={data}
+          sent={mail.sent}
+          stream={shown}
+          session={only}
+          current={sample || fresh !== "stale"}
+          fixed={sample ? data.at : undefined}
+          narrow={!railInline}
+          short={short}
+          whole={stripOpen}
+          onWhole={setStripOpen}
+          list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
+          openSession={sample ? undefined : openSession}
+          seePlan={seePlan}
+          seeNeed={seeCard}
+          seeTask={seeTask}
+          seeTasks={() => {
+            setPlace({ stream: null, session: null });
+            setTab("tasks");
+          }}
+        />
         <footer className="team-compose">
-          <TeamNow
-            data={data}
-            sent={mail.sent}
-            current={sample || fresh !== "stale"}
-            fixed={sample ? data.at : undefined}
-            narrow={!railInline}
-            list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
-            openSession={sample ? undefined : openSession}
-            seePlan={seePlan}
-            seeNeed={seeCard}
-            seeTask={seeTask}
-            seeTasks={() => {
-              setPlace({ stream: null, session: null });
-              setTab("tasks");
-            }}
-          />
           <TeamComposer
             data={data}
             to={to}
-            toNow={() => recipient(data, fresh === "stale" ? fresh : room.fresh())}
+            toNow={() => destination(fresh === "stale" ? fresh : room.fresh())}
             sent={mail.sent}
             send={mail.send}
             draft={draft}
             setDraft={setDraft}
             note={note}
+            shortRoom={short}
             // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
             startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
             field={field}
@@ -1065,7 +1262,7 @@ export function TeamPage({
           done={(started, from) => {
             setSheet(null);
             // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
-            if (from?.kind === "draft" && draft.trim() === started) setDraft(undefined);
+            usedDraft(here, started, from);
           }}
         />
       </Dialog>
@@ -1506,12 +1703,14 @@ export function Conversation({
   filter,
   items = feed(data, { ...NO_FILTER, stream: filter }),
   narrowed = filter !== null,
+  searching = false,
   seeTask,
   seeEarlier,
   seeNeed,
   seePlan,
   again,
   takeBack,
+  canEdit = () => true,
   dismiss,
   openSession,
   asGoal,
@@ -1523,6 +1722,7 @@ export function Conversation({
   items?: FeedItem[];
   /** A filter or a search is on, so an empty feed isn't an empty conversation. */
   narrowed?: boolean;
+  searching?: boolean;
   seeTask: (task: string) => void;
   /** Reads more of the run's updates than are shown. */
   seeEarlier?: () => void;
@@ -1535,6 +1735,8 @@ export function Conversation({
    */
   again?: (message: SentMessage, drawn: Again) => void;
   takeBack?: (message: SentMessage) => void;
+  /** Whether the conversation a message was written in can be shown, so that it can be taken back there. */
+  canEdit?: (message: SentMessage) => boolean;
   /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
   dismiss?: (message: SentMessage) => void;
   /** Opens the own conversation of whoever a message was written to. */
@@ -1557,13 +1759,15 @@ export function Conversation({
   if (!items.length) {
     const nothing = (
       <EmptyState>
-        {narrowed
-          ? earlier
-            ? "Nothing in the updates read so far matches."
-            : "Nothing in the conversation matches."
-          : data.leader
-            ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
-            : "No conversation yet. Choose a leader, then write to it or start a run."}
+        {filter !== null && !searching && !earlier
+          ? "No messages or updates in this workstream yet."
+          : narrowed
+            ? earlier
+              ? "Nothing in the updates read so far matches."
+              : "Nothing in the conversation matches."
+            : data.leader
+              ? "Nothing has been said yet. Write to the leader below, or start a run to give the team a goal."
+              : "No conversation yet. Choose a leader, then write to it or start a run."}
       </EmptyState>
     );
     if (!narrowed || !earlier) return nothing;
@@ -1599,22 +1803,24 @@ export function Conversation({
               )}
             </li>
           );
+        const thread = filter === null && "stream" in i && i.stream ? ` · ${streamName(data, i.stream)}` : "";
         if (i.kind === "owner") {
           const failed = i.sent ? undelivered(i.sent) : false;
-          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest);
+          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest, i.id);
           // Where sending it again would go, said on the button; or why it isn't offered.
           const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
           // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
           // in the project and the run that are shown. Either acts only while that is what it was when it began.
           const resendOn =
             i.sent && resend && resend.session !== null
-              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, leading: resend.leading }])
+              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, stream: i.sent.stream, leading: resend.leading }])
               : "";
           return (
             <li key={i.id} className={`team-line team-line--owner${i.id === newest ? " team-line--newest" : ""}`} data-state={i.sent?.state}>
               {/* Whom it was written to is that message's own, and stays when another session leads. */}
               <div className="team-meta team-sent-to">
                 You · {clock(i.at)}
+                {thread}
                 {i.goal ? " · Run goal" : ""}
                 {i.to && ` · to ${sessionName(data, i.to)}`}
                 {i.sent?.state === "started" && !stands ? " · Delivered" : ""}
@@ -1646,6 +1852,9 @@ export function Conversation({
                 </FieldMessage>
               )}
               {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
+              {i.sent && failed && takeBack && !canEdit(i.sent) && (
+                <FieldMessage tone="info">Its workstream isn't in this project any more, so it can't be edited there. Its words stay here.</FieldMessage>
+              )}
               {i.sent && failed && (again || takeBack) && (
                 <Actions align="end">
                   {again &&
@@ -1671,7 +1880,7 @@ export function Conversation({
                       It arrived: remove this
                     </PressButton>
                   )}
-                  {takeBack && (
+                  {takeBack && canEdit(i.sent) && (
                     <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", i.sent.id, i.sent.text])} onPress={() => i.sent && takeBack(i.sent)}>
                       Edit it
                     </PressButton>
@@ -1684,7 +1893,10 @@ export function Conversation({
         if (i.kind === "note")
           return (
             <li key={i.id} className="team-line team-line--note">
-              <div className="team-meta">Message to the leader · {clock(i.at)}</div>
+              <div className="team-meta">
+                Message to the leader · {clock(i.at)}
+                {thread}
+              </div>
               <Long>{i.text}</Long>
             </li>
           );
@@ -1703,7 +1915,7 @@ export function Conversation({
             <li key={i.id} className="team-msg">
               <Avatar agent={agent} />
               <div className="team-msg-body">
-                {head("Leader")}
+                {head("Leader", thread && <span className="team-meta">{thread}</span>)}
                 <Long>{i.text}</Long>
               </div>
             </li>

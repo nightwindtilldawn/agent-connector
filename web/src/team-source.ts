@@ -10,6 +10,7 @@ import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
 import { organizationSaid } from "./session-places.ts";
 import { projectLeaders, rolesHeld } from "./team-compose.ts";
+import { threadIndex } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 import { claimsStepRefused } from "./team-setup.ts";
@@ -135,6 +136,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         projectWakes: all?.wakes ?? [],
         messaging: policy?.policy.enabled ?? null,
         workstreams: streams.workstreams,
+        threads: await threadIndex(streams.workstreams),
         candidates: candidates?.candidates ?? null,
         updates,
         unlisted: unlisted.filter((s) => s !== null),

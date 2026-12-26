@@ -237,7 +237,7 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   );
   // And the composer asks who it writes to at the moment of the press too, to refuse and for nothing else.
   assert.match(source("TeamComposer.tsx"), /const go = outgoingAs\(to, toNow\(\), draft\);/);
-  assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => recipient\(data, fresh === "stale" \? fresh : room\.fresh\(\)\)\}/);
+  assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => destination\(fresh === "stale" \? fresh : room\.fresh\(\)\)\}/);
 });
 
 test("B4: two sessions with one title are told apart in the leader's menu, and a menu is moved until all of it is in the window", async () => {
