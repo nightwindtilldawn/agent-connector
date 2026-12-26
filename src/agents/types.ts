@@ -1,6 +1,7 @@
 // The shape every agent follows. An agent only describes its own files and
 // formats; the engine does the reading, storing and counting.
 
+import type { TurnEnding } from "../api-types.ts";
 import type { PlanAdapter } from "../run-plan.ts";
 
 export type AgentId = string;
@@ -61,6 +62,18 @@ export interface TurnMark {
   phase: "start" | "end";
   /** When the log says it happened. */
   at?: number;
+  /**
+   * The client's own name for the turn, where its log gives one. An id (a string) is one turn's for good. A number is
+   * given again when a session is taken back to an earlier turn, so there a turn is its number and its start. Two
+   * names are two turns, however close their marks. Which turn a mark is of is worked out in one place
+   * (src/turn-records.ts, decide).
+   */
+  turn?: string | number;
+  /**
+   * On an end mark, how the turn ended, only where the log itself says so. Left out, the log says no more than
+   * that the turn ended. That a turn was cut off by its process going is never a log's to say (src/turn-records.ts).
+   */
+  ended?: Exclude<TurnEnding, "interrupted" | "unknown">;
 }
 
 /** Where a parser writes what a line says. */
@@ -96,8 +109,12 @@ export interface ConversationItem {
 export interface Agent {
   id: AgentId;
   name: string;
-  /** Every transcript file this agent has on this computer. */
-  discover(): string[];
+  /**
+   * Every transcript file this agent has on this computer. With `sessions` (their ids), those that can hold a line of one
+   * of these: what stands in a folder named for another session may be left out, and a folder that is there and can't be
+   * listed throws. That is asked in a step that nothing may interrupt, so it lists no folder it needn't.
+   */
+  discover(sessions?: ReadonlySet<string>): string[];
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];

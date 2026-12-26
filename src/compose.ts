@@ -1,0 +1,494 @@
+// The engine's parts, put together one way: src/main.ts runs them, and the team rehearsal (test/team/) runs the same
+// ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
+// server, timer or process of its own.
+import type { Agent } from "./agents/types.ts";
+import { WAKE_REASONS } from "./api-types.ts";
+import { openDb, type Db } from "./db.ts";
+import { Engine } from "./engine.ts";
+import { sameGrokConversation } from "./grok-recovery.ts";
+import { Registry } from "./registry/registry.ts";
+import { recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
+import { followTurns, type TurnMeasurer, TurnRecords } from "./turn-records.ts";
+import { ownCalls, TurnChanges } from "./turn-changes.ts";
+import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
+import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
+import { listedTools, offeredTool } from "./messaging/agent-api.ts";
+import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
+import { BindLimiter, Grants } from "./messaging/grants.ts";
+import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
+import { PolicyStore } from "./messaging/policy.ts";
+import type { AgentSessionPrincipal } from "./messaging/principal.ts";
+import { nativeRoot } from "./native-start.ts";
+import { Projects } from "./messaging/projects.ts";
+import { directoryId } from "./messaging/project-consent.ts";
+import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type ToolCall } from "./messaging/agent-tools.ts";
+import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
+import { publishPlanTool } from "./plan-reports.ts";
+import { Contact } from "./messaging/contact.ts";
+import { TeamBaselines } from "./team-baselines.ts";
+import { TeamPlans } from "./team-plans.ts";
+import { TeamRuns } from "./team-runs.ts";
+import { TeamWakes } from "./team-wakes.ts";
+import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
+import { sessionProject } from "./session-projects.ts";
+import { Organizer } from "./organize.ts";
+import { organizeTools } from "./organize-tools.ts";
+import { WorkClaims } from "./working-claims.ts";
+import { callerOf, workingStateTools } from "./working-claims-tools.ts";
+import { WorkGuidelines } from "./working-guidelines.ts";
+import { guidelinesTool } from "./working-guidelines-tools.ts";
+import { ledgerOwners } from "./session-hierarchy.ts";
+import { hierarchyRelation } from "./working-reviews.ts";
+import { WorkingState } from "./working-state.ts";
+import { sessionStanding, Workstreams } from "./workstreams.ts";
+import { checkouts } from "./workstream-checkouts.ts";
+import { logOnce } from "./log-once.ts";
+import { SessionView } from "./messaging/session-view.ts";
+import { exchangeBudget, sessionRate } from "./messaging/limiters.ts";
+import type { TeamLimits } from "./config.ts";
+import { Messenger } from "./messaging/messenger.ts";
+import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
+import type { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
+import { SessionMemory } from "./knowledge/session-memory.ts";
+
+export interface ComposeOptions {
+  /** The ledger's file: opened here, and brought up to date if an earlier version wrote it. */
+  ledger: string;
+  dataDir: string;
+  /** The agents whose logs the engine reads. */
+  agents: Agent[];
+  /** The agents that take part in messaging, each with the capabilities it has. */
+  integrations: (db: Db) => Integrations;
+  /** The owner's Claude reads, once the server has started them: a reset or a revocation reaches them too. */
+  reads?: () => ReturnType<typeof createWorkbenchClaudeReads> | undefined;
+  /** Free memory now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
+  freeMemoryMb?: () => number;
+  /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
+  teamLimits?: TeamLimits;
+}
+
+export type EngineParts = ReturnType<typeof composeEngine>;
+
+/** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
+export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits }: ComposeOptions) {
+  const db = openDb(ledger);
+  const engine = new Engine(db, agents);
+  const integrations = register(db);
+  if (!integrations.checksBilling) throw new Error("The engine requires billing enforcement.");
+  // Subordinate agent sessions never take part in messaging: no messaging without the ledger's session owners.
+  if (!integrations.checksOwnership) throw new Error("Agent messaging needs the session owners from the ledger.");
+  const access = new AgentAccess(db);
+  const projects = new Projects(db);
+  const policy = new PolicyStore(dataDir);
+  // Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
+  // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
+  const teamRuns = new TeamRuns(db, {
+    settings: (project) => workClaims.settings(project),
+    // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
+    reviewerChanged: (change) => workClaims.reviewerChanged(change),
+    agentChanged: (change) => workClaims.agentChanged(change),
+    acted: () => workClaims.runActed(),
+    approved: (task) => workClaims.taskApproved(task),
+    // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
+    offered: (agent, tool) => offered(agent, tool),
+    agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],
+    planRefused: (run) => workClaims.planRefused(run),
+    onChange: () => engine.emit("change"),
+  });
+  // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.
+  const snapshots = new WorkspaceSnapshots(dataDir);
+  const teamBaselines = new TeamBaselines(db, {
+    snapshots,
+    // The folder its client has it in now. The one its log named last is in the ledger.
+    folderNow(session) {
+      const split = session.indexOf(":");
+      return integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
+    },
+    placeNow: (folder) => projects.onlyPlace(folder),
+    left: (session) => teamWakes.left(session),
+    teamOn: (project) =>
+      project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
+    onChange: () => engine.emit("change"),
+  });
+  // Everything handed over to a session in a project with Team on waits for a look at its folder.
+  integrations.beforeHandoff = (agent, sessionId) => teamBaselines.beforeHandoff(`${agent}:${sessionId}`);
+  const messenger = new Messenger(db, integrations, {
+    projects,
+    access,
+    policy: () => policy.get(),
+    limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), teamRuns.limiter],
+    // What a message to a blocked worker is recorded as goes by the ledger at that moment (src/working-claims.ts).
+    writing: () => workClaims.teamWriting(),
+  });
+  // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
+  // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
+  // session the owner designated to offer work. Nothing reads it to allow or refuse a call. A team wake-up waits for a
+  // session whose client is known not to have listed the tools.
+  const readiness = new Readiness();
+  const readinessDeps: ReadinessDeps = {
+    integrations,
+    get grants() {
+      return grants;
+    },
+    access,
+    readiness,
+    // The registry is opened further down; this runs only when the owner's view is read.
+    recorded: (integration) => recordedToolStartup(registry, integration),
+    catalog: (integration) =>
+      // The server adds the private memory transport to this same object once it starts: its tools stay out of every other list.
+      listedTools(tools, integrations, integration, (messaging as { memoryIntegration?: AgentIntegration }).memoryIntegration).map((t) => ({
+        ...t,
+        requiredTrust: (tools.get(t.name) as AgentTool).requiredTrust,
+      })),
+  };
+  const toolDeps = {
+    messenger,
+    view: new SessionView(integrations, projects, access),
+    integrations,
+    policy: () => policy.get(),
+    readiness: (sessions: ReadinessSubject[]) => readinessOf(readinessDeps, sessions),
+    // A session that could offer a task now: the designated write's own checks, read for this very call. A plain
+    // read: listing sessions records no sighting of the Leader and settles nothing.
+    seesPeerReadiness: (call: ToolCall) => workClaims.couldAct(callerOf(call), "offer"),
+  };
+  const tools = new AgentTools()
+    .register(whoamiTool)
+    .register(listSessionsTool(toolDeps))
+    .register(sendMessageTool(toolDeps))
+    .register(getRepliesTool(toolDeps))
+    .register(publishPlanTool(db, () => engine.emit("change")));
+  // Shared Working State: agents claim tasks in their own project, under the owner's per-project setting
+  // (docs/working-state-claiming.md). The server's owner routes use the same instances, so an owner edit and its
+  // effects on claims commit together.
+  const workingState = new WorkingState(db);
+  // Uncached: a decision reads the project boundary as it is now. The claims and the guidelines place a session with
+  // this one function, so both see the same project for it.
+  const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  const hierarchy = hierarchyRelation(ledgerOwners(db, agents));
+  // A session as its integration sees it now. A check that couldn't be made now is reported as that, not as a verdict.
+  const sessionNow = async (principal: AgentSessionPrincipal, integration: string) => {
+    const sessions = integrations.get(integration)?.sessions;
+    const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
+    if (eligible?.ok) return { workspace: eligible.session.workspace };
+    return isUnavailable(eligible) ? { unavailable: true as const } : null;
+  };
+  // Team plans (docs/team.md): a run's leader proposes with propose_plan, inside the claims' agent write; the owner's
+  // approval creates the workstream and the tasks through the owner's own paths, in one transaction.
+  // Whether a call of an agent's sessions to a tool would be let through, by the dispatcher's own reading of the tools
+  // its integration declares.
+  const offered = (agent: string, tool: string) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool);
+  const teamPlans = new TeamPlans(db, {
+    state: workingState,
+    runs: teamRuns,
+    workstreams: {
+      ownerWithin: (at) => workstreams.ownerWithin(at),
+      createRefusal: (project, name) => workstreams.createRefusal(project, name),
+    },
+    settings: (project) => workClaims.settings(project),
+    access: (principal, integration) => access.check(principal, integration).ok,
+    sessionNow,
+    // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
+    // and the dispatcher's reading of the tools its agent's integration declares.
+    review: () => workClaims.planReview(),
+    offered,
+    delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
+    decided: (decision) => workClaims.planDecided(decision),
+    shown: (shown) => workClaims.workstreamShown(shown),
+    organized: (workstream) => organizer.wordsOf(workstream),
+    onChange: () => engine.emit("change"),
+  });
+  // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
+  // recorded no history is current, and nothing completes by the rule.
+  const turnLogs: { now?: TurnLogs } = {};
+  // Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
+  // messenger's sender for them is taken here, once, and held by this module alone. main.ts runs their pass on a timer.
+  const teamWakes = new TeamWakes(db, {
+    runs: teamRuns,
+    integrations,
+    access,
+    projectNow: (folder) => projects.onlyProject(folder),
+    leadsTo: (folder) => projects.leadsTo(folder),
+    send: messenger.engineSender("team-wakes"),
+    settings: (project) => workClaims.settings(project),
+    readiness: (sessions) => readinessOf(readinessDeps, sessions),
+    freeMemoryMb,
+    ...(teamLimits && { limits: () => teamLimits }),
+    onChange: () => engine.emit("change"),
+  });
+  // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
+  // list_tasks answer showed it.
+  const [stands, shows] = [
+    teamStands(
+      db,
+      (run, task) => workClaims.owes(run, task),
+      (run, task) => workClaims.leaderBlind(run, task),
+    ),
+    teamShows(db),
+  ];
+  for (const reason of WAKE_REASONS) {
+    teamWakes.stands.register(reason, stands[reason]);
+    teamWakes.shows.register(reason, shows[reason]);
+  }
+  const workClaims = new WorkClaims(db, workingState, {
+    organization: {
+      answer: (caller, project, args, at) => organizer.answer(caller, project, args, at),
+      again: (caller, project, args) => organizer.again(caller, project, args),
+      replaced: (project, at) => organizer.replaced(project, at),
+    },
+    scopeIdentity: (project) => nativeRoot(projects, project),
+    scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
+    access,
+    projectOf,
+    projectNow: (workspace) => projects.onlyProject(workspace),
+    // For the owner's approval of a request, or designation of a session.
+    sessionNow,
+    // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
+    // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
+    // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
+    sessionsListed: async () => {
+      const listed = [];
+      for (const integration of integrations.all()) {
+        try {
+          for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
+        } catch {}
+      }
+      return listed;
+    },
+    // For a leader's offer: messaging's own contact rules, read from messaging's records. Nothing is sent or approved.
+    contact: new Contact({
+      integrations,
+      records: { projects, access, exchanges: messenger.exchanges, journal: messenger.journal },
+      policy: () => policy.get(),
+    }),
+    // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
+    // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
+    related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+    // For a plan's card: the grants a session's next call would be decided under. Read when a card is asked for.
+    connections: (session) => grants.held(session),
+    team: teamRuns,
+    plans: teamPlans,
+    teamWork: {
+      completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
+      causes: teamWakes,
+      logs: () => turnLogs.now,
+      folders: teamBaselines,
+      ownCalls: (session, turnAt, endAt) => ownCalls(db, engine, session, turnAt, endAt),
+      offered,
+      // Where a channel can tell "can't be read now" from "not known", that read: the first is asked again, the second didn't arrive.
+      reply: (agent, session, id) => {
+        const replies = integrations.get(agent)?.replies;
+        return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
+      },
+      heard: (to, only) => messenger.follow(Date.now(), to, only),
+      failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
+    },
+    onChange: () => engine.emit("change"),
+  });
+  // What is sent for the owner is an answer to what a blocked worker waits for, whichever way it went.
+  integrations.replying = (agent, sessionId) => workClaims.replying(`${agent}:${sessionId}`);
+  // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
+  teamRuns.reconcile();
+  // A wake-up an earlier engine left in the middle of its send is recorded as uncertain now, and is never sent again.
+  teamWakes.reconcile();
+  // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
+  // the claims never read it, and list_tasks is given only a version number to show.
+  const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
+  projects.onUnregister = (project) => {
+    workClaims.suspendProject(project);
+    queueMicrotask(() => engine.emit("change"));
+  };
+  // The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
+  // Its advice depends on what the projects have on, so that is read anew each time.
+  for (const tool of workingStateTools(workClaims, workGuidelines, {
+    takes: (caller) => organizer.takes(caller),
+    asks: (caller) => organizer.asks(caller),
+  }))
+    tools.register(
+      tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
+    );
+  tools.register(guidelinesTool(workGuidelines));
+  const sessionMemory = new SessionMemory(
+    db,
+    () => engine.emit("change"),
+    () =>
+      integrations.all().flatMap((i) => {
+        if (!i.projectTrust || !i.identity?.acceptsSessionBinding || !i.sessions || !PROJECT_MEMORY_TOOLS.every((name) => toolAllowed(i, name))) return [];
+        const { profile, recipient } = i.projectTrust;
+        return [{ agent: i.id, name: i.name ?? i.id, profile, recipient }];
+      }),
+  );
+  for (const tool of sessionMemory.tools()) tools.register(tool);
+  // Workstreams: the owner's organization of tasks and top sessions in the Workbench
+  // (docs/workbench-workstreams-and-board-transition.md). A store of its own, for display: no tool is registered for it,
+  // and nothing that authorizes, bills, messages or claims reads it. A project id is checked by strict resolution, and
+  // a session's standing is the ledger's session hierarchy, read at each write. A checkout is verified with the same
+  // strict placement and the folder identities project consent uses: a volume is qualified outside a write only.
+  const standing = sessionStanding(db, ledgerOwners(db, agents), integrations);
+  const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
+  const workstreams = new Workstreams(db, { projects, sessions: standing, checkouts: verified, onChange: () => engine.emit("change") });
+  // Session organization (docs/adr/0008-session-organization.md): automatic places in those workstreams, for display.
+  // Agents reach it through two tools, inside the claims' agent write. Nothing above reads a place to decide anything.
+  const organizer = new Organizer(db, {
+    integrations,
+    state: workingState,
+    workstreams,
+    claims: () => workClaims,
+    access,
+    shownIn: (folder) => sessionProject(projects, folder),
+    registered: () => JSON.stringify(projects.registered().map((r) => r.root)),
+    onlyProject: (folder) => projects.onlyProject(folder),
+    standing,
+    checkouts: verified,
+    offered,
+    onChange: () => engine.emit("change"),
+  });
+  for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
+  const grants = new Grants();
+  const bindLimiter = new BindLimiter();
+  // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
+  const sweep = async () => {
+    grants.sweep();
+    readiness.sweep();
+    bindLimiter.sweep();
+    // A claim that lapses in this pass, or an offer that expires, can leave its session room for a run's next task:
+    // how it is listed and its folders are read first, so the pass's own transaction offers it.
+    await workClaims.readDue();
+    workClaims.sweep();
+    teamRuns.reconcile();
+    workGuidelines.sweep();
+    try {
+      organizer.tick();
+    } catch (error) {
+      // Where sessions are listed is never worth the rest of the pass. It is tried again at the next one.
+      logOnce("organize:tick", "[organize] couldn't look at the projects' sessions: tried again at the next housekeeping pass", error);
+    }
+    // A reservation holds only while its session could still claim: each pass reads that from the integrations.
+    return workClaims.sweepOffers();
+  };
+  let agentKey = ensureAgentKey(dataDir);
+  const messaging = {
+    policy,
+    readiness,
+    // Each agent's furthest startup phase, summarised in the Capability Registry. Information only: nothing that
+    // decides a bind or a call reads it, and no session is named there.
+    readinessReported: (integration: string) => toolStartups.note(integration, readiness.furthest(integration)),
+    readinessView: () => readinessView(readinessDeps),
+    grants,
+    access,
+    bindLimiter,
+    projects,
+    tools,
+    messenger,
+    agentKey: () => agentKey,
+    // "Reset agent access": a new agent key, and every grant ends; relays then can't bind with the old key.
+    resetAgentKey: () => {
+      agentKey = rotateAgentKey(dataDir);
+      grants.revokeAll();
+      readiness.clear();
+      reads?.()?.admission.reset();
+      reads?.()?.claudeReadPilot.close();
+    },
+    onAccessRevoked: (subject: AccessSubject) => {
+      readiness.revoke(subject);
+      reads?.()?.admission.revokeSubject(subject);
+      reads?.()?.claudeReadPilot.revokeSubject(subject);
+      // The revocation ended the subject's task claims in storage; the board shows it.
+      engine.emit("change");
+    },
+  };
+  // The Provider Capability Registry (docs/provider-capability-registry.md): information only. A failure here never
+  // stops a quota reading from being shown.
+  const registry = new Registry(db);
+  try {
+    seedAgents(registry, agents);
+  } catch (error) {
+    console.error("[registry]", error);
+  }
+  const toolStartups = toolStartupFeed(registry);
+  return {
+    db,
+    engine,
+    integrations,
+    access,
+    projects,
+    messenger,
+    tools,
+    workingState,
+    workClaims,
+    teamRuns,
+    teamPlans,
+    teamWakes,
+    turnLogs,
+    snapshots,
+    teamBaselines,
+    workGuidelines,
+    sessionMemory,
+    workstreams,
+    organizer,
+    messaging,
+    registry,
+    /** The housekeeping pass: call it every GRANT_SWEEP_MS. */
+    sweep,
+  };
+}
+
+/**
+ * Each turn, saved at its start and closed with how it ended (turn-records.ts), and what each live turn changes
+ * in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
+ * gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
+ *
+ * Completion by a project's rule (src/team-work.ts) reads the same records: it has the logs read to their end here,
+ * and is tried again when a turn it waits for ends or is measured.
+ *
+ * Call it before the first read of the logs. `reconcile` is the pass for turns whose process is gone.
+ */
+export function watchTurns({
+  db,
+  engine,
+  integrations,
+  turnLogs,
+  workClaims,
+  snapshots,
+  teamBaselines,
+  teamWakes,
+}: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines" | "teamWakes">) {
+  const turnRecords = new TurnRecords(db, {
+    async evidence(session, turnAt, readAt) {
+      const split = session.indexOf(":");
+      const found = (await integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt, readAt)) ?? "unknown";
+      teamWakes.heard(session, turnAt, found);
+      return found;
+    },
+    report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
+  });
+  const turnChanges = new TurnChanges(db, engine, snapshots);
+  // Each turn is told to both. The second never throws, so a mark is given again only for the first.
+  const both: TurnMeasurer = {
+    onTurn(e, taken) {
+      turnChanges.onTurn(e, taken);
+      teamBaselines.onTurn(e, taken);
+    },
+    end(...ended) {
+      turnChanges.end(...ended);
+      teamBaselines.end(...ended);
+    },
+    settle() {
+      turnChanges.settle();
+      teamBaselines.settle();
+    },
+  };
+  const reconcile = followTurns(engine, turnRecords, both, (error) =>
+    logOnce("turns:measure", "[changes] couldn't take a turn mark: it is given again", error),
+  );
+  turnLogs.now = {
+    // One pass over every log that grew. A session's new log file is found first, as the engine's own passes do.
+    refresh: async () => {
+      engine.discover();
+      engine.poll();
+    },
+    // A log that began since, found by listing the folders in this very step, holds a session back as one that grew does.
+    look: (sessions) => turnRecords.readNow(engine.allFound(sessions)),
+  };
+  engine.on("change", () => workClaims.turnsChanged());
+  return { turnChanges, reconcile };
+}

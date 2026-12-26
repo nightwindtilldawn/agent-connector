@@ -1,0 +1,9 @@
+# Operator ledger opening on Windows
+
+The operator needs the existing engine history before running an isolated version command or the dedicated diagnostic. Passive standalone reports still use disposable SQLite memory. This fix does not open a provider profile or authorize a probe.
+
+On Windows, Node 24.19.0 (SQLite 3.53.3) and 24.24.0 (SQLite 3.54.1) accepted a percent-encoded file URI with `mode=rw` for an existing file and refused a missing file. The default filename open created an empty replacement in the synthetic control. Use the runtime behavior check because the SQLite compile option alone did not identify URI support on these builds. Other Node builds have not been qualified here. If the read-only memory URI probe fails, stop. Never fall back to a create-capable open.
+
+The operator holds the original file handle across SQLite open, compares file and path identity before use, verifies the engine schema and checks write availability with an immediately rolled-back transaction. Another writer can still take the lock later. The Registry retains its transaction and lease checks. Normal SQLite sidecars may exist for a valid ledger. No diagnostic path deletes a competing file, creates a schema or repairs a damaged database. This is a local Windows race guard. It does not establish the trustworthiness of a user-selected database or support network filesystems.
+
+Run `node --test test/diagnostic-ledger.test.ts test/client-restart.test.ts`. The fixture removes or substitutes the file immediately before the native SQLite open. It verifies zero probes, staging and observations, no recreated database or sidecar on disappearance, and preservation of the competing database. It also checks malformed, missing, empty, locked and valid data, URI escaping and restart behavior. All data is synthetic.

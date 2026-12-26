@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
@@ -9,9 +10,20 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
 import { EventEmitter } from "node:events";
-import { claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
+import {
+  claudeCommandLine,
+  claudeEnvironment,
+  claudeStart,
+  createCodexThread,
+  reviewCodexThread,
+  nativeEnvironment,
+  startInteractive,
+} from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
+import { claudeModelArguments, claudeModels, codexModels } from "../src/agents/native-models.ts";
+import { execFileSync, spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
 
 function fixture() {
@@ -239,6 +251,35 @@ test("Windows console waits for final admission and never releases a refused lau
   assert.equal(checks, 1);
 });
 
+test("a Claude pin failure permits immediate retry and preserves a different pending launch", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-pin-")));
+  const env = process.env;
+  t.after(() => {
+    process.env = env;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const other = join(root, "other");
+  mkdirSync(other);
+  const channel = { canReach: () => false };
+  const recheck = () => assert.fail("No terminal should be released");
+  const pending = claudeStart(channel, async () => {
+    throw Error("lost acknowledgement");
+  });
+  pending.restore!(root);
+  await assert.rejects(pending.open(other, "Pending", recheck), /lost acknowledgement/);
+  const record = join(root, "claude-pending-starts.json");
+  const before = readFileSync(record, "utf8");
+  // The production launcher can see only the empty fixture directory on PATH.
+  process.env = { PATH: other };
+  const adapter = claudeStart(channel);
+  adapter.restore!(root);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(adapter.open(root, "Retry", recheck), (error) => error instanceof LaunchRefusal && /installation/i.test(error.message));
+    assert.equal(readFileSync(record, "utf8"), before);
+    await assert.rejects(adapter.open(other, "Pending", recheck), /already starting/);
+  }
+});
+
 test("only definite Claude launch refusals clear the pending guard", { skip: process.platform !== "win32" }, async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-lost-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -387,4 +428,455 @@ test("desktop restart recovers only launched, verified, checked-in Claude sessio
   await fourth.reconnect!();
   assert.deepEqual(fourth.beforeLog!(), []);
   assert.equal(launches, 1);
+});
+
+function modelFixture() {
+  const flags = { allowed: true, reads: 0, fail: false, installed: true, opened: [] as unknown[][] };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: {
+      nativeStart: {
+        note: "Native",
+        modelNote: "Also saved.",
+        unavailable: () => undefined,
+        async models() {
+          flags.reads++;
+          if (flags.fail) throw Error("private detail");
+          const models = [
+            { id: "fast-1", name: " Fast ", description: "Quick" },
+            { id: "fast-1", name: "Duplicate" },
+            { id: 'x" --danger', name: "Injected" },
+            { id: "--flag", name: "Flag" },
+            { id: "", name: "Empty" },
+            { id: "deep[1m]", name: "" },
+          ];
+          return { models, current: () => flags.installed };
+        },
+        async open(...args) {
+          args[2]();
+          flags.opened.push([args.length, args[3]]);
+          return "thread";
+        },
+      },
+    },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => flags.allowed }, () => "root");
+  return { service, flags, integrations, preview: () => service.preview("project").token! };
+}
+
+test("a new session takes only a model its own preview offered, and none unless the owner picks one", async () => {
+  const { service, flags, preview } = modelFixture();
+  const { options } = service.preview("project");
+  assert.deepEqual([options?.[0].models, options?.[0].modelNote, flags.reads], [true, "Also saved.", 0]);
+  const token = preview();
+  const [list, again] = await Promise.all([service.models(token, "sample"), service.models(token, "sample")]);
+  assert.deepEqual(list, [
+    { id: "fast-1", name: "Fast", description: "Quick" },
+    { id: "deep[1m]", name: "deep[1m]" },
+  ]);
+  assert.deepEqual([again, flags.reads], [list, 1]);
+  await service.open(token, "sample", "New", "deep[1m]");
+  await service.open(preview(), "sample", "New");
+  assert.deepEqual(flags.opened, [
+    [4, "deep[1m]"],
+    [3, undefined],
+  ]);
+  // Never listed under this preview, refused by the filter, or simply unknown.
+  await assert.rejects(service.open(preview(), "sample", "New", "fast-1"), LaunchRefusal);
+  for (const model of ["--flag", 'x" --danger', "", "other"]) {
+    const token = preview();
+    await service.models(token, "sample");
+    await assert.rejects(service.open(token, "sample", "New", model), (e) => e instanceof LaunchRefusal && /wasn't offered/.test(e.message));
+  }
+  assert.equal(flags.opened.length, 2);
+});
+
+test("listing models needs a current preview and billing, and a failed read can be retried", async () => {
+  const { service, flags, preview } = modelFixture();
+  await assert.rejects(service.models("absent", "sample"), /Reopen/);
+  await assert.rejects(service.models(preview(), "other"), /Reopen/);
+  flags.allowed = false;
+  await assert.rejects(service.models(preview(), "sample"), /Provider Managed/);
+  assert.equal(flags.reads, 0);
+  flags.allowed = true;
+  flags.fail = true;
+  const token = preview();
+  await assert.rejects(service.models(token, "sample"));
+  await assert.rejects(service.open(preview(), "sample", "New", "fast-1"), LaunchRefusal);
+  flags.fail = false;
+  assert.equal((await service.models(token, "sample")).length, 2);
+});
+
+test("a model choice ends with the adapter or installation that offered it", async () => {
+  const { service, flags, integrations, preview } = modelFixture();
+  const refused = (e: unknown) => e instanceof LaunchRefusal;
+  // Another installation: refused at launch, and the list isn't shown again.
+  const token = preview();
+  await service.models(token, "sample");
+  flags.installed = false;
+  await assert.rejects(service.models(token, "sample"), /Reopen/);
+  flags.installed = true;
+  await service.models(token, "sample");
+  flags.installed = false;
+  await assert.rejects(service.open(token, "sample", "New", "fast-1"), refused);
+  // Default never depended on the list.
+  await service.open(preview(), "sample", "New");
+  flags.installed = true;
+  assert.equal(flags.opened.length, 1);
+
+  // Another adapter under the same id, between listing and launch, and while listing.
+  const original = integrations.get("sample")!;
+  const opened: unknown[] = [];
+  const nativeStart = {
+    note: "Replacement",
+    unavailable: () => undefined,
+    models: async () => ({ models: [{ id: "new", name: "New" }], current: () => true }),
+    open: async (...args: unknown[]) => {
+      opened.push(args[3]);
+      return "thread";
+    },
+  };
+  const get = integrations.get.bind(integrations);
+  let replaced = false;
+  integrations.get = (id) => (replaced && id === "sample" ? { ...original, workbench: { ...original.workbench, nativeStart } } : get(id));
+  const held = preview();
+  await service.models(held, "sample");
+  replaced = true;
+  await assert.rejects(service.open(held, "sample", "New", "fast-1"), refused);
+  replaced = false;
+  const during = preview();
+  const listing = service.models(during, "sample");
+  replaced = true;
+  await assert.rejects(listing, /Reopen/);
+  assert.deepEqual(await service.models(during, "sample"), [{ id: "new", name: "New" }]);
+  await service.open(during, "sample", "New", "new");
+  assert.deepEqual(opened, ["new"]);
+  assert.equal(flags.opened.length, 1);
+});
+
+/** Answers each request from `reply`, as the client would. */
+function scripted(reply: (message: any) => unknown) {
+  const sent: any[] = [];
+  const answers: unknown[] = [];
+  const state = { closed: 0 };
+  const process: JsonProcess = {
+    send(m: any) {
+      sent.push(m);
+      const answer = reply(m);
+      if (answer) answers.push(answer);
+    },
+    async next(want) {
+      while (answers.length) {
+        const m = answers.shift();
+        if (want(m)) return m;
+      }
+      return null;
+    },
+    stderr: () => "",
+    close() {
+      state.closed++;
+    },
+  };
+  return { process, sent, state };
+}
+
+test("Codex and Claude Code list their own models with control requests only", async () => {
+  const codex = scripted((m) => {
+    if (m.method === "initialize") return { id: m.id, result: {} };
+    if (m.method !== "model/list") return;
+    if (!m.params.cursor)
+      return {
+        id: m.id,
+        result: {
+          data: [
+            { model: "one", displayName: "One", description: "First" },
+            { model: "internal", displayName: "Internal", hidden: true },
+          ],
+          nextCursor: "next",
+        },
+      };
+    return { id: m.id, result: { data: [{ model: "two", displayName: "Two" }], nextCursor: null } };
+  });
+  assert.deepEqual(await codexModels(codex.process), [
+    { id: "one", name: "One", description: "First" },
+    { id: "two", name: "Two", description: "" },
+  ]);
+  assert.deepEqual(
+    codex.sent.map((m) => m.method),
+    ["initialize", "initialized", "model/list", "model/list"],
+  );
+  // The name Codex records as a new thread's originator, which later recognizes the thread.
+  assert.deepEqual(codex.sent[0].params, { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+  const reply = (models: unknown) =>
+    scripted((m) => ({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models } } }));
+  const claude = reply([
+    { value: "default", displayName: "Default" },
+    { value: "sonnet", displayName: "Sonnet", description: "Everyday" },
+    { value: "claude-nova-6[1m]", displayName: "Nova 6" }, // a family not known here
+  ]);
+  assert.deepEqual(await claudeModels(claude.process), [
+    { id: "sonnet", name: "Sonnet", description: "Everyday" },
+    { id: "claude-nova-6[1m]", name: "Nova 6", description: "" },
+  ]);
+  assert.deepEqual(
+    claude.sent.map((m) => [m.type, m.request.subtype]),
+    [["control_request", "initialize"]],
+  );
+  const silent = scripted(() => undefined);
+  const malformed = reply("none");
+  await assert.rejects(codexModels(silent.process), /model list/);
+  await assert.rejects(claudeModels(malformed.process), /model list/);
+  assert.deepEqual([codex.state.closed, claude.state.closed, silent.state.closed, malformed.state.closed], [1, 1, 1, 1]);
+});
+
+test("Codex confirms a chosen model is saved with the blank thread before reporting it", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-model-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "sessions"));
+  const id = randomUUID();
+  const path = join(root, "sessions", "rollout-" + id + ".jsonl");
+  const meta = JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "agent_connector" } });
+  const thread = { id, path, ephemeral: false, turns: [], name: "Test", cwd: root };
+  const kept = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null };
+  const key = JSON.stringify(Object.values(kept));
+  // As Codex 0.179.0 writes it for a read-only thread.
+  const readOnly = {
+    type: "managed",
+    file_system: { type: "restricted", entries: [{ path: { type: "special", value: { kind: "root" } }, access: "read" }] },
+    network: "restricted",
+  };
+  const run = (started: string, saved: string, recheck = () => {}, now: object = kept, applied: object = {}) => {
+    writeFileSync(path, meta);
+    const server = scripted((m) => {
+      if (!m.id) return;
+      if (m.method === "thread/settings/update")
+        writeFileSync(
+          path,
+          meta +
+            "\n" +
+            JSON.stringify({
+              type: "event_msg",
+              payload: {
+                type: "thread_settings_applied",
+                thread_settings: { model: saved, approval_policy: "on-request", approvals_reviewer: "user", permission_profile: readOnly, ...applied },
+              },
+            }),
+        );
+      return { id: m.id, result: m.method === "thread/start" ? { thread, model: started, ...now } : { thread } };
+    });
+    return { server, result: createCodexThread(server.process, root, root, "Test", recheck, "chosen", key) };
+  };
+  const good = run("chosen", "chosen");
+  assert.equal(await good.result, id);
+  // Saved only once the thread exists: earlier, Codex forgets it.
+  assert.deepEqual(
+    good.server.sent.map((m) => m.method),
+    ["initialize", "initialized", "thread/start", "thread/name/set", "thread/settings/update", "thread/read"],
+  );
+  assert.deepEqual(good.server.sent[2].params, { cwd: root, model: "chosen" });
+  assert.deepEqual(good.server.sent[4].params, { threadId: id, model: "chosen" });
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  assert.equal(codexIntegration(db).workbench?.state?.(id, path, Date.now(), new Map(), "agent_connector"), "idle");
+  const rerouted = run("other", "chosen");
+  await assert.rejects(rerouted.result, /confirm/);
+  assert.equal(rerouted.server.sent.length, 3);
+  await assert.rejects(run("chosen", "other").result, /confirm/);
+  // Settings that differ from the ones shown are refused before anything is saved, and safe to retry.
+  for (const now of [
+    { ...kept, approvalPolicy: "never" },
+    { ...kept, sandbox: { type: "dangerFullAccess" } },
+    { ...kept, approvalsReviewer: "auto_review" },
+    { ...kept, sandbox: { type: "unknown" } },
+  ]) {
+    const moved = run("chosen", "chosen", () => {}, now);
+    await assert.rejects(moved.result, (e) => e instanceof LaunchRefusal && /Nothing was created/.test(e.message));
+    assert.equal(moved.server.sent.at(-1).method, "thread/start");
+  }
+  // Codex saving something else than it reported is never confirmed.
+  for (const applied of [
+    { approval_policy: "never" },
+    { permission_profile: { type: "disabled" } },
+    { active_permission_profile: { id: ":other" } },
+    { permission_profile: undefined },
+    { permission_profile: { type: "unknown" } },
+    { approvals_reviewer: "auto_review" },
+    { approvals_reviewer: undefined },
+  ])
+    await assert.rejects(run("chosen", "chosen", () => {}, kept, applied).result, (e) => !(e instanceof LaunchRefusal) && /confirm/.test((e as Error).message));
+  // Permission withdrawn once the thread exists: no settings are written, and it isn't reported as safe to retry.
+  let checks = 0;
+  const withdrawn = run("chosen", "chosen", () => {
+    if (++checks === 3) throw new LaunchRefusal("withdrawn");
+  });
+  await assert.rejects(withdrawn.result, (e) => !(e instanceof LaunchRefusal) && /confirm/.test((e as Error).message));
+  assert.deepEqual(
+    withdrawn.server.sent.map((m) => m.method),
+    ["initialize", "initialized", "thread/start", "thread/name/set"],
+  );
+});
+
+test("the Claude command line carries --model only when one was chosen, and listing turns hooks off itself", () => {
+  const id = randomUUID();
+  for (const [model, extra] of [
+    [undefined, []],
+    ["deep[1m]", ["--model", "deep[1m]"]],
+  ] as const) {
+    // Split by Windows itself: the exact string goes to a real process.
+    const seen = spawnSync(process.execPath, ["-p", "JSON.stringify(process.argv.slice(1))", "--", claudeCommandLine(id, "Two words", model)], {
+      argv0: "node",
+      windowsVerbatimArguments: true,
+      encoding: "utf8",
+    });
+    if (process.platform === "win32") assert.deepEqual(JSON.parse(seen.stdout), ["--session-id", id, "--name", "Two words", ...extra]);
+  }
+  assert.deepEqual(JSON.parse(claudeModelArguments[claudeModelArguments.indexOf("--settings") + 1]), { disableAllHooks: true });
+});
+
+test("two Claude terminals started together each get their own arguments", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-args-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const source = join(root, "args.cs");
+  // A windowless program that records its arguments and stays open briefly, as a terminal would.
+  writeFileSync(
+    source,
+    'class P{static void Main(string[] a){var d=System.AppDomain.CurrentDomain.BaseDirectory;System.IO.File.WriteAllLines(d+a[1]+".tmp",a);System.IO.File.Move(d+a[1]+".tmp",d+a[1]);System.Threading.Thread.Sleep(500);}}',
+  );
+  const exe = join(root, "args.exe");
+  execFileSync(join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", "/target:winexe", "/out:" + exe, source]);
+  const launch = async (model?: string) => {
+    const id = randomUUID();
+    const child = await startInteractive(root, exe, nativeEnvironment(), id, "Two words", () => {}, model);
+    const exited = new Promise((done) => child.once("exit", done));
+    let written: string | undefined;
+    for (const until = Date.now() + 10000; written === undefined && Date.now() < until; await sleep(50)) {
+      try {
+        written = readFileSync(join(root, id), "utf8");
+      } catch {}
+    }
+    assert.deepEqual(written?.trim().split(/\r?\n/), ["--session-id", id, "--name", "Two words", ...(model ? ["--model", model] : [])]);
+    await exited;
+  };
+  await Promise.all([launch(), launch("deep[1m]")]);
+});
+
+test("reviewing a Codex model reads what a thread really keeps, saves nothing and refuses a model that changes it", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const root = realpathSync.native(tmpdir());
+  const plain = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null };
+  const run = (usual: object, chosen: object = usual, recheck = () => {}) => {
+    const server = scripted((m) => {
+      if (!m.id) return;
+      const thread = { ephemeral: true, cwd: root };
+      return { id: m.id, result: m.method === "thread/start" ? { thread, model: m.params.model ?? "usual", ...(m.params.model ? chosen : usual) } : {} };
+    });
+    return { server, result: reviewCodexThread(server.process, root, "chosen", recheck) };
+  };
+  const safe = run(plain);
+  assert.deepEqual((await safe.result).rows, [
+    { label: "Approvals", value: "Codex asks when it needs more access (on-request)" },
+    { label: "Approved by", value: "You (user)" },
+    { label: "Files", value: "Read only (readOnly)" },
+    { label: "Network", value: "Off" },
+  ]);
+  assert.deepEqual(
+    safe.server.sent.map((m) => [m.method, m.params?.ephemeral]),
+    [
+      ["initialize", undefined],
+      ["initialized", undefined],
+      ["thread/start", true],
+      ["thread/start", true],
+    ],
+  );
+  const full = { ...plain, approvalPolicy: "never", sandbox: { type: "dangerFullAccess" } };
+  assert.deepEqual((await run(full).result).rows, [
+    { label: "Approvals", value: "Codex never asks (never)", caution: true },
+    { label: "Approved by", value: "You (user)" },
+    { label: "Files", value: "Full access to this computer, with no sandbox (dangerFullAccess)", caution: true },
+    { label: "Network", value: "Allowed", caution: true },
+  ]);
+  await assert.rejects(run(plain, full).result, /different approval or sandbox/);
+  await assert.rejects(run({ ...plain, sandbox: undefined }).result, /can't be shown in full/);
+  // Permission withdrawn while the first thread starts: the project isn't opened a second time.
+  let allowed = true;
+  const during = scripted((m) => {
+    if (!m.id) return;
+    if (m.method === "thread/start") allowed = false;
+    return { id: m.id, result: m.method === "thread/start" ? { thread: { ephemeral: true, cwd: root }, model: "usual", ...plain } : {} };
+  });
+  await assert.rejects(
+    reviewCodexThread(during.process, root, "chosen", () => {
+      if (!allowed) throw new LaunchRefusal("withdrawn");
+    }),
+    /withdrawn/,
+  );
+  assert.equal(during.sent.filter((m) => m.method === "thread/start").length, 1);
+  // An unusable first answer also stops there.
+  const unusable = run({ ...plain, sandbox: { type: "unknown", networkAccess: "unspecified" } }, plain);
+  await assert.rejects(unusable.result, /can't be shown in full/);
+  assert.equal(unusable.server.sent.filter((m) => m.method === "thread/start").length, 1);
+  const refused = run(plain, plain, () => {
+    throw new LaunchRefusal("withdrawn");
+  });
+  await assert.rejects(refused.result, /withdrawn/);
+  assert.ok(!refused.server.sent.some((m) => m.method === "thread/start"));
+});
+
+test("a client that keeps settings opens only after the owner saw them for that model", async () => {
+  const opened: unknown[][] = [];
+  const flags = { allowed: true, key: "first" };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: {
+      nativeStart: {
+        note: "Native",
+        unavailable: () => undefined,
+        models: async () => ({ models: ["one", "two"].map((id) => ({ id, name: id })), current: () => true }),
+        review: async (_root, model, recheck) => {
+          recheck();
+          return { rows: [{ label: "Files", value: model }], key: flags.key };
+        },
+        async open(...args) {
+          args[2]();
+          opened.push(args.slice(3));
+          return "thread";
+        },
+      },
+    },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => flags.allowed }, () => "root");
+  const { options } = service.preview("project");
+  assert.equal(options?.[0].review, true);
+  const prepare = async () => {
+    const token = service.preview("project").token!;
+    await service.models(token, "sample");
+    return token;
+  };
+  const refused = (e: unknown) => e instanceof LaunchRefusal && /Check the settings/.test(e.message);
+  await assert.rejects(service.open(await prepare(), "sample", "New", "one"), refused);
+  await assert.rejects(service.open(await prepare(), "sample", "New", "one", "guess"), refused);
+  await assert.rejects(service.review(await prepare(), "sample", "other"), /wasn't offered/);
+  // Shown for another model, or replaced by a later check.
+  const other = await prepare();
+  const shown = await service.review(other, "sample", "one");
+  assert.deepEqual(shown.rows, [{ label: "Files", value: "one" }]);
+  await assert.rejects(service.open(other, "sample", "New", "two", shown.id), refused);
+  const twice = await prepare();
+  const old = await service.review(twice, "sample", "one");
+  await service.review(twice, "sample", "one");
+  await assert.rejects(service.open(twice, "sample", "New", "one", old.id), refused);
+  const denied = await prepare();
+  flags.allowed = false;
+  await assert.rejects(service.review(denied, "sample", "one"), /Provider Managed/);
+  flags.allowed = true;
+  assert.deepEqual(opened, []);
+  const good = await prepare();
+  const { id } = await service.review(good, "sample", "two");
+  await service.open(good, "sample", "New", "two", id);
+  // Default is asked nothing and told nothing.
+  await service.open(service.preview("project").token!, "sample", "New");
+  assert.deepEqual(opened, [["two", "first"], []]);
 });

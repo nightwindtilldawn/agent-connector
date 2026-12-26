@@ -1,12 +1,27 @@
 # Agent Connector architecture
 
-Status: **revision 2** (2026-12-02). The long-term architecture: what Agent Connector is, its principles, its
+Status: **revision 3** (2026-12-24). The long-term architecture: what Agent Connector is, its principles, its
 functional boundaries, the infrastructure shared between them, and its security model. It changes rarely.
 
 - What gets built when: [roadmap.md](roadmap.md).
 - How a stage is built: its design document, written when the stage begins
   ([stage-7-design.md](stage-7-design.md) for messaging).
 - What shipped: [CHANGELOG.md](../CHANGELOG.md).
+- How each part works:
+  - Tasks and workstreams: [task records](working-state.md), [claiming](working-state-claiming.md),
+    [offers, reports, reviews and guidelines](working-state-teams.md), [reviews in practice](passive-review.md),
+    [workstreams](workbench-workstreams-and-board-transition.md), [their roles](workstream-roles.md) and
+    [suggestions](workstream-suggestions.md).
+  - Memory: [Shared Memory with an existing agent](ordinary-mcp-memory.md).
+  - Messaging: [pull replies](pull-replies-design.md), [Grok CLI](grok-cli-integration.md),
+    [MCP readiness](mcp-readiness.md).
+  - Billing and owner decisions: [billing choices](subscription-only.md), [what was tested](billing-qualification.md),
+    [owner-only operations](operation-authorization.md).
+  - Installed clients: [checks and upgrades](client-qualification.md), [Claude diagnostic](diagnostic-compatibility.md),
+    [its ledger](diagnostic-ledger.md), [Claude builds for memory tasks](claude-compatibility.md),
+    [Capability Registry](provider-capability-registry.md), [model selection](model-selection.md).
+  - Agents with limited support: [Antigravity Desktop](antigravity-desktop.md), [Muse Code](muse.md).
+  - The page: [components](ui-components.md), [colours](ui-color-theme-spec.md), [Run Plan](run-plan.md).
 
 Each decision has one home. This document links to the stage documents for detail rather than repeating them.
 
@@ -62,10 +77,10 @@ Architectural boundaries, not directories or services: an area gets its own modu
 |---|---|---|---|
 | **Experience** | workbench, waiting strip and tray, Statistics, Messages, Settings, future collaboration visualization | `web/`, `app/` | 1–7 |
 | **Messaging** | messages, exchanges, delivery, the message lifecycle | `src/messaging/` (journal, messenger, framing) | 7 |
-| **Shared Memory** | knowledge, evidence, provenance, retrieval, verification, memory lifecycle | — | 8 |
+| **Shared Memory** | knowledge, evidence, provenance, retrieval, verification, memory lifecycle | `src/knowledge/` | 8 |
 | **Dreaming** | memory maintenance: deterministic upkeep, optional AI-assisted reconciliation | — | 8 (8B–8C) |
-| **AI Coop** | tasks, leadership, roles, delegation, guidelines, review, completion verification | — | 9 |
-| **Shared control plane** | identity and trust, credentials, authorization, project isolation, capability registry, policy, budgets, events, audit, persistence | partly: `src/messaging/` (principals, grants, integrations, tools), `src/workbench-auth.ts`, `src/db.ts`, `src/migrations.ts` | grows with 7–9 |
+| **AI Coop** | tasks, leadership, roles, delegation, guidelines, review, completion verification | `src/working-*.ts`, `src/workstreams.ts` | 9 |
+| **Shared control plane** | identity and trust, credentials, authorization, project isolation, capability registry, policy, budgets, events, audit, persistence | partly: `src/messaging/` (principals, grants, integrations, tools), `src/workbench-auth.ts`, `src/registry/`, `src/billing.ts`, `src/operations.ts`, `src/db.ts`, `src/migrations.ts` | grows with 7–9 |
 | **Integration** | MCP relay, hooks, native plugins, one adapter per harness | `src/agents/`, `src/messaging/integrations/`, `src/relay/`, `hooks/`, `claude-plugin/`, the installers | all |
 
 **Dependencies run one way:** Experience → feature areas (Messaging, Memory, Dreaming, Coop) → shared control
@@ -73,12 +88,13 @@ plane → Integration contracts. Feature areas talk to each other through events
 through each other's tables. The control plane knows no feature's content. Integrations know their harness and
 nothing about policy.
 
-The control-plane pieces Stage 7 builds live in `src/messaging/` for now; they move out when Stage 8 is a second
-real user (see [roadmap.md](roadmap.md)).
+The control-plane pieces Stage 7 built still live in `src/messaging/`, where Shared Memory and the task code use them.
+Moving them out was planned for when Stage 8 became a second user and hasn't been done.
 
 ### Unified Shared Context
 
-*Direction, adopted 2026-12-02; nothing of it is built, and it adds no requirement to Stage 7.*
+*Direction, adopted 2026-12-02. Two domains have a first version with tools of their own:
+[Shared Memory](ordinary-mcp-memory.md) and [task records](working-state.md). One common way in is not built.*
 
 Messaging alone doesn't keep several agent sessions consistent. Working on this project showed it: agents relayed
 information through the user, a proposed policy value was passed on as approved, agents held different views of
@@ -200,7 +216,9 @@ its guarantees in these terms.
 
 **Trusted Local Agent for Stages 8 and 9.** The personal, single-owner deployment may opt in a named local installation and configuration for a particular engine. The approved profile covers supported connector routes. Same-account processes, including a manipulated trusted agent, may read or change Connector data and audit history, act as the owner or disclose data off the machine. Agent Connector provides no OS isolation in this profile. Credentials stay outside Shared Memory. Record approved model destinations, transcripts and hooks as recipients; withdrawal governs subsequent disclosures and cannot recall delivered copies. Remote or untrusted agents receive no inherited trust. Stronger isolation requires separate deployment qualification. [ADR 0003](adr/0003-trusted-local-agent-profile.md)
 
-**Ordinary Shared Knowledge.** A fresh authorized session and its qualified workers share one task grant for one enrolled project. Working directory is diagnostic. A move into B keeps the original A scope and can carry A information into work performed in B. The engine filters each source and recipient before returning results and pins evidence at use. Real data remains owner-only. [ADR 0004](adr/0004-task-scoped-project-knowledge.md)
+**Ordinary Shared Knowledge.** A fresh authorized session and its qualified workers share one task grant for one enrolled project. Working directory is diagnostic. A move into B keeps the original A scope and can carry A information into work performed in B. The engine filters each source and recipient before returning results and pins evidence at use. On this launcher path, real-data access needs its own qualification and owner approval. [ADR 0004](adr/0004-task-scoped-project-knowledge.md)
+
+**Ordinary MCP sessions.** [ADR 0005](adr/0005-ordinary-mcp-memory.md) supersedes ADR 0004's owner-only gate for ordinary trusted-local sessions. ADR 0004 notes the change: "Each session needs a separate explicit owner decision. Existing private records stay private unless individually published." That is now Manual mode. In Project Trusted mode, [ADR 0006](adr/0006-project-trusted-memory.md) accepts "one explicit owner decision for an integration and its described recipient class across all current and future eligible sessions in this project". Read and Contribute are separate permissions in both modes.
 
 **Guarantees are programmatic.** Enforced guards live in code, not in the policy file; configuration can only
 tighten or choose within bounds.
@@ -212,7 +230,7 @@ Where future needs plug in without rewriting what exists. Stage requirements the
 
 | Need | Where it plugs in |
 |---|---|
-| Memory tools (`memory_get_hot`, `memory_search`, `memory_get_source`, `memory_propose`, `memory_report_conflict`, `memory_get_changes`) | the tool registry, each with a required trust level; the relay is unchanged |
+| Memory tools. Built for ordinary sessions: `project_memory_status`, `_request`, `_search`, `_get` and `_contribute`. Direction: `memory_get_hot`, `memory_report_conflict`, `memory_get_changes` | the tool registry, each with a required trust level; the relay is unchanged |
 | Verified identity | a new evidence kind and resolver, with its threat model; policy already reads only `trust` |
 | Scopes (project-shared, user-private, agent-private, session-local) and isolation | principals (workspace, project), projects, guards |
 | Verification facets and authority | enforced guards on which principal may set which facet; mechanical verifiers as `system` principals |
@@ -243,3 +261,6 @@ Where future needs plug in without rewriting what exists. Stage requirements the
   domains with separate sources of truth (Shared Knowledge, Shared Working State, Authoritative Governance State);
   memory is not authority; explicit decision status; provenance, revisions, temporal validity and permissions kept.
   Documentation only.
+- **Revision 3 (2026-12-24).** Says what exists: Shared Memory for ordinary sessions (ADR 0005, ADR 0006), task
+  records and workstreams, the Capability Registry, billing and owner-only operations. Lists the other documents. No
+  decision changes. Documentation only.

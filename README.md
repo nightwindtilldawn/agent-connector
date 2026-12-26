@@ -53,7 +53,8 @@ files back to medium first (`app/prepare.mjs`); the folder keeps its label, so C
 For development, run `npm run engine` in one terminal and `npm run dev:web` in another.
 Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.1:5173. `npm run check` runs lint and formatting checks
 ([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
-formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each.
+formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
+`npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
 
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
 sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than
@@ -69,7 +70,7 @@ other side's card goes away. Each agent's way in, switched on in **Settings** (t
 | Claude Code | `PermissionRequest` hook in `~/.claude/settings.json` (permissions, questions, plans) | Settings, or `npm run hooks:install` |
 | Codex (app and CLI) | The same hook in `~/.codex/hooks.json` (permissions) | Settings, or `npm run hooks:install -- codex`; then in Codex: **Review hooks** → **Allow all** |
 | Codex questions | Read from session logs (`request_user_input_async`). Dismissal stays local. Queued answers require Codex Provider Managed authorization. | [Billing compatibility](docs/billing-qualification.md) |
-| DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` (also gives replies) |
+| DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` |
 
 `hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
 change is kept as `*.agent-connector-backup`. While the engine is not running, the hook does nothing and
@@ -103,6 +104,7 @@ DeepSeek's (`src/deepseek-asks.ts`). `Requests.add` takes each agent's own `resp
 
 In the Windows desktop Workbench, select **+** beside Workspace. Confirm a verified local project root, provider and session name. **Create session** opens a blank conversation. No prompt is sent. Only open a trusted project because the provider can load its normal plugins and hooks. Existing Provider Managed settings are required. No billing mode, messaging permission, task assignment or workstream placement changes.
 
+- **Model** lists what the installed client itself offers for your account. **Default** leaves the choice to the client. If the list can't be read, the session can still open with the default. You choose the model when the session starts. Switch it later in the client. See [model selection](docs/model-selection.md).
 - Codex saves a named thread through its installed app-server. A later reply can wake Codex Desktop.
 - Claude Code opens its interactive terminal. Keep it open for native trust and setup prompts. The plugin must check in and the verified native session must match the project. Before the first transcript, Workbench can rediscover an open terminal after a restart. The engine keeps up to 64 pending launch IDs, folder digests and timestamps in its local data folder. Lookup ignores records older than 24 hours and never opens another terminal. Once indexed, the regular conversation takes over. Activity in the terminal is outside Connector budget control.
 - If the 24-hour recovery window expires or the record is unavailable, check the existing Claude terminal before starting another session. Native clients use profile and system paths. Engine-only provider overrides, proxies and custom certificate environment variables are not passed through.
@@ -111,7 +113,8 @@ In the Windows desktop Workbench, select **+** beside Workspace. Confirm a verif
 
 ## Replying
 
-**Qualification branch** — The following describes the existing production connections. See [billing compatibility](docs/billing-qualification.md) for the native queues blocked on this branch.
+A reply can start a turn that is charged, so billing settings decide first. Claude Code and Codex replies need **Provider Managed** for that
+provider in **Settings → Usage & Billing**. See [billing choices](docs/subscription-only.md).
 
 The reply box under a conversation sends your words as the session's next message, for the agents that can
 take one. While the agent works, the line under the box says the message waits for the turn to end.
@@ -128,8 +131,8 @@ fills when you type while it works), through a short-lived `codex app-server` (`
 If no app has the thread open, the Codex app is asked to wake it. Codex's approval-reviewer threads take no
 messages.
 
-**DeepSeek Harness** receives workbench replies through its plugin. **Antigravity Desktop** receives them
-through its sidecar. Grok CLI and Grok Bot sessions are read-only in the workbench.
+DeepSeek Harness and Antigravity Desktop replies remain blocked by billing policy.
+Grok CLI and Grok Bot sessions are read-only in the workbench.
 
 **Stop.** While a session's turn runs, a square **Stop** button next to the box stops it, for the agents whose
 integration can (today: Claude Code, through its plugin's `$.turn.abort`; sessions opened before the update need
@@ -148,7 +151,7 @@ Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are 
 
 ## Usage & Billing
 
-**Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity sends and Claude memory tasks remain unavailable even after configuration.
+**Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity Desktop sends and Claude memory tasks remain unavailable even after configuration.
 
 See the [provider qualification and compatibility report](docs/billing-qualification.md) for tested client capabilities, remaining gaps and the rollout decision.
 
@@ -163,9 +166,9 @@ Only the desktop owner can save changes in **Settings → Usage & Billing**. A p
 
 Both budget modes allow verified local inference. In those modes purchased credits, overage and API billing require separate source selection and positive USD budgets. Each Connector-started turn counts as one task. The UTC month at admission owns the charge. A change requests cancellation of affected paid work. The ledger retains each reservation through failure, stop and restart until a final task-specific charge replaces it, including overshoot. Unresolved prior months block new paid starts.
 
-**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. No other native queue is qualified. Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
+**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. The Grok override covers [Grok Build sessions you open yourself](#your-own-grok-build-sessions). The Antigravity CLI override covers [reviewed CLI sessions](#antigravity-cli). Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
 
-Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. Managed Grok hosted execution remains disabled in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
+Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. The AppContainer launcher for Grok Build refuses turns in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
 
 Budget adapters declare supported sources in `BillingCapability`. They bind the engine’s unique billing ID to one operation, read a fresh zero baseline without generating a turn, report cumulative estimated USD cents, cancel that specific operation and report its definitive charge. The engine polls once a second, rejects readings ten seconds old or from the future, and treats a three-second read timeout as lost usage. Missing or unreliable data stops the task and blocks new paid work for that provider pending settlement. Usage windows and shared wallet balances are informational. Only a guaranteed adapter may declare a strict maximum. Audit records contain decisions and amounts without prompt text.
 
@@ -184,6 +187,10 @@ renews it when it runs). Grok Bot: the weekly quota the app caches. A failed rea
 last numbers and says why. Readings are kept in `quotas.json`.
 
 ## Grok Build in Workbench
+
+### Your own Grok Build sessions
+
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Agents**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Each session needs fresh trust, and an engine restart clears the selection. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
@@ -210,15 +217,22 @@ from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots
 conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
+## Antigravity CLI
+
+New Antigravity sessions run through `agy acp` and open from **Settings → Agents → Antigravity CLI** after your own review:
+conversations, coding with a card for each edit and command, and collaboration with other agents. The billing row is
+`antigravity-cli`. No live session has run yet. [Antigravity CLI sessions](docs/antigravity-cli.md) has the setup steps.
+
 ## Antigravity Desktop
 
 Antigravity Desktop conversations and their indexed user and assistant messages are read from
-`~/.gemini/antigravity/conversation_summaries.db`. To enable replies, run
-`npm run antigravity:install` and restart Antigravity Desktop. The workbench shows a reply box
-while the sidecar is connected. The workbench uses Antigravity’s local message records and transcript steps
-to show sidecar prompts in conversation order. Run
-`npm run antigravity:remove` and restart Antigravity to disable it. The same sidecar reports Antigravity's plan usage (the ring in
-the top bar), and its token usage is read from each conversation's own file for Statistics.
+`~/.gemini/antigravity/conversation_summaries.db`. Local message records and transcript steps
+put sidecar prompts in conversation order. An installed sidecar can report plan usage for the
+top bar. Statistics reads token usage from each conversation’s own file.
+
+Workbench replies and peer delivery are disabled. The [offline Desktop rehearsal](docs/antigravity-desktop.md)
+uses a disposable ledger and a scripted peer. Its `antigravity-desktop` billing row is separate from
+the Antigravity CLI’s `antigravity-cli` row. Neither authorizes a live Desktop conversation.
 
 ## DeepSeek Harness
 
@@ -238,8 +252,8 @@ Live sessions are written compressed too, one zstd frame per write; every frame 
 
 **Replying.** `npm run dsh-plugin:install` copies `deepseek-plugin/agent-connector.mjs` into the data folder
 and adds one marked row to `~/.dsh/cordis.patch.yml`, which loads it into every Harness host (the Desktop
-app's included). Open sessions then check in, and words typed on the page are queued as the session's next
-message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
+app's included). Open sessions then check in. Billing blocks replies to them in every mode today,
+because this channel can neither enforce a spending limit nor prove a turn is local. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
 
 ## File changes
 
@@ -306,33 +320,41 @@ In **Settings → Knowledge**, enroll a registered project and save an owner sub
 
 ## Layout
 
+Small shared helpers in `src/` have no row.
+
 | Path | What it does |
 | --- | --- |
-| `src/agents/` | One file per agent: where its logs are and how a line is read (`types.ts` is the contract) |
+| `src/main.ts`, `src/config.ts` | Starts the engine; where things live, each path with the environment variable that overrides it |
 | `src/engine.ts` | Finds log files, reads only what is new, writes to the ledger |
-| `src/db.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector` |
-| `src/requests.ts`, `src/agents/claude-requests.ts` | Requests waiting for you, and Claude Code's request and reply formats |
-| `src/api-types.ts` | The shapes the API sends, shared by the engine and the page |
+| `src/db.ts`, `src/migrations.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector`, and its schema versions |
+| `src/agents/` | What is particular to one agent: reading its logs (`types.ts` is the contract, `index.ts` the list), requests, questions, quota and installed client (`client-adapters.ts`) |
+| `src/requests.ts`, `src/deepseek-asks.ts` | Requests waiting for you, from every agent; DeepSeek Harness's asks |
 | `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The permission hook Claude Code and Codex run, and adding or removing it in their settings |
-| `src/agents/codex-requests.ts`, `src/deepseek-asks.ts` | Codex's requests (reviewer gate, answered in Codex); DeepSeek Harness's asks |
-| `src/agents/codex-questions.ts`, `src/agents/codex-send.ts` | Codex's questions from its logs; replies through Codex's queue |
 | `claude-plugin/`, `src/claude-channel.ts`, `src/plugin-install.ts` | The Claude Code plugin, the folder it shares with the engine, and installing it |
-| `src/quotas.ts`, `src/agents/*-quota.ts` | Plan limits: pacing and keeping readings, and each agent's reader |
-| `src/agents/grok.ts`, `grok-quota.ts`, `grok-bot.ts` | Grok CLI sessions and credits; Grok Bot's cache |
-| `src/agents/deepseek.ts`, `deepseek-quota.ts` | DeepSeek Harness sessions; its Platform balance |
 | `deepseek-plugin/`, `src/dsh-plugin-install.ts` | The DeepSeek Harness plugin, and its row in `cordis.patch.yml` |
+| `antigravity-sidecar/`, `src/antigravity-*.ts` | The Antigravity helper, the folder it shares with the engine, and installing it |
+| `src/messaging/` | Agent messaging: who is calling, grants, projects, exchanges and delivery. `integrations/` says what each agent can do |
+| `src/relay/`, `src/relay-install.ts`, `src/grok-install.ts` | The MCP relay agents call, and adding it to each client |
+| `src/knowledge/` | Shared Memory and project evidence |
+| `src/working-*.ts`, `src/workstreams.ts` | Tasks, claims, offers, reviews and guidelines; the owner's workstreams |
+| `src/operations.ts`, `src/operation-registry.ts` | Operations only the owner can start |
+| `src/billing.ts`, `src/billing-meter.ts` | Whether a turn may start under the owner's billing settings, and metering it |
+| `src/quotas.ts`, `src/balances.ts` | Plan limits: pacing and keeping readings; balances in the provider's own currency |
+| `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Capabilities** |
+| `src/client-compatibility.ts`, `src/client-check.ts` | [Checks of an installed client](docs/client-qualification.md), which start no session |
+| `src/native-start.ts`, `src/session-launcher.ts`, `src/native-*.ts` | New sessions in an agent's own client; sessions Agent Connector starts and owns |
+| `src/grok-*.ts`, `src/muse-*.ts`, `src/msp-client.ts` | Starting Grok Build; [Muse Code](docs/muse.md) |
+| `src/run-plan.ts`, `src/plan-reports.ts` | Run Plan: plans read from the logs, and plans agents publish |
 | `src/live.ts` | Running / waiting / idle state (Claude Code's session registry) |
 | `src/turn-changes.ts`, `src/workspace-snapshots.ts` | What each turn changed, measured from workspace snapshots |
 | `src/open-app.ts` | Opening a session in the agent's own app |
-| `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
-| `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
+| `src/queries.ts`, `src/stats*.ts`, `src/server.ts`, `src/api-types.ts` | What the page asks of the ledger, statistics, the local server (127.0.0.1 only) and the shapes it sends |
+| `src/workbench-auth.ts`, `src/server-file.ts` | Who may call which part of the API; `server.json`, how hooks and plugins find the engine |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
 | `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), the window's title bar (`titlebar.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
-| `web/` | The workbench page (React + Vite) |
-| `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
-| `src/stats.ts`, `web/src/Stats.tsx`, `web/src/statsModel.ts` | Statistics: usage per period, session and model; the page and its arithmetic |
-| `web/src/titlebar.ts` | The top bar as the window's title bar in the app, and which usage rings fit before "+N" |
-| `web/src/update.ts`, `web/src/UpdateNotice.tsx` | "A new version is ready": noticing a newer build and reloading with drafts kept |
+| `web/` | The workbench page (React + Vite). `web/src/ui/` holds the [shared components](docs/ui-components.md) |
+| `docs/` | The [architecture](docs/architecture.md), which lists the other documents, and the [roadmap](docs/roadmap.md) |
+| `experiments/`, `operators/` | Qualification checks with their recorded evidence, and one approved one-time operator |
 
 ## Status
 
@@ -349,7 +371,8 @@ architecture they build is in [docs/architecture.md](docs/architecture.md); what
 
 ### Grok CLI identity relay
 
-The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The development branch exposes `whoami`, `list_sessions` and `send_message` for Grok CLI.
+The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. It gives Grok CLI
+`whoami`, `list_sessions`, `send_message`, `publish_plan`, the [task tools](docs/working-state-claiming.md) and `get_guidelines`.
 Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
 the PEM certificate chain and protected private key. The certificate must cover IP 127.0.0.1. The Grok
 process must trust its issuer. For a private issuer, start Grok with `GROK_EXTRA_CA_BUNDLE` pointing

@@ -1,7 +1,7 @@
 // Balances in their own currencies: references per account, pool and currency,
 // observed spending, the kept toolbar currency, ECB rates for approximate
 // summaries only, and the page's money helpers. No real data folder is used.
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,8 @@ const dir = () => join(root, String(n++));
 
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-12-01T10:00:00");
+// Days of spending are kept for a while and then dropped by today's date, so today is always near T0 here.
+mock.timers.enable({ apis: ["Date"], now: T0 + 5 * DAY });
 
 function reading(at: number, wallets: Array<[pool: string, currency: string, amount: number]>, account = "sign-in:a", error?: string): QuotaReading {
   return {

@@ -17,7 +17,7 @@ import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
-import type { LauncherView, NativeReleaseView, SessionLimits } from "../../src/api-types.ts";
+import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
@@ -54,6 +54,8 @@ import {
   tooltipOpen,
   type DotTone,
 } from "./ui/index.ts";
+
+import { pluginLine } from "./deepseek-plugin.ts";
 
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
@@ -641,13 +643,6 @@ const TRUST: Record<NonNullable<HookStatus["trust"]>, [DotTone, string]> = {
   unknown: ["neutral", "Unknown"],
 };
 
-const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [DotTone, string]> = {
-  installed: ["success", "Installed"],
-  outdated: ["warning", "Older version: reinstall"],
-  off: ["off", "Not installed"],
-  "no-harness": ["off", "DeepSeek Harness isn't on this PC"],
-};
-
 /**
  * Every agent, one card each, the same layout; only what each supports. Entering the page reads every agent's
  * state; the refresh button in the header reads it again. A refresh only replaces what the engine reports: what
@@ -666,7 +661,7 @@ function Agents({
 }) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
-  const [releases, setReleases] = useState<NativeReleaseView>();
+  const [releases, setReleases] = useState<NativeReleaseView[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
@@ -685,7 +680,7 @@ function Agents({
       if (version > launcherShown.current) {
         launcherShown.current = version;
         setLaunchers(result.launchers);
-        setReleases(result.releases);
+        setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
       if (strict && launcherShown.current < version) throw e;
@@ -734,8 +729,7 @@ function Agents({
       : integrations.claudePlugin.installed
         ? ["success", "Installed"]
         : ["off", "Not installed"];
-  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [DotTone, string]);
-  const dshInstalled = integrations?.deepseekPlugin.state === "installed" || integrations?.deepseekPlugin.state === "outdated";
+  const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
   return (
     <div className="ui-page">
@@ -820,20 +814,19 @@ function Agents({
         name="DeepSeek Harness"
         warn={dsh[0] === "warning"}
         states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
-        approvalsNote={
-          dshInstalled
-            ? "Permission requests and questions show here while the plugin is installed."
-            : "Permission requests and questions show here once the plugin is installed (see Integration details)."
-        }
+        approvalsNote="Permission requests and questions need a running plugin. Its loaded version is unverified."
         can={["Sessions and balance", "Permission requests and questions (plugin)", "Replies (plugin)"]}
         details={
           <>
             <p>
-              One plugin brings permission requests, questions and replies. Installing adds one marked row to the Harness's patch file, which loads the plugin
-              in every Harness window. Run the command once, and again after updating Agent Connector if this says to reinstall.
+              This checks the Connector plugin on disk. Harness updates are separate. Session activity cannot confirm which plugin version Harness loaded. Check
+              the marked entry and file permissions before reinstalling a missing or different plugin.
             </p>
             {integrations && (
               <>
+                <p>
+                  Connector build {integrations.deepseekPlugin.expected ?? "unknown"} · Configured build {integrations.deepseekPlugin.configured ?? "unknown"}
+                </p>
                 <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
                 <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
               </>
@@ -842,7 +835,9 @@ function Agents({
         }
       />
 
-      {releases && <NativeReleasePicker releases={releases} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />}
+      {releases.map((list) => (
+        <NativeReleasePicker key={list.provider} releases={list} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />
+      ))}
       {launchers.map((launcher) => (
         <LauncherCard key={launcher.id} launcher={launcher} selecting={selecting} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
       ))}
@@ -870,6 +865,12 @@ function useReleaseClock(deadlines: number[]) {
   return now;
 }
 
+const nativeModes = {
+  owner: "Owner conversation",
+  collaboration: "Agent collaboration",
+  coding: "Coding with approval",
+} as const;
+
 function NativeReleasePicker({
   releases,
   busy,
@@ -882,6 +883,9 @@ function NativeReleasePicker({
   onChanged: (strict: boolean) => Promise<void>;
 }) {
   const { provider, choices, selected, revision } = releases;
+  const hasModes = choices.some((c) => c.mode);
+  const releaseLabel = (c: NativeReleaseView["choices"][number]) =>
+    (hasModes ? (c.mode ? nativeModes[c.mode] : "Single trial") + " · " : "") + c.version + " · " + c.model;
   const [draft, setDraft] = useState<{ revision: string; id: string }>();
   const [failure, setFailure] = useState("");
   const now = useReleaseClock(choices.map((c) => c.expires));
@@ -909,23 +913,28 @@ function NativeReleasePicker({
   return (
     <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
       <CardHelp>
-        Choose the exact installation and native account for owner messages. Selection resets when the engine restarts. Trust and billing each require separate
-        approval.
+        {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
+        Selection resets when the engine restarts. Trust and billing each require separate approval.
       </CardHelp>
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
         {selected === null && !available && (
           <CardHelp>
             Awaiting independent qualification. An independent operator must verify the installation, model, sign-in and workspace together and record the
-            result in <code>native-releases.json</code>. Restart the engine to load qualified releases.
+            result in <code>{releases.catalog ?? "native-releases.json"}</code>. Restart the engine to load qualified releases.
           </CardHelp>
         )}
         {selected === null && choices.length > 0 && (
-          <Select label="Release and model" value={chosen?.id ?? ""} disabled={busy || !available} onChange={(e) => setDraft({ revision, id: e.target.value })}>
+          <Select
+            label={hasModes ? "Session, release and model" : "Release and model"}
+            value={chosen?.id ?? ""}
+            disabled={busy || !available}
+            onChange={(e) => setDraft({ revision, id: e.target.value })}
+          >
             <option value="">Choose a release…</option>
             {choices.map((c) => (
               <option key={c.id} value={c.id} disabled={!ready(c)}>
-                {c.version} · {c.model} · {c.account} · {c.tenant} · {c.workspace}
+                {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
                 {ready(c) ? "" : " (unavailable)"}
               </option>
             ))}
@@ -936,7 +945,7 @@ function NativeReleasePicker({
             <StatusList>
               <StatusItem
                 tone={ready(chosen) ? "success" : "warning"}
-                label={chosen.version + " · " + chosen.model}
+                label={releaseLabel(chosen)}
                 value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
               />
               <StatusItem
@@ -952,6 +961,16 @@ function NativeReleasePicker({
             <CopyField label="Installation" value={chosen.installation} />
             <CopyField label="Build" value={chosen.build} />
             <CopyField label="Workspace" value={chosen.workspace} />
+            {chosen.mode && (
+              <Notice tone="warning">
+                Each message can incur additional charges.{" "}
+                {chosen.mode === "collaboration"
+                  ? "Approved agents can start billable turns and receive replies."
+                  : chosen.mode === "coding"
+                    ? "Review each file request. The client still has your Windows account’s access."
+                    : "Only you can send messages."}
+              </Notice>
+            )}
           </>
         )}
         {selected !== null && !chosen && (
@@ -981,17 +1000,26 @@ function NativeReleasePicker({
   );
 }
 
-/** A launcher's review limits: what they are at a glance, the editor and how they work on request. */
-function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
-  const { bounds, values, editable, defaults } = launcher.limits!;
-  const [draft, setDraft] = useState(values);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState("");
-  const { modelTurns, turnMs, approvalMs, windowMs } = values;
-  // A new saved value replaces the draft; a refresh that brings the same values leaves what's being typed.
-  useEffect(() => {
-    setDraft({ modelTurns, turnMs, approvalMs, windowMs });
-  }, [modelTurns, turnMs, approvalMs, windowMs]);
+/** Both launcher types use one editor. A trial exposes neither control. */
+function LauncherLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
+  if (launcher.duration) {
+    const { values } = launcher.duration;
+    return (
+      <Disclosure section summary="Session duration" meta={`${values.sessionMs / 1000} s total · ${values.windowMs / 1000} s per prompt`}>
+        <p>Applies to the next session of this type. Startup and approval waits count. Access can expire sooner. Time limits do not cap spending.</p>
+        <LimitForm<SessionDuration>
+          {...launcher.duration}
+          launcher={launcher}
+          onChanged={onChanged}
+          fields={[
+            ["sessionMs", "Session from startup", "seconds"],
+            ["windowMs", "Each prompt, including approvals", "seconds"],
+          ]}
+        />
+      </Disclosure>
+    );
+  }
+  const { values } = launcher.limits!;
   const fields: [keyof SessionLimits, string, string][] = [
     ["modelTurns", "Model turns", "turns"],
     ["turnMs", "Working time per message", "min"],
@@ -1008,69 +1036,100 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
         </p>
         <p>A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight.</p>
       </Disclosure>
-      <form
-        className="ui-stack"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (saving || !editable) return;
-          setSaving(true);
-          try {
-            await api.saveLauncherLimits(launcher.id, draft);
-            setNotice("Saved for the next session.");
-            onChanged();
-          } catch (e) {
-            setNotice((e as Error).message);
-          } finally {
-            setSaving(false);
-          }
-        }}
-      >
-        <div className="ui-form-grid">
-          {fields.map(([key, label, unit]) => {
-            const scale = key === "modelTurns" ? 1 : 60000;
-            const [min, max] = bounds[key].map((n) => n / scale);
-            return (
-              <NumberField
-                key={key}
-                label={label}
-                unit={unit}
-                min={min}
-                max={max}
-                step={1}
-                required
-                disabled={saving || !editable}
-                value={draft[key] ? draft[key] / scale : ""}
-                onChange={(e) => {
-                  setNotice("");
-                  setDraft({ ...draft, [key]: Number(e.target.value) * scale });
-                }}
-              />
-            );
-          })}
-        </div>
-        {editable ? (
-          <Actions>
-            <Button type="submit" variant="primary" busy={saving}>
-              Save limits
-            </Button>
-            <Button
-              disabled={saving}
-              onClick={() => {
-                setDraft(defaults);
-                setNotice("Save to apply defaults.");
-              }}
-            >
-              Use defaults
-            </Button>
-          </Actions>
-        ) : (
-          <FieldMessage tone="info">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</FieldMessage>
-        )}
-        <span role="status" className="ui-field-help">
-          {notice}
-        </span>
-      </form>
+      <LimitForm<SessionLimits> {...launcher.limits!} launcher={launcher} onChanged={onChanged} fields={fields} />
     </Disclosure>
+  );
+}
+
+function LimitForm<T extends SessionLimits | SessionDuration>({
+  launcher,
+  onChanged,
+  values,
+  bounds,
+  editable,
+  defaults,
+  fields,
+}: {
+  launcher: LauncherView;
+  onChanged: () => void;
+  values: T;
+  defaults: T;
+  editable: boolean;
+  bounds: { [K in keyof T]: readonly [number, number] };
+  fields: [keyof T & string, string, string][];
+}) {
+  const [draft, setDraft] = useState(values);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  // A refresh with the same saved limits must preserve the owner's draft.
+  const [saved, setSaved] = useState(values);
+  if (fields.some(([key]) => saved[key] !== values[key])) {
+    setSaved(values);
+    setDraft(values);
+  }
+  return (
+    <form
+      className="ui-stack"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || !editable) return;
+        setSaving(true);
+        try {
+          await api.saveLauncherLimits(launcher.id, draft);
+          setNotice("Saved for the next session.");
+          onChanged();
+        } catch (e) {
+          setNotice((e as Error).message);
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <div className="ui-form-grid">
+        {fields.map(([key, label, unit]) => {
+          const scale = unit === "seconds" ? 1000 : key === "modelTurns" ? 1 : 60000;
+          const [min, max] = bounds[key].map((n) => n / scale);
+          return (
+            <NumberField
+              key={key}
+              label={label}
+              unit={unit}
+              min={min}
+              max={max}
+              step={1}
+              required
+              disabled={saving || !editable}
+              value={draft[key] ? Number(draft[key]) / scale : ""}
+              onChange={(e) => {
+                setNotice("");
+                setDraft({ ...draft, [key]: Number(e.target.value) * scale });
+              }}
+            />
+          );
+        })}
+      </div>
+      {editable ? (
+        <Actions>
+          <Button type="submit" variant="primary" busy={saving}>
+            Save limits
+          </Button>
+          <Button
+            disabled={saving}
+            onClick={() => {
+              setDraft(defaults);
+              setNotice("Save to apply defaults.");
+            }}
+          >
+            Use defaults
+          </Button>
+        </Actions>
+      ) : (
+        <FieldMessage tone="info">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</FieldMessage>
+      )}
+      <span role="status" className="ui-field-help">
+        {notice}
+      </span>
+    </form>
   );
 }
 
@@ -1109,7 +1168,10 @@ function ProfileConsent({
 }) {
   const { capabilities, consented, revision } = profile;
   const [accepted, setAccepted] = useState(false);
+  const [peers, setPeers] = useState(false);
+  const collaboration = native?.mode === "collaboration";
   const eligible =
+    (!collaboration || capabilities.collaboration.qualification === "confirmed") &&
     coreCapabilities.every((key) => capabilities[key].qualification === "confirmed") &&
     (!profile.supervised || capabilities.billing.qualification === "confirmed");
   const editable = profile.editable && !!revision;
@@ -1124,7 +1186,10 @@ function ProfileConsent({
       <Notice tone={consented ? "neutral" : "warning"} live={false} title={`${profile.harness} ${profile.harnessVersion}`}>
         <span id={risk}>{profile.disclosure}</span>
       </Notice>
-      <Disclosure summary="Installation and permissions" meta={`${Object.values(options).filter(Boolean).length} of ${optionalCapabilities.length} optional`}>
+      <Disclosure
+        summary="Installation and permissions"
+        meta={collaboration ? "Collaboration required" : `${Object.values(options).filter(Boolean).length} of ${optionalCapabilities.length} optional`}
+      >
         <p>{profile.destination}</p>
         {profile.installation && <CopyField label="Installation" value={profile.installation} />}
         {profile.build && <CopyField label="Build" value={profile.build} />}
@@ -1149,13 +1214,24 @@ function ProfileConsent({
         </StatusList>
         <p>
           {native
-            ? "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
+            ? collaboration
+              ? "Trust applies to one session with approved agents. Recovery stays off. Confirm startup separately."
+              : "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
             : profile.supervised
               ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
               : "Subscription Only can block even scripted replies. This profile cannot authorize paid work."}
         </p>
         {held && <p>Close the session before changing optional permissions.</p>}
         {optionalCapabilities.map((key) => {
+          if (collaboration && key === "collaboration")
+            return (
+              <StatusItem
+                key={key}
+                tone={capabilities.collaboration.enabled ? "success" : "off"}
+                label="Agent collaboration"
+                value={capabilities.collaboration.enabled ? "Allowed for this session" : "Separate approval required"}
+              />
+            );
           const id = `profile-${profile.id}-${key}`;
           const { qualification, enabled } = capabilities[key];
           return (
@@ -1208,11 +1284,27 @@ function ProfileConsent({
             checked={accepted}
             onChange={(event) => setAccepted(event.target.checked)}
           />
+          {collaboration && (
+            <Checkbox
+              consent
+              label="I allow approved agents to start potentially billable turns and receive replies during this session."
+              checked={peers}
+              disabled={busy || held || !eligible}
+              onChange={(event) => setPeers(event.target.checked)}
+            />
+          )}
           <Actions>
             <Button
               variant="primary"
-              disabled={!accepted || (!eligible && !profile.canCheck) || held || busy}
-              onClick={() => revision && void decide(profile.canCheck ? { revision, check: true } : { revision, accept: true, options })}
+              disabled={!accepted || (collaboration && !peers) || (!eligible && !profile.canCheck) || held || busy}
+              onClick={() =>
+                revision &&
+                void decide(
+                  profile.canCheck
+                    ? { revision, check: true }
+                    : { revision, accept: true, options: collaboration ? { ...options, collaboration: peers } : options },
+                )
+              }
             >
               {native ? "Trust this installation" : profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
             </Button>
@@ -1295,7 +1387,11 @@ function LauncherCard({
     <Badge>{profile.consented ? (native ? "Trusted for one session" : "Offline trust on") : "Trust off"}</Badge>
   ) : undefined;
   return (
-    <Card title={launcher.name} mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />} status={status}>
+    <Card
+      title={native?.mode && profile ? profile.provider + " · " + nativeModes[native.mode] : launcher.name}
+      mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />}
+      status={status}
+    >
       <CardHelp>{launcher.help}</CardHelp>
       {native && (
         <CardSection>
@@ -1409,8 +1505,14 @@ function LauncherCard({
                     <bdi>
                       {native.account} · {native.tenant}
                     </bdi>
-                    ? This uses the single attempt even if startup fails. Only the exact synthetic prompt is allowed. Startup and background work may incur
-                    charges before you send it. Agent Connector cannot cap charges.
+                    ?{" "}
+                    {native.mode
+                      ? nativeModes[native.mode] +
+                        ". " +
+                        (native.mode === "collaboration" ? "Approved agents can initiate billable turns. " : "") +
+                        "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
+                      : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
+                    Agent Connector cannot cap charges.
                   </>
                 }
                 confirmLabel="Start session"
@@ -1442,9 +1544,9 @@ function LauncherCard({
         </form>
         {error && <Notice tone="danger">{error}</Notice>}
       </CardSection>
-      {launcher.limits && (
+      {(launcher.limits || launcher.duration) && (
         <CardSection>
-          <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
+          <LauncherLimits key={String((launcher.duration ?? launcher.limits)?.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
         </CardSection>
       )}
     </Card>

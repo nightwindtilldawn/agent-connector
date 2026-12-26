@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
+import { engineEnvironment } from "./fixtures/engine-environment.ts";
+import { freePort } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
 const children = new Set<ChildProcess>();
@@ -57,31 +59,17 @@ test("a file naming a process that ended is no running engine", () => {
   assert.equal(runningEngine(dir)?.pid, process.ppid);
 });
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  const { port } = s.address() as AddressInfo;
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
 const homes = join(root, "homes");
-for (const d of ["claude", "codex", "grok", "dsh", "grok-bot"]) mkdirSync(join(homes, d), { recursive: true });
+const isolated = engineEnvironment(homes);
 
 function engine(dataDir: string, port: number, script = join("src", "main.ts"), extra: Record<string, string> = {}) {
   const child = spawn(process.execPath, [resolve(import.meta.dirname, "..", script)], {
     env: {
-      ...process.env,
+      ...isolated,
       AGENT_CONNECTOR_DATA: dataDir,
       AGENT_CONNECTOR_PORT: String(port),
       CHILD_DATA: dataDir,
       CHILD_PORT: String(port),
-      CLAUDE_CONFIG_DIR: join(homes, "claude"),
-      CODEX_HOME: join(homes, "codex"),
-      GROK_HOME: join(homes, "grok"),
-      DSH_HOME: join(homes, "dsh"),
-      GROK_BOT_DIR: join(homes, "grok-bot"),
-      AGENT_CONNECTOR_LOG: "0",
       ...extra,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -90,7 +78,12 @@ function engine(dataDir: string, port: number, script = join("src", "main.ts"), 
   let output = "";
   child.stdout!.on("data", (c) => (output += c));
   child.stderr!.on("data", (c) => (output += c));
-  const exited = new Promise<number | null>((r) => child.on("exit", (code) => (children.delete(child), r(code))));
+  const exited = new Promise<number | null>((r) =>
+    child.on("exit", (code) => {
+      children.delete(child);
+      r(code);
+    }),
+  );
   return { child, exited, output: () => output };
 }
 
@@ -120,7 +113,7 @@ test("a second engine leaves the running one's server.json alone and reads nothi
 
   // The hook must still find the running engine. A deleted server.json makes it say the engine is stopped.
   const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
-    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    env: { ...isolated, AGENT_CONNECTOR_DATA: dataDir },
   });
   children.add(hook);
   const hookExited = new Promise<number | null>((r) =>
@@ -267,6 +260,18 @@ test("a clean exit removes server.json only while this engine still owns it", as
   assert.ok(!existsSync(serverFilePath(dataDir)));
 });
 
+test("many servers in one process share one exit hook, and each one's server.json is removed on the way out", async () => {
+  const dataDir = join(root, "many");
+  const child = engine(dataDir, 0, join("test", "engine-start-many-child.ts"), { AC_TEST_HOMES: root });
+  assert.equal(await child.exited, 0, child.output());
+  assert.match(child.output(), /^hooks: 1$/m);
+  assert.doesNotMatch(child.output(), /MaxListenersExceededWarning/);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(existsSync(join(dataDir, String(i), "ledger.db")), `server ${i} started`);
+    assert.ok(!existsSync(serverFilePath(join(dataDir, String(i)))), `server ${i} left its file`);
+  }
+});
+
 test("the hook sends only the hook key: an old engine's server.json without one gets no request", async () => {
   const dataDir = join(root, "old-engine");
   mkdirSync(dataDir, { recursive: true });
@@ -281,7 +286,7 @@ test("the hook sends only the hook key: an old engine's server.json without one 
   // What an engine from before Stage 7 milestone 2 published: its old token, no hook key.
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port, pid: process.pid, token: "old-token" }));
   const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
-    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    env: { ...isolated, AGENT_CONNECTOR_DATA: dataDir },
   });
   children.add(hook);
   hook.stdin.end("{}");

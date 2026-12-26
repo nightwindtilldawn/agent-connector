@@ -3,6 +3,8 @@
 // the owner between their draft and a record that changed meanwhile.
 import { useState } from "react";
 import type { BoardTask, TaskStatus, WorkstreamsSnapshot } from "../../src/api-types.ts";
+import { ProposalReviews } from "./BoardReviews.tsx";
+import { RunFound } from "./TaskCard.tsx";
 import {
   applies,
   changedFields,
@@ -15,6 +17,7 @@ import {
   openAs,
   ownerRecord,
   placementChanged,
+  settles,
   standing,
   STATUS_NAMES,
   TASK_FIELDS,
@@ -97,6 +100,7 @@ export function TaskFormBody({
       : kind === "new" && next.status === "open"
         ? [openAs(next.dependencies.filter((d) => statusOf(d) !== "done"))]
         : [];
+  const waiting = kind === "new" ? null : settles(tasks, next);
   const send = (run: () => Promise<void>) => void run().finally(refresh);
   return (
     <div className="orgForm taskForm" data-form={kind} data-step={step}>
@@ -154,6 +158,13 @@ export function TaskFormBody({
           {kind === "new" && (here.length > 0 || lostPlace) && <Placement form={form} forms={forms} places={here} lost={lostPlace} />}
           {kind === "cancel" && <p>The task stays in the Workbench as Cancelled, with its history. You can reopen it later.</p>}
           {kind === "reopen" && <p>The task becomes Open again, with its history and evidence. No earlier claim, offer or approval comes back.</p>}
+          {now && waiting && (
+            <section data-settles>
+              <h3>The proposal this settles</h3>
+              <ProposalReviews task={now} proposal={waiting} />
+              <RunFound proposal={waiting} />
+            </section>
+          )}
           {does.length > 0 && (
             <section data-effects>
               <h3>What this does</h3>
@@ -169,7 +180,7 @@ export function TaskFormBody({
       <div className="actions">
         {settled ? (
           <>
-            <Action primary off={step === "placing" || unreviewed || lostPlace} act={() => send(() => forms.place())}>
+            <Action primary off={step === "placing" || unreviewed || lostPlace} subject={JSON.stringify(form.basis)} act={() => send(() => forms.place())}>
               Place the task
             </Action>
             <Action off={step === "placing"} act={() => forms.leave()}>
@@ -178,7 +189,7 @@ export function TaskFormBody({
           </>
         ) : (
           <>
-            <Action primary off={why !== null} act={() => send(() => forms.save())}>
+            <Action primary off={why !== null} subject={JSON.stringify([base?.revision, waiting?.shown])} act={() => send(() => forms.save(waiting?.shown))}>
               {SAVE[kind]}
             </Action>
             <Action

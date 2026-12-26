@@ -304,7 +304,8 @@ test("real queues cannot prove a spending ceiling, even with an owner limit", as
       const i = registry.get(id)!;
       const result = await i.replies!.send("s", "hidden");
       assert.ok("error" in result && /Billing/.test(result.error));
-      assert.equal((await i.delivery!.dispatch("s", { id: "1", text: "hidden" }, { mayWake: false })).state, "refused");
+      if (id === "antigravity") assert.equal(i.delivery, undefined);
+      else assert.equal((await i.delivery!.dispatch("s", { id: "1", text: "hidden" }, { mayWake: false })).state, "refused");
     }
   }
   db.close();
@@ -574,5 +575,109 @@ test("billing follows working-state migrations and preserves existing records an
     assert.equal(new Billing(db).view([]).rule.mode, "subscription");
     assert.equal(db.prepare("SELECT count(*) n FROM billing_tasks").get()!.n, 0);
     assert.deepEqual(migrate(db), []);
+  }
+});
+
+test("what a handoff waits for comes once, after the billing check and before the caller's last look, on every route; with nothing to wait for the path is what it was", async (t) => {
+  const f = fixture(t);
+  const said: string[] = [];
+  let stop: string | undefined;
+  let waits: (() => Promise<unknown>) | undefined;
+  /**
+   * Turns of the microtask queue from the call to its answer: one more `await` anywhere between them is one more. Not
+   * counted past a limit, so a route that waits for a timer (a paid one's meter) is still given its turn.
+   */
+  let ticks = 0;
+  const adapter = (id: string, billing: AgentIntegration["billing"]): AgentIntegration => ({
+    id,
+    billing: billing?.verify ? { ...billing, verify: (...a) => (said.push("billing"), billing.verify!(...a)) } : billing,
+    delivery: {
+      availability: () => ({ ok: true, needsWake: false }),
+      observe: () => "unknown",
+      async dispatch() {
+        said.push(`handed over`);
+        return { state: "queued" };
+      },
+    },
+    replies: { status: () => undefined, send: () => (said.push("handed over"), { id: "sent" }) },
+  });
+  const registry = new Integrations({ billing: f.policy })
+    .register(adapter("included", { verify: () => included }))
+    .register(adapter("credits", { meter: f.meter, verify: () => max }))
+    .register(adapter("queue", { providerManaged: true }));
+  const change = (provider: string, rule: Rule, more: object) =>
+    assert.equal(f.policy.change(owner, { provider, revision: f.policy.view(registry.all()).revision, rule, ...more }, registry.all()), undefined);
+  change("credits", { ...strict, monthlyCents: 100_000 }, {});
+  change("queue", delegatedRule, { acceptProviderBilling: true });
+  const counted = async <T>(act: () => Promise<T> | T): Promise<T> => {
+    let running = true;
+    ticks = 0;
+    const count = () => {
+      if (!running || ticks === 500) return;
+      ticks++;
+      queueMicrotask(count);
+    };
+    queueMicrotask(count);
+    try {
+      return await act();
+    } finally {
+      running = false;
+    }
+  };
+  const deliver = (id: string) =>
+    counted(() =>
+      registry
+        .get(id)!
+        .delivery!.dispatch(
+          "s",
+          { id: "m", text: "x" },
+          { mayWake: false, lastLook: (looked) => (said.push(looked ? "last look, all of it" : "last look"), stop) },
+        ),
+    );
+  const paths: Record<string, unknown> = {};
+  for (const hook of ["none", "nothing to wait for"]) {
+    registry.beforeHandoff = hook === "none" ? undefined : () => undefined;
+    for (const id of ["included", "credits", "queue"]) {
+      said.length = 0;
+      assert.equal((await deliver(id)).state, "queued", id);
+      const delivery = [ticks, [...said]];
+      said.length = 0;
+      await counted(() => registry.get(id)!.replies!.send("s", "x"));
+      if (id !== "credits") assert.ok(ticks < 500 && Number(delivery[0]) < 500, `${id}: every step of it was counted`);
+      const path = [delivery, [ticks, [...said]]];
+      if (hook === "none") paths[id] = path;
+      else assert.deepEqual(path, paths[id], `${id}: step for step as without it`);
+    }
+  }
+  registry.beforeHandoff = (agent, session) => {
+    said.push(`wait ${agent}:${session}`);
+    return waits!();
+  };
+  for (const id of ["included", "credits", "queue"]) {
+    const billing = id === "queue" ? [] : ["billing"];
+    waits = async () => void (await setImmediate());
+    said.length = 0;
+    assert.equal((await deliver(id)).state, "queued");
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look, all of it", "handed over"], id);
+    said.length = 0;
+    assert.deepEqual(await registry.get(id)!.replies!.send("s", "x"), { id: "sent" });
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "handed over"], `${id}: the owner's own message`);
+    // What the last look goes by, and has to be waited for, is the last of the waits.
+    said.length = 0;
+    const beforeLook = async () => {
+      await setImmediate();
+      said.push("read");
+    };
+    await registry.get(id)!.delivery!.dispatch("s", { id: "m", text: "x" }, { mayWake: false, beforeLook, lastLook: () => void said.push("last look") });
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "read", "last look", "handed over"], id);
+    // A pause while it waits.
+    waits = async () => {
+      await setImmediate();
+      stop = "Paused.";
+    };
+    said.length = 0;
+    assert.deepEqual(await deliver(id), { state: "refused", reason: "Paused." });
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look, all of it"], id);
+    stop = undefined;
   }
 });

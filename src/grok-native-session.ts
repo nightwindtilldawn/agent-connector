@@ -1,15 +1,27 @@
-// Owner-only sessions share the private ACP protocol. Installed clients and
+// Owner-launched sessions share the private ACP protocol. Installed clients and
 // tests have separate identities, evidence scopes and launch paths.
 import { PassThrough, type Readable, type Writable } from "node:stream";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { Requests } from "./requests.ts";
 import type { IncludedOperation } from "./billing.ts";
 import { supervisedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { installedDestination, releaseId, releaseProfile, releaseQualified, trialPrompt, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import {
+  installedDestination,
+  releaseId,
+  releaseProfile,
+  releaseQualified,
+  trialPrompt,
+  trialReply,
+  type InstalledGrokSelection,
+} from "./grok-native-policy.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
 import { GROK_LAUNCH } from "./grok-managed.ts";
 
 export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding" | "trial">;
-export interface NativeAccount extends Pick<NativeAdapter, "read" | "receipt"> {
+export interface NativeAccount extends Pick<NativeAdapter, "ready" | "read" | "receipt"> {
   authenticated(key: IncludedOperation, sessionId: string): boolean;
+  /** Which service the admitted sign-in belongs to. It decides what the client must answer when it signs in. */
+  route?(key: IncludedOperation): "cursor" | "xai" | undefined;
 }
 interface Script extends NativeAccount {
   transport: "scripted";
@@ -40,12 +52,18 @@ export function scriptedGrokSessionLauncher(options: GrokSessionOptions, script:
   });
 }
 
+export interface GrokConversation {
+  readonly mode: NonNullable<NativeOptions["conversation"]>;
+  readonly requests: Requests;
+  readonly dataDir: string;
+}
 interface GrokPipes {
+  conversation?: GrokConversation;
   release?: InstalledGrokSelection;
   installation: string;
   harness: string;
   disclosure: string;
-  open(context: Parameters<NativeAdapter["connect"]>[0]): Promise<{ input: Writable; output: Readable }>;
+  open(context: Parameters<NativeAdapter["connect"]>[0]): Promise<{ input: Writable; output: Readable; child?: ChildProcessWithoutNullStreams }>;
   stop(): Promise<void>;
 }
 
@@ -54,35 +72,48 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
   const processBacked = identity.destination === "Windows ACP fixture";
   const installed = identity.destination === installedDestination;
   const release = pipes.release;
+  const followup = pipes.conversation && Object.freeze({ ...pipes.conversation });
+  const mode = followup?.mode;
+  if (followup && (!installed || !mode || options.trial)) throw Error("Invalid native conversation.");
   if (installed) {
     if (
       !release ||
       options.funding !== "provider" ||
       release.installation !== pipes.installation ||
-      identity.installationIdentity !== releaseProfile(release).identity.installationIdentity ||
-      !releaseQualified(options.registry, release)
+      identity.installationIdentity !== releaseProfile(release, mode).identity.installationIdentity ||
+      identity.configuration !== releaseProfile(release, mode).identity.configuration ||
+      !releaseQualified(options.registry, release, mode)
     )
       throw Error("Hosted Grok is disabled.");
   } else if (release || !/^grok-\d+\.\d+$/.test(identity.model) || (!processBacked && identity.destination !== "In-memory ACP responder"))
     throw Error("Hosted Grok is disabled.");
   const adapter: NativeAdapter = {
     transport: installed ? "installed" : processBacked ? "windows-fixture" : "scripted",
+    ready: account.ready?.bind(account),
     read: (key) => account.read(key),
     receipt: account.receipt?.bind(account),
     stop: () => pipes.stop(),
     async connect(context) {
       const { key, signal, current, disconnected } = context;
-      const { input, output } = await pipes.open(context);
+      const { input, output, child } = await pipes.open(context);
       if (signal.aborted || !current()) throw Error("Native startup cancelled.");
+      // An installed client must say whose sign-in it uses. Test responders keep xAI's empty answer.
+      const signIn = account.route?.(key) ?? (installed ? undefined : "xai");
+      if (!signIn) throw Error("Native login unavailable.");
       const session = await supervisedGrokSession({
+        signIn,
         input,
         output,
         workspace: identity.workspace,
         expectedModel: identity.model,
+        installedTrial: installed && !mode ? { expectedReply: trialReply } : undefined,
+        conversation: mode,
+        requests: followup && mode !== "owner" ? followup.requests : undefined,
+        relay: mode === "collaboration" && child && followup ? { child, dataDir: followup.dataDir } : undefined,
         db: options.db,
         signal,
-        turnTimeoutMs: 30_000,
-        windowMs: 30_000,
+        turnTimeoutMs: context.promptWindowMs,
+        windowMs: context.promptWindowMs,
         changed: options.changed,
         disconnected,
         supervised: (id) => current() && (id === undefined || account.authenticated(key, id) === true),
@@ -92,13 +123,14 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
   };
   return nativeSessionLauncher({
     ...options,
-    trial: release ? { id: releaseId(release), prompt: trialPrompt } : options.trial,
+    conversation: mode,
+    trial: release && !mode ? { id: releaseId(release), prompt: trialPrompt } : options.trial,
     adapter,
     identity,
     integration: GROK_LAUNCH.id,
     provider: "grok",
     descriptor: release
-      ? releaseProfile(release).base
+      ? releaseProfile(release, mode).base
       : {
           id: (options.funding === "provider" ? "grok-provider-check" : "grok-subscription-check") + (processBacked ? "-process" : ""),
           provider: "Grok Build",

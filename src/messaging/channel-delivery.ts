@@ -5,6 +5,7 @@ export function channelReplies(channel: ClaudeChannel): WorkbenchReplies {
   return {
     send: (id, text) => channel.leave(id, text),
     status: (id, receipt) => channel.status(id, receipt),
+    read: (id, receipt) => channel.read(id, receipt),
     checkedIn: () => channel.reachable(),
     tidy: () => channel.tidy(),
   };
@@ -23,7 +24,14 @@ export function channelDelivery(channel: ClaudeChannel, name: string): Delivery 
       return "error" in left ? { state: "refused", reason: left.error } : { state: "queued", receipt: left.id };
     },
     observe(sessionId, message) {
-      const status = channel.status(sessionId, message.receipt ?? message.id);
+      let status: ReturnType<ClaudeChannel["read"]>;
+      try {
+        status = channel.read(sessionId, message.receipt ?? message.id);
+      } catch {
+        // It is there and can't be read now, a receipt its client is still writing for one. That is no sign that it is
+        // gone: it is asked about again, so what the client says next, a refusal too, is still taken in.
+        return "pending";
+      }
       if (!status) return "unknown";
       if (status.state === "started") return "observed";
       if (status.state === "refused") return { failed: status.reason ?? `${name} didn't take it.` };

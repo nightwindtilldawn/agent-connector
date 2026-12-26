@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { managedGrokSession, scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { managedGrokSession, scriptedGrokSession, supervisedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "../src/grok-prepaid.ts";
 import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
@@ -23,6 +23,116 @@ import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
+
+test("withdrawing authority during cached authentication prevents session creation even on a successful response", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const sent: string[] = [];
+  let authorized = true;
+  input.on("data", (chunk) => {
+    const { method, id } = JSON.parse(chunk.toString());
+    sent.push(method);
+    const reply = (result: object) => output.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    if (method === "initialize") reply({ protocolVersion: 1, authMethods: [{ id: "cached_token" }] });
+    else if (method === "authenticate") {
+      queueMicrotask(() => {
+        authorized = false;
+        reply({});
+      });
+    } else reply({});
+  });
+  await assert.rejects(
+    supervisedGrokSession({
+      db,
+      input,
+      output,
+      workspace: process.cwd(),
+      expectedModel: "grok-4.7",
+      installedTrial: { expectedReply: "AC_GROK_OK_01" },
+      signal: new AbortController().signal,
+      disconnected: () => {},
+      supervised: () => authorized,
+    }),
+    /authentication unconfirmed/,
+  );
+  assert.deepEqual(sent, ["initialize", "authenticate"]);
+});
+
+test("a cached sign-in needs the answer its own service gives: empty for xAI, a confirmed personal account for Cursor", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  // Recorded from build 2.0.15 with an invented login.
+  const personal = {
+    email: null,
+    auth_mode: "Oidc",
+    team_id: null,
+    is_team_principal: false,
+    is_organization_principal: false,
+    team_name: null,
+    is_zdr: false,
+    team_role: null,
+    coding_data_retention_opt_out: true,
+    can_administer_team: null,
+    coding_data_team: null,
+    show_resolved_model: null,
+    gate: null,
+    subscription_tier: null,
+    feedback_trace_offer: false,
+    backend_billed: true,
+  };
+  async function started(signIn: "cursor" | "xai" | undefined, result: unknown) {
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const sent: string[] = [];
+    input.on("data", (chunk) => {
+      const { method, id } = JSON.parse(chunk.toString());
+      sent.push(method);
+      const value = method === "initialize" ? { protocolVersion: 1, authMethods: [{ id: "cached_token" }] } : method === "authenticate" ? result : {};
+      output.write(JSON.stringify({ jsonrpc: "2.0", id, result: value }) + "\n");
+    });
+    // The stand-in never opens a session, so every start fails somewhere.
+    await assert.rejects(
+      supervisedGrokSession({
+        db,
+        input,
+        output,
+        workspace: process.cwd(),
+        expectedModel: "grok-4.7",
+        installedTrial: { expectedReply: "AC_GROK_OK_01" },
+        signIn,
+        signal: new AbortController().signal,
+        disconnected: () => {},
+        supervised: () => true,
+      }),
+    );
+    return sent.includes("session/new");
+  }
+  for (const route of ["xai", undefined] as const) {
+    for (const accepted of [null, {}]) assert.equal(await started(route, accepted), true, JSON.stringify(accepted));
+    for (const refused of [{ _meta: personal }, { _meta: {} }, { unexpected: true }, [], "ok"])
+      assert.equal(await started(route, refused), false, JSON.stringify(refused));
+  }
+  for (const accepted of [{ _meta: personal }, { _meta: { ...personal, email: "person@example.test", subscription_tier: "fixture" } }])
+    assert.equal(await started("cursor", accepted), true, JSON.stringify(accepted));
+  for (const refused of [
+    null,
+    {},
+    { unexpected: true },
+    { _meta: personal, unexpected: true },
+    { _meta: null },
+    { _meta: {} },
+    { _meta: { ...personal, auth_mode: "ApiKey" } },
+    { _meta: { ...personal, team_id: 7 } },
+    { _meta: { ...personal, is_team_principal: true } },
+    { _meta: { ...personal, is_organization_principal: undefined } },
+    { _meta: { ...personal, gate: "fixture" } },
+    [],
+    "ok",
+  ])
+    assert.equal(await started("cursor", refused), false, JSON.stringify(refused));
+});
 
 test("Workbench sends only initialize, even without the billing wrapper and with a permissive preflight", async (t) => {
   const db = openDb(":memory:");
@@ -520,6 +630,132 @@ test("unqualified hosted delivery and replies stop before inference", async (t) 
   assert.equal((await f.integration.delivery!.dispatch(f.session.sessionId, { id: "fixture", text: "deny" }, { mayWake: false })).state, "refused");
   assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: HOSTED_BLOCK });
   assert.equal(f.prompts.length, 0);
+});
+
+test("a pause during the usage check stops the message before the prompt, and the owner's one-time confirmation isn't spent", async (t) => {
+  const paused = "The owner paused all team activity.";
+  // An ordinary turn: the engine's last look is asked after the check, and its answer is a definite refusal.
+  // Once the session is open, each usage check waits until the test lets it answer; `checking` waits until one has
+  // been asked for. (Opening the session makes a check of its own, which answers at once.)
+  const heldCheck = (answer: PremiumCheck) => {
+    const waiting: Array<() => void> = [];
+    let holding = false;
+    return {
+      beforeTurn: () => (holding ? new Promise<PremiumCheck>((resolve) => waiting.push(() => resolve(answer))) : Promise.resolve(answer)),
+      hold: () => (holding = true),
+      async checking() {
+        for (let i = 0; i < 500 && !waiting.length; i++) await setImmediate();
+        assert.equal(waiting.length, 1, "one usage check is waiting");
+        return waiting.shift()!;
+      },
+    };
+  };
+  const usage = heldCheck(undefined);
+  const f = await setup(t, undefined, usage.beforeTurn);
+  usage.hold();
+  const id = f.session.sessionId;
+  let reason: string | undefined;
+  let looks = 0;
+  // Right before the look comes what it goes by and has to be waited for. The session is taken for this very message
+  // by then, which is no turn: only another message finds it busy.
+  const read: string[] = [];
+  const dispatch = () => {
+    const message = "m-" + looks;
+    const request = { from: { kind: "system" as const, component: "team-wakes" as const }, text: "hello" };
+    const asks = (message?: string) => [
+      f.integration.delivery!.turnActive!(id, message),
+      f.integration.delivery!.availability(id, { ...request, ...(message && { message }) }).ok,
+    ];
+    return f.integration.delivery!.dispatch(
+      id,
+      { id: message, text: "hello" },
+      {
+        mayWake: false,
+        beforeLook: async () => {
+          await setImmediate();
+          read.push(message);
+          assert.deepEqual(
+            [asks(message), asks("m-other"), asks()],
+            [
+              [false, true],
+              [true, false],
+              [true, false],
+            ],
+          );
+        },
+        lastLook: () => (looks++, assert.equal(read.at(-1), message), assert.equal(f.prompts.length, 0), reason),
+      },
+    );
+  };
+  const stopped = dispatch();
+  const release = await usage.checking();
+  assert.deepEqual([looks, f.prompts.length], [0, 0], "still checking usage");
+  reason = paused;
+  release();
+  assert.deepEqual(await stopped, { state: "refused", reason: paused });
+  assert.deepEqual([looks, f.prompts.length], [1, 0]);
+  // Nothing of the refused turn is left behind: the session takes the next message once the pause is lifted.
+  reason = undefined;
+  const next = dispatch();
+  (await usage.checking())();
+  assert.equal((await next).state, "queued");
+  assert.deepEqual([looks, f.prompts.length], [2, 1]);
+  assert.equal(f.integration.delivery!.turnActive!(id), true);
+
+  // A supervised, confirmed turn, through Messenger: refused by the look, the same confirmation still releases one.
+  const confirmation = { codexSession: "codex-test", text: "reply once", expiresAt: Date.now() + 60_000 };
+  const premium = heldCheck(confirmation);
+  const g = await setup(t, 5000, premium.beforeTurn);
+  premium.hold();
+  const projects = new Projects(g.db);
+  assert.ok(projects.register(g.session.workspace!).ok);
+  const from = {
+    kind: "agent-session" as const,
+    agent: "codex",
+    sessionId: confirmation.codexSession,
+    workspace: g.session.workspace,
+    evidence: [],
+    trust: "routing" as const,
+  };
+  const registry = new Integrations()
+    .register({ ...g.integration, delivery: { ...g.integration.delivery!, availability: () => ({ ok: true, needsWake: false }) } })
+    .register({
+      id: "codex",
+      sessions: { eligibility: (sessionId) => ({ ok: true, session: { agent: "codex", sessionId, workspace: from.workspace, title: "Codex" } }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "pending" },
+    });
+  let pause = false;
+  let look = () => {};
+  const messenger = new Messenger(g.db, registry, {
+    projects,
+    access: new AgentAccess(g.db),
+    policy: () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false }),
+    limiters: () => [{ id: "pause", reserve: () => ({ ok: true }), recheck: () => (look(), pause ? { ok: false, reason: paused } : { ok: true }) }],
+  });
+  const send = async (key: string, during: () => void) => {
+    const sending = messenger.send({
+      from,
+      to: { agent: g.integration.id, sessionId: g.session.sessionId },
+      text: confirmation.text,
+      presenter: "codex:" + from.sessionId,
+      idempotencyKey: key,
+      requireReply: true,
+    });
+    const answer = await premium.checking();
+    during();
+    answer();
+    return sending;
+  };
+  const held = await send("first", () => (pause = true));
+  assert.deepEqual([held.state, held.reason, g.prompts.length], ["failed", paused, 0]);
+  pause = false;
+  // A look that outlasts the confirmation releases nothing, and doesn't spend it.
+  const late = await send("late", () => (look = () => t.mock.timers.enable({ apis: ["Date"], now: confirmation.expiresAt })));
+  t.mock.timers.reset();
+  look = () => {};
+  assert.deepEqual([late.state, late.reason, g.prompts.length], ["failed", PREPAID_REASON, 0]);
+  const sent = await send("second", () => {});
+  assert.deepEqual([sent.state, sent.reason, g.prompts.length], ["queued", undefined, 1]);
 });
 
 test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {

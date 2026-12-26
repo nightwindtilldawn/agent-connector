@@ -461,7 +461,15 @@ export class Billing {
     const log = (result: string) => this.audit.record(system, "billing-cancel", provider, result, id);
     return watch(meter, id, source, (s) => this.observe(id, s), log, recover);
   }
-  guard(i: AgentIntegration): AgentIntegration {
+  /**
+   * `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look.
+   * `replying`: told of the owner's reply before it is handed over, and then of what became of it. It never changes the result.
+   */
+  guard(
+    i: AgentIntegration,
+    before: (session: string) => Promise<unknown> | undefined = () => undefined,
+    replying: (session: string) => ((id?: string) => void) | undefined = () => undefined,
+  ): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
@@ -475,9 +483,27 @@ export class Billing {
       >[];
       for (const t of pending) this.monitor(meter, t.id, t.source, provider, true);
     }
-    const run = async <T>(session: string, op: Operation, dispatch: (id?: string) => T | Promise<T>, deny: (reason: string) => T): Promise<T> => {
+    // `last.lastLook` is the caller's final check. It is asked after everything this guard waits for and before the
+    // guard reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
+    // It is told whether `before` made it wait, since it then has more to ask again. What it goes by and has to be
+    // waited for (`last.beforeLook`) is the last of those waits.
+    const run = async <T>(
+      session: string,
+      op: Operation,
+      dispatch: (id?: string) => T | Promise<T>,
+      deny: (reason: string) => T,
+      last: { beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined } = {},
+    ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
+        // Nothing is waited for on this route but this. After it the caller looks again.
+        const first = before(session);
+        if (first || last.beforeLook) {
+          if (first) await first;
+          if (last.beforeLook) await last.beforeLook();
+          const stopped = last.lastLook?.(!!first);
+          if (stopped) return deny(stopped);
+        }
         let reason: string | undefined;
         try {
           reason = this.admitQueue(provider, op, i.billing);
@@ -495,6 +521,11 @@ export class Billing {
       }
       if (localOnly && proof?.source !== "local") proof = undefined;
       if (!proof || !paid(proof.source)) {
+        const first = before(session);
+        if (first) await first;
+        if (last.beforeLook) await last.beforeLook();
+        const stopped = last.lastLook?.(!!first);
+        if (stopped) return deny(stopped);
         let reason: string | undefined;
         try {
           reason = this.refuse(provider, op, proof as Proof | undefined);
@@ -505,6 +536,11 @@ export class Billing {
       }
       const source = proof.source;
       const start = usable(meter) && meter.sources.includes(source) ? await readMeter(meter, id, source) : undefined;
+      const first = before(session);
+      if (first) await first;
+      if (last.beforeLook) await last.beforeLook();
+      const stopped = last.lastLook?.(!!first);
+      if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
         reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start);
@@ -565,19 +601,38 @@ export class Billing {
               "delivery",
               (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
               (reason) => ({ state: "refused", reason }),
+              opts,
             ),
         },
       }),
       ...(replies && {
         replies: {
           ...replies,
-          send: (session, text) =>
-            run<{ id: string } | { error: string }>(
-              session,
-              "reply",
-              (id) => replies.send(session, text, id),
-              (error) => ({ error }),
-            ),
+          send: async (session, text, _billingId, ownerCurrent) => {
+            const failed = (error: unknown) => console.error(`[reply] not recorded for ${i.id}: ${(error as Error).message}`);
+            let noted: ((id?: string) => void) | undefined;
+            try {
+              noted = replying(session);
+            } catch (error) {
+              failed(error);
+            }
+            let result: { id: string } | { error: string } | undefined;
+            try {
+              result = await run<{ id: string } | { error: string }>(
+                session,
+                "reply",
+                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
+                (error) => ({ error }),
+              );
+              return result;
+            } finally {
+              try {
+                noted?.(result && "id" in result ? result.id : undefined);
+              } catch (error) {
+                failed(error);
+              }
+            }
+          },
         },
       }),
     };

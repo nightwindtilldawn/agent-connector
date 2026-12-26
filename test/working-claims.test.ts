@@ -6,18 +6,18 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../src/db.ts";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { type AgentCaller, ClaimError, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
+import { freshLedger } from "./ledger.ts";
 
 const P = "C:\\work\\project";
 const OTHER = "C:\\work\\other";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "ac-claims-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
   const access = new AgentAccess(db);
@@ -76,7 +76,10 @@ function setup() {
       now += ms;
     },
     now: () => now,
-    done: () => (db.close(), rmSync(dir, { recursive: true, force: true })),
+    done: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
@@ -566,7 +569,7 @@ test("the tools pass the engine's verified caller through and return refusals as
   try {
     const { workingStateTools } = await import("../src/working-claims-tools.ts");
     const tools = new Map(workingStateTools(s.claims).map((t) => [t.name, t]));
-    assert.deepEqual([...tools.keys()], ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"]);
+    assert.deepEqual([...tools.keys()], ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"]);
     s.ws.create([task("a")]);
     s.claims.setSettings(P, { mode: "allow" });
     const c = s.caller("one");

@@ -287,6 +287,11 @@ export class ProcessEvidence {
     return now - e.at < ttl ? e.evidence : undefined;
   }
 
+  /** Whether some process has this number now, whoever's it is. */
+  runs(pid: number): boolean {
+    return this.o.isAlive(pid);
+  }
+
   /** Evidence for each pid, looked up where nothing fresh enough is known. Never throws. */
   async get(pids: number[], maxAgeMs = this.o.startTtlMs): Promise<Map<number, StartEvidence>> {
     const out = new Map<number, StartEvidence>();
@@ -367,6 +372,109 @@ export const processEvidence = new ProcessEvidence();
 /** How fresh a start time strict checks (identity, eligibility) accept: a pid reused within it would go unnoticed. */
 export const STRICT_EVIDENCE_MS = 30_000;
 
+/**
+ * Whether the process that had the number `pid` at `at` still runs, and since when. "gone": no process has the
+ * number, or the one that has it began later (Windows uses numbers again), a second's rounding aside. "unknown":
+ * Windows didn't say, now or for a process of another user.
+ */
+async function processSince(evidence: ProcessEvidence, pid: number, at: number): Promise<{ start: number } | "gone" | "unknown"> {
+  const e = (await evidence.get([pid], STRICT_EVIDENCE_MS)).get(pid);
+  if (!evidence.runs(pid)) return "gone";
+  if (e?.kind !== "start") return "unknown";
+  const start = fileTimeMs(e.start);
+  return start > at + 1000 ? "gone" : { start };
+}
+
+/** A log that goes on this long after its session's process was last known alive is written by another one. */
+const ELSEWHERE_MS = 60_000;
+
+/**
+ * The process each session runs in, for clients that write down which it is and can leave that behind when they die:
+ * evidence that a turn was cut off (src/turn-records.ts).
+ *
+ * What is written down counts only for a turn that began while that process was known alive with the session open in
+ * it: at or after its start, as Windows gave it, and no later than when it was last seen running. A session can run
+ * on in a process nobody wrote down, so a process that was already gone when first looked at, or was last seen
+ * before the turn began, says nothing about the turn.
+ *
+ * The computer's clock can be set, and times from before that can't be held against times from after it. So a turn whose
+ * start was read by this engine run is placed by a clock that nobody sets (`ticks`): the process was seen running after
+ * the start was read. Without that, a process that went after the clock was set back, and before it was seen running
+ * again, says nothing.
+ */
+export class SessionProcesses {
+  /** `since` and `alive`: when it was first and last seen running, by `ticks`. `wrote`: what its log's last line was then. */
+  private known = new Map<
+    string,
+    { pid: number; at: number; start?: number; until: number; unsure?: boolean; set?: boolean; since?: number; alive?: number; wrote?: number | null }
+  >();
+  private evidence: ProcessEvidence;
+  private now: () => number;
+  private ticks: () => number;
+  /** The clock against one that nobody sets, at the last look: it only falls when the clock is set back. */
+  private set = Number.NEGATIVE_INFINITY;
+
+  constructor(evidence: ProcessEvidence = processEvidence, now: () => number = Date.now, ticks: () => number = () => performance.now()) {
+    this.evidence = evidence;
+    this.now = now;
+    this.ticks = ticks;
+  }
+
+  /**
+   * `said`: the process the client names for the session, and a time at which it had the session open in it; `open`:
+   * it says so now. Left out, it says nothing now, and the process it named last is asked about. `wroteAt`: the time
+   * of the last line of the session's log. "gone" only of the process the turn that began at `turnAt` began in.
+   * `readAt`: when this engine run read that turn's start, by `ticks`, if it did.
+   */
+  async look(
+    session: string,
+    turnAt: number,
+    said: { pid: number; at: number; open: boolean } | undefined,
+    wroteAt: number | null,
+    readAt?: number,
+  ): Promise<"running" | "gone" | "unknown"> {
+    const set = this.now() - this.ticks();
+    if (set < this.set - 1000) for (const other of this.known.values()) other.unsure = other.set = true;
+    this.set = set;
+    let known = this.known.get(session);
+    if (said && said.pid !== known?.pid) this.known.set(session, (known = { pid: said.pid, at: said.at, until: Number.NEGATIVE_INFINITY }));
+    if (!known) return "unknown";
+    if (said) known.at = Math.max(known.at, said.at);
+    const asked = this.ticks();
+    const found = await processSince(this.evidence, known.pid, known.at);
+    if (found === "unknown") return "unknown";
+    if (found !== "gone") {
+      if (known.start !== undefined && Math.abs(found.start - known.start) > 1000) {
+        // Another process, with the same number.
+        known.until = Number.NEGATIVE_INFINITY;
+        known.since = known.alive = undefined;
+        known.set = false;
+      }
+      known.start = found.start;
+      if (said?.open) {
+        known.until = this.now();
+        known.unsure = false;
+        known.since ??= asked;
+        known.alive = asked;
+        known.wrote = wroteAt;
+      }
+      return "running";
+    }
+    if (known.start === undefined) return "unknown"; // never seen alive
+    const { since, alive } = known;
+    const ranIn = readAt !== undefined && since !== undefined && alive !== undefined && alive >= readAt;
+    if (known.unsure && !ranIn) return "unknown"; // not seen alive since the clock was set
+    // Its last word can be later than the last look at it.
+    if (said && !known.unsure) known.until = Math.max(known.until, said.at);
+    // It began before the process did, unless the clock was set back since, and the start was read later than that.
+    if (turnAt < known.start && !(ranIn && known.set && readAt > since)) return "unknown";
+    if (turnAt > known.until && !ranIn) return "unknown";
+    // The log went on after it: by the clock as it is now, too, if that was set forward since.
+    const until = Math.max(known.until, alive === undefined ? known.until : set + alive);
+    return wroteAt !== null && wroteAt !== known.wrote && wroteAt > until + ELSEWHERE_MS ? "unknown" : "gone";
+  }
+}
+
 /** Whether a FILETIME the registry recorded is this running process's start (within a second). */
 export function sameStart(recorded: unknown, actual: string | null | undefined): boolean {
   if (typeof recorded !== "string" || !/^\d+$/.test(recorded)) return true; // older registry: nothing to compare
@@ -426,6 +534,18 @@ export async function claudeReviewRecipient(session: string, lookup = lookUpStar
   const process = (await lookup([pid]))?.get(pid);
   if (!process?.path || win32.basename(process.path).toLowerCase() !== "claude.exe" || !sameStart(procStart, process.start)) return;
   return JSON.stringify([pid, process.start, process.path]);
+}
+
+/**
+ * The folder Claude Code's registry shows a session in now, read without waiting: null when it records none,
+ * undefined when the session isn't there, is there with two folders, or its file couldn't be read. Not evidence that the
+ * session is running: that is claudeSessionsVerified()'s.
+ */
+export function claudeFolderNow(session: string): string | null | undefined {
+  const folders = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.cwd ?? null] : [])))];
+  // Two names of one folder, as its short 8.3 name and its long one, are one.
+  const one = folders.length === 1 || new Set(folders.map((f) => canonicalPath(f) ?? f)).size === 1;
+  return one ? folders[0] : undefined;
 }
 
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({

@@ -1,7 +1,7 @@
 // Approvals end to end: payload → card → decision → hook output, the
 // settings installer, and the server's safety checks. Uses temporary folders
 // only; the real ~/.claude is never touched.
-import { freePort, APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -26,10 +26,8 @@ mkdirSync(join(root, "claude"), { recursive: true });
 const { parseClaudeRequest, claudeResponse } = await import("../src/agents/claude-requests.ts");
 const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await import("../src/hooks-install.ts");
 const { openDb } = await import("../src/db.ts");
-const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { startServer } = await import("../src/server.ts");
 
 const bash = {
   session_id: "s1",
@@ -109,19 +107,7 @@ test("conversation links resolve older keys directly and keep Codex visibility r
   mkdirSync(process.env.CODEX_HOME!, { recursive: true });
   writeFileSync(join(process.env.CODEX_HOME!, "external_agent_session_imports.json"), JSON.stringify({ records: [{ imported_thread_id: "import" }] }));
   insert.run("codex:import", "codex", "import", 401, null);
-  const port = await freePort();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: root,
-    dataDir: join(root, "links"),
-    port,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
+  const { server, port } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), webDir: root, dataDir: join(root, "links") });
   const base = `http://127.0.0.1:${port}/api/sessions`;
   try {
     const list: SessionView[] = await (await fetch(base, wb())).json();
@@ -142,22 +128,9 @@ test("conversation links resolve older keys directly and keep Codex visibility r
 });
 
 test("hook → engine → decision → hook output, and the safety checks", async () => {
-  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests,
-    webDir: join(root, "web"),
-    dataDir,
-    port,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, port, base } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), requests, webDir: join(root, "web"), dataDir });
   try {
     // Changes need the key; a foreign host is refused outright.
     assert.equal((await fetch(`${base}/api/hooks/claude`, { method: "POST", body: "{}" })).status, 401);
@@ -281,22 +254,9 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   writeFileSync(transcript, [use("old", bash.tool_input, now - 10 * 60_000), result("old"), use("t1", bash.tool_input)].join("\n") + "\n");
   assert.equal(answeredInTranscript(transcript, "Bash", bash.tool_input, now), false);
 
-  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests,
-    webDir: join(root, "web"),
-    dataDir,
-    port,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), requests, webDir: join(root, "web"), dataDir });
   try {
     const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], {
       env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
@@ -350,17 +310,7 @@ test("the page and its files are served 'don't store': each build's new file nam
   writeFileSync(join(web, "index.html"), "<!doctype html><title>t</title>");
   writeFileSync(join(web, "assets", "main-abc123.js"), "console.log(1)");
   const db = openDb(":memory:");
-  const port = await freePort();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: web,
-    dataDir: join(root, "cache-links"),
-    port,
-  });
-  await new Promise((ok) => server.once("listening", ok));
+  const { server, port } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), webDir: web, dataDir: join(root, "cache-links") });
   try {
     for (const path of ["/", "/assets/main-abc123.js", "/some/route"]) {
       const res = await fetch(`http://127.0.0.1:${port}${path}`);

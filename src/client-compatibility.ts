@@ -4,13 +4,17 @@ import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { basename, dirname } from "node:path/win32";
 import type { Db } from "./db.ts";
-import { DiagnosticLifecycle, installationQuery, watchDiagnostics } from "./diagnostics.ts";
-import { directoryPin, installationFileIdentity } from "./windows-installation.ts";
+import { DiagnosticLifecycle, installationQuery, numericVersion, watchDiagnostics } from "./diagnostics.ts";
+import { diagnosticPin, installationFileIdentity } from "./windows-installation.ts";
 import { checkStaging, isolatedCheck, withWindowsImage, type WindowsImage } from "./windows-check.ts";
 
 export interface ClientAdapter {
   readonly provider: string;
   readonly channel: string;
+  // Preserve the high-water mark when renaming a public channel.
+  readonly ledgerChannel?: string;
+  readonly instance?: string;
+  conflicts?(path: string, file: string): boolean;
   readonly binary: string;
   readonly publisher: string;
   readonly product?: string;
@@ -26,8 +30,17 @@ export interface ClientAdapter {
 }
 
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-const slot = (a: ClientAdapter) => ({ provider: a.provider, harness: a.channel + "/image", installation: a.channel });
-const numeric = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/;
+export function clientSlot(a: ClientAdapter, kind: "image" | "version" = "image") {
+  const key = a.ledgerChannel ?? a.channel;
+  return { provider: a.provider, harness: key + "/" + kind, installation: a.instance ? key + ":" + a.instance : key };
+}
+
+// Explicit side-by-side installations never inherit an automatic enrollment.
+export function atInstallation(adapter: ClientAdapter, instance: string, path: string): ClientAdapter {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(instance) || !/^[a-z]:\\/i.test(path) || basename(path).toLowerCase() !== adapter.binary)
+    throw Error("Invalid installation selector.");
+  return { ...adapter, instance, locate: async () => path, watchEnrolled: undefined };
+}
 
 // Parse only the fixed header fields under the verified signature lock.
 export async function x64Image(image: WindowsImage) {
@@ -46,11 +59,14 @@ export async function x64Image(image: WindowsImage) {
   }
 }
 
-const standard = { measure: withWindowsImage, layout: x64Image, stage: checkStaging, probe: isolatedCheck, parent: directoryPin };
+const standard = { measure: withWindowsImage, layout: x64Image, stage: checkStaging, probe: isolatedCheck, parent: diagnosticPin };
 export type OfflineChecks = typeof standard;
 export interface CompatibilityReport {
   provider: string;
   channel: string;
+  instance: string | null;
+  executable: string;
+  identity: string;
   sha256: string;
   fileVersion: string | null;
   imageX64: boolean;
@@ -66,9 +82,10 @@ export async function inspectClient(
   signal: AbortSignal,
   requestedDigest?: string,
   checks: OfflineChecks = standard,
+  requestedIdentity?: string,
 ): Promise<CompatibilityReport> {
   const lifecycle = new DiagnosticLifecycle(db);
-  const location = slot(adapter);
+  const location = clientSlot(adapter);
   const query = installationQuery(location);
   const retire = lifecycle.onDiscoveryFailure(query);
   let measured = false;
@@ -77,20 +94,21 @@ export async function inspectClient(
     const path = await adapter.locate(signal);
     if (!path || !/^[a-z]:\\/i.test(path) || basename(path).toLowerCase() !== adapter.binary) throw Error("Native installation unavailable.");
     signal.throwIfAborted();
-    const parent = checks.parent(dirname(path));
+    const parent = await checks.parent(dirname(path), signal);
+    signal.throwIfAborted();
     return await checks.measure(
       path,
       async (image) => {
         if (image.exe !== path || image.publisher !== adapter.publisher || (adapter.product && image.product !== adapter.product))
           throw Error("Unverified installation.");
-        const current = () => !signal.aborted && image.current() && parent.current();
-        const fileVersion = numeric.test(image.version) ? image.version : null;
+        const current = () => !signal.aborted && image.current() && parent.current() && !adapter.conflicts?.(path, image.identity);
+        const fileVersion = numericVersion.test(image.version) ? image.version : null;
         const profile = {
           ...location,
           id: "offline-image",
           harnessVersion: fileVersion ?? "unreported",
           build: image.sha256,
-          installationIdentity: digest(path, parent.id, image.identity, image.publisher, image.product, image.version),
+          installationIdentity: digest(location, adapter.channel, path, parent.id, image.identity, image.publisher, image.product, image.version, image.sha256),
           executionEnvironment: "Windows x64",
           configuration: "signed file/1",
           destination: "disposable local files",
@@ -100,6 +118,7 @@ export async function inspectClient(
           if (!current() || (await adapter.locate(signal)) !== path || !current()) throw Error("Changed installation.");
         };
         await selected();
+        if (requestedIdentity !== undefined && requestedIdentity !== profile.installationIdentity) throw Error("Changed installation selection.");
         measured = true;
         const result = await lifecycle.refresh({
           profile,
@@ -129,6 +148,9 @@ export async function inspectClient(
         const report: CompatibilityReport = {
           provider: adapter.provider,
           channel: adapter.channel,
+          instance: adapter.instance ?? null,
+          executable: path,
+          identity: profile.installationIdentity,
           sha256: image.sha256,
           fileVersion,
           imageX64: result("image-x64"),
@@ -138,13 +160,13 @@ export async function inspectClient(
         if (requestedDigest === undefined) return report;
         const contract = adapter.version;
         const allowed = () => requestedDigest === image.sha256 && result("image-x64") && result("stage-integrity");
-        if (!contract || !allowed()) throw Error("No matching isolated check authorization.");
+        if (!contract || !allowed() || (checks.probe === isolatedCheck && !requestedIdentity)) throw Error("No matching isolated check authorization.");
         // No startup or scheduled scan enters this path. Use only a freshly
         // measured, explicitly requested image and an isolated signed-out copy.
         report.isolatedVersion = await lifecycle.version(
           {
             ...profile,
-            harness: adapter.channel + "/version",
+            ...clientSlot(adapter, "version"),
             id: "offline-version",
             executionEnvironment: "Windows x64 AppContainer",
             installationIdentity: digest(profile.installationIdentity, result.generation),
@@ -155,11 +177,12 @@ export async function inspectClient(
           contract.revision,
           allowed,
           async (valid) => {
-            const { code, output } = await checks.probe({ ...image, current: valid }, contract.environment, ["--version"], undefined, signal);
+            await selected();
+            if (!valid()) throw Error("Version request withdrawn.");
+            const { code, output } = await checks.probe({ ...image, current: valid }, contract.environment, ["--version"], undefined, signal, selected);
             await selected();
             const version = code === 0 && output.length <= 256 ? contract.parse(output.trim()) : undefined;
-            if (!version || !numeric.test(version) || (fileVersion && fileVersion !== version && fileVersion !== version + ".0"))
-              throw Error("Unverified version output.");
+            if (!version || (fileVersion && fileVersion !== version && fileVersion !== version + ".0")) throw Error("Unverified version output.");
             return version;
           },
         );
@@ -177,7 +200,7 @@ export function watchClients(db: Db, adapters: readonly ClientAdapter[], inspect
   const stops = adapters.flatMap((adapter) => {
     const passive = watchDiagnostics(
       db,
-      installationQuery(slot(adapter)),
+      installationQuery(clientSlot(adapter)),
       async (signal) => {
         const path = await adapter.locate(signal).catch(() => undefined);
         signal.throwIfAborted();

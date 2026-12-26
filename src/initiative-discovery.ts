@@ -60,7 +60,10 @@ interface Discovery {
   automatic: boolean;
 }
 
-const opaque = () => randomBytes(32).toString("base64url");
+/** An unguessable name for something this engine remembers: it says nothing of what it names. */
+export const opaque = () => randomBytes(32).toString("base64url");
+/** How long a discovery's answer may be acted on. */
+const DISCOVERY_MS = 5 * 60_000;
 const sameRecipient = (a: Recipient, b: Recipient) =>
   a.session === b.session && a.integration === b.integration && a.provider === b.provider && a.incarnation === b.incarnation;
 const sameScope = (a: Scope, b: Scope) =>
@@ -207,7 +210,7 @@ export class InitiativeDiscovery {
         size -= 1 + old.matches.size;
       }
       const discovery = opaque();
-      partition.set(discovery, { scope, label: label.trim(), key, matches, automatic, expires: now + 300000 });
+      partition.set(discovery, { scope, label: label.trim(), key, matches, automatic, expires: now + DISCOVERY_MS });
       this.live.set(grant, partition);
       return response(automatic ? "MATCHED_" : matches.size || result.ambiguous ? "AMBIG___" : "NO_MATCH", discovery, matches);
     } catch {

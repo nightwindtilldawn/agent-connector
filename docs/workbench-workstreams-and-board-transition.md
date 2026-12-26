@@ -1,6 +1,7 @@
 # Workbench workstreams and the Planning Board transition
 
-13 December 2026 · Owner-approved direction · Architecture review required before implementation
+13 December 2026 · Owner-approved direction · Built and merged on 14 December 2026 (PR #154 to #160). The Planning Board
+retired on 15 December (PR #176). The text below is the plan as written before implementation.
 
 Claude Code owns implementation. An independent Codex session reviews this plan and each integrated implementation
 revision. This change records the design only. It authorizes no implementation start, production change, ledger

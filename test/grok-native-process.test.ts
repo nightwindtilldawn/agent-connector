@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-import { copyFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { coreCapabilities } from "../src/execution-profile-types.ts";
+import { processPipes } from "../src/grok-native-process.ts";
 import { prepareNativeGrokFixture } from "./fixtures/native-grok.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { Registry } from "../src/registry/registry.ts";
@@ -91,6 +92,116 @@ async function setup(t: TestContext) {
   }
   return { ...f, integrations, open, consent, accept, jobs, preparing, launcher, hooks };
 }
+
+// Exercise the transport itself, without SessionLauncher's serialization. Keep even
+// an abandoned preparation inside the fixture so the test can account for it.
+async function direct(t: TestContext) {
+  const f = await setup(t);
+  const scratch = join(dirname(f.executable), "scratch");
+  mkdirSync(scratch);
+  const previous = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  process.env.TEMP = process.env.TMP = scratch;
+  const lifetime = new AbortController();
+  const pipes = processPipes(
+    { executable: f.executable, home: dirname(dirname(f.login)), build: f.identity.build, kind: "windows-fixture", current: () => true },
+    f.identity.workspace,
+    f.identity.model,
+  );
+  const context = { key: {} as never, promptWindowMs: 30_000, signal: lifetime.signal, current: () => true, disconnected() {} };
+  return {
+    ...f,
+    lifetime,
+    start: () => pipes.open(context),
+    stop: pipes.stop,
+    folders: () => readdirSync(scratch),
+    async release() {
+      Object.assign(process.env, previous);
+      await pipes.stop();
+    },
+  };
+}
+
+test("overlapping Grok pipe starts aborted immediately leave no staging directory", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    const first = f.start();
+    const second = f.start();
+    f.lifetime.abort();
+    const results = await Promise.allSettled([first, second]);
+    await f.stop();
+    assert.deepEqual(f.folders(), []);
+    assert.equal(f.jobs.length, 0);
+    assert.equal(results[0].status, "rejected");
+    await assert.rejects(second, /already started/);
+  } finally {
+    await f.release();
+  }
+});
+
+for (const stage of ["immediately", "during staging"]) {
+  test("direct Grok Stop " + stage + " waits for startup and prevents a late spawn", windows, async (t) => {
+    const f = await direct(t);
+    let stopped: Promise<void> | undefined;
+    let ended = false;
+    let endedAtStop = false;
+    const stop = () => {
+      stopped = f.stop().then(() => {
+        endedAtStop = ended;
+      });
+    };
+    try {
+      if (stage === "during staging") f.hooks.staging = stop;
+      const opening = f.start().finally(() => {
+        ended = true;
+      });
+      if (stage === "immediately") stop();
+      await assert.rejects(opening, /cancelled/);
+      assert.ok(stopped);
+      await stopped;
+      assert.ok(endedAtStop);
+      assert.equal(f.jobs.length, 0);
+      assert.deepEqual(f.folders(), []);
+    } finally {
+      await f.release();
+    }
+  });
+}
+
+test("Grok pipes retain ownership through failed cleanup and can reopen after a successful retry", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    const starting = f.start();
+    await assert.rejects(f.start(), /already started/);
+    await starting;
+    await until(() => f.jobs.length === 1);
+    await assert.rejects(f.start(), /already started/);
+    const [folder] = f.jobs;
+    const moved = folder + ".moved";
+    // End the fixture through its private stdin before moving the staging directory.
+    (await starting).input.end();
+    await until(() => {
+      try {
+        renameSync(folder, moved);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    await assert.rejects(f.stop());
+    await assert.rejects(f.start(), /already started/);
+    renameSync(moved, folder);
+    const retry = f.stop();
+    const blocked = f.start();
+    await Promise.all([retry, f.stop(), assert.rejects(blocked, /already started/)]);
+    await f.start();
+    await until(() => f.jobs.length === 2);
+    assert.notEqual(f.jobs[1], folder);
+    await f.stop();
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
 
 test("Windows native pipes require both decisions, stream owner replies, cancel and close the whole job", windows, async (t) => {
   const f = await setup(t);

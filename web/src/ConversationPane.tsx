@@ -7,10 +7,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, type ConversationItem, type PendingRequest, type Session, type TurnChanges } from "./api.ts";
 import { RequestCard } from "./RequestCard.tsx";
 import { SessionFooter } from "./ReplyBox.tsx";
+import { onGrew } from "./rich/grew.ts";
 import { Transcript, type Disclosure } from "./Transcript.tsx";
 import { viewTool, type Category } from "./toolView.ts";
 import { useViewPrefs } from "./viewPrefs.ts";
-import { Notice } from "./ui/index.ts";
+import { Button, Notice } from "./ui/index.ts";
 
 /** How close to the bottom (px) still counts as reading the latest. */
 const NEAR_BOTTOM = 80;
@@ -50,6 +51,7 @@ export function ConversationPane({
   items,
   cards,
   jump,
+  excerpt,
   onJumpHandled,
   showExecution = true,
 }: {
@@ -57,13 +59,14 @@ export function ConversationPane({
   items: ConversationItem[];
   cards: PendingRequest[];
   jump?: { id: string } | null;
+  excerpt?: { available: boolean; close: () => void };
   /** Only the live transcript needs a fresh signal. The footer keeps the actual session state. */
   showExecution?: boolean;
   onJumpHandled?: () => void;
 }) {
   const [handled, setHandled] = useState<typeof jump>(null);
   const { mode, width } = useViewPrefs();
-  const scroller = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLElement>(null);
   const firstCard = useRef<HTMLDivElement>(null);
   const saved = savedScroll.get(session.key);
   const stick = useRef(saved === undefined || saved === "bottom");
@@ -141,9 +144,28 @@ export function ConversationPane({
       measure();
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    // So does a diagram, which is drawn a moment after the words around it.
+    const off = onGrew(el, () => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+      measure();
+    });
+    return () => {
+      ro.disconnect();
+      off();
+    };
   }, [measure]);
 
+  const returnFromSource = () => {
+    // The excerpt can be thousands of pixels away from the live tail. Follow the restored
+    // messages on layout and move focus before the button disappears, even on a failed lookup.
+    stick.current = restored.current = true;
+    const el = scroller.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      el.focus({ preventScroll: true });
+    }
+    excerpt?.close();
+  };
   const jumpToLatest = () => {
     const el = scroller.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -165,13 +187,23 @@ export function ConversationPane({
 
   return (
     <div className={`pane mode-${mode} width-${width}`}>
+      {excerpt && (
+        <Notice
+          title={excerpt.available ? "Viewing the source event" : "The source event is unavailable."}
+          actions={
+            <Button variant="quiet" size="sm" onClick={returnFromSource}>
+              Return to latest
+            </Button>
+          }
+        />
+      )}
       {session.replay && (
         <Notice tone="warning" title={session.replay === "incomplete" ? "Incomplete history" : "Restored history is unverified"}>
           Messages or actions may be missing. Check the outcome before repeating any work.
         </Notice>
       )}
       <div className="scroll-area">
-        <div className="messages" ref={scroller} onScroll={measure}>
+        <section className="messages" aria-label="Conversation messages" tabIndex={-1} ref={scroller} onScroll={measure}>
           {empty ? (
             <p className="muted pad">No messages to show.</p>
           ) : (
@@ -194,13 +226,14 @@ export function ConversationPane({
               )}
             </div>
           )}
-        </div>
+        </section>
         {/* Just above the composer; the waiting chip takes the place when both apply. */}
         {cardBelow ? (
           <button type="button" className="float-chip urgent" onClick={jumpToCard}>
             <span className="pulse" aria-hidden="true" /> Waiting for you
           </button>
         ) : (
+          !excerpt &&
           away && (
             <button
               type="button"

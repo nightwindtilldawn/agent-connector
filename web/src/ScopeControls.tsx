@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Board, ScopeSummary, ScopeRequest, DesignationCandidate } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { CandidateOptions } from "./BoardRoles.tsx";
+import { rolesFor } from "./roles-view.ts";
 
 type Stream = { id: string; project: string; name: string; state: string };
 const actions = { delegate: "Change delegation", grant: "Assign role", remove: "Remove role", suspend: "Suspend scope" };
@@ -41,7 +42,14 @@ export function ScopeControls({
   const delegated = data.tasks.filter((x) => x.scope === effective);
   const options = streams.filter((x) => x.project === project && x.state === "active");
   const enabled = board.projects.some((p) => p.project === project && p.mode !== "off");
-  const label = (key: string, title: string | null, agent: string) => (title || identity(key)) + " · " + agent + " · " + key;
+  // Only the roles this project can have now; one chosen earlier that it no longer can have reads as none.
+  const roles = rolesFor(board, project);
+  const chosenRole = roles.find((r) => r.id === role);
+  // `identity` gives a session's Workbench name with its key, or only the key when the Workbench doesn't list it.
+  const label = (key: string, title: string | null, agent: string) => {
+    const known = identity(key);
+    return (known !== key ? known : title ? title + " · " + key : key) + " · " + agent;
+  };
   const history = data.ended.filter((d) => d.project === project && d.scope === scope);
   const unavailable = delegated.filter((x) => x.suspended || !x.verified);
   const stale = (e: unknown) => say(e instanceof Error ? e.message : "Check the current scope before trying again.");
@@ -212,9 +220,9 @@ export function ScopeControls({
                   </label>
                   <label>
                     Role
-                    <select value={role} onChange={(e) => select(e.target.value)}>
+                    <select value={chosenRole?.id ?? ""} onChange={(e) => select(e.target.value)}>
                       <option value="">Choose a role…</option>
-                      {board.roles.map((r) => (
+                      {roles.map((r) => (
                         <option value={r.id} key={r.id}>
                           {r.label}
                         </option>
@@ -224,8 +232,8 @@ export function ScopeControls({
                   <button
                     type="button"
                     className="wb-btn primary"
-                    disabled={busy || !role || !session}
-                    onClick={() => void run({ kind: "grant", scope, project, session, role })}
+                    disabled={busy || !chosenRole || !session}
+                    onClick={() => chosenRole && void run({ kind: "grant", scope, project, session, role: chosenRole.id })}
                   >
                     Review assignment
                   </button>

@@ -3,13 +3,15 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { PassThrough } from "node:stream";
+import { before, test } from "node:test";
 import { grokNativePrincipal } from "../src/agents/grok-quota.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
+import { profileQuery } from "../src/execution-profile.ts";
 import { discoverInstalledGrok, installedAccount, plainGrokProfile } from "../src/grok-installed.ts";
 import { GROK_BUILD } from "../src/grok-managed.ts";
-import { installedDestination } from "../src/grok-native-policy.ts";
+import { installedDestination, operations, releaseProfile, releaseSchema, trialConfig } from "../src/grok-native-policy.ts";
 import { privateEnvironment, processPipes } from "../src/grok-native-process.ts";
 import { grokPipeSession } from "../src/grok-native-session.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
@@ -17,6 +19,9 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const key = { provider: "grok", operation: randomUUID(), scope: "synthetic" };
 const account = "synthetic";
@@ -82,13 +87,21 @@ test("no environment or legacy launcher selection enables installed discovery, b
       selection.workspace,
       identity.model,
     );
-    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, current: fail, disconnected: fail }), /disabled/);
+    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, promptWindowMs: 30_000, current: fail, disconnected: fail }), /disabled/);
     await pipes.stop();
   }
 });
 
 test("native login is a single unexpired first-party principal without key or tenant conflicts", () => {
-  assert.deepEqual(grokNativePrincipal(login, "one"), { account, expires: entry.expires_at });
+  assert.deepEqual(grokNativePrincipal(login, "one"), { account, expires: entry.expires_at, route: "xai" });
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const key = "fixture." + Buffer.from(JSON.stringify({ exp })).toString("base64url") + ".fixture";
+  const principal = (expires_at: unknown) => grokNativePrincipal({ [issuer]: { ...entry, key, expires_at } }, "one");
+  const earlier = Date.now() + 60_000;
+  assert.deepEqual(principal(earlier), { account, expires: earlier, route: "xai" });
+  assert.deepEqual(principal(earlier + 900_000), { account, expires: exp * 1000, route: "xai" });
+  assert.equal(principal(Date.now() - 1), undefined);
+  assert.equal(principal("invalid"), undefined);
   for (const patch of [
     { user_id: "other" },
     { expires_at: 0 },
@@ -103,6 +116,62 @@ test("native login is a single unexpired first-party principal without key or te
   }
   for (const invalid of [null, {}, [], { ...login, additional: {} }, { "https://other::synthetic": entry }])
     assert.equal(grokNativePrincipal(invalid, "one"), undefined);
+});
+
+test("a Cursor login is accepted only in its measured form", () => {
+  const user = "auth0|user_SYNTHETIC";
+  const linked = { ...entry, auth_mode: "oidc", user_id: user, email: null, coding_data_retention_opt_out: true, oidc_issuer: "https://cursor.com" };
+  const principal = (patch = {}, name = "cursor::session") => grokNativePrincipal({ [name]: { ...linked, ...patch } }, "one");
+  assert.deepEqual(principal(), { account: user, expires: entry.expires_at, route: "cursor" });
+  for (const patch of [
+    { oidc_issuer: "https://cursor.com.example" },
+    { oidc_issuer: undefined },
+    { auth_mode: "api_key" },
+    { user_id: "user_SYNTHETIC" },
+    { user_id: "auth0|" },
+    { user_id: "a|b|c" },
+    { user_id: "auth0|" + "u".repeat(128) },
+    { refresh_token: undefined },
+    { api_key: "other" },
+    { expires_at: 0 },
+    { team_id: "other" },
+  ])
+    assert.equal(principal(patch), undefined, JSON.stringify(patch));
+  for (const name of ["cursor::other", "cursor::session::xai-subscription", "https://auth.x.ai::" + user]) assert.equal(principal({}, name), undefined, name);
+  assert.equal(grokNativePrincipal({ "cursor::session": linked, ...login }, "one"), undefined);
+});
+
+test("the sign-in check needs the selected account and an unexpired selection, and fails closed", () => {
+  const ready = (readLogin: () => unknown, patch = {}, current = () => true) =>
+    installedAccount({ ...selection, ...patch }, identity, current, readLogin).ready!();
+  assert.equal(
+    ready(() => login),
+    true,
+  );
+  assert.equal(
+    ready(() => ({ "cursor::session": entry })),
+    false,
+  );
+  assert.equal(
+    ready(() => assert.fail("unreadable")),
+    false,
+  );
+  assert.equal(
+    ready(() => login, { account: "other" }),
+    false,
+  );
+  assert.equal(
+    ready(() => login, { expires: 0 }),
+    false,
+  );
+  assert.equal(
+    ready(
+      () => login,
+      {},
+      () => false,
+    ),
+    false,
+  );
 });
 
 test("installed account checks the qualified generation, operation and native session without retaining login contents", () => {
@@ -162,6 +231,20 @@ test("native profile stays dedicated and process environment contains no key or 
   );
 });
 
+test("native launch turns off repeated prompts and turn summaries whatever the parent environment says", (t) => {
+  const names = ["GROK_TURN_TRANSIENT_RETRY", "GROK_TURN_SUMMARY"] as const;
+  for (const name of names) {
+    const previous = process.env[name];
+    process.env[name] = "1";
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const env = privateEnvironment(selection.home, "scratch");
+  for (const name of names) assert.equal(env[name], "0");
+});
+
 test("native admission refuses config overrides in the dedicated home and workspace", (t) => {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-settings-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -171,11 +254,101 @@ test("native admission refuses config overrides in the dedicated home and worksp
   mkdirSync(home);
   mkdirSync(workspace, { recursive: true });
   assert.equal(plainGrokProfile(home, workspace), false);
-  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
+  writeFileSync(join(home, "config.toml"), trialConfig);
   assert.equal(plainGrokProfile(home, workspace), true);
-  writeFileSync(join(home, "config.toml"), "synthetic");
-  assert.equal(plainGrokProfile(home, workspace), false);
-  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
+  // The retry setting alone no longer passes, and no other setting may be loosened.
+  for (const other of ["synthetic", "[models]\nmax_retries=0\n", trialConfig.replace('ask=["*"]', "ask=[]"), trialConfig + "[ui]\n"]) {
+    writeFileSync(join(home, "config.toml"), other);
+    assert.equal(plainGrokProfile(home, workspace), false);
+  }
+  writeFileSync(join(home, "config.toml"), trialConfig);
   mkdirSync(join(workspace, ".grok"));
   assert.equal(plainGrokProfile(home, workspace), false);
+});
+
+test("the installed trial opens a session only when the client's sign-in answer fits the login on disk", async () => {
+  const personal = { auth_mode: "Oidc", team_id: null, is_team_principal: false, is_organization_principal: false, gate: null };
+  const cursor = "auth0|user_SYNTHETIC";
+  const logins = {
+    xai: login,
+    cursor: { "cursor::session": { ...entry, auth_mode: "oidc", user_id: cursor, email: null, oidc_issuer: "https://cursor.com" } },
+  };
+  async function methods(service: keyof typeof logins, answer: unknown) {
+    const db = openDb(":memory:");
+    const registry = new Registry(db);
+    const billing = new Billing(db);
+    const release = Object.freeze(
+      releaseSchema.parse({
+        installation: "C:\\synthetic\\grok.exe",
+        home: selection.home,
+        workspace: process.cwd(),
+        version: "2.0.15",
+        build: GROK_BUILD.sha256,
+        model: "grok-4.6",
+        account: service === "cursor" ? cursor : account,
+        tenant: "one",
+        expires: Date.now() + 60_000,
+        file: "1".repeat(64),
+        signIn: "2".repeat(64),
+        directories: "3".repeat(64),
+      }),
+    );
+    const { identity, base, descriptor } = releaseProfile(release);
+    for (const operation of operations)
+      registry.observe({
+        ...profileQuery(descriptor, operation),
+        value: true,
+        validUntil: release.expires,
+        source: { kind: "qualification", id: "native-review/1", locator: "fixture" },
+        evidence: "fixture",
+      });
+    const sent: string[] = [];
+    const { launcher } = grokPipeSession(
+      { db, registry, integrations: new Integrations({ billing }), slot: new LaunchSlot(), changed() {}, identity, funding: "provider" },
+      installedAccount(
+        release,
+        identity,
+        () => true,
+        () => logins[service],
+      ),
+      {
+        release,
+        installation: release.installation,
+        harness: base.harness,
+        disclosure: base.disclosure,
+        async open() {
+          const input = new PassThrough(),
+            output = new PassThrough();
+          input.on("data", (chunk) => {
+            const { id, method } = JSON.parse(chunk.toString());
+            sent.push(method);
+            const result = method === "initialize" ? { protocolVersion: 1, authMethods: [{ id: "cached_token" }] } : method === "authenticate" ? answer : {};
+            output.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+          });
+          return { input, output };
+        },
+        async stop() {},
+      },
+    );
+    try {
+      const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+      const rule = { mode: "provider" as const, monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+      billing.change({ kind: "user" }, { provider: "grok", revision: billing.view(targets).revision, rule, acceptProviderBilling: true }, targets);
+      const revision = () => launcher.view(true).profile!.revision ?? undefined;
+      await launcher.decide({ revision: revision(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
+      // The stand-in never returns a session, so every start ends in a refusal.
+      await assert.rejects(launcher.open(release.workspace, revision()));
+      return sent;
+    } finally {
+      await launcher.shutdown();
+      db.close();
+    }
+  }
+  const refused = ["initialize", "authenticate"];
+  const opened = [...refused, "session/new"];
+  assert.deepEqual(await methods("cursor", { _meta: personal }), opened);
+  assert.deepEqual(await methods("cursor", {}), refused, "an empty answer confirms nothing about a Cursor account");
+  assert.deepEqual(await methods("cursor", { _meta: { ...personal, is_team_principal: true } }), refused);
+  assert.deepEqual(await methods("xai", {}), opened);
+  assert.deepEqual(await methods("xai", { _meta: personal }), refused, "the login on disk isn't Cursor's");
 });

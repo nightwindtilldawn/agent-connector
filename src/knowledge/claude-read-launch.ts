@@ -1,6 +1,5 @@
-import { realpath } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dedicatedClaude } from "../agents/native-locations.ts";
+import { pinInstallation } from "../windows-installation.ts";
 import { fileURLToPath } from "node:url";
 import { fileSha256, loadQualifiedBuilds, parseQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
 
@@ -40,18 +39,20 @@ export const nativePilotTools = Object.freeze({
 export const isPilotTools = (tools: readonly string[]) => Object.values(nativePilotTools).includes(tools);
 
 /** The installed native client and its digest. Qualification uses this to identify a candidate build. */
-export async function installedClaudeExecutable(): Promise<{ exe: string; sha256: string }> {
+export async function installedClaudeExecutable() {
   if (process.platform !== "win32") throw Error("Claude memory launcher requires Windows qualification.");
-  const exe = await realpath(join(homedir(), ".local", "bin", "claude.exe"));
-  return { exe, sha256: await fileSha256(exe) };
+  const selected = pinInstallation(dedicatedClaude);
+  const sha256 = await fileSha256(selected.exe);
+  if (!selected.current()) throw Error("Claude installation changed.");
+  return { ...selected, sha256 };
 }
 
 /** The installed client, only if its exact digest is a registered build. Native init must then report a registered version. */
-export async function qualifiedClaudeExecutable(): Promise<{ exe: string; build: QualifiedClaudeBuild }> {
-  const { exe, sha256 } = await installedClaudeExecutable();
+export async function qualifiedClaudeExecutable() {
+  const { exe, sha256, current } = await installedClaudeExecutable();
   const build = QUALIFIED_CLAUDE_BUILDS.find((b) => b.sha256 === sha256);
   if (!build) throw Error("Claude executable differs from every qualified build.");
-  return { exe, build };
+  return { exe, build, current };
 }
 
 export async function pinnedClaudeExecutable(): Promise<string> {

@@ -8,6 +8,7 @@ import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
+import type { TurnEvidence } from "../turn-records.ts";
 import { validIntegrationId } from "../agents/types.ts";
 import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
@@ -53,14 +54,27 @@ export type Resolution =
 export type MatchResult = boolean | Unavailable;
 
 export interface IdentityResolver {
-  /** Establishes who is calling, gathering runtime evidence where the client allows it. */
+  /**
+   * Establishes who is calling, gathering runtime evidence where the client allows it.
+   *
+   * The anchor it returns holds only what `stillMatches` needs. It is kept in memory for as long as a grant, and by
+   * readiness between a relay's reports (src/messaging/readiness.ts). If the context's `envSessionId` is private
+   * for this agent (a launch nonce), the anchor may hold it only as a whole string value, which readiness takes
+   * out before keeping the anchor and puts back for a recheck: never as part of a longer string, and never in a
+   * form it could be recovered from.
+   */
   resolve(context: CallContext): Promise<Resolution>;
   /**
    * Whether a call's context still belongs to the session a grant was issued for (run on every call). `false` is a
    * mismatch (the grant is revoked); Unavailable means it couldn't be told now (nothing is revoked).
    */
   stillMatches(principal: AgentSessionPrincipal, anchor: Record<string, unknown> | undefined, context: CallContext): MatchResult | Promise<MatchResult>;
-  /** The key under which a relay keeps one grant per session (multi-session clients key by the call's own session). */
+  /**
+   * The key under which a relay keeps one grant per session (multi-session clients key by the call's own session).
+   * It is given back to the relay and kept with the grant, so it names a session or a constant, never a private
+   * value. For a context with no call `_meta` (a relay's own report) it is the key of the one session that relay
+   * could serve, or a key no call has.
+   */
   grantContextKey(context: CallContext): string;
   /** Opt in to pairing a specific live grant with the owner. Additional identity check after stillMatches. */
   acceptsSessionBinding?(principal: AgentSessionPrincipal, context: CallContext, anchor?: Record<string, unknown>): boolean | Promise<boolean>;
@@ -90,11 +104,18 @@ export interface SessionSource {
    * For a bound caller, compare any process identity in the anchor with this same eligibility observation.
    */
   eligibility(sessionId: string, anchor?: Readonly<Record<string, unknown>>): Eligibility | Promise<Eligibility>;
+  /**
+   * The folder the session works in now, read without waiting: null when it has none, undefined when that can't be
+   * told now. For the last look before a handoff, which can't wait for `eligibility`. It decides nothing about
+   * access. A source whose sessions never change folder leaves it out: the folder `eligibility` gave still holds.
+   */
+  folderNow?(sessionId: string): string | null | undefined;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }
 
 export type DispatchResult = { state: "queued"; receipt?: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string };
+/** `failed` is a definite refusal: the client says it did not run the message. Anything less certain is `unknown`. */
 export type Observation = "observed" | "pending" | { failed: string } | "unknown";
 
 export interface Delivery {
@@ -102,12 +123,36 @@ export interface Delivery {
   nativeBlocked?: string;
   /** The longest message this client takes; checked before anything is journaled. */
   maxChars?: number;
-  /** Whether the session can take a message now, and whether that would need waking it. */
-  availability(sessionId: string, request?: { from: Principal; text?: unknown }): { ok: true; needsWake: boolean } | { ok: false; reason: string };
+  /**
+   * Whether the session can take a message now, and whether that would need waking it. `message`: the one asked about,
+   * by its journal id, once it has one. A delivery that has already taken the session for that message (it is checking
+   * usage for it, say) doesn't count that against it.
+   */
+  availability(
+    sessionId: string,
+    request?: { from: Principal; text?: unknown; message?: string },
+  ): { ok: true; needsWake: boolean } | { ok: false; reason: string };
   /** True when an active session can take a direct reply through the journal after this turn. */
   deferReply?(sessionId: string): boolean;
-  /** Hands over one message under its journal id. The engine never retries it on its own. */
-  dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false; billingId?: string }): Promise<DispatchResult>;
+  /**
+   * Hands over one message under its journal id. The engine never retries it on its own.
+   *
+   * `lastLook` is the engine's final check (a pause or a run's limit, as they stand now): it answers a reason to
+   * refuse now, or nothing. The engine asks it before calling. Every delivery that waits for anything before the
+   * message leaves for the client (a client's own start-up or usage check, or a wrapper's billing check) asks again
+   * after its last wait and before it reserves or spends anything of its own, with nothing awaited from there to the
+   * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
+   * `looked`: said by the billing check when it also waited for a look at the session's folder (beforeHandoff). From
+   * then on the last look asks again whether the message may be sent too, by the folders both sessions are in now.
+   *
+   * `beforeLook`, where it is given, reads what that check goes by and can only be waited for (whether the session is
+   * in a turn, by its client's own word). So it is the last of the waits: awaited right before each `lastLook`.
+   */
+  dispatch(
+    sessionId: string,
+    message: { id: string; text: string },
+    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
+  ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
@@ -117,9 +162,10 @@ export interface Delivery {
   /**
    * Whether the session is in the middle of a turn now, from its runtime's own state; "unknown" when that can't be
    * told. A delivery that implements it lets its agent ask for pull replies (docs/pull-replies-design.md): a reply
-   * then waits for get_replies while the turn runs, and goes natively once the turn is over.
+   * then waits for get_replies while the turn runs, and goes natively once the turn is over. `message`: as for
+   * `availability`, a message this delivery is itself handing over now, which is no turn yet.
    */
-  turnActive?(sessionId: string): boolean | "unknown" | Promise<boolean | "unknown">;
+  turnActive?(sessionId: string, message?: string): boolean | "unknown" | Promise<boolean | "unknown">;
 }
 
 /**
@@ -141,6 +187,9 @@ export interface StopStatus {
   note?: string;
 }
 
+/** What the ledger holds of a session's log: the time of its last line. */
+export type SessionLog = (sessionId: string) => { at: number | null } | undefined;
+
 export interface AgentIntegration {
   billing?: BillingCapability;
   id: string;
@@ -160,14 +209,45 @@ export interface AgentIntegration {
   replies?: WorkbenchReplies;
   workbench?: WorkbenchSessionSource;
   interrupt?: Interrupt;
+  /**
+   * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
+   * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
+   * `turnAt`: when that turn began. What a client left behind of a process counts only for a turn that began in it.
+   * `readAt`: when this engine run read that turn's start, by performance.now(), if it did. The computer's clock can be
+   * set in between, and this one can't.
+   * An integration without it has no turn closed on evidence. Every agent whose log the engine reads has it
+   * (test/turn-records.test.ts holds that). The others need none: no turn marks of theirs are read, so they have no
+   * turn records to close.
+   */
+  turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
+  /**
+   * Its sessions may be shown to the session that leads a project's Team (team_overview, src/organize.ts): which there
+   * are, what they say they are for, and what they reported. Default-deny, and never for a desktop-only source.
+   */
+  teamOverview?: true;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
+  /**
+   * A last check of one admitted call, just before its tool runs: why it is refused, or undefined to go on. For a
+   * client whose calls the owner approves one by one. It can only refuse. A retry carries the same idempotency key.
+   */
+  refuseCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }): string | undefined;
 }
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
-  send(sessionId: string, text: string, billingId?: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+  /** Exact, explicit statement required on the same desktop-only request. */
+  ownerStatement?: string;
+  /** The optional owner check expires with this desktop-only request. */
+  send(
+    sessionId: string,
+    text: string,
+    billingId?: string,
+    ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
+  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
+  /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */
+  read?(sessionId: string, id: string): ReplyStatus | undefined;
   checkedIn?(): Set<string>;
   canQueue?(): boolean;
   tidy?(): void;
@@ -186,6 +266,8 @@ export interface WorkbenchSessionSource {
   state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>, client?: string | null): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
   conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
+  /** A history reader without native or published Run Plan records. */
+  supportsPlan?: false;
   ledgerUsage?: boolean;
   footer?(session: SessionView): ReplyFooter | undefined;
 }
@@ -207,6 +289,20 @@ export class Integrations {
   private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
   private readonly guarded = new WeakMap<SessionSource, SessionSource>();
 
+  /**
+   * What everything handed over to a session waits for first: an agent's message, a wake-up, the owner's reply. It is
+   * asked after every other wait of the billing guard and right before the last look, and answers undefined, at once,
+   * where there is nothing to wait for. Set by the engine's wiring (src/compose.ts) for Team; it never refuses.
+   */
+  beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
+
+  /**
+   * Told of a reply the owner wrote in the app before it is handed over to a session: it has no record in the journal,
+   * and an engine that stops right after the handoff would have none of it. What this returns is told what became of
+   * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
+   */
+  replying?: (agent: string, sessionId: string) => ((id?: string) => void) | undefined;
+
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
     this.billing = options.billing;
@@ -216,7 +312,14 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, this.billing?.guard(integration) ?? integration);
+    this.byId.set(
+      integration.id,
+      this.billing?.guard(
+        integration,
+        (session) => this.beforeHandoff?.(integration.id, session),
+        (session) => this.replying?.(integration.id, session),
+      ) ?? integration,
+    );
     return this;
   }
 
@@ -237,7 +340,7 @@ export class Integrations {
     };
   }
 
-  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */
+  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/compose.ts). */
   get checksOwnership(): boolean {
     return this.ownerOf !== undefined;
   }

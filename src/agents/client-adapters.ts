@@ -2,26 +2,31 @@
 // No release lists, quota readers, shell wrappers or launch configuration.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
-import { codexAppLocation } from "./codex-hook-review.ts";
-
-function onPath(binary: string) {
-  return (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((dir) => /^[a-z]:\\/i.test(dir))
-    .map((dir) => join(dir, binary))
-    .find(existsSync);
-}
+import {
+  antigravityCli,
+  antigravityDesktopServer,
+  codexAppLocation,
+  nativeCodexPath,
+  packagedCodex,
+  packageShell,
+  interactiveClaude,
+  museCode,
+  standaloneGrok,
+  unifiedGrok,
+  overlaps,
+  conflictsWithStandalone,
+} from "./native-locations.ts";
 
 async function codexLocation(signal: AbortSignal) {
   signal.throwIfAborted();
-  const path = onPath("codex.exe");
-  if (path && !/\\WindowsApps\\/i.test(path)) return path;
+  const path = nativeCodexPath();
+  if (path) return path;
   // The active package can move while the previous copy still exists.
-  const ps = join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const ps = packageShell();
   const run = await promisify(execFile)(ps, ["-NoProfile", "-NonInteractive", "-Command", codexAppLocation], {
     signal,
     windowsHide: true,
@@ -29,7 +34,7 @@ async function codexLocation(signal: AbortSignal) {
     maxBuffer: 4096,
   });
   const folder = run.stdout.trim();
-  return folder ? join(folder, "app", "resources", "codex.exe") : path;
+  return packagedCodex(folder);
 }
 
 function emptyHome(home: string): NodeJS.ProcessEnv {
@@ -64,21 +69,71 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "OpenAI OpCo, LLC",
     locate: codexLocation,
     version: {
-      revision: "codex-version/1",
+      revision: "codex-version/2",
       environment: (home) => ({ ...emptyHome(home), CODEX_HOME: home }),
-      parse: (output) => /^codex-cli (\d+\.\d+\.\d+)$/.exec(output)?.[1],
+      parse: (output) => /^codex-cli (\d+\.\d+\.\d+(?:-alpha\.\d+(?:\.\d+)?)?)$/.exec(output)?.[1],
     },
   },
   {
     provider: "Grok Build",
-    channel: "grok-native",
+    channel: "grok-standalone",
+    conflicts: overlaps(unifiedGrok),
+    ledgerChannel: "grok-native",
     binary: "grok.exe",
     publisher: "X Corp.",
-    locate: async () => process.env.AGENT_CONNECTOR_GROK_EXE || onPath("grok.exe"),
+    locate: async () => standaloneGrok(),
     version: {
-      revision: "grok-version/1",
+      revision: "grok-standalone-version/2",
       environment: (home) => ({ ...emptyHome(home), GROK_HOME: home }),
-      parse: (output) => /^grok (\d+\.\d+\.\d+)$/.exec(output)?.[1],
+      parse: (output) => {
+        const match = /^grok (\d+\.\d+\.\d+)(?: \(([a-f0-9]{12})\))?$/.exec(output);
+        if (match) return match[2] ? match[1] + "+" + match[2] : match[1];
+      },
     },
+  },
+  {
+    provider: "Grok Build",
+    channel: "grok-unified",
+    conflicts: conflictsWithStandalone,
+    binary: "grok.exe",
+    publisher: "X Corp.",
+    // Only a candidate. Never use the standalone resolver or assume its
+    // version grammar proves the separate ACP distribution.
+    locate: async () => unifiedGrok(),
+  },
+  {
+    provider: claudeSlot().provider,
+    channel: "claude-path",
+    binary: "claude.exe",
+    publisher: "Anthropic, PBC",
+    product: "Claude Code",
+    locate: async () => interactiveClaude(),
+  },
+  {
+    provider: "Antigravity Desktop",
+    channel: "antigravity-desktop",
+    binary: "language_server.exe",
+    publisher: "Google LLC",
+    locate: async () => {
+      const server = antigravityDesktopServer();
+      return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
+    },
+  },
+  {
+    provider: "Antigravity CLI",
+    channel: "antigravity-cli",
+    binary: "agy.exe",
+    publisher: "Google LLC",
+    // Passive file checks only. Its version command could update the client or use the shared sign-in.
+    locate: async () => antigravityCli(),
+  },
+  {
+    provider: "Muse Code",
+    channel: "muse-native",
+    binary: "muse.exe",
+    publisher: "Meta Platforms, Inc.",
+    // Passive file checks only. No version contract, so no route here can
+    // start the client. The MSP host needs its own reviewed qualification.
+    locate: async () => museCode(),
   },
 ];

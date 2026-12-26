@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 
-/** What a build was qualified for. Observe implies read. */
-/** `pilot` admits the frozen acceptance pilot's case-file tools, in the pilot runner's private engine only. */
+/**
+ * What a build was qualified for. Observe implies read. `pilot` admits the frozen acceptance pilot's case-file tools,
+ * in the pilot runner's private engine only.
+ */
 export type QualifiedProfile = "read" | "observe" | "pilot";
 
 /** A native client build that passed its harness's compatibility qualification, identified by digest. */

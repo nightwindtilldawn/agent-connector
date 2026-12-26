@@ -1,6 +1,7 @@
 import type { WorkstreamImportEntry, WorkstreamImportGroup, WorkstreamImportReason } from "../../src/api-types.ts";
 import { type GroupingProblem, GROUPING_LIMITS, groupKey } from "../../src/browser-grouping.ts";
 import { confirmable, decisionOn, entryKey, type GroupingState, type Organization, outdated } from "./organization.ts";
+import { counted } from "./words.ts";
 
 /** Why an entry isn't placed as this browser has it, or what it would be placed over. */
 const ENTRY: Partial<Record<WorkstreamImportReason, string>> = {
@@ -23,7 +24,6 @@ const PROBLEM: Record<GroupingProblem["reason"], string> = {
   malformed: "it isn't in the expected form",
   repeated: "it is written more than once",
 };
-export const counted = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
 
 /** The import of this browser's grouping, in the Workbench's own dialog: what it would do, the owner's choices, and what was recorded. */
 export function ImportGrouping({

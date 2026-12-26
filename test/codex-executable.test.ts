@@ -17,17 +17,20 @@ test("the Codex app's program is found again after an update removes the folder 
   };
   const before = install("1");
   let asked = 0;
-  const where = (folder: string) => () => (asked++, folder);
+  const where = (folder: string) => () => {
+    asked++;
+    return folder;
+  };
   const first = codexExecutable(null, where(before));
   assert.equal(first, join(before, "app", "resources", "codex.exe"));
-  // While that copy is there, Windows isn't asked again.
+  // The active package can change before the old copy disappears.
   const after = install("2");
-  assert.equal(codexExecutable(null, where(after)), first);
-  assert.equal(asked, 1);
+  assert.equal(codexExecutable(null, where(after)), join(after, "app", "resources", "codex.exe"));
+  assert.equal(asked, 2);
   // The update removes the old folder: the next call finds the new copy, not a path that can't start.
   rmSync(before, { recursive: true });
   assert.equal(codexExecutable(null, where(after)), join(after, "app", "resources", "codex.exe"));
-  assert.equal(asked, 2);
+  assert.equal(asked, 3);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   rmSync(after, { recursive: true });
   assert.equal(codexExecutable(null, where("")), null);

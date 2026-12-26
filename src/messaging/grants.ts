@@ -9,7 +9,7 @@
 // Storage is bounded and swept on a timer, so an abandoned grant doesn't stay
 // until the engine restarts. A relay holds one grant per call context.
 import { randomBytes } from "node:crypto";
-import type { AgentSessionPrincipal } from "./principal.ts";
+import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 import { sessionKey } from "./principal.ts";
 
 export const GRANT_IDLE_MS = 10 * 60_000;
@@ -54,6 +54,14 @@ export const BIND_RATES: BindRates = {
   perRelay: { perMinute: 60, burst: 64 },
 };
 
+let identityChecks = 0;
+/**
+ * A number for one identity check that succeeded, larger for each later one. Readiness orders a session's evidence
+ * by it (src/messaging/readiness.ts): by which check succeeded last, whatever the clock says and whenever a grant was
+ * last presented.
+ */
+export const nextIdentityCheck = (): number => ++identityChecks;
+
 export interface Grant {
   token: string;
   integration: string;
@@ -69,7 +77,29 @@ export interface Grant {
   inFlight: number;
   /** Replaced by a newer grant for the same relay and context; removed when its last call ends. */
   retired: boolean;
+  /**
+   * The last tool call that ran to its end and was answered under this grant. Evidence that the session's tools worked
+   * (src/messaging/readiness.ts): it ends with the grant, and nothing reads it to decide what a call may do.
+   */
+  worked?: { at: number; tool: string };
+  /**
+   * The last identity check that succeeded for this grant: its issue, or a call's own recheck. Presenting a grant
+   * is not one. For readiness only.
+   */
+  verified?: { seq: number; at: number };
+  /**
+   * The check (in nextIdentityCheck order) by which this grant's relay was tied to another session. Until the grant
+   * is verified again after it, the grant is evidence of nothing in readiness. It changes nothing about what the
+   * grant allows: a call under it is decided as ever.
+   */
+  supersededBy?: number;
 }
+
+/**
+ * A grant as readiness reads it: no token, nothing that can be used to call, and no context key or anchor, which a
+ * resolver may have built from a private value.
+ */
+export type GrantEvidence = Pick<Grant, "integration" | "relayId" | "principal" | "issuedAt" | "worked"> & { verifiedAt: number };
 
 export interface GrantsOptions {
   idleMs?: number;
@@ -139,6 +169,7 @@ export class Grants {
     );
     if (same) {
       same.usedAt = now;
+      same.verified = { seq: nextIdentityCheck(), at: now };
       return { ok: true, grant: same };
     }
     const leaving = new Set<Grant>(current);
@@ -178,6 +209,7 @@ export class Grants {
       usedAt: now,
       inFlight: 0,
       retired: false,
+      verified: { seq: nextIdentityCheck(), at: now },
     };
     this.byToken.set(grant.token, grant);
     return { ok: true, grant };
@@ -238,6 +270,60 @@ export class Grants {
   /** Recheck an in-flight operation without renewing its credential or recording another use. */
   active(grant: Grant, now = Date.now()): boolean {
     return this.byToken.get(grant.token) === grant && !grant.retired && now < this.expiresAt(grant);
+  }
+
+  /** Records a completed tool call on a grant that is still live. An observation: it renews nothing. */
+  observeWorked(grant: Grant, tool: string, now = Date.now()): void {
+    if (this.active(grant, now)) grant.worked = { at: now, tool };
+  }
+
+  /**
+   * Records that a call's own identity recheck succeeded for a live grant, and returns its place in the order of
+   * checks (undefined when the grant is no longer live). An observation: it renews nothing.
+   */
+  observeVerified(grant: Grant, now = Date.now()): number | undefined {
+    if (!this.active(grant, now)) return undefined;
+    grant.verified = { seq: nextIdentityCheck(), at: now };
+    return grant.verified.seq;
+  }
+
+  /**
+   * A check, `seq`, tied this relay to `session`: the relay's live grants for other sessions that were last verified
+   * before it stop counting as evidence, for as long as they live or until they are verified again. For readiness
+   * only: no grant is ended, and nothing a grant allows changes.
+   */
+  supersede(integration: string, relayId: string, session: string, seq: number): void {
+    for (const g of this.byToken.values())
+      if (g.integration === integration && g.relayId === relayId && sessionKey(g.principal) !== session && (g.verified?.seq ?? 0) < seq)
+        g.supersededBy = Math.max(g.supersededBy ?? 0, seq);
+  }
+
+  /**
+   * The live grants that count as evidence, for readiness: verified, and not superseded since. No use is recorded,
+   * nothing is renewed, and no token leaves. A grant with a call in flight counts as live, as it does for that call.
+   */
+  live(now = Date.now()): GrantEvidence[] {
+    return [...this.byToken.values()]
+      .filter((g) => this.active(g, now) && g.verified !== undefined && g.verified.seq > (g.supersededBy ?? 0))
+      .map(({ integration, relayId, principal, issuedAt, worked, verified }) => ({
+        integration,
+        relayId,
+        principal,
+        issuedAt,
+        worked,
+        verifiedAt: (verified as { at: number }).at,
+      }));
+  }
+
+  /**
+   * The connections one session's calls would be decided under now, by the identity each was established at and when
+   * that was last checked: its live grants, for a prediction of such a call (a plan's card, src/team-plans.ts). A
+   * superseded one is included: it still allows whatever it allowed. No use is recorded, and no token leaves.
+   */
+  held(session: string, now = Date.now()): Array<{ trust: TrustLevel; at: number }> {
+    return [...this.byToken.values()]
+      .filter((g) => this.active(g, now) && sessionKey(g.principal) === session)
+      .map((g) => ({ trust: g.principal.trust, at: g.verified?.at ?? g.issuedAt }));
   }
 
   /** Revokes every grant of one session ("<agent>:<id>"); returns how many. */

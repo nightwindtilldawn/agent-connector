@@ -2,6 +2,7 @@
 // "M5"): reviews of completion proposals and the owner-after-review policy. A review advises the owner: these tests
 // hold that it closes nothing, that only the owner's confirmation completes a task, that a reviewer is separate from
 // every session that held the task, and that a verdict keeps the identity trust it was given with.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -10,19 +11,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Review, ReviewView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Projects } from "../src/messaging/projects.ts";
-import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
 import { type AgentCaller, type AgentOutcome, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { hierarchyRelation, REVIEW_LIMITS, reviewOf, storedReview } from "../src/working-reviews.ts";
 import { WorkingState } from "../src/working-state.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { tempDir } from "./temp-dir.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\p";
 const Q = "C:\\work\\q";
@@ -1175,6 +1173,54 @@ test("two proposals in a row ending in changes-requested flag the card for the o
 
 // ---- what each side sees ----
 
+test("passive review status stays with the pending proposal, holder and eligible reviewing session", async () => {
+  const s = setup();
+  try {
+    s.tasks("a");
+    assert.equal(s.claims.view(s.caller("reviewer")).mode, "off");
+    assert.equal(s.listed(s.caller("reviewer"), "a").review, undefined);
+    s.open({ limits: { reviewLapsesAfterMs: 60_000 } });
+    const designation = await s.reviewer("reviewer", "codex");
+    await s.reviewer("other");
+    await s.claims.designate(P, "claude:leader", "leader");
+    const caller = () => s.caller("reviewer", { agent: "codex", trust: "routing" });
+    const holder = () => {
+      const claim = s.listed(s.caller("author"), "a").claim;
+      assert.ok(claim && "id" in claim && claim.proposal);
+      return claim.proposal;
+    };
+    const { claim, proposal } = s.propose("author", "a");
+    assert.equal(holder().underReview, undefined);
+    ok(s.take(caller(), designation, proposal));
+    assert.deepEqual(holder(), { id: proposal, revision: 1, verdicts: [], underReview: true });
+    assert.equal(s.listed(s.caller("leader"), "a").review, undefined);
+    assert.deepEqual(s.listed(s.caller("leader"), "a").claim, { heldByAnotherSession: true });
+    s.tick(60_000);
+    assert.equal(holder().underReview, undefined);
+    const id = ok(s.take(caller(), designation, proposal)).review as string;
+    ok(s.verdict(caller(), id, "changes-requested", [{ blocking: true, text: "private finding" }]));
+    assert.equal(holder().underReview, undefined);
+    assert.equal(holder().verdicts[0].findings[0].text, "private finding");
+    assert.equal(s.listed(caller(), "a").review?.myVerdict, "changes-requested");
+    assert.equal(s.listed({ ...caller(), integration: "other" }, "a").review?.myVerdict, undefined);
+    const other = s.listed(s.caller("other"), "a");
+    assert.equal(other.review?.myVerdict, undefined);
+    assert.ok(!JSON.stringify(other).includes("private finding"));
+    assert.equal(s.listed(s.caller("leader"), "a").review, undefined);
+    const next = s.propose("author", "a", { claim });
+    assert.notEqual(next.proposal, proposal);
+    assert.equal(s.listed(caller(), "a").review?.myVerdict, undefined);
+    assert.deepEqual(holder().verdicts, []);
+    ok(s.take(caller(), designation, next.proposal));
+    assert.equal(holder().underReview, true);
+    s.access.revoke({ kind: "session", agent: "codex", sessionId: "reviewer" }, null, s.now());
+    assert.equal(holder().underReview, undefined);
+    assert.deepEqual(s.claims.view(caller()).tasks, []);
+  } finally {
+    s.done();
+  }
+});
+
 test("a reviewer's calls never name the holder, and a verdict's text is stored, returned and shown as inert data", async () => {
   const s = setup();
   try {
@@ -1309,24 +1355,9 @@ test("storage holds a review to its rules for any writer", async () => {
 
 // ---- the owner's route ----
 
-test("the workbench route: the owner sets the review settings with the project's others, the board carries reviews, and a confirmation that needs a review says so", async () => {
+test("the workbench route: the owner sets the review settings with the project's others, the board carries reviews, and a confirmation that needs a review says so", async (t) => {
   const s = setup();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((done) => server.once("listening", done));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-reviews-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (path: string, body: unknown) => {
     const init = wb();
     const res = await fetch(`${base}/api/v1/working-state/${path}`, {
@@ -1540,7 +1571,10 @@ test("a ledger with settings, designations, offers, claims and proposals upgrade
       // The settings table has the triggers it had, word for word; so has every other table, but for the one this
       // milestone replaces. No temporary table is left behind.
       const now = triggers(db as never);
-      assert.deepEqual(onSettings(db as never), hadOnSettings);
+      // Beside them only session organization's own, which turn that setting off and no other (migration 45).
+      const added = onSettings(db as never).filter((name) => !hadOnSettings.includes(name));
+      assert.deepEqual(added, ["work_project_settings_organize_needs_team", "work_project_settings_organize_off", "work_project_settings_organize_team_first"]);
+      assert.equal(onSettings(db as never).length, hadOnSettings.length + added.length);
       for (const [name, sql] of hadTriggers)
         if (name === "work_designations_one_holder") {
           // Migration 33 narrows exclusivity to an exact scope. All other predicates stay unchanged.
@@ -2285,24 +2319,9 @@ test("scoped revocation ends current offers immediately and restoring access can
   }
 });
 
-test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async () => {
+test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async (t) => {
   const s = scoped();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((done) => server.once("listening", done));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-reviews-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (path: string, body: unknown) => {
     const init = wb();
     const res = await fetch(`${base}/api/v1/working-state/${path}`, {

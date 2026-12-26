@@ -1,8 +1,11 @@
 // Native ACP capabilities for one owner-launched Grok Build session.
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import type { NativeConversation } from "../../native-session.ts";
 import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { AcpPipe, object } from "../../acp-pipe.ts";
 import type { Requests } from "../../requests.ts";
 import { GROK_MANAGED_TOOLS, managedRelay } from "./grok-acp-relay.ts";
 import type { ConversationItem } from "../../agents/types.ts";
@@ -14,7 +17,8 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
-import { readPath, readIdentity } from "./grok-read.ts";
+import { type CallState, peerCall, peerCatalog, peerReport, peerTools } from "./grok-peer-frames.ts";
+import { nativeRead, readPath, readIdentity, workspaceRead } from "./grok-read.ts";
 import { AuditLog } from "../audit.ts";
 import { Journal } from "../journal.ts";
 import type { Principal } from "../principal.ts";
@@ -22,162 +26,123 @@ import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
 
 export const HOSTED_BLOCK = "Offline connection check only. Hosted billing cannot be verified, so turns and recovery are blocked in every billing mode.";
 const AGENT = "grok-acp";
-const FRAME_LIMIT = 256 * 1024;
+/** A coding read repeats the file about four times in one message. */
+const CODING_FRAME_LIMIT = 8 * 1024 * 1024;
+const MAX_READS = 64;
 const RECENT_RECEIPTS = 128;
 const CLOSED = "The managed Grok session is closed.";
 const BUSY = "The managed Grok session is in a turn.";
 /** How long an approval card may wait for the owner before the agent is told it was declined. */
 const OWNER_DECISION_MS = 10 * 60_000;
 
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+// Unified 2.0.15 announces the model's arguments, then repeats them with its
+// own defaults. Accept only that one replacement and compare what it changes.
+function singleEdit(value: unknown) {
+  const { file_path, old_string, new_string, replace_all = false, variant = "SearchReplace", ...rest } = object(value) ?? {};
+  if (
+    Object.keys(rest).length ||
+    typeof file_path !== "string" ||
+    typeof old_string !== "string" ||
+    !old_string ||
+    typeof new_string !== "string" ||
+    new_string === old_string ||
+    replace_all !== false ||
+    variant !== "SearchReplace"
+  )
+    return;
+  return { file_path, old_string, new_string };
+}
+type SingleEdit = NonNullable<ReturnType<typeof singleEdit>>;
+
+function editShape(workspace: string, edit: SingleEdit) {
+  const file = readIdentity(workspace, edit.file_path);
+  if (!file) return;
+  try {
+    const stat = lstatSync(edit.file_path, { bigint: true });
+    return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), edit]);
+  } catch {
+    return;
+  }
 }
 
-interface Pending {
-  id: number;
-  timer: ReturnType<typeof setTimeout>;
-  deadline: number;
-  resolve: (result: unknown) => void;
-  reject: (error: Error) => void;
+/** Whether a client report about an edit fits the exact edit it announced and the owner's decision so far. */
+function editReport(update: Record<string, unknown>, edit: SingleEdit, state: CallState) {
+  const { status, rawInput, rawOutput, content, locations } = update;
+  if (locations !== undefined && (!Array.isArray(locations) || locations.length !== 1 || object(locations[0])?.path !== edit.file_path)) return false;
+  if (rawInput !== undefined && JSON.stringify(singleEdit(rawInput)) !== JSON.stringify(edit)) return false;
+  const item = Array.isArray(content) && content.length === 1 ? object(content[0]) : undefined;
+  const diff = item?.type === "diff" && item.path === edit.file_path && item.oldText === edit.old_string && item.newText === edit.new_string;
+  const notRun = object(update._meta)?.toolNotRun;
+  if (status === undefined)
+    return state === "announced" && rawOutput === undefined && notRun === undefined && (content === undefined ? rawInput !== undefined : diff);
+  if (status === "failed") {
+    // A declined edit must say that it did not run. An allowed one may only fail for its own reasons.
+    if (rawOutput !== undefined || (content !== undefined && item?.type !== "content")) return false;
+    return state === "denied" ? notRun === "cancelled" || notRun === "rejected" : state === "granted" && notRun === undefined;
+  }
+  if (state !== "granted" || notRun !== undefined || (content !== undefined && !diff)) return false;
+  if (status === "in_progress") return rawOutput === undefined;
+  if (status !== "completed") return false;
+  if (rawOutput === undefined) return true;
+  const applied = object(object(rawOutput)?.EditsApplied);
+  return applied?.old_string === edit.old_string && applied.new_string === edit.new_string && applied.absolute_path === edit.file_path;
 }
 
-/** One ACP client on the private pipes of one child. The caller owns the process and its teardown. */
-class AcpPipe {
-  private nextId = 0;
-  private pending?: Pending;
-  private frame = Buffer.alloc(0);
-  private closed = false;
-  onNotice?: (method: string, params: unknown) => void;
-  onPermission?: (params: unknown, answer: (result: object) => void) => boolean;
-  onTimeout?: () => void;
-  onClosed?: () => void;
-  private readonly input: Writable;
+/** The client's to-do list. It never asks, touches no file and arrives separately as a plan. */
+function planUpdate(update: Record<string, unknown>) {
+  const tool = object(object(update._meta)?.["x.ai/tool"]);
+  const { merge: _merge, todos, variant = "TodoWrite", ...rest } = object(update.rawInput) ?? {};
+  return (
+    tool?.version === 1 &&
+    tool.namespace === "grok_build" &&
+    tool.name === "todo_write" &&
+    tool.kind === "plan" &&
+    (update.title === "todo_write" || update.title === "Updating plan") &&
+    variant === "TodoWrite" &&
+    Array.isArray(todos) &&
+    !Object.keys(rest).length
+  );
+}
 
-  constructor(input: Writable, output: Readable) {
-    this.input = input;
-    output.on("data", (chunk: Buffer) => {
-      if (this.closed) return;
-      for (let start = 0; start < chunk.length && !this.closed; ) {
-        const newline = chunk.indexOf(10, start);
-        const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
-        if (this.frame.length + part.length > FRAME_LIMIT) {
-          this.close();
-          return;
-        }
-        this.frame = Buffer.concat([this.frame, part]);
-        if (newline < 0) break;
-        const frame = this.frame;
-        this.frame = Buffer.alloc(0);
-        try {
-          this.receive(JSON.parse(frame.toString("utf8")));
-        } catch {
-          this.close();
-        }
-        start = newline + 1;
-      }
-    });
-    output.once("end", () => this.close());
-    output.once("close", () => this.close());
-    output.on("error", () => this.close());
-    input.once("close", () => this.close());
-    input.on("error", () => this.close());
-  }
+// Compare the announced call, private permission request and final owner
+// decision. Unknown contracts never get a card or a standing grant.
+function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
+  if (mode === "collaboration") return peerCall(call);
+  const raw = object(call.rawInput);
+  if (!raw || call.content !== undefined || typeof call.title !== "string" || JSON.stringify(raw).length > 8000) return;
+  if (mode !== "coding") return;
+  const tool = object(object(call._meta)?.["x.ai/tool"]);
+  const edit = singleEdit(raw);
+  if (
+    !edit ||
+    tool?.version !== 1 ||
+    tool.namespace !== "grok_build" ||
+    tool.name !== "search_replace" ||
+    (call.title !== "search_replace" && call.title !== "Edit `" + edit.file_path + "`")
+  )
+    return;
+  return editShape(workspace, edit);
+}
 
-  get open() {
-    return !this.closed;
-  }
-
-  get waiting() {
-    return this.pending !== undefined;
-  }
-
-  private expire = () => {
-    this.onTimeout?.();
-    this.close();
-  };
-
-  call(method: string, params: object, timeoutMs: number): Promise<unknown> {
-    if (this.closed || this.pending) return Promise.reject(new Error("The ACP pipe is unavailable."));
-    return new Promise((resolve, reject) => {
-      const id = ++this.nextId;
-      const timer = setTimeout(this.expire, timeoutMs);
-      this.pending = { id, timer, deadline: Date.now() + timeoutMs, resolve, reject };
-      this.write({ id, method, params });
-    });
-  }
-
-  /** Give a supervised owner decision its own bounded wait, preserving the remaining execution budget. */
-  waitForOwner(until: number) {
-    const pending = this.pending;
-    if (!pending) return;
-    const now = Date.now();
-    const remaining = pending.deadline - now;
-    if (remaining <= 0 || until <= now) return;
-    clearTimeout(pending.timer);
-    pending.deadline = until;
-    pending.timer = setTimeout(this.expire, until - now);
-    return () => {
-      if (this.pending !== pending) return;
-      clearTimeout(pending.timer);
-      pending.deadline = Date.now() + remaining;
-      pending.timer = setTimeout(this.expire, remaining);
-    };
-  }
-
-  cancel(sessionId: string) {
-    if (this.open && this.waiting) this.write({ method: "session/cancel", params: { sessionId } });
-  }
-
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.onClosed?.();
-    const pending = this.takePending();
-    pending?.reject(new Error("The ACP pipe closed before a valid response."));
-  }
-
-  private takePending() {
-    const pending = this.pending;
-    if (pending) clearTimeout(pending.timer);
-    this.pending = undefined;
-    return pending;
-  }
-
-  private write(fields: object) {
-    try {
-      this.input.write(JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n", (error) => {
-        if (error) this.close();
-      });
-    } catch {
-      this.close();
-    }
-  }
-
-  private receive(value: unknown) {
-    if (this.pending && Date.now() >= this.pending.deadline) return this.expire();
-    const message = object(value);
-    if (message?.jsonrpc !== "2.0") return this.close();
-    const { id, method, params, result } = message;
-    if (typeof method === "string") {
-      if (id === undefined) {
-        this.onNotice?.(method, params);
-      } else if (typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id))) {
-        if (method === "session/request_permission") {
-          const answer = (result: object) => {
-            if (this.open) this.write({ id, result });
-          };
-          if (!this.onPermission?.(params, answer)) answer({ outcome: { outcome: "cancelled" } });
-        } else this.write({ id, error: { code: -32601, message: "Host method unavailable" } });
-      } else {
-        this.close();
-      }
-      return;
-    }
-    if (id !== this.pending?.id || !this.pending || "result" in message === "error" in message) return this.close();
-    const pending = this.takePending()!;
-    if ("error" in message) pending.reject(new Error("The ACP agent refused the request."));
-    else pending.resolve(result);
-  }
+/**
+ * The client's answer to a cached sign-in. An xAI login gets an empty one. A
+ * Cursor login must be confirmed as a personal account, because a team's login
+ * or a gated account could change who pays: an empty answer says nothing about
+ * that. The answer includes an email address and is not kept.
+ */
+function signedIn(result: unknown, route: "cursor" | "xai") {
+  const answer = result === null ? {} : object(result);
+  if (!answer) return false;
+  if (route === "xai") return Object.keys(answer).length === 0;
+  const facts = object(answer._meta);
+  return (
+    Object.keys(answer).length === 1 &&
+    facts?.auth_mode === "Oidc" &&
+    facts.is_team_principal === false &&
+    facts.is_organization_principal === false &&
+    facts.team_id === null &&
+    facts.gate === null
+  );
 }
 
 interface GrokOptions {
@@ -206,6 +171,11 @@ interface GrokOptions {
   localCheck?: () => boolean;
   /** Revalidate the supervised identity at the ACP boundary. Never rewrite the owner's text. */
   supervised?: (nativeId?: string) => boolean;
+  /** The installed one-shot profile alone uses the native cached login. */
+  installedTrial?: { expectedReply: string };
+  /** Whose cached login the adapter admitted. Absent: xAI's, which is answered with nothing. */
+  signIn?: "cursor" | "xai";
+  conversation?: NativeConversation;
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -225,12 +195,17 @@ export function scriptedGrokSession(options: GrokOptions) {
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  const conversation = options.conversation;
+  const cached = !!(options.installedTrial || conversation);
+  const peers = conversation === "collaboration";
+  const interactive = peers || conversation === "coding";
+  if (cached && (!options.supervised || !options.disconnected || !options.signal || (options.installedTrial && conversation))) throw Error(HOSTED_BLOCK);
   if (
     options.supervised &&
     (offline ||
       options.localCheck ||
-      options.relay ||
-      options.requests ||
+      !!options.relay !== peers ||
+      !!options.requests !== interactive ||
       options.beforeTurn ||
       options.recover ||
       options.checkpoint ||
@@ -247,7 +222,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const saved = options.recover;
   if (saved && saved.workspace !== workspace) throw Error("The saved Grok workspace changed.");
   const family = saved?.family ?? randomUUID();
-  const pipe = new AcpPipe(options.input, options.output);
+  const pipe = new AcpPipe(options.input, options.output, conversation === "coding" ? CODING_FRAME_LIMIT : undefined);
   let remoteId: string | undefined;
   let initializedOnly = false;
   let loading = false;
@@ -279,12 +254,19 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   }
   const connected = () => initializedOnly || remoteId !== undefined;
   const live = () => connected() && authorized();
-  const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
   let active: { messageId: string; promptId: string; ownerWaitUntil?: number; until: number; responses: number } | undefined;
   let windowTimer: ReturnType<typeof setTimeout> | undefined;
   let abortCheck: (() => void) | undefined;
   let cancelling: string | undefined;
+  const relay =
+    options.relay &&
+    managedRelay(
+      options.relay.child,
+      options.relay.dataDir,
+      info,
+      () => live() && (!peers || (!!active && pipe.waiting && active.promptId !== cancelling && Date.now() < active.until)),
+    );
   const cancel = () => {
     if (active && remoteId && cancelling !== active.promptId) {
       cancelling = active.promptId;
@@ -312,6 +294,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const started = Date.now();
   let updated = started;
   const transcript: ConversationItem[] = [];
+  let trialOutcome: string | undefined;
+  let ambiguousOutput = false;
   let stop: { id: string; status: StopStatus } | undefined;
   const changed = () => {
     updated = Date.now();
@@ -330,6 +314,40 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
 
   let historyMessage: string | undefined;
   let clippedReplay = false;
+  const announced = new Map<string, { shape: string; rawInput: unknown; state: CallState }>();
+  // Reads need no card, but the client must ask and Connector must have allowed the file first.
+  const fileReads = new Map<string, { shape: string; state: "announced" | "granted" | "denied" | "done" }>();
+  // To-do updates while coding, or looking up Connector's own tools while collaborating.
+  const harmless = new Set<string>();
+  const known = (id: string) => announced.has(id) || fileReads.has(id) || harmless.has(id);
+  let answerPart = 0;
+  const answerId = () => "answer:" + active?.promptId + (answerPart ? ":" + answerPart : "");
+  function forgetTools() {
+    announced.clear();
+    fileReads.clear();
+    harmless.clear();
+    answerPart = 0;
+  }
+  /** False when the client's report does not follow from what Connector allowed. */
+  function readReport(read: { shape: string; state: string }, update: Record<string, unknown>) {
+    if (nativeRead(update)?.shape !== read.shape) return false;
+    if (update.status === undefined) return read.state === "announced" && update.rawOutput === undefined && update.content === undefined;
+    if (update.status === "in_progress") return read.state === "granted" && update.rawOutput === undefined;
+    // A failed read without output disclosed nothing, whether or not it was allowed.
+    if (update.status === "failed" ? update.rawOutput !== undefined || read.state === "done" : update.status !== "completed" || read.state !== "granted")
+      return false;
+    read.state = "done";
+    return true;
+  }
+  function rejectTool(reason: string) {
+    // Trusted Local cannot prevent a native side effect. Do not retain a claimed success, whether
+    // it came before or after the report, or return this connection to the idle pool.
+    const claimed = active && "answer:" + active.promptId;
+    for (let i = transcript.length - 1; claimed && i >= 0; i--)
+      if (transcript[i].id === claimed || transcript[i].id.startsWith(claimed + ":")) transcript.splice(i, 1);
+    expire(reason);
+  }
+  const unapprovedTool = () => rejectTool("Native tool activity without approval. Inspect the workspace before continuing.");
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -340,13 +358,78 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (typeof update.model_id !== "string" || update.model_id !== options.expectedModel || (remoteId !== undefined && params?.sessionId !== remoteId))
       )
         return expire("The supervised model could not be verified.");
-      if (
-        update?.sessionUpdate === "config_option_update" ||
-        update?.sessionUpdate === "current_mode_update" ||
-        update?.sessionUpdate === "tool_call" ||
-        update?.sessionUpdate === "tool_call_update"
-      ) {
-        return expire("The supervised configuration changed or attempted tool use.");
+      if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
+        const id = update.toolCallId;
+        const promptId = object(params?._meta)?.promptId;
+        // The client omits the prompt ID on its last preview of an edit. The
+        // announced ID still binds it until the client asks for permission.
+        const preview =
+          conversation === "coding" &&
+          promptId === undefined &&
+          update.sessionUpdate === "tool_call_update" &&
+          update.status === undefined &&
+          announced.get(String(id))?.state === "announced";
+        if (
+          !interactive ||
+          !active ||
+          !pipe.waiting ||
+          method !== "session/update" ||
+          params?.sessionId !== remoteId ||
+          (promptId !== active.promptId && !preview) ||
+          typeof id !== "string" ||
+          !id
+        )
+          return rejectTool("Unexpected native tool.");
+        const isNew = update.sessionUpdate === "tool_call";
+        const passive = peers ? peerCatalog(update) : planUpdate(update);
+        if (harmless.has(id) || (isNew && !known(id) && harmless.size < MAX_READS && passive)) {
+          if (!passive) return rejectTool("Unknown or changed native tool.");
+          harmless.add(id);
+          return;
+        }
+        if (conversation === "coding") {
+          const read = fileReads.get(id);
+          if (read) {
+            if (isNew || !readReport(read, update))
+              return rejectTool("Grok read a file without permission or changed a read. Its contents may already have been sent.");
+            return;
+          }
+          const started = isNew && !known(id) ? nativeRead(update) : undefined;
+          if (started) {
+            if (fileReads.size >= MAX_READS || update.status !== undefined || update.rawOutput !== undefined) return rejectTool("Unqualified native tool.");
+            fileReads.set(id, { shape: started.shape, state: "announced" });
+            return;
+          }
+        }
+        if (update.sessionUpdate === "tool_call") {
+          const shape = approvedShape(conversation, workspace, update);
+          if (!shape || known(id) || announced.size >= 16) return rejectTool("Unqualified native tool.");
+          if (update.status !== undefined && update.status !== "pending") return unapprovedTool();
+          announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
+        } else {
+          const tool = announced.get(id);
+          const edit = conversation === "coding" && tool ? singleEdit(tool.rawInput) : undefined;
+          if (tool && edit) {
+            const decided = tool.state === "granted" || tool.state === "done";
+            if (editReport(update, edit, tool.state) && (decided || editShape(workspace, edit) === tool.shape)) {
+              if (update.status === "completed" || update.status === "failed") tool.state = tool.state === "denied" ? "denied" : "done";
+              return;
+            }
+            if (decided || update.rawInput !== undefined || update.content !== undefined) return rejectTool("Unknown or changed native tool.");
+            return unapprovedTool();
+          }
+          if (!tool) return rejectTool("Unknown or changed native tool.");
+          if (!peerReport(update, tool.shape, tool.state))
+            return tool.state === "announced" || tool.state === "requested" ? unapprovedTool() : rejectTool("Unknown or changed native tool.");
+          if (update.status === "completed" || update.status === "failed") tool.state = "done";
+        }
+        return;
+      }
+      // With a Cursor login, build 2.0.15 ignores every configured retry limit.
+      // It reports a retry before sending it, so close at the first report.
+      if (update?.sessionUpdate === "retry_state") return expire("The request failed. Connector closed Grok before it could keep resending the prompt.");
+      if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
+        return rejectTool("The supervised configuration changed or attempted tool use.");
       }
     }
     // Replay is display-only. It cannot acknowledge a message, create a plan, grant a read or count usage.
@@ -372,7 +455,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       }
       return;
     }
-    if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
+    if (!active || !pipe.waiting || !params) return;
+    // No other session or prompt may contribute an answer on the private
+    // trial pipe. Reject mixed output even when the bound answer looks right.
+    if (
+      options.installedTrial &&
+      method === "session/update" &&
+      object(params.update)?.sessionUpdate === "agent_message_chunk" &&
+      (params.sessionId !== remoteId || object(params._meta)?.promptId !== active.promptId)
+    )
+      ambiguousOutput = true;
+    if (params.sessionId !== remoteId) return;
     if (expired()) return expire();
     // Build 2.0.15 emits these for intermediate responses without a prompt id.
     // Exactly one prompt may run on this private session at a time.
@@ -417,7 +510,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     }
     if (method !== "session/update" || object(params._meta)?.promptId !== active.promptId) return;
     const update = object(params.update);
-    if (options.supervised && update?.sessionUpdate !== "agent_message_chunk") return;
+    if (options.supervised && update?.sessionUpdate !== "agent_message_chunk" && !(conversation && update?.sessionUpdate === "plan")) return;
     if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
       const file = readPath(update);
       reads.delete(update.toolCallId);
@@ -425,9 +518,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     }
     if (update?.sessionUpdate === "agent_message_chunk") {
       const content = object(update.content);
-      if (content?.type !== "text" || typeof content.text !== "string") return;
-      const id = "answer:" + active.promptId;
+      if (content?.type !== "text" || typeof content.text !== "string") {
+        if (options.installedTrial) ambiguousOutput = true;
+        return;
+      }
+      const id = answerId();
       const last = transcript.at(-1);
+      // Never accept a prefix if the retained transcript clipped a suffix.
+      if (options.installedTrial && (last?.id === id ? (last.text?.length ?? 0) : 0) + content.text.length > 32000) ambiguousOutput = true;
       if (last?.id !== id) append({ id, role: "assistant", at: Date.now(), text: content.text.slice(0, 32000) });
       else if ((last.text?.length ?? 0) < 32000) {
         last.text = (last.text + content.text).slice(0, 32000);
@@ -477,6 +575,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     clearTimeout(windowTimer);
     grants.clear();
     reads.clear();
+    forgetTools();
     abortCheck?.();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
@@ -487,13 +586,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (!live() || !remoteId) return false;
     const params = object(raw);
     const call = object(params?.toolCall);
+    const read = conversation === "coding" && typeof call?.toolCallId === "string" ? fileReads.get(call.toolCallId) : undefined;
     if (
       !active ||
       expired() ||
       stop?.status.state === "waiting" ||
       !pipe.waiting ||
       !options.requests ||
-      permission ||
+      (permission && !read) ||
       !params ||
       params.sessionId !== remoteId ||
       (object(params._meta)?.promptId !== undefined && object(params._meta)?.promptId !== active.promptId) ||
@@ -507,12 +607,35 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (once.length !== 1 || typeof once[0]?.optionId !== "string" || choices.filter((v) => v?.optionId === once[0]?.optionId).length !== 1) return false;
     const optionId = once[0].optionId;
     if (!optionId.trim()) return false;
+    if (read) {
+      const asked = nativeRead(call);
+      if (!asked || asked.shape !== read.shape || read.state !== "announced" || object(call._meta)?.["x.ai/requestingSessionId"] !== remoteId) return false;
+      const allowed = workspaceRead(workspace, asked.file);
+      read.state = allowed ? "granted" : "denied";
+      audit.record({ kind: "system", component: "grok-acp" }, "session-read", info.sessionId, allowed ? "allowed-once" : "declined");
+      append({ id: "read:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: "Read", input: JSON.stringify({ path: asked.file }) } });
+      if (!allowed)
+        append({
+          id: "read:" + randomUUID(),
+          role: "tool",
+          at: Date.now(),
+          text: "Declined. Grok may read ordinary files up to 1 MB in this workspace. Links, hidden files and files that look like secrets are excluded.",
+        });
+      answerPart++;
+      answer(allowed ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+      return true;
+    }
     const promptId = active.promptId;
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
     if (detail.length > 8000 || call.title.length > 256) return false;
     const file = readPath(call, remoteId);
     const toolId = typeof call.toolCallId === "string" ? call.toolCallId : "";
+    const tool = announced.get(toolId);
+    if (conversation) {
+      if (tool?.state !== "announced" || approvedShape(conversation, workspace, call) !== tool.shape) return false;
+      tool.state = "requested";
+    }
     const grant = !active.ownerWaitUntil && file && reads.get(toolId) === file ? readIdentity(workspace, file) : undefined;
     reads.delete(toolId);
     const selected = { outcome: { outcome: "selected", optionId } };
@@ -535,7 +658,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         kind: "permission",
         sessionId: info.sessionId,
         cwd: workspace,
-        toolName: call.title,
+        toolName: conversation === "coding" ? "Edit" : call.title,
         summary: call.title,
         ...(grant ? { alwaysRule: "read this file for this session", sessionRead: true } : {}),
         detail,
@@ -551,11 +674,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           return;
         }
         if (!live() || !pipe.waiting || active?.promptId !== promptId) return;
-        answer(response && Date.now() < decisionUntil ? response : { outcome: { outcome: "cancelled" } });
+        const result = response && Date.now() < decisionUntil ? response : { outcome: { outcome: "cancelled" } };
+        if (tool) tool.state = result === selected ? "granted" : "denied";
+        answer(result);
       },
       (_request, decision) => {
         if (decision.kind === "deny") return { outcome: { outcome: "cancelled" } };
         if (!live() || expired() || Date.now() >= decisionUntil || stop?.status.state === "waiting") return;
+        if (conversation && (decision.kind !== "allow" || approvedShape(conversation, workspace, call) !== tool?.shape)) return;
         if (decision.kind === "allow") return selected;
         if (decision.kind === "always" && grant && grant === readIdentity(workspace, file)) {
           audit.record({ kind: "user" }, "session-read", info.sessionId, "granted");
@@ -618,8 +744,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     // discoverable, but never skips the fresh preflight inside dispatch.
     return statusUntil === 0 ? checking : refusal(premiumReason, request);
   }
+  /** Whether the session is taken, except for this message: while its usage is checked, that is no turn yet. */
+  const taken = (message?: string) => active !== undefined && (message === undefined || active.messageId !== message);
   const availability: Delivery["availability"] = (id, request) => {
-    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness(request);
+    const reason = !matches(id) ? CLOSED : taken(request?.message) ? BUSY : readiness(request);
     return reason ? { ok: false, reason } : { ok: true, needsWake: false };
   };
 
@@ -634,10 +762,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       // Retain the reply until the check settles. One-shot grants never qualify.
       return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
     },
-    async dispatch(id, message) {
+    async dispatch(id, message, opts) {
       if (offline) return { state: "refused", reason: HOSTED_BLOCK };
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
+      if (conversation && (!message.text.trim() || message.text.length > 32000 || /^\s*[/@!]/.test(message.text) || message.text.includes("\0")))
+        return { state: "refused", reason: "Unsupported native input." };
+      forgetTools();
       active = { messageId: message.id, promptId: randomUUID(), responses: 0, until: Date.now() + (options.windowMs ?? 30 * 60_000) };
       reads.clear();
       armWindow(active.until);
@@ -649,6 +780,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           }),
         ]);
         abortCheck = undefined;
+        // What the engine's last look goes by, and has to be waited for.
+        if (opts.beforeLook) await opts.beforeLook();
         if (expired()) expire();
         let reason: string | undefined;
         if (typeof check === "object") {
@@ -662,13 +795,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             accepted.text === check.text
               ? refusal(check, accepted)
               : PREPAID_REASON;
-          if (!reason && live()) {
-            usedConfirmation = true;
-            active.ownerWaitUntil = check.expiresAt;
-            active.until = Math.min(active.until, check.expiresAt);
-            armWindow(active.until);
-          }
         } else reason = check;
+        // The engine's last look, after this delivery's waits and before the owner's one-time confirmation is
+        // spent: a pause set during the usage check stops the message. Nothing is awaited from here to the prompt.
+        if (!reason && live()) reason = opts.lastLook?.();
+        // The look takes time too: a confirmation that ran out during it releases nothing.
+        if (!reason && typeof check === "object" && Date.now() >= check.expiresAt) reason = PREPAID_REASON;
+        if (typeof check === "object" && !reason && live()) {
+          usedConfirmation = true;
+          active.ownerWaitUntil = check.expiresAt;
+          active.until = Math.min(active.until, check.expiresAt);
+          armWindow(active.until);
+        }
         if (reason || !live()) {
           clearTimeout(windowTimer);
           active = undefined;
@@ -695,10 +833,28 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           (raw) => {
             if (!live()) return;
             if (expired()) return expire();
+            // Even a client that omits progress entirely can change a target
+            // before ending or cancelling the turn. Recheck every ungranted edit.
+            if (conversation === "coding") {
+              for (const { state, shape, rawInput } of announced.values()) {
+                const edit = singleEdit(rawInput);
+                if (state !== "granted" && state !== "done" && (!edit || editShape(workspace, edit) !== shape)) return unapprovedTool();
+              }
+            }
             const result = object(raw);
             if (result?.stopReason === "end_turn") {
+              if (options.installedTrial) {
+                const answer = transcript.at(-1);
+                const expected = options.installedTrial.expectedReply;
+                const matches = answer?.text?.startsWith(expected) && !/[^ \t\r\n]/.test(answer.text.slice(expected.length));
+                trialOutcome =
+                  !ambiguousOutput && !cancelling && answer?.id === answerId() && matches
+                    ? "Grok returned the expected text and ended the turn. Close the session and verify cleanup."
+                    : "Grok response incomplete or unexpected. Do not retry. Close the session and verify cleanup.";
+              }
               remember(message.id);
             } else if (result?.stopReason === "cancelled") {
+              if (options.installedTrial) trialOutcome = "Grok cancelled the turn. Close the session and verify cleanup.";
               if (stop?.status.state === "waiting") stop.status = { state: "stopped" };
             } else {
               // Do not reuse a session after an unqualified completion status.
@@ -709,6 +865,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         )
         .finally(() => {
           clearTimeout(windowTimer);
+          forgetTools();
           withdraw();
           if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
           active = undefined;
@@ -724,13 +881,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     },
     // A different routing identity will never become active on this pipe. Settle its pending replies
     // through Messenger's eligibility check instead of waiting for the unknown-turn timeout.
-    turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
+    turnActive: (id, message) => (id !== info.sessionId ? false : live() ? taken(message) : "unknown"),
   };
 
   const integration: AgentIntegration = {
     id: AGENT,
     name: "Managed Grok",
-    ...(relay ? { identity: relay.identity, tools: GROK_MANAGED_TOOLS } : {}),
+    teamOverview: true,
+    ...(relay ? { identity: relay.identity, tools: peers ? peerTools : GROK_MANAGED_TOOLS } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),
       list: () => (live() ? [{ ...info }] : []),
@@ -758,6 +916,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       conversation: (id, limit) => (connected() && id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
       footer: (s) => {
         if (!s.reachable || !live()) return { kind: "offline", title: closedReason };
+        if (trialOutcome) return { kind: "readonly", title: trialOutcome };
         const reason = active ? undefined : readiness();
         return reason ? { kind: "readonly", title: reason } : { kind: "composer" };
       },
@@ -813,6 +972,16 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       initializedOnly = true;
       return { integration, close: closePipe };
     }
+    if (cached) {
+      // The native client owns its credential. Never send tokens, select the
+      // API-key method, open an interactive login, or retry on failure.
+      const methods = initialized.authMethods;
+      if (!Array.isArray(methods) || methods.filter((m) => object(m)?.id === "cached_token").length !== 1 || !authorized())
+        throw Error("Native login unavailable.");
+      // The pipe rejects RPC errors and missing results before returning here.
+      const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
+      if (!signedIn(result, options.signIn ?? "xai") || !authorized()) throw Error("Native authentication unconfirmed.");
+    }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;
     const opened = object(
@@ -824,7 +993,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;
     if (
       options.supervised &&
-      (canonicalPath(opened?.cwd) !== workspace ||
+      (canonicalPath(opened?.cwd === undefined && cached ? (detail?.cwd ?? meta?.currentWorkingDirectory) : opened?.cwd) !== workspace ||
         (opened?._meta !== undefined && !meta) ||
         (meta?.["x.ai/sessionDetail"] !== undefined && !detail) ||
         (meta?.sessionId !== undefined && meta.sessionId !== nativeId) ||
@@ -863,10 +1032,12 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         object(opened.models)?.currentModelId ??
         (Array.isArray(opened.configOptions)
           ? opened.configOptions.map(object).find((v) => v?.id === "model" || v?.category === "model")?.currentValue
-          : undefined);
+          : undefined) ??
+        (cached ? detail?.currentModelId : undefined);
       if (
         options.supervised &&
-        ((detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
+        ((cached && opened.models !== undefined && object(opened.models)?.currentModelId !== model) ||
+          (detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
           (opened.configOptions !== undefined &&
             (!Array.isArray(opened.configOptions) ||
               opened.configOptions.map(object).some((v) => (v?.id === "model" || v?.category === "model") && v.currentValue !== model))))

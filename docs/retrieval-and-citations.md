@@ -2,14 +2,9 @@
 
 **Status: agreed with Codex on 11 December 2026 (3f4b613), at the design level.**
 
-| Part | Implementation | Independent review | Runtime acceptance |
-|---|---|---|---|
-| Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Built, with tests | Codex approved 7e73d02 | None |
-| Codex push ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, with tests and generated app-server arms | Codex approved b3b83da | None; the generated loopback arms passed on the pinned Codex build |
-| Selector registry, `fts5-bm25-v1` and the selection run ([#122](https://github.com/nightwindtilldawn/agent-connector/pull/122)) | Built, with tests | Codex approved 3d721e6 | — |
-| Selector choice on the held-out set | Run once, on 3d721e6: **`fts5-bm25-v1` chosen** | The run's build is the approved one | — |
-| R1 runner and measurement | Not started | — | — |
- This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
+What is built, reviewed and accepted at runtime is in [the roadmap](roadmap.md#stage-8-shared-memory-and-dreaming).
+
+This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
 
 - **Design review.** Claude Code proposed it at db14e75. A fresh Codex session agreed with changes, and this version adopts them.
 - **What agreement covers.** The design only. Each pull request still needs Codex's code review and the owner's merge decision, and runtime acceptance is a separate milestone.

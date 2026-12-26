@@ -12,6 +12,9 @@ test("a new provider qualifies passive operations and a separately requested ver
   assert.deepEqual(r, {
     provider: "Example",
     channel: "sample-native",
+    instance: null,
+    executable: f.machine.file,
+    identity: r.identity,
     sha256: f.machine.sha,
     fileVersion: null,
     imageX64: true,
@@ -28,8 +31,8 @@ test("a new provider qualifies passive operations and a separately requested ver
   assert.ok(rows.every((row) => row.validUntil !== null && row.evidence && !JSON.stringify(row).includes("mock")));
 });
 
-test("engine shutdown cancels pending package discovery and measurement before waiting for cleanup", async (t) => {
-  for (const step of ["lookup", "measurement"]) {
+test("engine shutdown cancels pending package discovery, drive qualification and measurement before waiting for cleanup", async (t) => {
+  for (const step of ["lookup", "volume", "measurement"]) {
     const f = sample(t);
     const started = Promise.withResolvers<void>();
     let closed = false;
@@ -44,6 +47,12 @@ test("engine shutdown cancels pending package discovery and measurement before w
       f.adapter.locate = async (signal) => {
         await pending(signal);
         return undefined;
+      };
+    else if (step === "volume")
+      f.checks.parent = async (_dir, signal) => {
+        assert.ok(signal);
+        await pending(signal);
+        throw Error("stopped");
       };
     else
       f.checks.measure = async (_exe, _use, signal) => {
@@ -202,12 +211,13 @@ test("concurrent refresh cannot revoke the winner or publish late staging after 
 });
 
 test("missing layout or staging and mismatched or malformed release output never approve execution", async (t) => {
-  for (const fail of ["layout", "stage", "version", "extra", "code"]) {
+  for (const fail of ["layout", "stage", "version", "extra", "none", "code"]) {
     const f = sample(t);
     if (fail === "layout") f.checks.layout = async () => false;
     if (fail === "stage") f.machine.stage = false;
     if (fail === "version") f.machine.version = "1.2.4.0";
     if (fail === "extra") f.machine.output += "\nother";
+    if (fail === "none") f.machine.output = "";
     if (fail === "code") f.checks.probe = async () => ({ code: 1, output: f.machine.output });
     await assert.rejects(f.scan(f.machine.sha));
     if (fail === "layout" || fail === "stage") assert.equal(f.counts.runs, 0);

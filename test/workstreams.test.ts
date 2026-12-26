@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { after, test } from "node:test";
 import type { Db } from "../src/db.ts";
-import { APP_BEARER, freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+import { freshLedger } from "./ledger.ts";
+import { APP_BEARER, serveWorkbench } from "./workbench-client.ts";
 
 // The integrations look for agents' own folders: give them empty ones, never this machine's.
 const home = mkdtempSync(join(tmpdir(), "ac-workstreams-"));
@@ -18,8 +19,6 @@ const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { MIGRATIONS, migrate } = await import("../src/migrations.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { Requests } = await import("../src/requests.ts");
-const { startServer } = await import("../src/server.ts");
 const { readServerFile } = await import("../src/server-file.ts");
 const { ledgerOwners } = await import("../src/session-hierarchy.ts");
 const { WorkingState } = await import("../src/working-state.ts");
@@ -56,7 +55,7 @@ function everythingElse(db: Db): string {
 
 function setup() {
   const file = join(mkdtempSync(join(home, "ledger-")), "ledger.db");
-  const db = openDb(file);
+  const db = freshLedger(file);
   let now = 1_000;
   let changes = 0;
   /** Each runs once: when a change is announced, and after a request is checked on its own, before its transaction. */
@@ -969,7 +968,6 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
   const ROUTE = "/api/v1/workbench/workstreams";
   const dir = mkdtempSync(join(home, "http-"));
   const db = openDb(":memory:");
-  const port = await freePort();
   const engine = new Engine(db, []);
   let changes = 0;
   engine.on("change", () => {
@@ -980,12 +978,7 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     sessions: sessionStanding(db, ledgerOwners(db)),
     onChange: () => engine.emit("change"),
   });
-  const server = startServer({
-    ...{ db, port, dataDir: dir, integrations: workbenchIntegrations(db), engine, requests: new Requests() },
-    ...{ webDir: dir, workbenchKey: WORKBENCH_KEY, instance: WORKBENCH_INSTANCE, workstreams },
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, dataDir: dir, webDir: dir, engine, integrations: workbenchIntegrations(db), workstreams });
   const send = async (method: string, path: string, headers: Record<string, string>, body?: unknown) => {
     const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as any };
@@ -1054,7 +1047,7 @@ test("the organization decides nothing: only the composition root and the owner'
     );
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
-  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["main.ts", "server.ts"]);
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["compose.ts", "organize.ts", "server.ts"]);
   const tables = /\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches|imports|import_groups|import_entries|batches)\b/;
   assert.deepEqual(naming(tables).sort(), ["migrations.ts", "workstreams.ts"]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
@@ -1083,6 +1076,19 @@ test("the organization decides nothing: only the composition root and the owner'
     ["./api-types.ts"],
   );
   assert.doesNotMatch(key, /\bimport\(|\brequire\(|\bfetch\(/);
+  // Session organization (docs/adr/0008-session-organization.md) is for display as well: the composition root builds it,
+  // the owner's routes and its two tools reach it, and list_tasks may carry its reminder. Only it names its tables,
+  // beside the store of the setting and of the calls it counts.
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*organize\.ts"/).sort(), ["compose.ts", "organize-tools.ts", "server.ts", "working-claims-tools.ts"]);
+  assert.deepEqual(naming(/\b(session_places|session_purposes|session_reminders|organized_workstreams)\b/).sort(), ["migrations.ts", "organize.ts"]);
+  assert.deepEqual(naming(/\b(organize_calls|organize_identity)\b/).sort(), ["migrations.ts", "organize.ts", "working-claims.ts"]);
+  // It starts and sends nothing: no messenger, wake-up, turn, billing or launcher is within its reach.
+  for (const file of ["organize.ts", "organize-tools.ts", "organize-evidence.ts", "session-place.ts"])
+    assert.doesNotMatch(
+      sources.find(([name]) => name === file)![1],
+      /from "[^"]*(messenger|wakes|turns|billing|launch|delivery|knowledge)[^"]*"|\bfetch\(|\bimport\(/,
+      file,
+    );
   // The projection reads the ledger. Only the owner organization service consumes it.
   assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-evidence\.ts"/), ["workstreams.ts"]);
   const projection = sources.find(([name]) => name === "grouping-evidence.ts")![1];
@@ -1091,7 +1097,7 @@ test("the organization decides nothing: only the composition root and the owner'
   assert.doesNotMatch(sources.find(([name]) => name === "grouping-source.ts")![1], /^import |\bimport\(|\brequire\(|\bfetch\(/m);
   // The checkout verifier (W2) is for display too: the composition root builds it, the organization takes its types,
   // and all it imports is the engine's own placement of folders.
-  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["main.ts", "workstreams.ts"]);
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["compose.ts", "organize.ts", "workstreams.ts"]);
   const verifier = sources.find(([name]) => name === "workstream-checkouts.ts")![1];
   const reads = [...verifier.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(reads, ["./messaging/projects.ts"]);

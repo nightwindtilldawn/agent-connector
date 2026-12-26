@@ -5,12 +5,14 @@
 // caller sent. All are thin: what may be seen is the SessionView's decision,
 // what may be sent the guards' and limiters', what may be retrieved the
 // messenger's. None knows any agent by name.
-import type { AgentTool } from "./agent-tools.ts";
+import type { ReadinessState, SessionReadiness } from "../api-types.ts";
+import type { AgentTool, ToolCall } from "./agent-tools.ts";
 import { type Integrations, isUnavailable } from "./integration.ts";
 import type { Messenger, RepliesResult, SendResult } from "./messenger.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import { sessionKey } from "./principal.ts";
 import type { SessionView } from "./session-view.ts";
+import type { ReadinessSubject } from "./readiness.ts";
 
 /** Most sessions list_sessions returns. */
 export const MAX_LISTED_SESSIONS = 200;
@@ -20,7 +22,17 @@ export interface MessagingToolDeps {
   view: SessionView;
   integrations: Integrations;
   policy: () => MessagingPolicy;
+  /** Each listed session's tool readiness now, keyed "<agent>:<session id>" (src/messaging/readiness.ts). */
+  readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
+  /**
+   * Whether this caller may see other sessions' readiness: one the owner designated to hand out work, as the
+   * working state decides it for this call. Every caller sees its own.
+   */
+  seesPeerReadiness?: (call: ToolCall) => boolean;
 }
+
+/** The six answers alone, for another session: yes, no or unknown each. */
+export type ReadinessSummary = { [K in Exclude<keyof SessionReadiness, "unattributedRelays">]: ReadinessState };
 
 export interface ListedSession {
   /** "<agent>:<sessionId>": what send_message takes as `to`. */
@@ -32,7 +44,21 @@ export interface ListedSession {
   self: boolean;
   canReceive: boolean;
   reason?: string;
+  /**
+   * What is known now about this session's Agent Connector tools: in full for the caller's own session, the six
+   * answers alone for others, and only for a caller that may see them. Evidence, not permission.
+   */
+  tools?: SessionReadiness | ReadinessSummary;
 }
+
+const summary = (r: SessionReadiness): ReadinessSummary => ({
+  supported: r.supported.state,
+  connected: r.connected.state,
+  advertised: r.advertised.state,
+  sessionVerified: r.sessionVerified.state,
+  authorized: r.authorized.state,
+  observedWorking: r.observedWorking.state,
+});
 
 /** The trust send_message needs (§7.1), declared to the registry and passed to the messenger. */
 const SEND_TRUST = "routing" as const;
@@ -41,15 +67,34 @@ export function listSessionsTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "list_sessions",
     description:
-      "Lists the agent sessions this session may message through Agent Connector (its own included, marked self), with whether each can receive a message now. Use an entry's id as send_message's `to`. Changes nothing.",
+      "Lists the agent sessions this session may message through Agent Connector (its own included, marked self), with whether each can receive a message now. `tools`, where shown, says what is known about a session's Agent Connector tools: supported, connected, advertised, sessionVerified, authorized and observedWorking, each true, false or unknown; it grants nothing. Use an entry's id as send_message's `to`. Changes nothing.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     requiredTrust: "routing",
     async run(call) {
       const enabled = deps.policy().enabled;
       const visible = (await deps.view.visibleTo(call.principal)).slice(0, MAX_LISTED_SESSIONS);
+      // Readiness is shown, never used: what follows decides canReceive exactly as it did without it.
+      let peers = false;
+      try {
+        peers = deps.seesPeerReadiness?.(call) === true;
+      } catch {}
+      const shown = visible.filter((s) => s.self || peers);
+      const readiness =
+        deps.readiness && shown.length
+          ? await deps.readiness(shown.map((s) => ({ agent: s.agent, sessionId: s.sessionId, workspace: s.workspace, listed: true }))).catch(() => undefined)
+          : undefined;
       const sessions: ListedSession[] = visible.map((s) => {
         const integration = deps.integrations.get(s.agent);
-        const base = { id: sessionKey(s), agent: s.agent, agentName: integration?.name ?? s.agent, sessionId: s.sessionId, title: s.title, self: s.self };
+        const known = readiness?.get(sessionKey(s));
+        const base = {
+          id: sessionKey(s),
+          agent: s.agent,
+          agentName: integration?.name ?? s.agent,
+          sessionId: s.sessionId,
+          title: s.title,
+          self: s.self,
+          ...(known && { tools: s.self ? known : summary(known) }),
+        };
         const no = (reason: string): ListedSession => ({ ...base, canReceive: false, reason });
         if (s.self) return no("This is your own session.");
         if (!enabled) return no("Agent messaging is turned off in Agent Connector's Settings.");
@@ -79,7 +124,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "send_message",
     description:
-      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Set `reply_delivery: "pull"` to collect answers with get_replies. Billing restrictions can prevent native delivery even after your turn ends.',
+      'Use only for intentional active contact. Delivery can start a recipient turn. Prefer list_tasks and review_task for passive review coordination where available. Set `to` to a session id from list_sessions ("<agent>:<session id>") or pass the received message id as `reply_to`. Set `require_reply` to ask for an answer. Returns queued, held for user approval, or denied with the reason. Set `reply_delivery: "pull"` to collect answers with get_replies. This does not make the original send passive. Billing restrictions can prevent native delivery even after your turn ends.',
     inputSchema: {
       type: "object",
       properties: {

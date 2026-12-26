@@ -123,11 +123,12 @@ Import them from `./ui/index.ts`.
 
 | Component | Use | Notes |
 | --- | --- | --- |
-| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. |
-| `IconButton` | An action shown only as an icon (refresh, close, back) | `label` is required. It becomes the accessible name and the tooltip. `busy` with `spinIcon` turns the icon itself while working. |
+| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. Give it a `subject` (what it does, and to what) when its page can be read again while it is held: a press then acts only if that is the same at its release as at its start, by mouse, touch, Space or Enter, and a key held down presses once. A button that writes says in its `subject` everything its request carries (which project, which run, which record, and the request itself), and sends what it was drawn with: make both from one value, as `pressSends` in `web/src/TeamParts.tsx` does, and build nothing of the request anew when the press is released. |
+| `IconButton` | An action shown only as an icon (refresh, close, back) | `label` is required. It becomes the accessible name and the tooltip. `subject`, as on `Button`, where the page can change what it does while it is held. `busy` with `spinIcon` turns the icon itself while working. |
 | `Actions` | Every group of adjacent controls | Spacing is `--gap-controls`. `align="end"` for a form's closing actions. |
-| `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. |
+| `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. Give it a `subject` (an id, with its revision) when what it is about can change behind it: the question then closes and says so, and confirms nothing. Where confirming writes, the `subject` is everything the request carries, as on a `Button` (`confirmSends`). While it is `disabled`, an open question can only be cancelled. |
 | `CopyField` | A path or command the owner copies | Shows the value in monospace with a small Copy button, and announces "Copied". |
+| `Menu` | A button that opens a short list: choose one of several (who leads), or pick an action or a text to insert | `label` names the button; `children` replace its text. Each item has `label`, optional `help`, `mark`, `group` (a heading before it), `disabled`, and `checked` where the list is a choice of one (the item is then a `menuitemradio`). A long `label` takes two lines and is then cut; `tail` is the short part that tells two items with the same label apart, drawn beside the label and never cut, and `title` is the whole name on hover. Each row follows its press like a `Button` (`usePress`): `subject` says what a press on it is a press on (the item's `id` when it is left out), so a press that began before the page showed another thing chooses nothing. Give it whenever a choice writes something. While `disabled`, an open list closes. `footer` adds a row under the list for a related action: give its button `role="menuitem"` and `tabIndex={-1}`, and the arrow keys reach it like an item. Arrow keys, Home and End move; Enter or Space chooses; Escape or a press outside closes and gives the focus back to the button. `align="end"` and `up` say which way it opens, and the list is then moved until all of it is in the window (`shiftInto` in `web/src/ui/fit.ts`), so it can stand on a button anywhere in a narrow one. |
 
 Page actions go in the dialog header, just before Close, as an `IconButton` inside `SettingsHeaderActions`
 (exported from `settingsParts.tsx`). A page's refresh is `PageRefresh` (below). Never put a standalone page-level
@@ -192,6 +193,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. |
 | `TextArea` | Longer text |
+| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `tools` go at the left of its foot (a `Menu` of prompts, who it goes to); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
 | `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon. Errors and warnings are announced politely; `urgent` announces at once, for input that blocks the next step. |
 
@@ -209,6 +211,8 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
+| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` draws it as a drawer at the right edge; `footer` for its closing actions. It renders nothing while closed. Nothing inside it opens another surface behind it, where it couldn't be reached: a control that leaves the page or opens Settings closes the dialog first, and what was entered is kept outside the form so that it is there when the dialog opens again. A second native dialog opened from inside one is drawn over it by the browser. |
+| `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
 for what has no component of its own:
@@ -228,11 +232,52 @@ for what has no component of its own:
 | --- | --- |
 | `Notice` | Information (`info`), progress (`neutral`), success, warning or error (`danger`), with its icon, an optional title and actions. `danger` is announced as an alert, the others as status. Use `live={false}` for one that is part of the page rather than a response. |
 | `Badge` | A short state in a card's head (Needs attention, Session open, Ended). `icon` adds the tone's icon. |
-| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot` |
+| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms. `note` adds a sentence under the line that wraps, for why a state is what it is. |
 | `Identity` | An agent or session: logo, title and metadata |
+| `Avatar` | An agent's mark in a list or beside what it said. `presence` adds a dot for a session's state (`running`, `open`, `closed`, `unknown`), always with the state in words nearby. `size`: `sm`, `md` (default), `lg`. |
+| `ProgressBar` | How much of a known total is done or used, with `label` as its accessible name. `tone="warning"` or `"danger"` when the amount itself is the concern (a limit nearly reached). |
+| `ProgressRing` | The same, in the space of an icon, as a row's mark. The row says the numbers in words. |
 
 Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
 do. A state that is fine shows no warning colour at all.
+
+### An agent's words
+
+Agents write Markdown. Every view that shows an agent's words draws them with one renderer, `web/src/markdown.tsx`, so an answer looks the same in Team, the Workbench and Messages, whichever provider wrote it. Don't show an agent's text in a plain `<p>` or `<pre>`, and don't write a second renderer.
+
+| Component | Use |
+| --- | --- |
+| `Markdown` | An answer, a message, a plan or a task's objective, whole |
+| `FoldedMarkdown` | An answer in a feed where other things follow it: shown to a height, with "Show more". All of it stays in the page: a screen reader reads it whole, and the Tab key reaching the hidden part opens it. |
+| `MarkdownLine` | A short text inside a sentence of the page's own (a report's summary, a reason, a note): its bold, code and links, and no blocks |
+| `Fold` (`rich/Fold.tsx`) | The same folding for something that isn't Markdown, such as a long message of the owner's |
+
+It draws headings (an answer's first level is the page's third), nested and numbered lists, task lists, tables, quotes, rules, footnotes, links, bold, italics, strikethrough, inline code, code blocks with their language's colours and Copy, and two kinds of picture:
+
+- **A `mermaid` block** is drawn as a diagram, with "Show code", "Open larger" and Copy. It is read by Mermaid 13, in the page's own colours.
+- **A `chart` block** is drawn as a chart, with "Show data" (all its values as a table), "Show code" and Copy. It is JSON in Chart.js's shape, or flat:
+
+  ```json
+  { "type": "bar", "title": "Failed payments per day", "unit": "", "labels": ["Mon", "Tue"],
+    "series": [{ "name": "Before", "values": [38, 41] }, { "name": "After", "values": [12, null] }] }
+  ```
+
+  `type` is `bar`, `line`, `area` or `pie`; `stacked` and `horizontal` (bars) are optional; `null` is a missing value. Values are said exactly as given. A chart that would mislead is refused: two scales, mixed kinds, a pie with a missing or negative value, a number with more digits than the page can keep, more than 8 series.
+
+A block that can't be drawn is shown as code with the reason. One whose end isn't written yet is code until it is complete.
+
+What an agent writes is only ever text on the page:
+
+- The text is read into a tree and drawn as React elements. No HTML string is made from it, and HTML in it is shown as typed (a `<br>` is a line break).
+- Nothing is loaded. A picture's address is shown as a link: loading it would tell that address the owner reads this, and the app sends its key with requests to its own engine.
+- A link opens a web page (`http`, `https`) in the browser, and shows its address on hover. Any other target is written out beside its words and isn't a link.
+- A diagram is made in a worker, with a time limit, and shown as an image, in which nothing runs.
+- Nothing it says is left out unseen: a link's title, a definition nothing uses, and the words after a block's language are shown too.
+- Text beyond the reader's limits (100,000 characters, 4,000 lines, thousands of loose marks in one paragraph) is shown as written.
+
+Some text stays exactly as written, because the owner decides on it to the letter: a command or file change that waits for approval, a held message, a tool's output, and what the owner typed. A plan that waits for approval is drawn, with its text to the letter under "Exactly as written": a view where the owner approves an agent's text always has both.
+
+Its styles are in `web/src/rich/rich.css`. A view sets the size of the text around an answer; it doesn't restyle the answer's parts. The colours of code and of a chart's series are there too, once for each theme. `test/rich-text.test.ts` checks their contrast, and draws `experiments/rich-text/*.md`, which have one of everything.
 
 ## Exceptions
 
@@ -245,8 +290,11 @@ do. A state that is fine shows no warning colour at all.
 - **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
   `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices.
 - **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
-  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96) and
-  the tooltip's widest line (280). Spacing, type, radius, borders, colour and timing always come from tokens.
+  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96),
+  the tooltip's widest line (280), a dialog's widths (520, 760 wide, 560 as a drawer) and tallest (86vh), a menu's
+  widths (220 to 360) and tallest list (60vh), a composer's tallest field (240), an avatar (24, 32, 36) with its
+  presence dot (9), a list row's least height (36), a progress bar's height (6) and a progress ring (20). Spacing,
+  type, radius, borders, colour and timing always come from tokens.
 
 ## Adoption
 

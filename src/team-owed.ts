@@ -1,0 +1,254 @@
+// Team, milestone 6: what a session still owes its run (docs/adr/0007-team-coordination-loop.md, "Unfinished work is
+// raised again only after progress"; docs/team.md).
+//
+// A cause for a wake-up arises once, with its event, and the recipient's own list_tasks call settles it. So a session
+// that read its tasks and then ended its turn, or was cut off, would never be asked again for what it left. This is
+// the one rule for that, whatever the session's part in the run. When its turn has ended, what it still has to do in
+// the run is raised once more, all of it in one wake-up, if it worked on the run since it was told of it, or if it
+// was never told of it twice. That wake-up goes a minute after the turn ended, or with whatever else the session is
+// woken for before that. Otherwise the engine stops: it is recorded as a stall, which lists it for the owner and
+// tells the run's leader once. So a session that does nothing gets at most one turn more for each item, and every
+// other turn follows work it did. The run's turn limit bounds both.
+//
+// Nothing here keeps a place of its own in time: each pass reads the ledger as it is (what the session was told, its
+// turn records, its events) and writes only what has become true. So a pass that comes late, after a restart or once
+// a pause is over, decides as one in time would have. Like the rest of Team's work it runs inside a transaction of
+// WorkClaims', sends nothing and starts no turn.
+import { TEAM_DEFAULTS } from "./api-types.ts";
+import { newsOf } from "./team-blockers.ts";
+import type { Owed } from "./team-owes.ts";
+import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
+import { turnAct } from "./team-wakes.ts";
+import { lastTurn } from "./turn-records.ts";
+
+/**
+ * What moves a run's work on, as the ledger records it: [action, outcome]. Only what is here counts, so a kind of event
+ * added later doesn't count by itself. A refused call moved nothing, whatever it asked for. Neither did reading, asking
+ * again for what was already granted, or giving a claim back. Its reports on a claim count as `reported` says.
+ */
+const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
+  ["claim", "active"],
+  ["propose", "pending"],
+  ["review-verdict", "approved"],
+  ["review-verdict", "changes-requested"],
+];
+
+interface Led {
+  id: string;
+  /** The session of the designation that leads it now, or null. */
+  leader: string | null;
+}
+
+export class TeamOwed {
+  private readonly host: TeamWorkHost;
+  /** Records that a task was listed for the owner, and names that event (TeamWork.held). */
+  private readonly held: (task: string, reason: string, at: number) => string;
+  /** The runs' sessions with the last turn of each, as `turnsEnded` last found them. */
+  private ended = "";
+
+  constructor(host: TeamWorkHost, held: (task: string, reason: string, at: number) => string) {
+    this.host = host;
+    this.held = held;
+  }
+
+  private rows<T>(sql: string, ...args: Array<string | number>): T[] {
+    return this.host.db.prepare(sql).all(...args) as T[];
+  }
+  private row<T>(sql: string, ...args: Array<string | number>): T | undefined {
+    return this.host.db.prepare(sql).get(...args) as T | undefined;
+  }
+
+  /** The runs the engine acts for now: running, with Team and agents on in their projects, and not under Pause all. */
+  private runs(): Led[] {
+    if (!this.host.automatic || !this.host.causes?.told) return [];
+    return this.rows<Led>(
+      `SELECT r.id, (SELECT d.session FROM work_designations d WHERE d.id = r.leader AND d.state = 'live') AS leader
+         FROM team_runs r JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+        WHERE r.state = 'running' AND (SELECT paused FROM team_pause WHERE id = 1) = 0 ORDER BY r.started_at, r.id`,
+    );
+  }
+
+  /**
+   * Whether a turn of a session that has a part in a run ended since this was last asked: the caller then makes a
+   * pass. The housekeeping pass finds whatever this misses.
+   */
+  turnsEnded(): boolean {
+    const runs = this.runs();
+    const tasks = runs.length ? teamTasks(this.host.db) : [];
+    const holders = tasks.length ? this.rows<{ session: string }>("SELECT session FROM work_claims WHERE state = 'active'").map((c) => c.session) : [];
+    const sessions = new Set([...runs.map((r) => r.leader), ...tasks.flatMap((t) => [t.agent, t.reviewer]), ...holders]);
+    sessions.delete(null);
+    const now = JSON.stringify(
+      [...(sessions as Set<string>)].sort().map((s) => {
+        const turn = lastTurn(this.host.db, s);
+        return [s, turn?.id, turn?.endedAt];
+      }),
+    );
+    if (now === this.ended) return false;
+    this.ended = now;
+    return true;
+  }
+
+  /** One pass over every run the engine acts for. Inside a transaction, after TeamWork.advance: what is owed is read from what that left. */
+  pass(at: number): void {
+    const runs = this.runs();
+    if (!runs.length) return;
+    for (const run of runs) {
+      const owed = this.host.owes(run.id).filter((o) => o.stop?.how !== "no");
+      const stalls = openStalls(this.host.db, { run: run.id });
+      const of = (o: Owed) => stalls.find((s) => s.session === o.session && s.reason === o.reason && s.subject === o.subject);
+      const lasting = new Set(owed.map((o) => of(o)?.seq));
+      for (const s of stalls) if (!lasting.has(s.seq)) this.over(s, at);
+      for (const o of owed) this.raise(run, o, of(o), at);
+      // Whoever leads the run by now, and whatever kept it from the leader when it was listed.
+      for (const s of openStalls(this.host.db, { run: run.id })) this.tell(run, s, at);
+    }
+  }
+
+  /** One item: left as it is, raised, or recorded as stalled. */
+  private raise(run: Led, o: Owed, stall: Stall | undefined, at: number) {
+    const causes = this.host.causes;
+    const told = causes?.told?.({ reason: o.reason, record: o.task === null ? null : o.record }, o.session, run.id) ?? null;
+    // Whether what it was last told of the record was the event that asks for it now.
+    const again = told !== null && told.subject === o.subject;
+    /** False: it was told of this very event before, and only a turn of its own raises it once more. */
+    const arise = (turn?: { last: number; ended: number }): boolean => {
+      const notBefore = turn ? turn.ended + TEAM_DEFAULTS.askAgainMs : o.notBefore;
+      const raised = causes?.arise({ reason: o.reason, subject: o.subject, task: o.task }, o.reason === "plan-requested" ? null : o.session, run.id, {
+        now: at,
+        ...(turn && { attempt: turnAct(o.session, turn.last, turn.last === told?.turn ? turn.ended : undefined) }),
+        ...(notBefore !== null && { notBefore }),
+      }) as { arisen?: boolean } | undefined;
+      if (raised?.arisen === false) return false;
+      if (stall) this.over(stall, at);
+      return true;
+    };
+    if (again && told.state === "coming") {
+      if (stall) this.over(stall, at);
+      return;
+    }
+    // Nobody told it of something its event would have told it of: a mark the owner has cleared kept it back, or it
+    // stopped standing before the send and stands again. A claim is no event: its session took it itself.
+    if ((again ? told.state === "withdrawn" : o.since === null) && arise()) return;
+    // Not now: it is neither raised nor given up on until it can be done.
+    if (o.stop) return;
+    const turns = this.turnsSince(o.session, told, o.since, stall, at);
+    if (!turns) return;
+    if (told === null || told.turn === null || this.worked(run.id, o.session, told.after)) arise(turns);
+    else if (!stall) this.stop(run, o, turns.last, at);
+  }
+
+  /**
+   * The session's turns that ended since it was last told of an item, and since it stalled on it: null with none, or
+   * while it is in a turn. `ended`: when the last of them did. One that had ended when it was told is none of them,
+   * whatever times a clock set back gave the two.
+   *
+   * A turn with no recorded end that the session is no longer at work in is over (TeamCauses.left). It is counted
+   * once, by its record: when its end is read later, or its process goes, nothing comes of it again. Only if it went
+   * on after the session was told once more, by its log's own word or by what is seen of it, does what came after that
+   * count, from then.
+   *
+   * With none by the times recorded, though it is in no turn, its turn since then is over all the same after half an
+   * hour without a sign of it (silentSince), unless its client has it in one all the same (TeamCauses.inTurn): an item that a session was told of never waits in silence. That counts
+   * once too, by its last record, whatever is read of that later. One that stalled is listed already.
+   */
+  private turnsSince(
+    session: string,
+    told: ToldCause | null,
+    since: number | null,
+    stall: Stall | undefined,
+    now: number,
+  ): { last: number; ended: number } | null {
+    const left = this.host.causes?.left?.(session, now) ?? null;
+    const turns = this.row<{ last: number | null; ended: number | null; open: number | null }>(
+      `SELECT max(CASE WHEN ended IS NOT NULL THEN id END) AS last, max(ended) AS ended, sum(ended IS NULL) AS open
+         FROM (SELECT id, started_at, iif(id = ?4, ?5, ended_at) AS ended, id = ?4 OR (closed_by = 'log' AND end_timed = 1) AS sure FROM turn_records WHERE session = ?1)
+        WHERE ended IS NULL OR (id > ?6 AND ((ended >= ?2 AND id > ?3) OR (ended > ?2 AND id = ?3 AND sure)))`,
+      session,
+      Math.max(told?.at ?? since ?? 0, Number(stall?.at ?? 0)),
+      Math.max(told?.turn ?? 0, Number(stall?.turn ?? 0)),
+      left?.turn ?? -1,
+      left?.at ?? 0,
+      told?.after.turn ?? 0,
+    );
+    if (turns?.open) return null;
+    if (turns && turns.last !== null) return { last: Number(turns.last), ended: Number(turns.ended) };
+    const from = told?.at ?? since;
+    if (stall || from === null || told?.state === "coming") return null;
+    const quiet = silentSince(this.host.db, session, from, now);
+    if (quiet === null || this.host.causes?.inTurn?.(session, now)) return null;
+    const { last } = this.row<{ last: number | null }>("SELECT max(id) AS last FROM turn_records WHERE session = ?", session) ?? { last: null };
+    return { last: Math.max(Number(last ?? 0), told?.turn ?? 0), ended: quiet };
+  }
+
+  /**
+   * Whether the session moved the run's work on after that place in the ledger: one of PROGRESS on one of its tasks, a
+   * report on one, or a plan for it. By the ledger's own order: by its time, one thing it did could count again and
+   * again once the clock was set back. A verdict counts where the run's rule counts it (`countsByRule`): one that is only
+   * advice moves nothing, also one that was advice when it was given and that the owner lets count since.
+   */
+  private worked(run: string, session: string, after: LedgerPlace): boolean {
+    const done = this.rows<{ project: string; trust: string | null; review: string | null }>(
+      `SELECT r.project, v.trust, v.id AS review FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+         JOIN team_runs r ON r.id = t.run LEFT JOIN work_reviews v ON v.id = e.review
+        WHERE e.seq > ? AND json_extract(e.actor, '$.session') = ? AND json_array(e.action, e.outcome) IN (SELECT value FROM json_each(?))`,
+      run,
+      after.event,
+      session,
+      JSON.stringify(PROGRESS.map((p) => JSON.stringify(p))),
+    );
+    return (
+      done.some((d) => d.review === null || this.host.reviews.countsByRule({ id: d.review, trust: d.trust }, this.host.settings(d.project))) ||
+      this.reported(run, session, after.event) ||
+      this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND revision > ? LIMIT 1", run, session, after.plan) !== undefined
+    );
+  }
+
+  /**
+   * Whether it reported something on a claim of its own after that event. Where it said it is blocked, only a blocker nobody
+   * had named before counts, the first two of a task's revision, and nothing it said beside it: blocked after blocked
+   * says nothing, however it is put and whatever is said in between (src/team-blockers.ts).
+   */
+  private reported(run: string, session: string, after: number): boolean {
+    const claims = this.rows<{ id: string; blocked: number }>(
+      `SELECT e.claim AS id, max(e.outcome = 'blocked') AS blocked FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+        WHERE e.seq > ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ? GROUP BY e.claim`,
+      run,
+      after,
+      session,
+    );
+    return claims.some((claim) => !claim.blocked || newsOf(this.host.db, claim.id, after));
+  }
+
+  /** The engine asks no more: the item is listed for the owner, and the leader is told once, unless it is the one that stalled. */
+  private stop(run: Led, o: Owed, turn: number, at: number) {
+    const held = o.task === null ? null : this.held(o.task, "stalled", at);
+    this.host.db
+      .prepare("INSERT INTO team_stalls(run, session, reason, subject, task, held, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(run.id, o.session, o.reason, o.subject, o.task, held && Number(held.split(":")[1]), turn, at);
+    this.host.touched();
+  }
+
+  /** The leader is told of a stall once, whoever leads the run by then, unless it is the one that stalled. What it was told of before is no news. */
+  private tell(run: Led, s: Pick<Stall, "session" | "held" | "task">, at: number) {
+    if (s.held !== null && run.leader !== s.session)
+      this.host.causes?.arise({ reason: "task-stalled", subject: `held:${Number(s.held)}`, task: s.task }, null, run.id, { now: at });
+  }
+
+  private over(stall: Stall, at: number) {
+    this.host.db.prepare("UPDATE team_stalls SET ended_at = ? WHERE seq = ? AND ended_at IS NULL").run(at, stall.seq);
+    this.host.touched();
+  }
+
+  /** For the owner's page: the leader's session when it was asked for a plan twice and ended its turns without one, and since when. */
+  planStalled(run: string): { session: string; at: number } | null {
+    const leader = this.row<{ session: string }>(
+      "SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = ? AND r.state <> 'ended'",
+      run,
+    );
+    const stall = openStalls(this.host.db, { run }).find(
+      (s) => s.reason === "plan-requested" && s.session === leader?.session && stallStands(this.host.owes, s),
+    );
+    return stall ? { session: stall.session, at: Number(stall.at) } : null;
+  }
+}

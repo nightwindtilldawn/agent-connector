@@ -14,7 +14,7 @@
 // preferences: the strip writes, the workbench clears, and each hears the
 // other through the storage event. Plain functions plus a small store; the
 // functions are tested with plain Node.
-import { useSyncExternalStore } from "react";
+import { browserStore } from "./browserStore.ts";
 import { projectName, type Session } from "./api.ts";
 
 /** When each session finished: key → ms since epoch. */
@@ -76,53 +76,20 @@ export function readFinished(text: string | null): Finished {
 
 // ---- The store, shared by the strip and the workbench ----
 
-const KEY = "agent-connector.finished";
-const listeners = new Set<() => void>();
-const stored = () => {
-  try {
-    return localStorage.getItem(KEY);
-  } catch {
-    return null;
-  }
-};
-let current: Finished = typeof localStorage === "undefined" ? {} : readFinished(stored());
-const notify = () => {
-  for (const l of listeners) l();
-};
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => {
-    if (e.key !== KEY && e.key !== null) return;
-    current = readFinished(stored());
-    notify();
-  });
-}
+const store = browserStore("agent-connector.finished", readFinished, { followsWindows: true });
+export const getFinished = store.get;
+export const useFinished = store.use;
 
-function save(next: Finished) {
+/** Saves the list, unless it is what's kept already. */
+export function setFinished(next: Finished) {
+  const current = store.get();
   const same = Object.keys(next).length === Object.keys(current).length && Object.entries(next).every(([k, at]) => current[k] === at);
-  if (same) return;
-  current = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {} // storage off: this window only
-  notify();
+  if (!same) store.set(next);
 }
-
-export const getFinished = () => current;
-export const setFinished = (next: Finished) => save(next);
 
 /** Seen: takes these sessions off the list. */
 export function clearFinished(keys: Iterable<string>) {
-  const next = { ...current };
+  const next = { ...store.get() };
   for (const k of keys) delete next[k];
-  save(next);
-}
-
-export function useFinished(): Finished {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => current,
-  );
+  setFinished(next);
 }

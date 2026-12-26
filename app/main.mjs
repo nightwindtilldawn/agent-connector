@@ -4,10 +4,12 @@
 // Quit is in the tray's menu. The engine is used if it's running, or started
 // and stopped with the app (app/engine.mjs).
 //
-// The page is the engine's own (http://127.0.0.1:<port>), shown with no Node
-// and no preload: sandboxed, context isolation on, and it can't navigate
-// away. Links open in the browser; permission requests (camera, notifications)
-// are refused, except writing to the clipboard from the page's own origin.
+// The page is the engine's own (http://127.0.0.1:<port>), shown with no Node:
+// sandboxed, context isolation on, and it can't navigate away. Each window has
+// one small preload, a bridge of plain values (workbench-preload.cjs,
+// strip-preload.cjs). Links open in the browser; permission requests (camera,
+// notifications) are refused, except writing to the clipboard from the page's
+// own origin.
 //
 // The app signs its own windows in: its main process reads the workbench key
 // (docs/stage-7-design.md §7.11) and adds it to their requests to the engine's
@@ -461,14 +463,7 @@ function main() {
     Menu.setApplicationMenu(null);
     // The page asks for one thing: to write to the clipboard (its Copy buttons), from its own origin only.
     // Reading the clipboard, and everything else (camera, notifications, …), is refused.
-    const fromOwnPage = (url) => {
-      try {
-        return Boolean(origin) && new URL(url).origin === origin;
-      } catch {
-        return false;
-      }
-    };
-    const allowed = (permission, url) => permission === "clipboard-sanitized-write" && fromOwnPage(url);
+    const allowed = (permission, url) => permission === "clipboard-sanitized-write" && sameOrigin(url);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed(permission, details?.requestingUrl ?? "")));
     session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
     // The app's windows are the workbench: their requests to the engine (and only those) carry the workbench key.

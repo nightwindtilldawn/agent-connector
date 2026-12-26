@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync } from "node:fs";
-import { ProcessEvidence } from "../src/live.ts";
+import { lookUpStartTimesAsync, ProcessEvidence } from "../src/live.ts";
 import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -407,7 +407,9 @@ test("Windows process evidence checks the running image against the configured e
     else process.env.AGENT_CONNECTOR_GROK_EXE = original;
   });
   process.env.AGENT_CONNECTOR_GROK_EXE = process.execPath;
-  const shared = new ProcessEvidence();
+  // This checks image identity, not the production deadline. Allow for cold
+  // PowerShell startup under CI contention. live.test.ts covers timeouts.
+  const shared = new ProcessEvidence({ lookUp: (pids) => lookUpStartTimesAsync(pids, 30_000) });
   const processInfo = (await shared.get([process.pid])).get(process.pid);
   assert.ok(processInfo?.kind === "start" && processInfo.path);
   assert.equal(realpathSync.native(processInfo.path), grokExecutable());

@@ -99,46 +99,84 @@ function messages(body: unknown, offsets: unknown, role: "user" | "assistant", c
 
 // Sidecar sends appear as SYSTEM_MESSAGE steps. Match their envelope to a
 // message written by our sidecar before showing it as the user's words.
-function connectorSteps(id: string, dbPath: string) {
-  const steps = new Map<number, ConversationItem>();
-  if (!/^[\w-]{1,128}$/.test(id)) return steps;
+function sidecarRecords(id: string, dbPath: string, strict: boolean) {
+  if (!/^[\w-]{1,128}$/.test(id)) return;
   const root = join(dirname(dbPath), "brain", id, ".system_generated");
-  let files: string[];
-  try {
-    files = readdirSync(join(root, "messages"));
-  } catch {
-    return steps;
-  }
-  const sent = new Map<string, { text: string; at: number }>();
+  const files = readdirSync(join(root, "messages")).filter((file) => /^[\da-f-]{36}\.json$/i.test(file));
+  const sent = new Map<string, { text: string; at: number; file: string }>();
+  const duplicates = new Set<string>();
   for (const file of files) {
-    if (!/^[\da-f-]{36}\.json$/i.test(file)) continue;
     try {
       const msg = JSON.parse(readFileSync(join(root, "messages", file), "utf8"));
       if (msg.sourceMetadata?.sidecar?.sidecarId !== "agent-connector-replies" || msg.recipient !== id || typeof msg.content !== "string") continue;
       const at = Date.parse(msg.timestamp);
       if (!Number.isFinite(at)) continue;
-      sent.set(Math.floor(at / 1000) + ":" + msg.content, { text: msg.content, at });
-    } catch {} // a message file can be incomplete during delivery
+      const key = Math.floor(at / 1000) + ":" + msg.content;
+      if (sent.has(key)) duplicates.add(key);
+      sent.set(key, { text: msg.content, at, file });
+    } catch (e) {
+      if (strict) throw e;
+    }
   }
-  if (!sent.size) return steps;
-  let transcript: string;
-  try {
-    transcript = readFileSync(join(root, "logs", "transcript.jsonl"), "utf8");
-  } catch {
-    return steps;
-  }
+  const steps = new Map<number, ConversationItem>();
+  const matches: { file: string; step: number; at: number; text: string }[] = [];
+  if (!strict && !sent.size) return;
+  let last = -1;
+  const seen = new Set<number>();
+  const transcript = readFileSync(join(root, "logs", "transcript.jsonl"), "utf8");
   for (const line of transcript.split("\n")) {
-    if (!line.includes("SYSTEM_MESSAGE")) continue;
+    if (!line.trim() || (!strict && !line.includes("SYSTEM_MESSAGE"))) continue;
     try {
       const row = JSON.parse(line);
-      if (row.source !== "SYSTEM" || row.type !== "SYSTEM_MESSAGE" || !Number.isSafeInteger(row.step_index) || typeof row.content !== "string") continue;
+      if (!Number.isSafeInteger(row.step_index) || row.step_index < 0) continue;
+      if (strict && seen.has(row.step_index)) throw Error("Ambiguous transcript step.");
+      if (strict) seen.add(row.step_index);
+      last = Math.max(last, row.step_index);
+      if (row.source !== "SYSTEM" || row.type !== "SYSTEM_MESSAGE" || typeof row.content !== "string") continue;
       const envelope = /(?:^|\n)\[Message\] timestamp=(\S+) sender=system priority=\S+ content=([\s\S]*?)\r?\n<\/SYSTEM_MESSAGE>\s*$/.exec(row.content);
       if (!envelope) continue;
-      const item = sent.get(Math.floor(Date.parse(envelope[1]) / 1000) + ":" + envelope[2]);
-      if (item) steps.set(row.step_index, { ...item, role: "user", id: "sidecar-step:" + row.step_index });
-    } catch {} // skip an incomplete log record
+      const key = Math.floor(Date.parse(envelope[1]) / 1000) + ":" + envelope[2];
+      const item = sent.get(key);
+      if (!item) continue;
+      steps.set(row.step_index, { text: item.text, at: item.at, role: "user", id: "sidecar-step:" + row.step_index });
+      if (strict && !duplicates.has(key)) matches.push({ ...item, step: row.step_index });
+    } catch (e) {
+      if (strict) throw e;
+    }
   }
-  return steps;
+  return { steps, files: new Set(files.map((file) => file.toLowerCase())), last, matches, sent };
+}
+
+function connectorSteps(id: string, dbPath: string) {
+  try {
+    return sidecarRecords(id, dbPath, false)?.steps ?? new Map<number, ConversationItem>();
+  } catch {
+    return new Map<number, ConversationItem>();
+  }
+}
+
+// Capture before handoff. The transcript rounds timestamps to seconds, so a
+// same-second collision cannot prove which message produced the step.
+export function desktopEvidence(id: string, dbPath: string, text: string) {
+  const snapshot = sidecarRecords(id, dbPath, true);
+  if (!snapshot) return;
+  const { files, last } = snapshot;
+  const at = Date.now();
+  return (messageId: string) => {
+    const file = messageId + ".json";
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(messageId) || files.has(file.toLowerCase())) return;
+    const after = sidecarRecords(id, dbPath, true);
+    if (!after) return;
+    const fresh = [...after.sent.values()].some((item) => item.file === file && item.at >= at && item.at <= Date.now() && item.text === text);
+    if (!fresh) return;
+    const matches = after.matches.filter((item) => item.file === file);
+    return { step: matches.length === 1 && matches[0].step > last ? matches[0].step : undefined };
+  };
+}
+
+export function desktopConfirmation(id: string, dbPath: string, text: string) {
+  const evidence = desktopEvidence(id, dbPath, text);
+  if (evidence) return (messageId: string) => evidence(messageId)?.step !== undefined;
 }
 
 export function antigravityConversation(id: string, limit: number, path = antigravityDb()): ConversationItem[] | null {

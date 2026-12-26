@@ -17,6 +17,7 @@
 // Agents aren't listed here: the page takes them from the registry (api.ts
 // AGENTS) and from what the ledger holds, so an agent added later shows up
 // with a name, a colour and its own coverage without changes here.
+import type { SessionLabel, Stats as EngineStats, StatsRow, StatsSession } from "../../src/stats-types.ts";
 
 export type Range = "today" | "7d" | "30d" | "90d" | "custom";
 export type Measure = "output" | "input" | "cacheRead" | "cacheWrite";
@@ -36,39 +37,8 @@ export const MEASURES: Array<[Measure, string, string]> = [
   ["cacheWrite", "Cache writes", "Context stored in the cache"],
 ];
 
-export interface StatsRow {
-  b: number;
-  session: string;
-  agent: string;
-  model: string;
-  input: number;
-  output: number;
-  reasoning: number;
-  cacheRead: number;
-  cacheWrite: number;
-}
-export type SessionLabel = "review" | "archived" | "unavailable";
-export interface StatsSession {
-  key: string;
-  agent: string;
-  title: string | null;
-  cwd: string | null;
-  project: string | null;
-  label: SessionLabel | null;
-}
-export interface Reported {
-  reasoning: boolean;
-  cacheRead: boolean;
-  cacheWrite: boolean;
-}
-export interface Stats {
-  edges: number[];
-  rows: StatsRow[];
-  sessions: Record<string, StatsSession>;
-  firstAt: Record<string, number>;
-  /** Missing from older engines: then every count counts as reported. */
-  reported?: Record<string, Reported>;
-}
+/** `reported` is missing from older engines: then every count counts as reported. */
+export type Stats = Omit<EngineStats, "reported"> & Partial<Pick<EngineStats, "reported">>;
 
 export const LABELS: Record<SessionLabel, string> = {
   review: "Codex review",
@@ -273,13 +243,6 @@ export function breakdown(stats: Stats, measure: Measure, only: number | null = 
 export function change(now: number, before: number, comparedFrom: number, firstRecorded: number | undefined): number | null {
   if (firstRecorded === undefined || comparedFrom < firstRecorded || before <= 0) return null;
   return Math.round(((now - before) / before) * 100);
-}
-
-/** A project's name: its folder's last part; "No folder" when unknown. */
-export function projectLabel(project: string | null): string {
-  if (!project) return "No folder";
-  const parts = project.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? project;
 }
 
 /** Up to 4 round axis ticks from 0 that reach at least `max`. */

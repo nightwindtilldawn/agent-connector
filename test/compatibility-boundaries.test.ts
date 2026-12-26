@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { inspectClient } from "../src/client-compatibility.ts";
+import { inspectClient, clientSlot } from "../src/client-compatibility.ts";
 import { versionFixture } from "./fixtures/version-client.ts";
 import { openDb } from "../src/db.ts";
 import { DiagnosticLifecycle, installationQuery } from "../src/diagnostics.ts";
@@ -15,18 +15,17 @@ function fixture(t: TestContext) {
     const { adapter, machine, checks } = versionFixture(channel, prefix + " 1.0.0");
     const scan = (digest?: string) => inspectClient(db, adapter, signal, digest, checks);
     const version = () => scan(machine.sha);
-    const inventory = () =>
-      JSON.parse(String(registry.resolve(installationQuery({ provider: adapter.provider, harness: channel + "/version", installation: channel })).value));
+    const inventory = () => JSON.parse(String(registry.resolve(installationQuery(clientSlot(adapter, "version"))).value));
     const opposeStage = () => {
       const query = registry
         .list({ kind: "route-capability" })
-        .find((q) => q.scope?.harness === channel + "/image" && registry.history(q)[0].source.id === "isolated/stage-integrity/1");
+        .find((q) => q.scope?.harness === clientSlot(adapter).harness && registry.history(q)[0].source.id === "isolated/stage-integrity/1");
       assert.ok(query);
       registry.observe({ ...query, value: false, source: { kind: "qualification", id: "independent-denial" } });
     };
     return { machine, checks, scan, version, inventory, opposeStage };
   }
-  return { db, registry, codex: client("codex-native", "codex-cli"), grok: client("grok-native", "grok") };
+  return { db, registry, codex: client("codex-native", "codex-cli"), grok: client("grok-standalone", "grok") };
 }
 
 test("identical digests cannot share version formats, staging conflicts or grants across providers", async (t) => {

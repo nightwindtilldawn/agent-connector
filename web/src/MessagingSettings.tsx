@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessagingPolicy, ContactPreview, ProjectConsent } from "../../src/messaging/workbench-types.ts";
 import { api, messaging, type Session } from "./api.ts";
 import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } from "./MessagingPermissions.tsx";
+import { ReadinessPage } from "./MessagingReadiness.tsx";
 import type { Subpage } from "./Settings.tsx";
 import { Confirm, Group, NavRow, SettingRow, Switch, type Tone, uiTone } from "./settingsParts.tsx";
 import { Actions, Button, FieldMessage, FolderField, Notice } from "./ui/index.ts";
@@ -60,11 +61,12 @@ const FIELDS: Record<PolicyKey, { label: string; help: string; unit: string; sca
   },
 };
 
-type Page = "overview" | "projects" | "pairs" | "access" | "limits" | "data";
+type Page = "overview" | "projects" | "pairs" | "access" | "tools" | "limits" | "data";
 const TITLES: Record<Exclude<Page, "overview">, string> = {
   projects: "Projects and directions",
   pairs: "Session pairs",
   access: "Agent access",
+  tools: "Agent tools",
   limits: "Limits",
   data: "Data & privacy",
 };
@@ -184,7 +186,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
       <Notice tone={uiTone(notice.tone)}>{notice.text}</Notice>
     </div>
   );
-  const policyPage = (groups: Array<{ id: string; title: string; help: string; keys: PolicyKey[] }>) => (
+  const policyPage = (groups: FormGroup[]) => (
     <PolicyForm
       key={groups[0].id}
       groups={groups}
@@ -217,6 +219,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         <AccessPage data={data} sessions={data.sessions} act={act} busy={busy} />
       </>
     );
+  if (page === "tools") return <ReadinessPage />;
   if (page === "limits")
     return (
       <>
@@ -327,6 +330,9 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
           tone={data.revocations.length ? "warning" : undefined}
           onOpen={() => open("access")}
         />
+      </Group>
+      <Group id="ms-connection" title="Connection">
+        <NavRow id="ms-open-tools" label="Agent tools" summary="Which sessions have Agent Connector's tools loaded" onOpen={() => open("tools")} />
       </Group>
       <Group id="ms-limits" title="Limits">
         <NavRow

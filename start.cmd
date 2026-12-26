@@ -4,7 +4,7 @@ rem The app is its own window (tray icon by the clock); this window closes once 
 cd /d "%~dp0"
 if not exist node_modules\electron\dist\electron.exe call npm.cmd install || goto failed
 call npm.cmd run build:web || goto failed
-rem Codex's sandbox label on this folder would make Electron start at low integrity and stop: clear it on electron.exe.
+rem Codex's sandbox label on this folder would make Electron start at low integrity and stop: clear it on Electron's files.
 node "%~dp0app\prepare.mjs" || goto failed
 start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0app\main.mjs"
 exit /b 0

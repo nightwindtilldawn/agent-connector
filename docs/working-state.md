@@ -27,8 +27,10 @@ change is written to the audit log as the owner's.
 
 - **A task record describes work and never authorizes it.** An assignee, a status or an evidence link grants no
   agent any access, and records nothing as verified.
-- **Only the owner writes records** in this increment, from the workbench. No agent reads or changes them yet.
-  Authorized claiming, progress updates and coordination come in later increments, each reviewed.
+- **Only the owner writes records**, from the Workbench, and only the owner marks a task done. Agents in the task's
+  project can list it. When the project's **Agent claims** setting, Off by default, allows it, they can also claim it,
+  report progress and propose completion: [claiming](working-state-claiming.md). A session the owner designated can also offer or
+  review tasks: [offers and reviews](working-state-teams.md), [roles](workstream-roles.md), [reviews in practice](passive-review.md).
 
 ## Using it
 
@@ -46,7 +48,8 @@ change is written to the audit log as the owner's.
   a task in the same file. An id that already exists is refused. [Example](examples/tasks.example.json)
 - **Changing a task.** `POST /api/v1/working-state/tasks` with `{ "action": "update", "task": {…},
   "expectedRevision": n }` replaces the whole record. A stale revision is refused, and an identical record changes
-  nothing. The Workbench uses this route to edit tasks.
+  nothing. The Workbench uses this route to edit tasks. To set a team run's task to Done while a completion proposal of
+  it waits, the request also carries `shown` from the board's proposal ([docs/team.md](team.md)).
 - **In the Workbench.** **New task** adds one task the way an import does. A task's details offer **Edit…**,
   **Cancel task…** (an unfinished task) and **Reopen…** (a done or cancelled one, back to `open`). Each form says what
   the new revision does to open offers, the active claim and its proposal. When the task changed meanwhile, nothing is

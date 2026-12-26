@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import { scriptedGrokSessionLauncher } from "../src/grok-native-session.ts";
 import { trialPrompt } from "../src/grok-native-policy.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { Integrations } from "../src/messaging/integration.ts";
-import type { SubscriptionEvidence } from "../src/native-session.ts";
+import { trialUnused, type SubscriptionEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -54,6 +55,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
   const prompts: string[] = [];
   const evidence: Partial<SubscriptionEvidence> = {};
   const scenario = {
+    ready: true,
     stall: false,
     model,
     workspace,
@@ -73,6 +75,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
     { identity, integrations, registry, db, slot, funding, trial, changed() {} },
     {
       transport: "scripted",
+      ready: () => scenario.ready,
       read(op) {
         if (readFileSync(profile, "utf8") !== credential) return;
         if (funding === "provider")
@@ -218,6 +221,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
     pending,
     key: () => key,
     closed: () => closed,
+    fail: () => respond({ id: last.id, error: { code: -32603, message: "connection lost" } }),
     update: (sessionUpdate: string) => respond({ method: "session/update", params: { sessionId: scenario.session, update: { sessionUpdate } } }),
     noticeModel: (model_id: unknown, sessionId = scenario.session) =>
       respond({ method: "_x.ai/session_notification", params: { sessionId, update: { sessionUpdate: "model_changed", model_id } } }),
@@ -362,6 +366,67 @@ test("a failed native trial start burns its attempt, even if the next session wo
   assert.deepEqual(f.prompts, []);
 });
 
+test("an unsupported sign-in is refused before the single attempt is used", async (t) => {
+  const f = setup(t, "provider", { id: "d".repeat(64), prompt: trialPrompt });
+  f.edit();
+  f.scenario.ready = false;
+  await assert.rejects(f.start(), /attempt wasn't used/);
+  assert.deepEqual(f.methods, []);
+  assert.equal(trialUnused(f.db, "d".repeat(64)), true);
+  f.scenario.ready = true;
+  await f.consent();
+  await f.open();
+  assert.equal(trialUnused(f.db, "d".repeat(64)), false);
+});
+
+test("the first retry report closes the client and nothing is sent again", async (t) => {
+  const f = setup(t);
+  const { send } = await f.start();
+  assert.ok("id" in (await send("first")));
+  f.update("retry_state");
+  for (let i = 0; i < 20 && !f.scenario.stops; i++) await setImmediate();
+  // The client stops on its own. Nobody pressed Stop or Close.
+  assert.equal(f.scenario.stops, 1);
+  assert.equal(f.methods.filter((m) => m === "session/cancel").length, 1);
+  assert.ok("error" in (await send("later")));
+  assert.deepEqual(f.prompts, ["first"]);
+});
+
+// The owner's amendment of 22 December 2026 lets the provider's client resend during the first
+// trial. It changes nothing here: Connector writes the prompt to the client once.
+for (const [outcome, id] of [
+  ["an answer", "1"],
+  ["a failed request", "2"],
+  ["a retry report", "3"],
+  ["a stop by the owner", "4"],
+] as const)
+  test("the trial writes its prompt once and never again after " + outcome, async (t) => {
+    const f = setup(t, "provider", { id: id.repeat(64), prompt: trialPrompt });
+    f.edit();
+    const { send, route, id: session } = await f.start();
+    // Only the exact synthetic text starts the turn.
+    assert.ok("error" in (await send(trialPrompt + " ")));
+    assert.ok("error" in (await send("owner text")));
+    assert.deepEqual(f.prompts, []);
+    const sent = await send(trialPrompt);
+    assert.ok("id" in sent);
+    // A duplicate while the turn is running starts nothing.
+    assert.ok("error" in (await send(trialPrompt)));
+    if (outcome === "an answer") {
+      f.chunk("AC_GROK_OK_01");
+      f.finish();
+    } else if (outcome === "a failed request") f.fail();
+    else if (outcome === "a retry report") f.update("retry_state");
+    else assert.ok("id" in (await route.interrupt!.request(session)));
+    for (let i = 0; i < 20; i++) await setImmediate();
+    assert.ok("error" in (await send(trialPrompt)));
+    assert.ok("error" in (await send("later")));
+    assert.deepEqual(f.prompts, [trialPrompt]);
+    assert.equal(f.methods.filter((m) => m === "session/prompt").length, 1);
+    // The attempt is spent on every outcome. A new session cannot be opened to send it again.
+    assert.equal(trialUnused(f.db, id.repeat(64)), false);
+  });
+
 test("Provider Managed admits successive owner messages without inclusion evidence, receipts or paid reservations", async (t) => {
   const f = setup(t, "provider");
   assert.equal(f.edit(), undefined);
@@ -475,6 +540,45 @@ for (const what of ["withdrawal", "account", "model", "stale sign-in", "API over
     assert.deepEqual(f.prompts, []);
   });
 }
+
+test("withdrawing supervised consent during initialize burns the attempt without creating a session", async (t) => {
+  const f = setup(t, "provider", { id: "a".repeat(64), prompt: trialPrompt });
+  f.edit();
+  f.qualify();
+  await f.consent();
+  f.scenario.stall = true;
+  const opening = assert.rejects(f.open());
+  await setImmediate();
+  assert.deepEqual(f.methods, ["initialize"]);
+  await f.launcher.decide({ revision: f.revision(), accept: false });
+  await opening;
+  assert.equal(f.scenario.stops, 1);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  f.scenario.stall = false;
+  await f.consent();
+  await assert.rejects(f.open());
+  assert.deepEqual(f.methods, ["initialize"]);
+  assert.equal(f.integrations.get("grok-acp"), undefined);
+});
+
+test("supervised withdrawal suppresses late chunks and cannot repeat a prompt during failed cleanup", async (t) => {
+  const f = setup(t, "provider", { id: "d".repeat(64), prompt: trialPrompt });
+  f.edit();
+  const { send, route, id } = await f.start();
+  await send(trialPrompt);
+  f.chunk("before");
+  f.scenario.stopFails = true;
+  await assert.rejects(f.launcher.decide({ revision: f.revision(), accept: false }), /cleanup/);
+  f.chunk("forbidden");
+  assert.doesNotMatch(JSON.stringify(route.workbench!.conversation!(id, 100) ?? []), /forbidden/);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  assert.ok("error" in (await send(trialPrompt)));
+  f.scenario.stopFails = false;
+  await f.launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+  assert.deepEqual(f.methods, ["initialize", "session/new", "session/prompt", "session/cancel"]);
+  assert.deepEqual(f.prompts, [trialPrompt]);
+});
 
 test("a billing withdrawal during a stream cancels and retains ownership until cleanup succeeds", async (t) => {
   const f = setup(t, "provider");

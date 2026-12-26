@@ -14,7 +14,7 @@ import {
   type ExecutionProfileChange,
   type ExecutionProfileView,
 } from "./execution-profile-types.ts";
-export type { ExecutionCapability, ExecutionOptions, ExecutionProfileChange, ExecutionProfileView } from "./execution-profile-types.ts";
+export type { ExecutionCapability, ExecutionOptions, ExecutionProfileView } from "./execution-profile-types.ts";
 
 const bindings = [
   "id",
@@ -79,6 +79,7 @@ export class ExecutionProfile {
   private revision = randomUUID();
   private options?: ExecutionOptions;
   private readonly supervised: boolean;
+  private readonly collaborationRequired: boolean;
   private readonly check?: (authorized: () => boolean) => OwnedSession;
 
   constructor(
@@ -86,9 +87,10 @@ export class ExecutionProfile {
     registry: Registry,
     audit: AuditLog,
     check?: (authorized: () => boolean) => OwnedSession,
-    mode?: "supervised",
+    mode?: "supervised" | "supervised-collaboration",
   ) {
-    this.supervised = mode === "supervised";
+    this.collaborationRequired = mode === "supervised-collaboration";
+    this.supervised = mode === "supervised" || this.collaborationRequired;
     if (this.supervised && check) throw Error("A local check cannot qualify native billing.");
     this.check = check;
     this.descriptor = Object.freeze({ ...descriptor });
@@ -128,7 +130,7 @@ export class ExecutionProfile {
   }
 
   private required() {
-    return this.supervised ? [...core, "billing" as const] : core;
+    return this.supervised ? [...core, "billing" as const, ...(this.collaborationRequired ? ["collaboration" as const] : [])] : core;
   }
 
   /** End only the decision held by this supervised launch. Never withdraw a newer owner choice. */
@@ -249,7 +251,10 @@ export class ExecutionProfile {
       const options = { ...raw.options };
       if (!this.required().every((key) => this.qualification(key) === "confirmed"))
         return deny("Required capabilities have not qualified for this installation.");
-      if (this.supervised && optional.some((key) => options[key])) return deny("This supervised profile accepts owner text only.");
+      if (this.collaborationRequired) {
+        if (!options.collaboration || options.gracefulRecovery || options.crashRecovery)
+          return deny("Confirm collaboration for this session only. Recovery is unavailable.");
+      } else if (this.supervised && optional.some((key) => options[key])) return deny("This supervised profile accepts owner text only.");
       if (optional.some((key) => options[key] && this.qualification(key) !== "confirmed")) return deny("A selected capability has not qualified.");
       record("accepted", JSON.stringify(options));
       this.options = options;

@@ -9,8 +9,9 @@ import { transcriptFrame } from "./transcriptFrame.ts";
 // own, under its own name, open.
 import { useEffect, useRef, type ReactNode } from "react";
 import type { ConversationItem, MeasuredFile, TurnChanges } from "./api.ts";
-import { countText, editDiff, type DiffLine, type EditDiff } from "./diffs.ts";
+import { countText, editDiff, type DiffLine } from "./diffs.ts";
 import { Markdown } from "./markdown.tsx";
+import { Fold } from "./rich/Fold.tsx";
 import { baseName, summarize, type Category } from "./toolView.ts";
 import { nodesOf, type Node, type Step } from "./transcriptModel.ts";
 import type { DisplayMode } from "./viewPrefs.ts";
@@ -378,10 +379,15 @@ function NativePlanEvent({ item, d }: { item: ConversationItem; d: Disclosure })
   return (
     <div ref={ref} tabIndex={-1} className="t-panel" aria-label="Native plan event">
       <strong>Native plan update</strong>
-      <pre className="t-pre">{item.text}</pre>
+      <div className="t-plan">
+        <Markdown text={item.text ?? ""} />
+      </div>
     </div>
   );
 }
+
+/** How much of a long message of the owner's is shown at first: a pasted file shouldn't push its answer out of sight. */
+const USER_SHOWN = 320;
 
 export function Transcript({
   items,
@@ -409,7 +415,7 @@ export function Transcript({
                     <span className="card-kind">Agent Connector frame</span>
                     <strong>{framed.sender}</strong>
                   </header>
-                  <pre className="card-detail">{framed.body}</pre>
+                  <Markdown text={framed.body} />
                   <details>
                     <summary>Original frame · {framed.id}</summary>
                     <pre className="card-detail">{n.item.text}</pre>
@@ -418,7 +424,7 @@ export function Transcript({
               );
             return (
               <div key={n.item.id} className="t-user">
-                {n.item.text}
+                <Fold max={USER_SHOWN}>{n.item.text}</Fold>
               </div>
             );
           }

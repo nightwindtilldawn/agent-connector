@@ -2,7 +2,7 @@
 
 This four-mode design supersedes [proposal #130](https://github.com/nightwindtilldawn/agent-connector/pull/130). It retains the per-provider overrides and per-turn evidence requirement. The proposal's permissive Off state, automatic opt-out on upgrade and browser policy edits are withdrawn. Existing installations have no recorded consent to provider-controlled charges.
 
-**Rollout is on hold.** Keep the current build if an essential route is unavailable or if uninterrupted delivery is required. The draft does not grant permission to deploy or test paid work.
+**Merged on 12 December 2026** (PR #142, `df74f55`). The merge does not grant permission to deploy or test paid work. Keep the current build if an essential route is unavailable or if uninterrupted delivery is required.
 
 ## Before switching versions
 
@@ -25,7 +25,8 @@ To revoke, select Subscription Only on that provider and save. Restoring inherit
 | Codex and Claude Code native messages and replies, retries, held releases and native fallback | Provider Managed only, per receiving provider. Existing permissions still apply. |
 | Queued Codex question answer | Requires Codex Provider Managed. Skip remains available. |
 | [Trusted Local Grok Build](../experiments/grok-acp/supervised-native.md) | Off at startup. A qualified installed release requires per-provider Provider Managed acceptance and separate one-session desktop trust. Subscription Only remains limited to the offline rehearsal. |
-| DeepSeek and Antigravity native turns, Claude memory bootstrap and tasks, hosted Grok via AppContainer | Blocked in all four modes. The old supervised Grok file and switch cannot authorize execution. |
+| [Antigravity CLI](antigravity-cli.md) | Select a reviewed release in Agents before setting Provider Managed for Antigravity CLI. Each session needs separate trust. Desktop history and quota readings grant no permission. |
+| DeepSeek and Antigravity Desktop native turns, Claude memory bootstrap and tasks, hosted Grok via AppContainer | Blocked in all four modes. The old supervised Grok file and switch cannot authorize execution. |
 | Inspect sessions, collect an existing pull reply, stop, dismiss, withdraw trust | Existing access and retention rules continue. Answering a live permission hook can let an existing external turn continue. |
 
 Strict Budget requires a verified task ceiling. Monitored Budget needs separate overshoot acceptance, timely attributable estimates, targeted cancellation and final settlement. It can exceed both budgets. See [qualification evidence and acceptance gaps](billing-qualification.md). R1 execution and spending restrictions remain independent.

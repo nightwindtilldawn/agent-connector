@@ -4,7 +4,7 @@
 // ~/.claude.json and ~/.codex are never touched.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,7 @@ process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 mkdirSync(join(root, "claude"), { recursive: true });
 
 const { claudeWindows, claudePlan, claudeRecord, claudeQuota, claudeJsonPath } = await import("../src/agents/claude-quota.ts");
-const { codexAccountSignal, codexWindows, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
+const { codexAccountSignal, codexWindows, codexFromAppServer, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
 const { Quotas } = await import("../src/quotas.ts");
 
 const RATE_LIMITS = {
@@ -62,7 +62,48 @@ test("Claude's windows: session, week, then each family's week", () => {
   assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } }), null);
 });
 
+test("a weekly limit of a Claude family this code doesn't know is shown by the name Claude gives, or by its id", () => {
+  const scoped = (model: unknown) =>
+    claudeWindows({ five_hour: RATE_LIMITS.five_hour, seven_day: RATE_LIMITS.seven_day, limits: [{ kind: "weekly_scoped", scope: { model }, percent: 40 }] })!
+      .slice(2)
+      .map((w) => [w.id, w.name, w.usedPercent]);
+  assert.deepEqual(scoped({ display_name: "Claude Nova 6", id: "claude-nova-6" }), [["weekly-claude nova 6", "Weekly · Claude nova 6", 40]]);
+  assert.deepEqual(scoped({ id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · Claude-nova-6", 40]]);
+  // A new model of a known family needs only the family's name, in either field.
+  assert.deepEqual(scoped({ id: "claude-opus-9-1-20280101" }), [["weekly-opus", "Weekly · Opus", 40]]);
+  // An id that repeats another's words is shown beside it, never in its place.
+  const shared = [
+    { kind: "weekly_scoped", scope: { model: { id: "nova" } }, percent: 1 },
+    { kind: "weekly_scoped", scope: { model: { display_name: "Nova" } }, percent: 100 },
+  ];
+  for (const limits of [shared, shared.toReversed()])
+    assert.deepEqual(
+      claudeWindows({ seven_day: RATE_LIMITS.seven_day, limits })!
+        .slice(1)
+        .map((w) => [w.id, w.name, w.usedPercent]),
+      [
+        ["weekly-nova", "Weekly · Nova", 100],
+        ["weekly-nova (2)", "Weekly · Nova (2)", 1],
+      ],
+    );
+  // Neither name nor id: there is nothing to call it.
+  for (const model of [{}, { id: "" }, { display_name: "", id: "claude-nova-6" }, null, undefined]) assert.deepEqual(scoped(model), []);
+  // An unknown seven_day_ key is not read: nothing says it is a model family's.
+  const keyed = claudeWindows({ seven_day: RATE_LIMITS.seven_day, seven_day_nova: { utilization: 40 } })!;
+  assert.deepEqual(
+    keyed.map((w) => w.id),
+    ["weekly"],
+  );
+});
+
 test("Claude's plan comes from the profile, with Max tiers", () => {
+  const max = (userRateLimitTier?: string) => claudePlan({ organizationType: "claude_max", userRateLimitTier });
+  assert.equal(max("default_claude_max_5x"), "Max 5x");
+  assert.equal(max("default_claude_max_40x"), "Max 40x"); // a tier added later
+  assert.equal(max("max_20x_trial"), "Max 20x");
+  assert.equal(max("default_claude_max"), "Max");
+  assert.equal(max(), "Max");
+  assert.equal(claudePlan({ organizationType: "claude_pro", userRateLimitTier: "default_claude_max_5x" }), "Pro");
   assert.equal(claudePlan({ organizationType: "claude_pro" }), "Pro");
   assert.equal(claudePlan({ organizationType: "claude_max", userRateLimitTier: "default_claude_max_20x" }), "Max 20x");
   assert.equal(claudePlan({}, "team"), "Team");
@@ -175,6 +216,26 @@ test("Codex's app-server windows, the codex bucket first", () => {
   assert.equal(windows[0].resetAt, 1800000000 * 1000);
 });
 
+test("Codex limits of a length or a kind not seen before are named from what Codex reports", () => {
+  const { windows } = codexWindows({
+    rateLimitsByLimitId: {
+      nova: { limitName: "Nova", primary: { usedPercent: 1, windowDurationMins: 4320 }, secondary: { usedPercent: 2, windowDurationMins: 120 } },
+      unnamed: { primary: { usedPercent: 3, windowDurationMins: 45 } },
+      codex: { primary: { usedPercent: 4 }, secondary: { usedPercent: 5, windowDurationMins: "soon" } },
+    },
+  });
+  assert.deepEqual(
+    windows.map((w) => [w.name, w.short, w.usedPercent, w.windowSeconds]),
+    [
+      ["Usage limit", "Usage", 4, null],
+      ["Secondary limit", "Secondary", 5, null],
+      ["Nova · 3-day limit", "Nova 3d", 1, 3 * 86400],
+      ["Nova · 2-hour limit", "Nova 2h", 2, 7200],
+      ["unnamed · 45-minute limit", "unnamed 45m", 3, 2700],
+    ],
+  );
+});
+
 test("Codex's app-server is asked over JSON-RPC", async () => {
   const server = fake(
     "codex-server",
@@ -192,6 +253,34 @@ test("Codex's app-server is asked over JSON-RPC", async () => {
   assert.equal(r.accountSignal, "credits");
   assert.deepEqual(r.account, { label: "me@example.com", plan: "pro" });
   assert.equal(r.windows[0].usedPercent, 33);
+});
+
+test("Codex's app-server answers in either order; a login without plan limits and a refusal each say so", async () => {
+  const ask = (limits: object, account: object) =>
+    codexFromAppServer(
+      fake(
+        "codex-" + Math.random().toString(36).slice(2),
+        `import { createInterface } from "node:readline";
+     const say = (m) => console.log(JSON.stringify(m));
+     createInterface({ input: process.stdin }).on("line", (line) => {
+       const m = JSON.parse(line);
+       if (m.method === "initialize") say({ id: m.id, result: {} });
+       // The account first, though it was asked for last.
+       if (m.method === "account/read") { say({ id: m.id, ${JSON.stringify(account).slice(1, -1)} }); say({ id: 2, ${JSON.stringify(limits).slice(1, -1)} }); }
+     });`,
+      ),
+    );
+  const refused = { error: { message: "no limits here" } };
+  const r = await ask({ result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 } } } }, { result: { account: { type: "chatgpt" } } });
+  assert.equal(r.windows[0].usedPercent, 12);
+  const key = await ask(refused, { result: { account: { type: "apiKey" } } });
+  assert.deepEqual([key.windows, key.accountSignal, key.notice], [[], "api", "No plan limits for this login."]);
+  const other = await ask(refused, { result: { account: { type: "somethingNew" } } });
+  assert.deepEqual([other.accountSignal, other.notice], [undefined, "No plan limits for this login."]);
+  await assert.rejects(ask(refused, { result: { requiresOpenaiAuth: true, account: null } }), /isn't signed in/);
+  for (const account of [{ result: { account: { type: "chatgpt" } } }, { result: { account: {} } }, { error: { message: "no account" } }])
+    await assert.rejects(ask(refused, account), /^Error: Codex: no limits here$/);
+  await assert.rejects(ask({ error: {} }, { result: {} }), /app-server error/);
 });
 
 test("Codex credit availability cannot be inferred from ambiguous account snapshots", () => {
@@ -281,6 +370,28 @@ test("a failed read keeps the last windows, and readings survive a restart", asy
   const again = new Quotas([reader], dataDir);
   assert.equal(again.list()[0].windows[0].usedPercent, 9);
   assert.ok(JSON.parse(readFileSync(join(dataDir, "quotas.json"), "utf8")).length === 1);
+});
+
+test("saved readings replace the file whole, and readings that can't be saved still show", async () => {
+  const window = (usedPercent: number) => [{ id: "session", name: "s", short: "5h", usedPercent, resetAt: null, windowSeconds: null }];
+  let used = 9;
+  const reader = { agent: "claude", everyMs: 0, read: async () => ({ agent: "claude", windows: window(used), observedAt: 1, source: "x" }) };
+  const dataDir = join(root, "q-saved");
+  const quotas = new Quotas([reader], dataDir);
+  await quotas.refresh();
+  used = 10;
+  await quotas.refresh();
+  assert.deepEqual(readdirSync(dataDir), ["quotas.json"], "no temporary file stays behind");
+  assert.equal(readFileSync(join(dataDir, "quotas.json"), "utf8"), JSON.stringify([{ agent: "claude", windows: window(10), observedAt: 1, source: "x" }]));
+
+  const notAFolder = join(root, "q-file");
+  writeFileSync(notAFolder, "");
+  const unsaved = new Quotas([reader], notAFolder);
+  let changes = 0;
+  unsaved.on("change", () => changes++);
+  await unsaved.refresh();
+  assert.equal(unsaved.list()[0].windows[0].usedPercent, 10);
+  assert.equal(changes, 1);
 });
 
 test("threads Codex Desktop imported from other agents are recognised", async () => {

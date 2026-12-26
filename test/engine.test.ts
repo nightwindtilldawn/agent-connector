@@ -1,4 +1,5 @@
 // Reads small hand-made transcripts and checks what lands in the ledger.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -142,6 +143,44 @@ test("Codex: calls are the difference between running totals; forked history is 
   assert.equal(s.cwd, "C:\\app");
 });
 
+test("Claude and Codex: a model never seen before is counted under its own name, and a missing one as Unknown", () => {
+  const events = (lines: object[], file: string) => {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, jsonl(...lines));
+    const { db, engine } = fresh();
+    engine.discover();
+    engine.poll();
+    const rows = db.prepare("SELECT model FROM events ORDER BY at").all() as { model: string }[];
+    rmSync(file);
+    return rows.map((r) => r.model);
+  };
+  const known = events([], join(project, "empty.jsonl"));
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const claudeLines = ["claude-nova-6-20280101", undefined].map((model, i) => {
+    const line = assistant(`new-${i}`, `2027-01-01T00:00:0${i}Z`, usage);
+    return { ...line, sessionId: "33333333-3333-3333-3333-333333333333", message: { ...line.message, model } };
+  });
+  assert.deepEqual(events(claudeLines, join(project, "33333333-3333-3333-3333-333333333333.jsonl")).slice(known.length), ["claude-nova-6-20280101", "Unknown"]);
+
+  const id = "44444444-4444-4444-4444-444444444444";
+  const count = (n: number) => ({
+    type: "event_msg",
+    timestamp: `2027-01-02T00:00:0${n}Z`,
+    payload: {
+      type: "token_count",
+      info: { total_token_usage: { input_tokens: n * 10, cached_input_tokens: 0, output_tokens: n, reasoning_output_tokens: 0 } },
+    },
+  });
+  const codexLines = [
+    { type: "session_meta", timestamp: "2027-01-02T00:00:00Z", payload: { id, timestamp: "2027-01-02T00:00:00Z", cwd: "C:\\app", cli_version: "99.0.0" } },
+    count(1), // no model named yet
+    { type: "turn_context", timestamp: "2027-01-02T00:00:01Z", payload: { model: "gpt-9-nova", effort: "extreme" } },
+    count(2),
+  ];
+  const file = join(root, "codex", "sessions", "2027", "01", "02", `rollout-2027-01-02T00-00-00-${id}.jsonl`);
+  assert.deepEqual(events(codexLines, file).slice(known.length), ["Unknown", "gpt-9-nova"]);
+});
+
 test("Claude and Codex keep the full text of long conversation messages", () => {
   const text = `${"A long review.\n".repeat(350)}Final recommendation.`;
   for (const role of ["user", "assistant"] as const) {
@@ -198,4 +237,56 @@ test("Codex: a thread archived in Codex leaves the list, and its tokens still co
   engine.poll();
   assert.equal(shown(), false);
   assert.equal(counted(), before, "the move neither drops nor doubles its tokens");
+});
+
+test("a page of sessions is the newest ones, by key when two are as new, each with its own totals and model", async () => {
+  const { listSessions } = await import("../src/queries.ts");
+  const { Integrations } = await import("../src/messaging/integration.ts");
+  const { db } = fresh();
+  const session = db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES (?, ?, ?, ?)");
+  for (const [id, at] of [
+    ["d", 1000],
+    ["b", 2000],
+    ["c", 2000],
+    ["a", 2000],
+    ["never", null],
+    ["newest", 3000],
+  ] as const)
+    session.run(`alpha:${id}`, "alpha", id, at);
+  const event = db.prepare(
+    "INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, ?, ?, 1, 1, ?, 0, 0, 0)",
+  );
+  const calls = [
+    ["alpha:a", "two", 5],
+    ["alpha:a", "one", 3],
+    ["alpha:a", "one", 2], // as much as "two": the first by name
+    ["alpha:b", "Unknown", 9],
+    ["alpha:d", "one", 4],
+    ["alpha:d", "two", 7],
+    ["desk:old", "one", 6],
+    ["desk:old", "two", 8],
+  ] as const;
+  for (const [i, [key, model, output]] of calls.entries()) event.run(`e${i}`, key, key.split(":")[0], model, output);
+  const integrations = new Integrations();
+  const list = (limit?: number, key?: string) => listSessions(db, integrations, new Map(), new Set(), limit, new Set(), key);
+  const shown = (rows: ReturnType<typeof list>) => rows.map((s) => [s.sessionId, s.model, s.tokens.output, s.tokens.calls]);
+  const all = [
+    ["newest", null, 0, 0],
+    ["a", "one", 10, 3],
+    ["b", null, 9, 1],
+    ["c", null, 0, 0],
+    ["d", "two", 11, 2],
+  ];
+  for (const limit of [0, 1, 2, 3, 4, 5, 6]) assert.deepEqual(shown(list(limit)), all.slice(0, limit), `a page of ${limit}`);
+  assert.deepEqual(shown(list()), all);
+  assert.deepEqual(shown(list(1, "alpha:d")), [["d", "two", 11, 2]], "a link to a session past the page");
+  assert.deepEqual(list(1, "alpha:never"), []);
+
+  // An agent that lists its own sessions takes their usage from the ledger, on the page or not.
+  const listed = (sessionId: string, updatedAt: number) => ({ ...list(1)[0], key: `desk:${sessionId}`, agent: "desk", sessionId, updatedAt, model: "its own" });
+  const own = [listed("old", 500), listed("unused", 4000)];
+  integrations.register({ id: "desk", workbench: { ledgerUsage: true, list: (_limit, id) => own.filter((s) => id === undefined || s.sessionId === id) } });
+  assert.deepEqual(shown(list(1)), [["unused", "its own", 0, 0]]);
+  assert.deepEqual(shown(list()), [["unused", "its own", 0, 0], ...all, ["old", "two", 14, 2]]);
+  assert.deepEqual(shown(list(1, "desk:old")), [["old", "two", 14, 2]]);
 });

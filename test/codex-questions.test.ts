@@ -17,7 +17,8 @@ process.env.DSH_HOME = join(root, "dsh");
 process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
 
-const { openQuestions, questionCard, codexQuestionResponse, questionReplyText, CodexQuestions } = await import("../src/agents/codex-questions.ts");
+const { openQuestions, questionCard, codexQuestionResponse, CodexQuestions } = await import("../src/agents/codex-questions.ts");
+const { questionReplyText } = await import("../src/agents/codex-question-reply.ts");
 const { codex } = await import("../src/agents/codex.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");

@@ -1,0 +1,292 @@
+/* The Team room's layout (web/src/TeamPage.tsx, TeamRail.tsx, TeamComposer.tsx). Controls, notices, cards, badges, rows,
+   menus and dialogs are the shared components of web/src/ui/; this file only places them. Spacing, type, radius and
+   colour are design tokens and colour roles (docs/ui-components.md), and test/team-view.test.ts holds it to that. The only
+   literal lengths are the room's own column and element sizes and the widths at which its columns change.
+
+   Three columns: who is in the team, the one conversation with its composer, and the overview. The conversation is the
+   page; the other two stand beside it while the room is wide enough (pageParts in team-view.ts) and open over it otherwise. */
+.team {
+  container: team / inline-size;
+  position: relative;
+  grid-area: main;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg-surface);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-lg);
+  line-height: var(--line-height-normal);
+  color: var(--color-fg-primary);
+}
+.team--plain { display: flex; flex-direction: column; gap: var(--gap-stack); height: auto; padding: var(--space-6); overflow: visible; }
+/* Setting Team up (web/src/TeamSetup.tsx): one readable column, the project first. */
+.team-setup-body, .team-setup-steps { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; max-width: 44rem; }
+.team-setup-project { max-width: 24rem; }
+.team-setup-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team :is(h1, h2, h3, p, ol, ul, figure, blockquote) { margin: 0; }
+.team .ui-disclosure > summary { padding: 0; border-radius: var(--radius-sm); gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team .ui-disclosure--section > summary { font-size: var(--font-size-md); color: var(--color-fg-primary); }
+.team h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.team h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.team h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.team ol, .team ul { padding: 0; list-style: none; }
+.team select { max-width: 100%; }
+/* A dialog is drawn in the top layer, outside the room's own rules for text. */
+.ui-dialog :is(.team-meta, .team-read, .team-leader) { margin: 0; }
+.ui-dialog .team-leader > h2 { display: none; }
+.ui-dialog :is(.team-leader, .team-read) { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
+
+/* ---- the left column ---- */
+.team-rail {
+  display: none; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow-y: auto;
+  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-3);
+  background: var(--color-bg-sidebar); border-right: var(--border-width) solid var(--color-border-subtle);
+}
+.team-rail-head { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-1); }
+.team-rail-head > .ui-button--quiet { align-self: start; margin-inline-start: calc(-1 * var(--space-1-5) - var(--border-width)); }
+.team-rail-project { display: flex; flex-direction: column; min-width: 0; font-size: var(--font-size-lg); }
+.team-rail-project b { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-rail-label, .team-rail-title h2, .team-rail-group h3, .team-side-head h2, .team-side section > h2, .team-run > h2 {
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-fg-muted);
+}
+.team-rail-part { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-rail-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 24px; padding: 0 var(--space-1) 0 var(--space-2); }
+.team-rail-group { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+.team-rail-empty { padding: var(--space-1) var(--space-2); }
+.team-rail-foot { margin-top: auto; padding-top: var(--space-2); }
+.team-hash { display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--font-size-lg); font-weight: var(--font-weight-medium); }
+.team-rail .ui-list-row-end .ui-icon-button { visibility: hidden; }
+.team-rail .ui-list-row:is(:hover, :focus-within) .ui-list-row-end .ui-icon-button { visibility: visible; }
+@media (hover: none) { .team-rail .ui-list-row-end .ui-icon-button { visibility: visible; } }
+
+/* ---- the conversation's column ---- */
+/* Where its parts need more than there is, the column scrolls as a whole (useShort in TeamPage.tsx keeps it at its end). */
+.team-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden auto; overflow-anchor: none; }
+.team-main-head {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  min-height: 56px; padding: var(--space-2) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+.team-main-title { flex: 1; display: flex; flex-direction: column; min-width: 180px; }
+.team-main-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-main-title h1:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); border-radius: var(--radius-sm); }
+.team-main-title .team-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-main-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.team-main-icons { display: inline-flex; align-items: center; gap: var(--space-2); }
+.team-leader-menu { max-width: 240px; }
+.team-leader-name { display: inline-flex; min-width: 0; }
+/* A session's name on one line: the label is cut where it doesn't fit, and what tells it from another of the same
+   name stays in view (SessionName in TeamParts.tsx). */
+.team-name { display: inline-flex; min-width: 0; max-width: 100%; white-space: nowrap; }
+.team-name-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.team-name-mark { flex: none; white-space: pre; }
+.team-top { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-5); }
+.team-top:not(:empty) { padding-top: var(--space-3); }
+.team-filter { display: flex; flex-direction: column; gap: var(--space-2); }
+.team-filter .team-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+/* The least of the conversation that is always there: 120px, over the button that goes to its end. The strip gives way
+   first and scrolls in itself; nothing else is ever drawn over it. */
+.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; min-height: 162px; }
+.team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
+.team .team-scroll > * { max-width: 860px; margin-inline: auto; }
+.team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
+.team-latest { position: absolute; left: 0; right: 0; bottom: var(--space-3); display: flex; justify-content: center; pointer-events: none; }
+.team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
+.team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
+.team .team-compose > * { max-width: 860px; margin-inline: auto; }
+/* What the leader is doing and who has work: two lines over the composer that change in place, and never push it away.
+   As wide as the composer under it. */
+.team-now {
+  box-sizing: border-box; flex: 0 9 auto; display: flex; flex-direction: column; gap: var(--space-1); width: calc(100% - 2 * var(--space-5)); max-width: 860px; min-height: 40px; max-height: 34vh; overflow-y: auto;
+  margin: 0 auto var(--space-2);
+  padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised);
+  font-size: var(--font-size-md);
+}
+.team-now-row { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.team-now-row > .ui-button { flex: none; }
+.team-now-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: var(--line-height-normal); font-variant-numeric: tabular-nums; }
+.team-now-text b, .team-now-who { font-weight: var(--font-weight-semibold); }
+.team-now-who { display: inline-flex; min-width: 0; max-width: 100%; vertical-align: bottom; }
+.team-now-about { color: var(--color-fg-secondary); }
+.team-now-need { color: var(--color-warning-fg); }
+.team-now > .ui-disclosure > .ui-disclosure-body { padding-block: 0; }
+.team .team-now-tasks { display: flex; flex-direction: column; }
+/* One line a task where there is room: who, how it stands, which, and why it doesn't move. */
+.team-now-tasks > li { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.team-now-tasks .ui-badge { flex: none; }
+.team-now-title.ui-button { flex: 0 1 auto; min-width: 0; }
+.team-now-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--line-height-normal); }
+.team-now-said { overflow-wrap: anywhere; }
+.team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
+.team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.team-kept-goal-text { white-space: pre-wrap; }
+.team-sent-to { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); max-width: 100%; overflow-wrap: anywhere; text-align: end; }
+/* On every message but the newest it waits for the pointer or the keyboard, so the feed stays a conversation. */
+.team-line--owner:not(.team-line--newest) .team-as-goal { opacity: 0; }
+.team-line--owner:is(:hover, :focus-within) .team-as-goal { opacity: 1; }
+@media (hover: none) { .team-line--owner .team-as-goal { opacity: 1; } }
+.team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+/* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
+.team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.team-compose-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+
+/* ---- the overview ---- */
+.team-side {
+  position: relative; display: none; flex-direction: column; gap: var(--space-5); min-width: 0; min-height: 0; overflow-y: auto;
+  padding: var(--space-4); background: var(--color-bg-surface); border-left: var(--border-width) solid var(--color-border-subtle);
+}
+.team-side[hidden] { display: none; }
+.team-side > .details-resize { position: absolute; top: 0; bottom: 0; left: 0; margin: 0; grid-area: auto; }
+.team-side-head { display: flex; align-items: center; gap: var(--space-2); }
+.team-side-head h2 { flex: 1; }
+.team-side > section, .team-leader, .team-run { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-run, .team-progress { padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-border-subtle); }
+.team-need { min-width: 0; border-radius: var(--radius-xl); }
+.team-need:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
+.team-progress-stream > summary { justify-content: space-between; }
+.team .team-progress-tasks { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1) 0 var(--space-1) var(--space-3); }
+.team-progress-tasks > li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--font-size-sm); }
+.team-progress-tasks .team-task-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- columns by the room's width ---- */
+.team-scrim.ui-button { position: absolute; inset: 0; z-index: 3; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: var(--color-overlay); }
+.team:is([data-rail="open"]) .team-rail, .team[data-side="open"] .team-side {
+  display: flex; position: absolute; top: 0; bottom: 0; z-index: 4; width: min(320px, 88%); box-shadow: var(--shadow-dialog);
+}
+.team[data-rail="open"] .team-rail { left: 0; }
+.team[data-side="open"] .team-side { right: 0; width: min(380px, 92%); }
+/* The page measures the room and says which columns stand beside the conversation (pageParts): a container can't
+   lay itself out by its own width, and a column that is open over the conversation is the page's to say anyway. */
+.team[data-rail="inline"] { grid-template-columns: clamp(220px, 21%, 280px) minmax(0, 1fr); }
+.team[data-rail="inline"] .team-rail { display: flex; }
+.team[data-rail="inline"][data-side="inline"] { grid-template-columns: clamp(220px, 19%, 280px) minmax(0, 1fr) auto; }
+.team[data-side="inline"] .team-side { display: flex; width: 340px; }
+.team:not([data-rail="inline"]) :is(.team-main-head, .team-top, .team-scroll, .team-compose) { padding-inline: var(--space-3); }
+.team:not([data-rail="inline"]) .team-main-tools { width: 100%; }
+.team:not([data-rail="inline"]) .team-leader-menu { max-width: 180px; }
+.team:not([data-rail="inline"]) .team-now { width: calc(100% - 2 * var(--space-3)); }
+/* A draft gives way to the conversation as well, and scrolls in its own field. What is left for it is measured on the
+   page (useShort in TeamPage.tsx), and it always keeps a line. */
+.team .ui-composer textarea { max-height: min(240px, 34vh, max(26px, var(--team-field, calc(100vh - 460px)))); }
+
+/* ---- a short room ---- */
+/* The page measures the room's height too (isShort in team-view.ts). Header and strip take a line each, and no part
+   shrinks under what it needs: where that is still too much, the column scrolls. */
+.team[data-short] .team-main-head { flex-wrap: nowrap; gap: var(--space-1-5); min-height: 0; padding-block: var(--space-1); }
+/* The heading, where there is room for some of it. Under 60px it wraps out of its one line, and none of it is drawn. */
+.team[data-short] .team-main-title { flex: 1 1 0; flex-flow: row wrap; align-content: flex-start; min-width: 0; height: 24px; overflow: clip; }
+.team[data-short] .team-main-title::before { content: ""; width: 0; height: 24px; }
+.team[data-short] .team-main-title h1 { flex: 1 1 60px; line-height: 24px; outline-offset: calc(-1 * var(--focus-ring-width)); }
+.team[data-short] .team-main-tools { flex: 0 1 auto; gap: var(--space-1-5); width: auto; }
+.team[data-short] .team-main-tools > .ui-menu { flex: 1 1 60px; max-width: clamp(140px, calc(100vw - 1020px), 260px); }
+.team[data-short] .team-leader-menu { max-width: 100%; }
+.team[data-short] .team-top:not(:empty) { padding-top: var(--space-1); }
+/* The button that goes to the end stands beside the conversation here, left of its scrollbar, and never over its words. */
+.team[data-short] .team-scroll-wrap { min-height: 122px; }
+.team[data-short] .team-scroll { overscroll-behavior: auto; padding-block: var(--space-2); padding-inline-end: calc(var(--space-8) + var(--space-2)); }
+.team[data-short] .team-latest { left: auto; right: 18px; bottom: var(--space-2); }
+.team[data-short] .team-now { flex: none; max-height: none; margin-block-end: var(--space-1); padding-block: var(--space-0-5); }
+.team[data-short] .team-now:not(.team-now--line) { position: relative; padding-inline-end: calc(var(--space-8) + var(--space-3)); }
+.team[data-short] .team-now:not(.team-now--line) > .team-now-opens { position: absolute; top: var(--space-0-5); right: var(--space-3); }
+.team[data-short] .team-now--line { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 0; }
+.team-now--line > :is(.ui-button, .ui-icon-button, .ui-status-dot) { flex: none; }
+.team-now--line > .team-now-who { flex: 0 1 auto; max-width: 35%; }
+.team-now--line > .team-now-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team[data-short] .team-compose { padding-block-end: var(--space-1); }
+.team[data-short] .ui-composer { padding-block: var(--space-1-5); }
+.team[data-short] .ui-composer-wrap:has(> .ui-composer-status > .sr-only) { gap: 0; }
+.team[data-short] .ui-composer-status:has(> .sr-only) { min-height: 0; }
+.team[data-short] .ui-composer-foot { flex-wrap: nowrap; }
+.team[data-short] .ui-composer-foot > .ui-composer-tools { flex-basis: 0; }
+.team[data-short] .ui-composer-tools > .ui-menu { flex: none; }
+.team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
+
+/* ---- the feed ---- */
+.team-meta { font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team-meta b { font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
+.team-who { display: inline-flex; align-items: center; gap: var(--space-1); vertical-align: bottom; }
+.team-who .agent-logo { flex: none; }
+
+/* An agent's answer: the shared renderer (rich/rich.css) at the feed's own size. The rest of an agent's text keeps its line breaks. */
+.team-answer { min-width: 0; line-height: 1.55; }
+.team-agent-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-exact { margin: 0; }
+.team-exact > dt { font-weight: var(--font-weight-semibold); }
+.team-exact > dd { margin: 0 0 var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-said { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-said > figcaption { font-size: var(--font-size-xs); color: var(--color-fg-muted); }
+.team-said > blockquote {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-inset);
+  font-size: var(--font-size-md);
+  color: var(--color-fg-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.team-talk { display: flex; flex-direction: column; gap: var(--space-5); }
+.team-line { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-line--owner { align-items: flex-end; }
+.team-line--note { padding-left: var(--space-3); border-left: var(--space-0-5) solid var(--color-border-subtle); }
+.team-bubble {
+  max-width: 78%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2xl) var(--radius-2xl) var(--radius-sm) var(--radius-2xl);
+  background: var(--color-bg-selected);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-line--owner:is([data-state="failed"], [data-state="refused"]) .team-bubble { background: var(--color-danger-bg); }
+/* Not known whether it arrived: neither delivered nor failed. */
+.team-line--owner[data-state="unknown"] .team-bubble { background: var(--color-warning-bg); }
+.team-line--owner:is([data-state="sending"], [data-state="waiting"], [data-state="taken"]) .team-bubble { opacity: 0.75; }
+.team-msg { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.team-msg-body { flex: 1; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.team-msg-name { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.team-chip { padding: 0 var(--space-1-5); border-radius: var(--radius-sm); background: var(--color-bg-inset); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-fg-secondary); white-space: nowrap; }
+.team-msg .ui-actions:empty { display: none; }
+.team .team-earlier-updates { display: flex; flex-direction: column; gap: var(--space-1); padding-left: var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team-divider { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-1) var(--space-3); font-size: var(--font-size-sm); color: var(--color-fg-secondary); text-align: center; }
+.team-divider::before, .team-divider::after { content: ""; flex: 1; min-width: var(--space-4); height: var(--border-width); background: var(--color-border-subtle); }
+.team-divider--unread { color: var(--color-accent-fg); font-weight: var(--font-weight-semibold); }
+.team-divider--unread::before, .team-divider--unread::after { background: var(--color-accent-fill); }
+
+.team-main-head h1, .team-task > summary { scroll-margin-top: var(--space-3); }
+
+.team-tasks { display: flex; flex-direction: column; gap: var(--space-2); }
+.team-task { padding: var(--space-1) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised); }
+.team-task > .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-2); }
+.team-task-summary { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
+.team-task-title { min-width: 0; overflow-wrap: anywhere; }
+.team .team-rubric { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; }
+.team-rubric > li > span { display: block; }
+.team-rubric .ui-badge { vertical-align: baseline; }
+.team .team-reasons { padding-left: var(--space-5); list-style: disc; font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team .team-plan-tasks { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; font-size: var(--font-size-md); }
+.team-plan-tasks > li > :is(.team-agent-text, .team-meta) { display: block; }
+
+:is(.team-side, .team-main) .ui-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team .ui-card-title { white-space: normal; overflow-wrap: anywhere; }
+/* The plan: what it names, and the owner's edit of it. */
+.team .team-files { padding-left: var(--space-5); list-style: disc; overflow-wrap: anywhere; }
+.team-plan-tasks > li > .team-reasons { margin-top: var(--space-1); }
+.team-plan-tasks b { font-weight: var(--font-weight-semibold); }
+.team .team-named { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--font-size-md); }
+.team-named > li { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-earlier, .team-task-fields { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--gap-controls); }
+.team-pair > * { min-width: 0; }
+.team-edit { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.team-after { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.team-read .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); }
+/* Made-up data is marked down the page's whole side, so no part of it can be taken for the project. */
+.team[data-sample] { border-left: var(--space-1) dashed var(--color-warning-fg); }
+.team-meter { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
+.team-run progress { width: 100%; accent-color: var(--color-accent-fill); }
+.team[data-state="limit"] .team-run progress { accent-color: var(--color-warning-fg); }

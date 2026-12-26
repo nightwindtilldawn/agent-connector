@@ -27,10 +27,12 @@ import { RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
+import { PausedNotice } from "./PausedNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
+
 import { Workbench } from "./Workbench.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -50,8 +52,10 @@ function linkedKey() {
   return new URL(window.location.href).searchParams.get("session") || null;
 }
 
+/** The view the address names. Team is its own destination, beside the ones the workbench's own addresses name. */
 function linkedView() {
-  return viewAt(new URL(window.location.href));
+  const url = new URL(window.location.href);
+  return url.searchParams.get("view") === "team" && !url.searchParams.get("session") ? "team" : viewAt(url);
 }
 
 export function App() {
@@ -77,7 +81,7 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
@@ -280,7 +284,7 @@ export function App() {
     document.title = title;
   }, [title]);
 
-  const inWorkspace = view === "home" || view === "workspace";
+  const inWorkspace = view === "home" || view === "workspace" || view === "team";
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);
@@ -321,25 +325,16 @@ export function App() {
   );
   const conversation = (showExecution = true) =>
     current ? (
-      <>
-        {excerpt && (
-          <div className="plan-source-notice" role="status">
-            {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
-            <button type="button" onClick={() => setSourceJump(null)}>
-              Return to latest
-            </button>
-          </div>
-        )}
-        <ConversationPane
-          showExecution={showExecution}
-          key={current.key}
-          session={current}
-          items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
-          cards={cards}
-          jump={jump}
-          onJumpHandled={excerpt ? undefined : clearJump}
-        />
-      </>
+      <ConversationPane
+        showExecution={showExecution}
+        key={current.key}
+        session={current}
+        items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
+        cards={cards}
+        jump={jump}
+        excerpt={excerpt ? { available: !!excerpt.items, close: clearJump } : undefined}
+        onJumpHandled={excerpt ? undefined : clearJump}
+      />
     ) : selected ? (
       <div className="pad">
         <p className="muted" role="status">
@@ -381,7 +376,11 @@ export function App() {
         waiting={waitingNow}
         onOpenWaiting={openSession}
         onOpenWorkspace={() => openView("workspace")}
-        workspaceOpen={inWorkspace}
+        workspaceOpen={inWorkspace && view !== "team"}
+        // Team is a destination from the first launch, whatever any project's setting: with Team off it opens the
+        // project's setup, which changes nothing by being opened. This page reads nothing for it.
+        onOpenTeam={() => openView("team")}
+        teamOpen={view === "team"}
         hooks={hooks}
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
@@ -407,7 +406,7 @@ export function App() {
         setHooks={setHooks}
         changes={changes}
       />
-      {error && <div className="error">{error}</div>}
+      <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
       {inWorkspace ? (
@@ -430,6 +429,9 @@ export function App() {
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
           onSettings={openSettings}
           disconnected={!!error}
+          team={view === "team"}
+          onTeam={() => openView("team")}
+          onWorkspace={() => openView("workspace")}
         />
       ) : (
         <>
