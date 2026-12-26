@@ -407,8 +407,9 @@ test("benchmark window (review of #232): the Engine resets and reads its figures
   const s = await e.stats();
   assert.equal(s.main.tx >= 8, true); // the connection's own counter is never reset: 5 before and 3 inside, at least
   assert.equal(s.maxInflight, 1);
-  assert.ok(s.spanMs >= 395 && s.spanMs < 650, String(s.spanMs));
+  // A timer is never early and can be late, at either end. The span is the window less the first lateness plus the second.
   assert.ok(s.window.resetLateMs >= 0 && s.window.resetLateMs < 250 && s.window.readLateMs >= 0 && s.window.readLateMs < 250, JSON.stringify(s.window));
+  assert.ok(Math.abs(s.spanMs - (400 - s.window.resetLateMs + s.window.readLateMs)) < 20, `${s.spanMs} ${JSON.stringify(s.window)}`);
   // The same figures again: a later request reads what was taken at the cutoff.
   assert.equal((await e.stats()).spanMs, s.spanMs);
 });
