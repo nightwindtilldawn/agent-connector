@@ -51,7 +51,9 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
   // Only the existing Billing guard creates the parent reservation. During
   // startup it asks for a zero estimate. Every later read and request must
   // still belong to that live, unchanged reservation.
-  const guarded = billing.guard({
+  // Constructing a guard recovers pending tasks. Install it only after the
+  // exclusive open check, never for a second view of an active session.
+  const guard = () => billing.guard({
     ...route,
     workbench: { desktopOnly: true },
     billing: {
@@ -111,11 +113,11 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
   }
   return {
     async open() {
-      if (opening || launching.has(db) || prompt || !eligible()) return { error: "Unavailable." };
+      if (opening || launching.has(db) || prompt || !eligible() || view().providers[0].pending) return { error: "Unavailable." };
       launching.add(db);
       opening = true;
       try {
-        return await guarded.replies!.send(session, "sample", undefined, (key) => key === session && eligible());
+        return await guard().replies!.send(session, "sample", undefined, (key) => key === session && eligible());
       } finally {
         launching.delete(db);
         opening = false;

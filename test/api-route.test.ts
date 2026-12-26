@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { Billing } from "../src/billing.ts";
+import { ClaudeChannel } from "../src/claude-channel.ts";
+import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 import { readMeter } from "../src/billing-meter.ts";
 import { openDb } from "../src/db.ts";
 import { Registry } from "../src/registry/registry.ts";
@@ -15,6 +17,25 @@ const budget: PromptBudget = {
   acceptOvershoot: true,
 };
 const unexpected = () => assert.fail("unexpected dispatch");
+
+test("neither the preview nor its fixture can participate in live billing or messaging", (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const policy = new Billing(db);
+  const entries = workbenchIntegrations(db, { claude: new ClaudeChannel("offline") }).all();
+  for (const provider of [claudeAgent.id, sampleRoute]) {
+    assert.equal(
+      entries.some((entry) => entry.id === provider),
+      false,
+    );
+    const change = { provider, revision: policy.view(entries).revision, rule: budget.rule, acceptOvershoot: true };
+    assert.ok(policy.change({ kind: "user" }, change, entries));
+    assert.equal(
+      policy.view(entries).providers.some((row) => row.id === provider),
+      false,
+    );
+  }
+});
 
 test("API policy excludes other funding paths, absent risk acceptance and invalid amounts", () => {
   assert.equal(claudeAgent.available, false);
@@ -248,6 +269,22 @@ test("only one opener reaches the endpoint, even if both ask before verification
   assert.equal(a.state().billing.pending, 1);
   a.close();
   b.close();
+});
+
+test("a refused second open must not run recovery against the first prompt", async (t) => {
+  const f = fixture(t);
+  f.authorize();
+  f.qualify();
+  const active = f.launch();
+  assert.ok("id" in (await active.open()));
+  const id = active.state().approval!;
+  assert.ok("error" in (await f.launch().open()));
+  t.mock.timers.tick(1100);
+  await setImmediate();
+  assert.equal(active.state().billing.blocked, false);
+  assert.equal(await active.decide(id, true), true);
+  assert.equal(f.calls(), 2);
+  active.close();
 });
 
 for (const cause of ["expire", "close", "deny", "owner", "billing", "registry"]) {
