@@ -11,6 +11,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
 import {
+  briefly,
   followed,
   type Outgoing,
   outgoingAs,
@@ -23,6 +24,7 @@ import {
   undelivered,
   sentStep,
 } from "./team-room.ts";
+import { streamName } from "./team-view.ts";
 import { sentStore } from "./team-sent.ts";
 import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
@@ -87,7 +89,7 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
       const { session, text } = message;
       const local = `local:${Date.now()}:${++made}`;
       setPretend((before) =>
-        sentStep(sentStep(before, { type: "send", local, session, text, at: Date.now() }), {
+        sentStep(sentStep(before, { type: "send", local, session, text, stream: message.stream, at: Date.now() }), {
           type: "failed",
           local,
           reason: "This page shows made-up data. Nothing is sent.",
@@ -113,6 +115,7 @@ export function TeamComposer({
   draft,
   setDraft,
   note,
+  shortRoom = false,
   startRun,
   onFix,
   field,
@@ -129,6 +132,8 @@ export function TeamComposer({
   setDraft: (text: string | undefined) => void;
   /** What a message is and isn't, said under the field, with what else the owner can do from here. */
   note: ReactNode;
+  /** The room is short: that is only read aloud then, and what keeps a message from being sent is still shown, in a line. */
+  shortRoom?: boolean;
   /** Opens the form that starts a run, with what is typed as its goal. Left out while a run is open: there is one at a time. */
   startRun?: () => void;
   /** Does what would let a message be written: opens the leader's choice or the session's own conversation, or reads the team again. */
@@ -137,7 +142,7 @@ export function TeamComposer({
 }) {
   // Only a message this page is sending now is `sending`: one an earlier page left so is settled when it is read.
   const busy = sent.some((m) => m.state === "sending");
-  const last = sent.at(-1);
+  const last = sent.findLast((m) => m.stream === to.stream);
   const short = to.name.split(" · ")[0];
   const submit = async () => {
     // What goes out is what this drawing shows, which is what the press began with (`sendOn`): who leads, in which
@@ -154,7 +159,9 @@ export function TeamComposer({
     <Composer
       ref={field}
       label={to.blocked ? "Message the leader" : `Message ${to.name}`}
-      placeholder={to.blocked ? "Choose a leader to write to…" : `Message ${short} about your team…`}
+      placeholder={
+        to.blocked ? "Choose a leader to write to…" : to.stream ? `Message ${short} in ${streamName(data, to.stream)}…` : `Message ${short} about your team…`
+      }
       value={draft}
       onChange={(v) => setDraft(v || undefined)}
       onSend={submit}
@@ -198,7 +205,7 @@ export function TeamComposer({
       status={
         to.blocked ? (
           <span className="team-compose-note" role="status">
-            {to.blocked.why}
+            {shortRoom ? briefly(to) : to.blocked.why}
             {to.blocked.fix && (
               <PressButton size="sm" variant="quiet" subject={to.blocked.fix} onPress={() => to.blocked?.fix && onFix(to.blocked.fix)}>
                 {to.blocked.fix === "choose-leader" ? "Choose a leader" : "Open its conversation"}
@@ -207,7 +214,7 @@ export function TeamComposer({
           </span>
         ) : to.held ? (
           <span className="team-compose-note" role="status">
-            {to.held.why}
+            {shortRoom ? briefly(to) : to.held.why}
             {to.held.retry && (
               <PressButton size="sm" variant="quiet" subject="refresh" onPress={() => onFix("refresh")}>
                 Try again
@@ -215,13 +222,13 @@ export function TeamComposer({
             )}
           </span>
         ) : (
-          <span className="team-compose-note">
-            {note}
+          <>
+            <span className={shortRoom ? "sr-only" : "team-compose-note"}>{note}</span>
             <span className="sr-only" role="status">
               {/* One that didn't go through says so by itself, in the feed. */}
               {last && !undelivered(last) && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : ""}
             </span>
-          </span>
+          </>
         )
       }
     />

@@ -8,10 +8,10 @@ import { MarkdownLine } from "./markdown.tsx";
 import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
-import type { SentMessage } from "./team-room.ts";
+import { type SentMessage, sentIn } from "./team-room.ts";
 import { type Need, runOpen } from "./team-view.ts";
 import { NameOf, PressButton, PressIcon } from "./TeamParts.tsx";
-import { Badge, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
+import { Badge, ChevronDownIcon, ChevronRightIcon, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
 
 /** Tasks that are listed before the rest is a press away. */
 const SHOWN = 4;
@@ -30,10 +30,15 @@ const Told = ({ parts }: { parts: Record<string, ReactNode> }) =>
 export function TeamNow({
   data,
   sent,
+  stream = null,
+  session = null,
   current,
   fixed,
   list,
   narrow,
+  short = false,
+  whole = false,
+  onWhole,
   openSession,
   seePlan,
   seeNeed,
@@ -41,8 +46,11 @@ export function TeamNow({
   seeTasks,
 }: {
   data: TeamPageData;
-  /** What the owner sent from the room, to say whose activity this is. */
+  /** Everything the owner sent from the room, to say whose activity this is. */
   sent: readonly SentMessage[];
+  /** The conversation that is shown: a workstream's, one session's part, or with neither all of it. */
+  stream?: string | null;
+  session?: string | null;
   /** Whether what the page shows is current: else nothing is said of what a session does now. */
   current: boolean;
   /** The time it is in made-up data. */
@@ -51,6 +59,10 @@ export function TeamNow({
   list: "open" | "folded" | "none";
   /** The conversation stands alone in a narrow room: a button there is its icon, with its name. */
   narrow: boolean;
+  /** The room is short: the strip is one line, and a press shows the whole of it (`whole`, which the page keeps). */
+  short?: boolean;
+  whole?: boolean;
+  onWhole?: (whole: boolean) => void;
   openSession?: (session: string) => void;
   seePlan: () => void;
   /** Goes to the card of what waits for the owner. */
@@ -59,13 +71,59 @@ export function TeamNow({
   seeTasks: () => void;
 }) {
   const now = useNow(fixed);
-  const doing = activityLine(data, sent, now, current);
-  const work = assignments(data, sent);
+  const here = sentIn(sent, stream, session);
+  const doing = activityLine(data, here, now, current, stream, sent);
+  const work = assignments(data, here);
   const { decision, open } = work;
   // Nobody leads and no run is open: the header says both, and there is nobody to say more of.
   if (!doing && !decision && !runOpen(data)) return null;
+  const label = "What the leader is doing and who has work";
+  const decide = decision && (
+    <PressButton
+      size="sm"
+      variant={decision.plan ? "secondary" : "quiet"}
+      subject={decision.need.id}
+      onPress={() => (decision.plan ? seePlan() : seeNeed(decision.need))}
+    >
+      {decision.plan ? "Review the plan" : "See it"}
+    </PressButton>
+  );
+  // Always the last of the section, under the same key: a press on it changes what stands before it, and the keyboard
+  // stays on it.
+  const opens = short && (
+    <PressIcon
+      key="opens"
+      size="sm"
+      className="team-now-opens"
+      label={whole ? "Show one line of it" : "Show all of it"}
+      icon={whole ? <ChevronDownIcon /> : <ChevronRightIcon />}
+      aria-expanded={whole}
+      subject={whole ? "now-less" : "now-more"}
+      onPress={() => onWhole?.(!whole)}
+    />
+  );
+  // One line, with the same words: how the leader stands and what waits for the owner first, since the end may be cut,
+  // and whose message the activity belongs to before the activity itself.
+  if (short && !whole) {
+    const waits = decision && (decision.plan ? work.says : `Needs you: ${decision.text}`);
+    return (
+      <section className="team-now team-now--line" aria-label={label}>
+        <StatusDot tone={decision ? "warning" : (doing?.tone ?? "info")} />
+        {doing && (
+          <b className="team-now-who">
+            <NameOf data={data} session={doing.session} />
+          </b>
+        )}
+        <p className="team-now-text">
+          {[doing?.state, waits, doing?.brief, ...(doing?.seen ?? []), !waits && `${work.run}, ${work.says}`].filter(Boolean).join("\u00a0· ")}
+        </p>
+        {decide}
+        {opens}
+      </section>
+    );
+  }
   return (
-    <section className="team-now" aria-label="What the leader is doing and who has work">
+    <section className="team-now" aria-label={label}>
       {doing && (
         <div className="team-now-row">
           <StatusDot tone={doing.tone} />
@@ -117,16 +175,7 @@ export function TeamNow({
             }}
           />
         </p>
-        {decision && (
-          <PressButton
-            size="sm"
-            variant={decision.plan ? "secondary" : "quiet"}
-            subject={decision.need.id}
-            onPress={() => (decision.plan ? seePlan() : seeNeed(decision.need))}
-          >
-            {decision.plan ? "Review the plan" : "See it"}
-          </PressButton>
-        )}
+        {decide}
       </div>
       {open.length > 0 && list !== "none" && (
         <Disclosure summary="Who has what" meta={open.length === 1 ? "1 task not finished" : `${open.length} tasks not finished`} open={list === "open"}>
@@ -157,6 +206,7 @@ export function TeamNow({
           )}
         </Disclosure>
       )}
+      {opens}
     </section>
   );
 }

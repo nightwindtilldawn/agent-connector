@@ -571,9 +571,10 @@ test("the conversation says who said each thing, marks where the leader changed,
     `Codex · Mobile \\| Worker \\| Mobile app \\| Blocked \\| Needs you \\|${at} \\| The photo upload screen is done except for taking a new picture\\. That needs the camera package, and installing it requires approval\\. \\| View rubric \\| Full note \\| Codex · Mobile wrote \\| The photo upload screen is done except for taking a new picture\\. \\| That needs the camera package, and installing it requires approval\\. \\| I stopped there and made no other changes\\.`,
   ])
     assert.match(drawn, new RegExp(line));
-  // A workstream's filter leaves the same conversation, with that workstream's updates and no other's.
+  // A workstream omits the project goal and other workstreams' updates.
   const mobile = written(await part("Conversation", teamSample("run"), { filter: "ws-mobile" }));
-  assert.match(mobile, /Get login stable by Friday.*Codex · Mobile \| Worker \| Mobile app \| Blocked/);
+  assert.doesNotMatch(mobile, /Get login stable by Friday/);
+  assert.match(mobile, /Codex · Mobile \| Worker \| Mobile app \| Blocked/);
   assert.doesNotMatch(mobile, /Login fixes \| Ready for review|Docs cleanup \| Approved/);
   // A reviewer's verdict names it as the reviewer.
   assert.match(drawn, /Claude Code · Docs and reviews \| Reviewer \| Docs cleanup \| Approved \|/);
@@ -1063,4 +1064,91 @@ test("a blocked session's reason in the strip is drawn as its writer formatted i
   assert.match(said, /<strong>one key<\/strong>/);
   assert.match(said, /<code[^>]*>mail\.ts<\/code>/);
   assert.match(said, /&lt;b&gt;Not a tag&lt;\/b&gt;/);
+});
+
+test("in a short room the strip is one line that keeps how the leader stands, what waits for the owner, and the way to all of it", async () => {
+  const { TeamNow } = await vite.ssrLoadModule("/src/TeamNow.tsx");
+  const { TeamComposer } = await vite.ssrLoadModule("/src/TeamComposer.tsx");
+  const { activityLine, assignments } = await vite.ssrLoadModule("/src/team-activity.ts");
+  const { briefly, recipient } = await vite.ssrLoadModule("/src/team-room.ts");
+  const strip = (data: ReturnType<typeof teamSample>, short: boolean, whole = false) =>
+    renderToStaticMarkup(
+      createElement(TeamNow, {
+        data,
+        sent: [],
+        current: true,
+        fixed: data.at,
+        list: "open",
+        narrow: true,
+        short,
+        whole,
+        seePlan() {},
+        seeNeed() {},
+        seeTask() {},
+        seeTasks() {},
+      }),
+    );
+  for (const state of ["run", "no-run", "no-leader", "paused"] as const) {
+    const data = teamSample(state);
+    const [line, all] = [strip(data, true), strip(data, false)];
+    const doing = activityLine(data, [], data.at);
+    const { decision, says } = assignments(data, []);
+    assert.match(line, /class="team-now team-now--line"/, state);
+    assert.doesNotMatch(all, /team-now--line|Show all of it/, state);
+    // The words are the strip's own. The leader's state and what waits come before what may be cut.
+    const words = /<p class="team-now-text">(.*?)<\/p>/.exec(line)?.[1].replace(/&quot;|“|”/g, "") ?? "";
+    const waits = decision && (decision.plan ? says : `Needs you: ${decision.text}`).replace(/[“”]/g, "");
+    const first = [doing?.state, waits ?? undefined].filter(Boolean).join("\u00a0· ");
+    assert.ok(words.startsWith(first), `${state}: ${words}`);
+    if (!waits) assert.ok(words.endsWith(says), `${state}: ${words}`);
+    // Whose message the activity belongs to comes before the activity: the end may be cut, and then neither is shown.
+    if (doing) assert.ok(words.indexOf(doing.brief) > 0 && words.indexOf(doing.brief) < words.indexOf(doing.seen[0]), `${state}: ${words}`);
+    // The button that goes to the decision is whole beside it, and another opens the strip.
+    assert.equal(/>(Review the plan|See it)<\/button>/.test(line), decision !== null, state);
+    assert.match(line, /<button[^>]*aria-label="Show all of it"[^>]*>/, state);
+    assert.match(line, /aria-expanded="false"/, state);
+    // The last of the section either way, so a press leaves the button where it was and the keyboard on it.
+    const opened = strip(data, true, true);
+    assert.match(opened, /<button[^>]*aria-label="Show one line of it"[^>]*aria-expanded="true"/, state);
+    assert.doesNotMatch(opened, /team-now--line/, state);
+    for (const html of [line, opened, all]) assert.equal(/aria-expanded="[^"]+"(?:(?!<button).)*<\/section>$/.test(html), html !== all, state);
+  }
+  // Under the field, the hint is only read aloud. Why nothing can be sent is shown, in the one line there is for it.
+  const composer = (state: "run" | "no-leader", shortRoom: boolean) => {
+    const data = teamSample(state);
+    const to = recipient(data);
+    return renderToStaticMarkup(
+      createElement(TeamComposer, {
+        data,
+        to,
+        toNow: () => to,
+        sent: [],
+        send: async () => true,
+        draft: "",
+        setDraft() {},
+        note: "The hint.",
+        shortRoom,
+        onFix() {},
+        field: { current: null },
+      }),
+    );
+  };
+  assert.match(composer("run", true), /<span class="sr-only">The hint\.<\/span>/);
+  assert.match(composer("run", false), /<span class="team-compose-note">The hint\.<\/span>/);
+  assert.match(composer("no-leader", true), /<span class="team-compose-note" role="status">Nobody leads yet\.<button/);
+  assert.match(composer("no-leader", false), /<span class="team-compose-note" role="status">Nobody leads yet\. Choose a leader to write to\.<button/);
+  const led = teamSample("run");
+  const as = (its: { open?: boolean; replies?: boolean }) =>
+    recipient({ ...led, sessions: led.sessions.map((s) => (s.session === led.leader?.session ? { ...s, ...its } : s)) });
+  assert.equal(briefly(recipient(led)), null);
+  for (const [to, says] of [
+    [recipient(teamSample("no-leader")), /^Nobody leads yet\.$/],
+    [as({ open: false }), /session is closed\. Open it in its own app\.$/],
+    [as({ replies: false }), /^Nothing can be sent to this leader from here\.$/],
+    [recipient(led, "stale"), /^Nothing is sent until the team is read again\.$/],
+    [recipient(led, "reading"), /^Reading the team again…$/],
+  ] as const) {
+    assert.match(briefly(to), says);
+    assert.ok(briefly(to).length < 60, briefly(to));
+  }
 });

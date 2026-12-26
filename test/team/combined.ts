@@ -109,6 +109,7 @@ class Page {
   release = () => this.ask("release");
   cut = (part: string | null) => this.ask("cut", { part });
 
+  size = (width: number, height: number) => this.ask("size", { width, height });
   async shot(name: string) {
     await sleep(150);
     if (shots) await this.ask("shot", { file: join(shots, `${name}.png`) });
@@ -391,6 +392,26 @@ try {
     await p.until(line("Move the help pages", "Ready for review", "Documentation"), "its report is in Team's conversation");
     assert.deepEqual(await owner.runs(project), [], "it took no run");
     await p.shot("2-independent");
+    await p.press(row("Search"), "workstream before a run");
+    await p.until(has("No messages or updates in this workstream yet.", ".team-scroll"), "empty thread without project messages");
+    await p.shot("2-empty-thread");
+    await p.press(row("Documentation"), "another workstream before a run");
+    const text = "Which documentation is ready?";
+    await p.type(composer, text, "thread message before a run");
+    await p.run(enter);
+    await p.until(line("The first leader here.", text), "the thread has its reply without a run");
+    await p.press(row("Move the help pages"), "independent session history");
+    await p.until(
+      `new URL(location.href).searchParams.get("session") === ${q(solo)} && ${has("There is a task for you now.", ".transcript")}`,
+      "an independent agent's own messages",
+    );
+    await p.shot("2-agent-history");
+    await team();
+    await p.until(line("The first leader here.", text), "return to the same thread");
+    await p.press(row("Search"), "empty thread");
+    await p.until(has("No messages or updates in this workstream yet.", ".team-scroll"), "no cross-thread messages");
+    await p.press(row("All workstreams"), "project view");
+    await p.until(line("The first leader here.", text), "thread activity appears in the project view");
     return "a session in no run is listed with its workstream, its question reaches Needs you, and its report is in the conversation.";
   });
 
@@ -498,18 +519,49 @@ try {
     await p.press(button("Create workstream", "dialog[open]"), "Create workstream");
     await p.until(row("Launch"), "it is in the left column");
     await p.press(row("Documentation"), "Documentation");
-    await p.until(has("Only updates about Documentation", ".team-filter"), "the filter is said");
+    await p.until(has("Messages and updates for Documentation", ".team-filter"), "the filter is said");
     await p.until(line("Move the help pages", "Ready for review"), "its report is still shown");
+    assert.equal(await p.run(`Boolean(${line("The second leader here.")})`), false);
+    const text = "Which pages need review?";
+    await p.type(composer, text, "Documentation message");
+    await p.run(enter);
+    await p.until(line("The second leader here.", text), "Documentation answer");
+    await p.until(mine(text), "Documentation send matched");
+    await p.type(composer, "Draft for Documentation", "draft");
     await p.shot("6-filtered");
+    if (shots) {
+      for (const theme of ["light", "dark"]) {
+        await p.run(`document.documentElement.dataset.theme = "${theme}"`);
+        await p.shot("6-" + theme);
+        await p.size(480, 800);
+        await p.shot("6-narrow-" + theme);
+        await p.size(1440, 1000);
+      }
+      await p.run("delete document.documentElement.dataset.theme");
+    }
     await p.press(row("Search"), "Search");
-    await p.until(has("Only updates about Search", ".team-filter"), "the other filter is said");
+    await p.until(has("Messages and updates for Search", ".team-filter"), "the other filter is said");
     assert.equal(await p.run(`Boolean(${line("Ready for review")})`), false, "a report from Documentation isn't shown under Search");
-    // One session's: what it reported, and nothing of what others said.
-    await p.press(row("Move the help pages"), "a session");
+    assert.equal(await p.run(`Boolean(${line(text)})`), false, "neither question nor answer leaked to Search");
+    assert.equal(await p.run(`${composer}.value`), "");
+    await p.press(row("Documentation"), "Documentation");
+    await p.until(line("The second leader here.", text), "the thread reopens");
+    assert.equal(await p.run(`${composer}.value`), "Draft for Documentation");
+    await p.type(composer, "", "clear draft");
+    // The agent row opens its actual transcript. The trailing action still filters Team activity.
+    await p.press(row("Plan the release"), "the second leader's own history");
+    await p.until(
+      `new URL(location.href).searchParams.get("session") === ${q(second)} && ${has(text, ".transcript")}`,
+      "the selected agent's actual chat history",
+    );
+    await team();
+    await p.until(line("The second leader here.", text), "the workstream survives navigation");
+    const activity = (title: string) => `${row(title)}.closest(".ui-list-row").querySelector('[aria-label^="Filter Team activity"]')`;
+    await p.press(activity("Move the help pages"), "a session's Team activity");
     await p.until(has("Move the help pages", ".team-filter"), "one session's filter is said");
     await p.until(line("Move the help pages", "Ready for review"), "its report is shown");
     assert.equal(await p.run(`Boolean(${line("The second leader here.")})`), false, "what the leader said isn't shown under another session");
-    await p.press(row("Rebuild the search index"), "another session");
+    await p.press(activity("Rebuild the search index"), "another session");
     await p.until(has("Rebuild the search index", ".team-filter"), "the other session's filter is said");
     assert.equal(await p.run(`Boolean(${line("Ready for review")})`), false, "a report isn't shown under a session that didn't make it");
     await p.press(button("Show everything", ".team-filter"), "Show everything");
@@ -518,7 +570,7 @@ try {
       (await organization()).workstreams.some((w) => w.name === "Launch" && w.madeBy === "owner"),
       "the engine has the owner's workstream",
     );
-    return "a workstream made in Team is there at once, and a workstream or a session filters the one conversation.";
+    return "workstream conversations and drafts stay separate, and an agent opens its own chat.";
   });
 
   await point("Progress and approval updates", async () => {

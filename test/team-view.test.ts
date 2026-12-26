@@ -27,8 +27,10 @@ import {
   needs,
   needsOwner,
   notices,
+  isShort,
   pageParts,
   ROOM_WIDTHS,
+  SHORT_ROOM,
   pageState,
   planBy,
   planTarget,
@@ -413,9 +415,8 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   const shape = (filter: string | null) =>
     conversation(data, filter).map((b) => (b.kind === "updates" ? `updates:${b.entries.map((e) => e.id).join("+")}` : `${b.entry.kind}:${b.entry.id}`));
   assert.deepEqual(shape(null), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6+c7+c8", "leader-said:c9"]);
-  // Filtered: what was said and the run's own lines are about the whole run, so they stay; other workstreams' updates go.
-  assert.deepEqual(shape("ws-mobile"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c7", "leader-said:c9"]);
-  assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6", "leader-said:c9"]);
+  assert.deepEqual(shape("ws-mobile"), ["updates:c7"]);
+  assert.deepEqual(shape("ws-login"), ["updates:c6"]);
   // Its parts are shown together oldest first, and updates apart in time by another line stay apart.
   const sent = (id: string, at: number): TeamEntry => ({
     kind: "update",
@@ -637,6 +638,41 @@ test("the room's columns stand beside the conversation where they fit, in the or
   assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2]);
 });
 
+test("in a short room the conversation keeps its least, and nothing that stands under it can lie over it", () => {
+  // The audit's two windows less the top bar, and the smallest the app opens in. Then the usual ones.
+  for (const height of [270, 309, 430, 509, SHORT_ROOM - 1]) assert.equal(isShort(height), true, String(height));
+  for (const height of [SHORT_ROOM, 669, 849]) assert.equal(isShort(height), false, String(height));
+  const css = read("web/src/team.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string) =>
+    css
+      .split("}")
+      .find((r) => r.split("{")[0].trim() === selector)
+      ?.split("{")[1] ?? "";
+  // The button that goes to the end lies on the feed, 36px of it, and has room under the least. In a short room it
+  // stands beside the words, in a margin that is always kept for it, so nothing is laid out anew when it comes.
+  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 156, "the least, and the button under it");
+  assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team[data-short] .team-scroll-wrap"))?.[1]) >= 120, "the least in a short room");
+  assert.match(rule(".team[data-short] .team-scroll"), /padding-inline-end: calc\(var\(--space-8\) \+ var\(--space-2\)\);/);
+  assert.match(rule(".team[data-short] .team-latest"), /left: auto;/);
+  // The page keeps the conversation where it is in the window itself (useShort), and the browser doesn't do it as well.
+  assert.match(rule(".team-main"), /overflow-anchor: none;/);
+  // What experiments/team-page/short.cjs measures on the page rests on these: the least of the feed is its frame's,
+  // the feed's own padding can't hold it open past that, and the strip shrinks before anything else does.
+  assert.match(rule(".team-scroll"), /min-height: 0;/);
+  assert.match(rule(".team-now"), /flex: 0 [1-9]\d* auto;/);
+  assert.match(rule(".team-now"), /overflow-y: auto;/);
+  // Where all of it is too much the column scrolls. A notice never shrinks, nor does the strip in its one line.
+  assert.match(rule(".team-main"), /overflow: hidden auto;/);
+  for (const part of [".team-top", ".team[data-short] .team-now"]) assert.match(rule(part), /flex: none;/, part);
+  // The draft's field takes what the page measured is left for it (useShort), and never less than its line.
+  assert.match(rule(".team .ui-composer textarea"), /max-height: min\(240px, 34vh, max\(26px, var\(--team-field, calc\(100vh - 460px\)\)\)\);/);
+  // The strip stands beside the composer's footer. In it, it couldn't give way, and it lay over the conversation.
+  const page = read("web/src/TeamPage.tsx");
+  const [feed, strip, footer] = ["</Scroller>", "<TeamNow", '<footer className="team-compose">'].map((part) => page.indexOf(part));
+  assert.ok(feed > 0 && feed < strip && strip < footer);
+  assert.match(page, /data-short=\{short \|\| undefined\}/);
+});
+
 test("every wake-up that waits has its reason in words, also one a later engine adds", () => {
   const data = teamSample("run");
   const [, held] = data.wakes!;
@@ -737,6 +773,8 @@ test("the Team page draws no control of its own, and its stylesheet uses only to
   assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [], "a literal colour in team.css");
   assert.deepEqual(css.match(/\brgba?\(|\bhsla?\(/gi) ?? [], []);
   const known = new Set([...(read("web/src/ui/tokens.css") + read("web/src/styles.css")).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  // One is no token: what the page measures for the draft's field, and sets itself.
+  for (const [, name] of read("web/src/TeamPage.tsx").matchAll(/main\.style\.setProperty\("(--team-[\w-]+)"/g)) known.add(name);
   assert.deepEqual(
     [...new Set([...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]))].filter((name) => !known.has(name)),
     [],

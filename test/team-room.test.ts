@@ -375,7 +375,7 @@ test("the feed folds an update that only replaces the one before it, and drops a
   );
 });
 
-test("the filters narrow the one conversation: a workstream keeps its updates with what was said to and by the leader, a session only its own, and search what holds the words", () => {
+test("workstreams exclude project messages, sessions show their activity and search narrows the result", () => {
   const data = teamSample("run");
   assert.equal(filtered(NO_FILTER), false);
   assert.deepEqual(
@@ -387,12 +387,8 @@ test("the filters narrow the one conversation: a workstream keeps its updates wi
     ],
     [true, true, true, false],
   );
-  assert.deepEqual(kinds(data, { ...NO_FILTER, stream: "ws-mobile" }), ["owner:c1", "line:c2", "line:c3", "said:c4", "line:c5", "update:c7", "said:c9"]);
-  assert.deepEqual(
-    kinds(data, { ...NO_FILTER, stream: "ws-private" }),
-    ["owner:c1", "line:c2", "line:c3", "said:c4", "line:c5", "said:c9"],
-    "a workstream nothing was sent about",
-  );
+  assert.deepEqual(kinds(data, { ...NO_FILTER, stream: "ws-mobile" }), ["update:c7"]);
+  assert.deepEqual(kinds(data, { ...NO_FILTER, stream: "ws-private" }), []);
   assert.deepEqual(kinds(data, { ...NO_FILTER, session: AUTH }), ["update:c6"]);
   assert.deepEqual(kinds(data, { ...NO_FILTER, session: LEAD }), ["said:c4", "said:c9"]);
   // Both at once: that session's updates in that workstream.
