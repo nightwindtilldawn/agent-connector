@@ -1579,7 +1579,6 @@ main.workspaceRoot{overflow:auto}
 /* A session's name starts where the words under it do, and keeps its room for the pointer. */
 .organized li > .ui-button--quiet { margin-inline-start: calc(-1 * var(--space-1-5) - var(--border-width)); }
 .wb .organized .ui-disclosure > summary::after { content: none; }
-.organizedGroup { border-top: var(--border-width) solid var(--color-border-subtle); padding-top: var(--space-2-5); }
 .wb-dialog .suggestions{border:0;padding:0;min-width:0}.wb-dialog .suggestRow{border-top:1px solid var(--line-wb);padding:12px 0;overflow-wrap:anywhere}.wb-dialog .suggestRow details{margin:5px 0;color:var(--muted)}
 .wb .navScroll [data-drop-target] {
   outline: 2px solid var(--color-focus-ring);

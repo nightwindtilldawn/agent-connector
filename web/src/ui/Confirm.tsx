@@ -28,6 +28,7 @@ export function Confirm({
   confirmLabel?: string;
   onConfirm: () => Promise<unknown> | unknown;
   danger?: boolean;
+  /** It can't be done just now. An open question stays, and can only be cancelled until it can. */
   disabled?: boolean;
   size?: "sm" | "md";
   /** What the action is done to, when the page can come to show another: its id, with its revision where it has one. */
@@ -91,6 +92,7 @@ export function Confirm({
           size={size}
           variant={danger ? "danger" : "primary"}
           busy={working}
+          disabled={disabled && !working}
           onClick={async () => {
             step({ type: "confirm" });
             try {

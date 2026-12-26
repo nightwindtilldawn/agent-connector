@@ -155,7 +155,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     assert.deepEqual([data.run, data.leader, data.leaders, data.card, pageState(data)], [null, null, [], null, "no-run"]);
     assert.deepEqual(data.candidates, [world.keyOf("lead"), world.keyOf("auth"), world.keyOf("mobile"), world.keyOf("docs")]);
     assert.equal(startLeaders(data).why, "A run needs a leader. Choose one under Leader first.");
-    // Reading asked for the runs, the workstreams, the sessions, what billing holds and whether agent messaging is on, of this project, and for no plan: there is no run.
+    // Reading asked for the runs, the workstreams, the sessions, what billing holds, how sessions are organized and whether agent messaging is on, of this project, and for no plan: there is no run.
     // And for the board, in the same read: who leads outside a run is on it, and the page sends to that leader.
     const query = `?project=${encodeURIComponent(world.project).replaceAll("%20", "+")}`;
     sent.length = 0;
@@ -164,6 +164,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
       "/api/v1/messaging/policy",
       "/api/v1/working-state/board?context=workbench",
       `${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`,
+      `/api/v1/working-state/organization${query}`,
       PLANS + query,
       RUNS + query,
       WAKES + query,

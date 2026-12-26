@@ -8,6 +8,7 @@
 // board and the run's answer are still two answers of one read. What a task's buttons act on (its proposal and
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
+import { organizes } from "./team-organized.ts";
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
@@ -28,6 +29,7 @@ import type {
   TeamTask,
 } from "./team-contract.ts";
 import { unanswered } from "./waiting.ts";
+import { needsOwner, type Task } from "./workspace.ts";
 
 /**
  * What the workbench gives the page beside the page's own reads. None of it says who leads or who holds a role: that
@@ -262,6 +264,22 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const placed = context.placed.get(task);
     return answers.workstreams.some((w) => w.id === placed) ? (placed ?? null) : null;
   };
+  const organized = organizes(answers.organization) ? answers.organization : null;
+  const listed = new Map((organized?.sessions ?? []).map((s) => [s.session, s]));
+  // Who does an independent task, once nobody holds it any more: whoever last reported on it, other than to judge it.
+  const did = new Map(
+    (answers.projectUpdates?.updates ?? []).flatMap((u) => (u.did === "approved" || u.did === "changes-requested" ? [] : [[u.task, u.session]])),
+  );
+  /**
+   * The workstream of a task of no run. The owner may have put it in none: then it counts to where the session that
+   * does it is placed, so that a workstream's filter has what its sessions report and ask. It moves no task.
+   */
+  const streamBeside = (task: string, does: string | undefined) => streamOf(task) ?? (does ? listed.get(does)?.place.workstream : null) ?? null;
+  /** Where a report on it is shown: with whoever has the task, or else did it last. */
+  const streamOfReport = (task: string, by: string) => streamBeside(task, byId.get(task)?.claim?.holder ?? did.get(task) ?? by);
+  /** Where a question about it is shown: with whoever asks for it now, before one that gave it up. */
+  const streamOfQuestion = (t: BoardTask) =>
+    streamBeside(t.id, t.claim?.holder ?? t.requests[0]?.session ?? t.offers.find((o) => o.state === "held")?.to ?? did.get(t.id));
   /** What a task's buttons act on, and what the card says of it: one answer's word for all of it. */
   const standing = (t: BoardTask | undefined, w: TeamTaskView | undefined): Pick<TeamTask, "column" | "holder" | "blocker" | "proposal" | "criteria"> => {
     if (!w)
@@ -347,6 +365,10 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
   const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
   const sent = answers.updates !== null && answers.updates.run === run?.id ? answers.updates : null;
+  // What independent sessions sent is part of the team's conversation where their places are organized. It has its own
+  // order in the ledger, and stands among the run's lines by its times.
+  const reports = answers.projectUpdates?.updates ?? [];
+  const independent = reports.map((u) => updateOf(u, streamOfReport(u.task, u.session)));
   if (run) {
     work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
     for (const p of plans) {
@@ -408,7 +430,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   }
   before.sort((a, b) => a.at - b.at);
   after.sort((a, b) => a.at - b.at);
-  const conversation = oneConversation(oneConversation(past, before), work, state, leads, after);
+  const talked = oneConversation(oneConversation(past, before), work, state, leads, after);
+  // The earlier of the two begins: nothing stands before the first line of all.
+  const conversation = oneConversation(...[talked, independent].sort((a, b) => (a[0]?.at ?? 0) - (b[0]?.at ?? 0)));
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
@@ -433,7 +457,22 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const trust = facts.get(key)?.trust ?? seen?.d.lastTrust ?? null;
     return trust === "verified" || trust === "corroborated" || trust === "routing" ? trust : null;
   };
-  const named = new Set<string>(answers.candidates?.map((c) => c.session) ?? []);
+  // Independent sessions' work is part of this room, so what it asks of the owner is said here too, by the Workbench's rule.
+  const about = (t: BoardTask) => [
+    ...new Set([
+      ...(t.claim ? [t.claim.holder] : []),
+      ...t.requests.map((r) => r.session),
+      ...t.offers.filter((o) => o.state === "held").map((o) => o.to),
+      ...(t.proposal?.reviews ?? []).map((r) => r.reviewer),
+    ]),
+  ];
+  const ofRuns = new Set(answers.runs.runs.flatMap((r) => r.tasks.map((t) => t.task)));
+  const outside = organized
+    ? board.tasks
+        .filter((t) => t.project === project && t.column !== "done" && t.column !== "cancelled" && !ofRuns.has(t.id) && needsOwner(t as Task))
+        .map((t) => ({ id: t.id, title: t.title, workstream: streamOfQuestion(t), sessions: about(t) }))
+    : [];
+  const named = new Set<string>([...(answers.candidates?.map((c) => c.session) ?? []), ...listed.keys()]);
   for (const { d } of live) named.add(d.session);
   if (leader) named.add(leader.session);
   for (const p of plans) {
@@ -477,14 +516,15 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const sessionAs = (key: string): TeamSession => {
     const s = known.get(key);
     const c = placed.get(key);
-    const agent = s?.agent ?? c?.agent ?? key.split(":")[0];
+    const o = listed.get(key);
+    const agent = s?.agent ?? c?.agent ?? o?.agent ?? key.split(":")[0];
     return {
       session: key,
       agent,
       agentName: context.agentName(agent),
-      title: s?.title ?? c?.title ?? null,
-      open: s ? s.state !== "closed" : c ? true : null,
-      working: s?.working ?? false,
+      title: s?.title ?? c?.title ?? o?.title ?? null,
+      open: s ? s.state !== "closed" : c ? true : o ? o.state !== "closed" : null,
+      working: s?.working ?? o?.state === "running",
       trust: trustOf(key),
       replies: s?.replies ?? null,
     };
@@ -532,7 +572,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     tasks,
     earlier,
     conversation,
-    moreUpdates: run ? (sent?.more ?? null) : 0,
+    organization: organized,
+    outside,
+    moreUpdates: run && !sent ? null : (sent?.more ?? 0) + (answers.projectUpdates?.more ?? 0),
     loops,
     moreLoops: cutLoops === true || cutLoops?.includes(project) === true,
     permissions,

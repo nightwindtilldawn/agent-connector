@@ -15,8 +15,12 @@ import type {
   DesignationCandidate,
   LiveState,
   NeedsOwnerReason,
+  Organization,
+  OrganizationRequest,
+  OrganizeMode,
   PlanProposal,
   ProgressReport,
+  ProjectUpdates,
   RequestKind,
   ScopeRequest,
   TaskEvidence,
@@ -162,6 +166,10 @@ export interface TeamAnswers {
   candidates: DesignationCandidate[] | null;
   /** What the shown run's sessions sent about its tasks; null without a run, and from an engine that doesn't answer it. */
   updates: TeamUpdates | null;
+  /** Where the project's sessions are organized, or null from an engine without it (docs/session-organization.md). */
+  organization?: Organization | null;
+  /** What was sent about the project's tasks that no run has or had. Read only where organization has a say. */
+  projectUpdates?: ProjectUpdates | null;
   /** The run's sessions that the workbench's own list doesn't have, each looked up by itself: that list holds only the newest. */
   unlisted: ListedSession[];
   /** For each session that led the shown run, and the one that leads now: the newest part of its own conversation, or null when it can't be read. */
@@ -210,7 +218,10 @@ export type TeamAction =
    */
   | { to: "designate"; project: string; session: string; role: string; run: string | null }
   /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
-  | { to: "scope"; request: ScopeRequest };
+  | { to: "scope"; request: ScopeRequest }
+  /** Whether the project's sessions are placed by themselves, and the owner's decisions on places (docs/session-organization.md). */
+  | { to: "organize"; project: string; organize: OrganizeMode }
+  | { to: "organization"; request: OrganizationRequest };
 
 // ---- what the page draws ----
 
@@ -393,6 +404,15 @@ export interface TeamLoop {
   cut: boolean;
 }
 
+/** A task of no run that waits for the owner: a claim, an offer, a disagreement or finished work to confirm. */
+export interface OutsideTask {
+  id: string;
+  title: string;
+  workstream: string | null;
+  /** Everyone it is about: who holds it, asks for it, is offered it once the owner lets the offer go, or reviews it. */
+  sessions: string[];
+}
+
 /**
  * A run of the project that ended with something in it that still waits for the owner: a change found after a task was
  * done, work that was proposed, a session that is blocked. The next run changes nothing about it.
@@ -450,6 +470,10 @@ export interface TeamPageData {
   /** The project's other runs with something that waits for the owner, newest first. */
   earlier: EarlierRun[];
   conversation: TeamEntry[];
+  /** Where the project's sessions are organized, only where organization has a say (web/src/team-organized.ts). */
+  organization?: Organization | null;
+  /** The project's tasks that no run has and that wait for the owner, where its sessions are organized. The Workbench decides them. */
+  outside?: OutsideTask[];
   /** How many updates came before the ones in the conversation. Null from an engine that doesn't answer them. */
   moreUpdates: number | null;
   loops: TeamLoop[];

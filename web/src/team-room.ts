@@ -5,6 +5,7 @@
 // The left column reads a `Roster`, made by the one adapter in web/src/team-roster.ts from a plain `RosterInput`.
 // `rosterInput` here fills that input from what the Team page already has.
 import type { TeamEntry, TeamPageData, TeamSession, UpdateKind } from "./team-contract.ts";
+import { organizedInput } from "./team-organized.ts";
 import { type Presence, presenceName, type Roster, type RosterInput, type RosterSession, type RosterWorkstream, rosterOf } from "./team-roster.ts";
 import {
   type Filter,
@@ -240,7 +241,12 @@ export function rosterInput(data: TeamPageData): RosterInput {
 }
 
 /** The left column for the page as it stands now: the adapter (web/src/team-roster.ts), fed from the page's own data. */
-export const roster = (data: TeamPageData): Roster => rosterOf(rosterInput(data));
+export function roster(data: TeamPageData): Roster {
+  const input = rosterInput(data);
+  return rosterOf(
+    data.organization ? organizedInput(input, data.organization, (s) => ({ name: sessionName(data, s), ...sessionParts(data, s) }), data.outside) : input,
+  );
+}
 
 // ---- what the owner wrote here ----
 
@@ -586,7 +592,7 @@ export function partIn(data: Pick<TeamPageData, "run">, entry: Pick<Update, "ses
  */
 export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: readonly SentMessage[] = [], seen = Number.POSITIVE_INFINITY): FeedItem[] {
   const { mine, pending } = matchSent(data.conversation, sent);
-  const waiting = new Set(needs(data, null).flatMap((n) => ("task" in n ? [n.task] : [])));
+  const waiting = new Set([...needs(data, null).flatMap((n) => ("task" in n ? [n.task] : [])), ...(data.outside ?? []).map((t) => t.id)]);
   const card = data.card?.plan.id;
   const out: FeedItem[] = [];
   const only = filter.session;

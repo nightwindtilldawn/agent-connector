@@ -43,6 +43,7 @@
   background: var(--color-bg-sidebar); border-right: var(--border-width) solid var(--color-border-subtle);
 }
 .team-rail-head { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-1); }
+.team-rail-head > .ui-button--quiet { align-self: start; margin-inline-start: calc(-1 * var(--space-1-5) - var(--border-width)); }
 .team-rail-project { display: flex; flex-direction: column; min-width: 0; font-size: var(--font-size-lg); }
 .team-rail-project b { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-rail-label, .team-rail-title h2, .team-rail-group h3, .team-side-head h2, .team-side section > h2, .team-run > h2 {

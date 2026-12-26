@@ -349,8 +349,8 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
   const dialogs = [...page.matchAll(/<Dialog open=\{sheet === "([\w-]+)"\}[\s\S]*?<\/Dialog>/g)];
   assert.deepEqual(
     dialogs.map((d) => d[1]),
-    ["start", "who-leads", "read", "new-stream"],
-    "the room's four dialogs",
+    ["start", "who-leads", "organize", "read", "new-stream"],
+    "the room's five dialogs",
   );
   // What takes the owner somewhere else, or opens something that isn't drawn over a dialog. None of it is given to
   // what stands inside a dialog as it is: only wrapped, so that the dialog is closed when it is used.
@@ -362,7 +362,7 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
         if (inside[use.index + away.length] === "=") continue;
         assert.equal(inside.slice(use.index - "leaving(".length, use.index), "leaving(", `${name}: ${away}`);
       }
-  // What is entered in a dialog isn't the form's to hold: none of the four forms keeps state of its own, so closing
+  // What is entered in a dialog isn't the form's to hold: none of these four forms keeps state of its own, so closing
   // the dialog for another surface loses nothing (the forms: StartRun, Leader, WhatLeadersRead with StreamNote, NewStream).
   const form = (name: string) => {
     const from = page.indexOf(`function ${name}(`);
@@ -374,6 +374,9 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
   assert.match(form("Leader"), /useUnsaved<string>\(`leader-key:\$\{data\.project\}`\)/);
   assert.match(dialogs[0][0], /openMessaging=\{leaving\(openMessaging\)\}/);
   assert.match(dialogs[1][0], /openSession=\{sample \? undefined : leaving\(openSession\)\}/);
+  // Session organization: a placed session is opened from its dialog, and the setting chosen in it but not saved is kept.
+  assert.match(dialogs[2][0], /<OrganizationPanel [^>]*\bopen=\{leaving\(openSession\)\}/);
+  assert.match(dialogs[2][0], /<OrganizeSetting\s[\s\S]*?keptAs=\{`organize:\$\{project\.id\}`\}/);
   // The shared dialog is modal by the browser's own means, which is why: what is behind it can't be reached.
   assert.match(readFileSync(new URL("../web/src/ui/overlay.tsx", import.meta.url), "utf8"), /el\.showModal\(\)/);
 });

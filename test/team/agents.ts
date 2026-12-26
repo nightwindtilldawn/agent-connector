@@ -36,6 +36,9 @@ export const TEST_AGENT_TOOLS = [
   "get_guidelines",
   // Team's own (docs/team.md): the engine offers it only while a project has Team on.
   "propose_plan",
+  // Session organization's (docs/session-organization.md): offered only while a project has it on.
+  "organize_sessions",
+  "team_overview",
 ] as const;
 
 /** The environment variable a corroborated test agent's relay reads its session id from, as Claude Code's does. */
@@ -314,7 +317,9 @@ export class TestAgents {
     session.running = true;
     session.stopAsked = false;
     // The start mark names what it took: the session's own record that each message arrived.
-    this.append(session, { kind: "turn", phase: "start", turn, took: arrivals.map((a) => a.id), woken: arrivals.map((a) => a.via) });
+    // What the owner wrote stands in it too, as a client's log holds what its user typed.
+    const heard = arrivals.filter((a) => a.via === "owner").map((a) => a.text);
+    this.append(session, { kind: "turn", phase: "start", turn, took: arrivals.map((a) => a.id), woken: arrivals.map((a) => a.via), heard });
     for (const a of arrivals) session.taken.add(a.id);
     let gone = false;
     let ended: TurnEnd = "finished";
@@ -412,8 +417,14 @@ export class TestAgents {
         },
         items(value: any, offset: number): ConversationItem[] {
           const id = `${value?.session}:${offset}`;
-          if (value?.kind === "turn" && value.phase === "start")
-            return [{ id, role: "user", at: value.at, text: `Woken by ${(value.woken as string[]).join(", ") || "nothing"}.` }];
+          if (value?.kind === "turn" && value.phase === "start") {
+            const heard = (value.heard ?? []) as string[];
+            const other = (value.woken as string[]).filter((via) => via !== "owner" || !heard.length);
+            // Agent Connector's own message reaches a conversation under its heading, which says that nobody typed it.
+            return [...(other.length || !heard.length ? [`[Agent Connector · test agent] Woken by ${other.join(", ") || "nothing"}.`] : []), ...heard].map(
+              (text, i) => ({ id: i ? `${id}:${i}` : id, role: "user" as const, at: value.at, text }),
+            );
+          }
           if (value?.kind === "call") return [{ id, role: "tool", at: value.at, tool: { name: String(value.tool), input: String(value.outcome) } }];
           if (value?.kind === "say") return [{ id, role: "assistant", at: value.at, text: String(value.text) }];
           return [];
@@ -449,6 +460,7 @@ export class TestAgents {
       id: spec.id,
       name: spec.name,
       tools: TEST_AGENT_TOOLS,
+      teamOverview: true,
       billing: {
         note: "A test agent: it runs a script and makes no request to any provider.",
         verify: () => (spec.billing === "unknown" ? { source: "unknown" } : { source: "subscription", paidFallback: false }),

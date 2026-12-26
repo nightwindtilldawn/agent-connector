@@ -8,7 +8,9 @@
 import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
+import { organizationSaid } from "./session-places.ts";
 import { projectLeaders, rolesHeld } from "./team-compose.ts";
+import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
 export type TeamLoad =
@@ -64,6 +66,8 @@ export interface TeamAsks {
   updates?: number;
   /** The sessions the workbench's own list has. */
   listed?: readonly string[];
+  /** At the last read, sessions were organized here, or something that organization placed still stood. */
+  organized?: boolean;
 }
 
 /** The most conversations one read takes of sessions that led a run before the one shown, the newest run's first. */
@@ -83,6 +87,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     return { state: "sample", data: teamSample(state), sample: state };
   }
   try {
+    const places = api.organization(project, signal);
+    // It is waited for once the board has said whether the page can do without it.
+    places.catch(() => {});
     // The board is read here, with the runs, and not taken from whoever shows the page: who leads outside a run and
     // every role is on it, and the page sends to that leader. One read asks for both, so both began after whatever
     // the page changed before it, and a failure of either is a failure of the read (Currency in team-room.ts).
@@ -93,6 +100,10 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
       api.workspace(signal),
     ]);
+    // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
+    // look gone. Elsewhere the page can do without it.
+    const organizing = asks.organized || (board.projects.find((p) => p.project === project)?.organize ?? "off") !== "off";
+    const organization = await (organizing ? built(places) : optional(places, signal));
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
     // Whose own conversation is read: whoever led the run, and whoever led the whole project by the board's record,
@@ -103,7 +114,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const { listed } = asks;
     // Sessions with a part in the project that the workbench's list may not have: the run's, and whoever holds a role.
     const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...rolesHeld(board, project)])] : [];
-    const [plans, wakes, all, updates, unlisted, talks] = await Promise.all([
+    const [plans, wakes, all, updates, unlisted, talks, projectUpdates] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       // An uncertain one of any run before it is the owner's to dismiss, also while no run is open.
@@ -111,6 +122,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       run ? built(api.teamUpdates(run.id, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
       Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
+      organizes(organization) ? built(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
     ]);
     return {
       state: "ready",
@@ -126,6 +138,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         updates,
         unlisted: unlisted.filter((s) => s !== null),
         talks: Object.fromEntries(talks),
+        organization,
+        projectUpdates,
       },
     };
   } catch (error) {
@@ -134,7 +148,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
   }
 }
 
-export type TeamResult = { ok: true } | { ok: false; message: string };
+/** `note`: the change was made, and this is what was left out of it or came with it. */
+export type TeamResult = { ok: true; note?: string } | { ok: false; message: string };
 
 /** Why a decision on a proposal wasn't applied, where it isn't something the confirmation still needs. */
 const NOT_APPLIED: Record<string, string> = {
@@ -168,6 +183,12 @@ async function send(a: TeamAction): Promise<TeamResult> {
     if (would.affected.length)
       return { ok: false, message: "Not done: it would also end the role another session has there. Do it in the workstream's details, which show each." };
     await api.applyScope(would.token);
+  } else if (a.to === "organize") await api.setProjectOrganize(a.project, a.organize);
+  else if (a.to === "organization") {
+    // What couldn't be done any more is left out, and the engine says which and why.
+    const { result } = await api.organize(a.request);
+    const said = organizationSaid(result);
+    if (said) return result.done ? { ok: true, note: said } : { ok: false, message: said };
   } else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
   return { ok: true };
 }

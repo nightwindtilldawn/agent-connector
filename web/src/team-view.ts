@@ -112,11 +112,24 @@ export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | 
  * (`mark`: the start of its id), or null. Where a name is drawn on one line that may be too short for it, the label is
  * what gets cut and the mark stays in view: cut at its end, two such names would read the same.
  */
-export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): { label: string; mark: string | null } {
-  const s = sessionOf(data, key);
-  if (!s) return { label: key ?? "Nobody", mark: null };
-  const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
-  return { label: label(s), mark: alike.length < 2 ? null : shortIds(alike)(s.session) };
+export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): NameParts {
+  const known = names.get(data.sessions) ?? namesOf(data.sessions);
+  names.set(data.sessions, known);
+  return known.get(key ?? "") ?? { label: key ?? "Nobody", mark: null };
+}
+
+// A project can have hundreds of sessions, and a page names each: they are all named once, for as long as the list is.
+type NameParts = { label: string; mark: string | null };
+const names = new WeakMap<TeamPageData["sessions"], Map<string, NameParts>>();
+function namesOf(sessions: TeamPageData["sessions"]): Map<string, NameParts> {
+  const alike = new Map<string, string[]>();
+  for (const s of sessions) alike.set(label(s), [...(alike.get(label(s)) ?? []), s.session]);
+  return new Map(
+    [...alike].flatMap(([shared, keys]) => {
+      const short = keys.length < 2 ? null : shortIds(keys);
+      return keys.map((key) => [key, { label: shared, mark: short ? short(key) : null }] as const);
+    }),
+  );
 }
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
@@ -461,7 +474,14 @@ export function notices(data: TeamPageData): PageNotice[] {
     });
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
-    out.push({ id: "nothing", tone: "neutral", title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." });
+    // Where sessions are organized, the page also has what others work on and ask: this is said of the run alone.
+    out.push({
+      id: "nothing",
+      tone: "neutral",
+      ...(data.organization
+        ? { title: "Nothing to do in the run right now", text: "None of its tasks is ready or being worked on, and none of them waits for you." }
+        : { title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." }),
+    });
   // Not while it can't propose one: the page asks for that to be put right first.
   if (state === "running" && data.leader && !data.leader.lacks.length && !data.planBlocked && !data.planStalled && data.needsPlan)
     out.push({

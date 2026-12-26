@@ -6,13 +6,14 @@
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
+import { organizes } from "./team-organized.ts";
 import {
   type Again,
   againAs,
@@ -175,6 +176,8 @@ import {
   TextArea,
   TextField,
 } from "./ui/index.ts";
+import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
+import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
 import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
 
@@ -195,15 +198,10 @@ type Props = {
   onProject?: (id: string) => void;
   /** Creates a workstream in this project. It rejects with why it couldn't. Left out where one can't be created now. */
   createWorkstream?: (name: string) => Promise<void>;
-  /**
-   * Room for what the session-organization work supplies itself: one control in the left column's header, and one
-   * entry in the list of what needs the owner.
-   */
-  slots?: { organize?: ReactNode; decision?: ReactNode };
 };
 
 type Tab = "talk" | "plan" | "tasks";
-type Sheet = "start" | "who-leads" | "read" | "new-stream" | null;
+type Sheet = "start" | "who-leads" | "read" | "new-stream" | "organize" | null;
 
 const browser = (): Storage | undefined => {
   try {
@@ -309,7 +307,6 @@ export function TeamPage({
   projects = [project],
   onProject = () => {},
   createWorkstream,
-  slots,
 }: Props) {
   const [load, show] = useState<TeamLoad>();
   // What this browser keeps of the room: the filter, what was read, and the overview's width. The project chosen is
@@ -408,8 +405,9 @@ export function TeamPage({
   // decides it.
   const [updates, read] = useState(TEAM_UPDATES_SHOWN);
   const asks = useRef<TeamAsks>({});
+  const organized = organizes(data?.organization);
   useEffect(() => {
-    asks.current = { updates, listed: context.sessions.map((s) => s.key) };
+    asks.current = { updates, listed: context.sessions.map((s) => s.key), organized };
   });
   useEffect(() => {
     if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
@@ -503,6 +501,16 @@ export function TeamPage({
   const shown = team.workstreams.some((w) => w.id === place.stream) || rows.some((r) => r.id === place.stream) ? place.stream : null;
   const only = team.sessions.some((s) => s.session === place.session) ? place.session : null;
   const waiting = needs(data, shown);
+  // What session organization asks: every question, or those about the workstream or the session that is shown.
+  const organization = data.organization ?? null;
+  const asked = organization && {
+    ...organization,
+    waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
+  };
+  const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
+  const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
+  const settings = load.state === "ready" ? load.answers.board.projects.find((p) => p.project === project.id) : undefined;
+  const nameOf = (s: string) => sessionName(data, s);
   const shared: Shared = {
     data,
     send,
@@ -513,11 +521,24 @@ export function TeamPage({
       sending.refused
         .filter((r) => r.id === id)
         .map((r) => (
-          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY} place={place_}>
+          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY || r.done === true} place={place_}>
             {r.message}
           </RefusedHere>
         )),
   };
+  // Session organization goes the way of every change of the room's. The Workbench shows places too, so it reads them
+  // again. What a press on one of these is a press on is made where they are drawn (SessionOrganization.tsx).
+  const organize = async (id: string, action: TeamAction) => {
+    await room.press(here, id, action);
+    changes.dispatchEvent(new Event("change"));
+  };
+  const deciding = (id: string) => ({
+    ...shared.control(id),
+    said: sending.refused.some((r) => r.id === id) ? shared.outcome(id) : null,
+    decide: (request: OrganizationRequest) => void organize(id, { to: "organization", request }),
+  });
+  const asking = deciding("organization");
+  const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
     keep((now) => withPlace(now, project.id, next));
@@ -529,6 +550,8 @@ export function TeamPage({
   const showSide = () => (sideInline ? keep((now) => ({ ...now, side: true })) : setDrawer("side"));
   const seeTask = (task: string) => {
     const t = [data, ...data.earlier].flatMap((of) => of.tasks).find((x) => x.id === task);
+    // An independent session's task is no run's: it is on the board.
+    if (!t && hasTask(task)) return openTask(task);
     if (t && (only !== null || (shown !== null && t.workstream !== shown))) setPlace({ stream: null, session: null });
     setDrawer(null);
     setOpenTaskId(task);
@@ -541,6 +564,8 @@ export function TeamPage({
     setJump({ to: "plan" });
   };
   const seeNeed = (task: string) => {
+    // One outside a run is decided in the Workbench: it is opened there where the filter leaves it out of the card.
+    if (data.outside?.some((t) => t.id === task) && !outside.some((t) => t.id === task)) return openTask(task);
     showSide();
     setJump({ to: "need", task });
   };
@@ -621,6 +646,7 @@ export function TeamPage({
       )}
       <TeamRail
         roster={team}
+        headed={organized}
         place={{ ...place, stream: shown, session: only }}
         onPlace={setPlace}
         project={sample ? { id: project.id, name: "Sample project" } : project}
@@ -629,7 +655,14 @@ export function TeamPage({
         openSession={sample ? undefined : openSession}
         onNewStream={createWorkstream && !sample ? () => setSheet("new-stream") : undefined}
         onRead={() => setSheet("read")}
-        organize={slots?.organize}
+        organize={
+          !sample &&
+          typeof settings?.organize === "string" && (
+            <PressButton size="sm" variant="quiet" subject="organize" onPress={() => setSheet("organize")}>
+              Session organization: {ORGANIZE_SETTING[settings.organize].label}
+            </PressButton>
+          )
+        }
       />
       <main className="team-main">
         <header className="team-main-head">
@@ -717,7 +750,7 @@ export function TeamPage({
                 }}
               />
               <PressIcon
-                label={sideShown ? "Hide the overview" : waiting.length ? `Show the overview: ${waiting.length} need you` : "Show the overview"}
+                label={sideShown ? "Hide the overview" : owed ? `Show the overview: ${owed} need you` : "Show the overview"}
                 icon={<PanelIcon />}
                 aria-expanded={sideShown}
                 subject={sideShown ? "side-hide" : "side-show"}
@@ -728,7 +761,7 @@ export function TeamPage({
                   else setDrawer(drawer === "side" ? null : "side");
                 }}
               />
-              {!sideShown && waiting.length > 0 && <Badge tone="warning">{waiting.length}</Badge>}
+              {!sideShown && owed > 0 && <Badge tone="warning">{owed}</Badge>}
             </span>
           </div>
         </header>
@@ -739,8 +772,8 @@ export function TeamPage({
             return (
               <Notice
                 key={r.id}
-                tone={r.message === SAMPLE_ONLY ? "info" : "danger"}
-                title={task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                tone={r.message === SAMPLE_ONLY || r.done ? "info" : "danger"}
+                title={r.done ? "Your last change was made" : task ? `Not done, for “${task}”` : "Your last change wasn't made"}
                 actions={
                   <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
                     OK
@@ -899,8 +932,8 @@ export function TeamPage({
             </Notice>
           ))}
         <section aria-label="Needs you">
-          <h2>{waiting.length ? `Needs you (${waiting.length})` : "Needs you"}</h2>
-          {waiting.length === 0 && !slots?.decision ? (
+          <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
+          {owed === 0 && !asking.said ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
@@ -920,7 +953,24 @@ export function TeamPage({
                   />
                 </div>
               ))}
-              {slots?.decision}
+              {outside.length > 0 && (
+                <Card title="Outside a run" status={<Badge tone="warning">Your decision</Badge>}>
+                  <CardHelp>Sessions that work on their own wait for you with these. You decide each one in Plan, in the Workbench.</CardHelp>
+                  <ul className="team-progress-tasks">
+                    {outside.map((t) => (
+                      <li key={t.id} className="team-need" data-task={t.id}>
+                        <span className="team-task-title" title={[t.title, ...t.sessions.map((s) => sessionName(data, s))].join("\n")}>
+                          {t.title}
+                        </span>
+                        <PressButton size="sm" aria-label={`Open “${t.title}” in Plan`} subject={t.id} onPress={() => openTask(t.id)}>
+                          Open
+                        </PressButton>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
+              {asked && <OrganizationPanel now={asked} part="waiting" {...asking} nameOf={nameOf} open={openSession} />}
             </div>
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
@@ -935,6 +985,19 @@ export function TeamPage({
       </Dialog>
       <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
         <Leader {...shared} section={leading} openSession={sample ? undefined : leaving(openSession)} />
+      </Dialog>
+      <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
+        <div className="ui-stack">
+          <OrganizeSetting
+            project={project.id}
+            settings={settings}
+            {...shared.control("organize")}
+            save={(mode) => void organize("organize", { to: "organize", project: project.id, organize: mode })}
+            keptAs={`organize:${project.id}`}
+          />
+          {placing.said}
+          {organization && <OrganizationPanel now={organization} part="placed" {...placing} said={null} nameOf={nameOf} open={leaving(openSession)} />}
+        </div>
       </Dialog>
       <Dialog open={sheet === "read"} title="What leaders can read" onClose={() => setSheet(null)}>
         <WhatLeadersRead {...shared} />
@@ -1022,12 +1085,16 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
       <h2>Progress</h2>
       {all.total === 0 ? (
         <p className="team-meta">
-          {data.run ? "No tasks yet. They are created when you approve the leader's plan." : "No run yet, so there are no tasks to follow."}
+          {data.run
+            ? `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
+            : data.organization
+              ? "No run yet. Tasks outside a run are followed in Plan, in the Workbench."
+              : "No run yet, so there are no tasks to follow."}
         </p>
       ) : (
         <>
           <div className="team-meter">
-            <span>Tasks done</span>
+            <span>{data.organization ? "The run's tasks done" : "Tasks done"}</span>
             <span>
               {all.done} of {all.total}
             </span>
@@ -1580,7 +1647,10 @@ export function Tasks({
           {rows(data, list)}
         </>
       ) : (
-        <EmptyState>{data.run ? "No tasks here yet. They are created when you approve a plan." : "No run yet, so no tasks."}</EmptyState>
+        <EmptyState>
+          {data.run ? "No tasks here yet. They are created when you approve a plan." : data.organization ? "No run yet." : "No run yet, so no tasks."}
+          {data.organization && " This lists a run's tasks. Those outside a run are in Plan, in the Workbench."}
+        </EmptyState>
       )}
       {earlier.map(({ of, run, waiting }) => (
         <section key={run.id} className="team-tasks" aria-label={fromRun(run)}>
