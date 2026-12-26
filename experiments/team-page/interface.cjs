@@ -222,9 +222,44 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await size([400, 270]);
   check(await onScreen(middle), "resizing returned to the top of the message list");
 
+  await size([720, 480]);
+  // Preview responses only. A previously empty list can recover a native
+  // provider without selecting it, starting it or enabling the offline example.
+  await load("?view=workspace", "light");
+  await run(`(() => {
+    const real = window.fetch;
+    window.previewActions = [];
+    window.fetch = (url, init) => {
+      if (url !== "/api/v1/workbench/native-sessions") return real(url, init);
+      const {action, project} = JSON.parse(init.body);
+      window.previewActions.push(action);
+      if (action !== "preview") return Promise.resolve(Response.json({error:"Unexpected native action"}, {status:409}));
+      const options = window.showOptions ? [{id:"sample", name:"Sample", note:"Synthetic", models:true}] : [];
+      return Promise.resolve(Response.json({project, token:"synthetic", options}));
+    };
+  })()`);
+  await focus('[aria-label="Open navigation"]');
+  await key("Space");
+  await focus('.rail [aria-label="New session"]');
+  await key("Space");
+  const provider = "dialog:modal [name=provider]";
+  await wait('document.querySelector("dialog:modal .ui-empty")?.textContent.includes("Live API requests for Claude Agent are off")', "offline status when no provider is available");
+  check(await run(`!${el(provider)}`), "empty provider selector has no usable choice");
+  await shot("no-providers");
+  await run(`window.showOptions = true;
+    [...document.querySelectorAll("dialog:modal .ui-empty button")].find(b => b.textContent === "Refresh options").focus()`);
+  await key("Space");
+  await wait(el(provider), "provider options after refresh");
+  check(await run(`(() => {
+    const select = ${el(provider)};
+    const api = Array.from(select.options).find(o => o.textContent.includes("Claude Agent"));
+    return api?.disabled && !select.value && select.querySelector('[value=sample]') && window.previewActions.every(a => a === "preview");
+  })()`), "refresh selected or activated a provider, or enabled API requests");
+  await shot("recovered-providers");
+  await key("Escape");
+
   // Exercise native Tab in both directions. A focused element behind the shade
   // can have a perfectly valid rectangle and still fail all four hit tests.
-  await size([720, 480]);
   for (const [part, first, theme] of [
     ["navigation", ".rail .search input", "dark"],
     ["inspector", '.inspection [aria-label="Collapse inspector"]', "light"],

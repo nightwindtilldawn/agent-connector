@@ -254,9 +254,7 @@ export function NewSession({
                 </>
               }
             >
-              <span role="status">
-                {option?.disabled || `No native provider is available. Live API requests for ${claudeAgent.name} are off.`}
-              </span>
+              <span role="status">{option?.disabled || `No native provider is available. Live API requests for ${claudeAgent.name} are off.`}</span>
               <br />
               Returning from Settings checks this project again.
             </EmptyState>
