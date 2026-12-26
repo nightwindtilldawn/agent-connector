@@ -41,8 +41,26 @@ import type { SeenActivity } from "./team-activity.ts";
 
 // ---- what the engine answers ----
 
-/** GET /api/v1/working-state/runs?project=… */
+/** The engine's condition on a delivery. A new epoch invalidates even a change away and back to the same leader. */
+export interface TeamTarget {
+  project: string;
+  scope: string | null;
+  run: string | null;
+  designation: string | null;
+  session: string | null;
+  epoch: number;
+}
+
+export interface TeamExecution {
+  mode: "single" | "workstreams";
+  revision: number;
+  targets: TeamTarget[];
+  unresolved?: Array<{ id: string; session: string; run: string | null; sentAt: number }>;
+}
+
+/** GET /api/v1/working-state/runs?project=…&scoped=1 */
 export interface TeamRunsAnswer {
+  execution?: TeamExecution;
   /** Pause all, for the whole app. */
   pausedAll: { paused: boolean; at: number };
   /** The agents whose sessions aren't given the tool that proposes a plan, by id. An earlier engine doesn't say. */
@@ -59,6 +77,7 @@ export interface TeamRunsAnswer {
     TeamRun & {
       tasks: TeamRunTask[];
       leaderLacks: string[];
+      latestPlan?: Pick<TeamPlan, "revision" | "state"> | null;
       work?: TeamTaskView[];
       planBlocked?: { code: string; message: string } | null;
       planStalled?: { session: string; at: number } | null;
@@ -154,6 +173,8 @@ export interface TeamAnswers {
    */
   board: Board;
   runs: TeamRunsAnswer;
+  /** Which workstream the plan, wake-ups and conversations were read for. */
+  scope?: string | null;
   /** For the run that is shown; null when there is none. */
   plans: TeamPlansAnswer | null;
   workstreams: TeamWorkstreamsAnswer["workstreams"];
@@ -182,11 +203,13 @@ export interface TeamAnswers {
 
 /** The bodies of POST /api/v1/working-state/runs. */
 export type TeamRunChange =
-  | { action: "start"; project: string; goal: string; leader: string; turnLimit: number }
+  | { action: "resolve-handoff"; project: string; id: string }
+  | { action: "execution"; project: string; mode: TeamExecution["mode"]; revision: number }
+  | { action: "start"; project: string; goal: string; leader: string; turnLimit: number; scope?: string; epoch?: number }
   | { action: "pause" | "resume" | "stop"; run: string }
   | { action: "limit"; run: string; turnLimit: number }
   /** The leader is named by its designation's id. */
-  | { action: "set-leader"; run: string; leader: string }
+  | { action: "set-leader"; run: string; leader: string; epoch?: number }
   | { action: "approve-task"; task: string; revision: number }
   /** A session's key, or null for nobody. */
   | { action: "set-reviewer"; task: string; reviewer: string | null }
@@ -221,6 +244,9 @@ export type TeamAction =
   | { to: "designate"; project: string; session: string; role: string; run: string | null }
   /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
   | { to: "scope"; request: ScopeRequest }
+  /** Previewed in the room, applied only by a second, explicit owner press. */
+  | { to: "preview-leader"; request: ScopeRequest & { session: string; epoch: number } }
+  | { to: "apply-leader"; token: string }
   /** Whether the project's sessions are placed by themselves, and the owner's decisions on places (docs/session-organization.md). */
   | { to: "organize"; project: string; organize: OrganizeMode }
   /** Agent claims from Off to Ask, on the owner's confirmation in the room (docs/team.md, "Setting Team up"). Never another mode. */
@@ -431,6 +457,11 @@ export interface EarlierRun {
 }
 
 export interface TeamPageData {
+  execution?: TeamExecution;
+  /** Rows are present only in independent mode. No target on the overview or when the workstream is unavailable. */
+  streams?: Array<{ scope: string; run: TeamRunsAnswer["runs"][number] | null; tasks: TeamTask[]; attention: string[] }>;
+  target?: TeamTarget;
+  history?: TeamRunsAnswer["runs"];
   at: number;
   project: string;
   team: TeamMode;

@@ -331,10 +331,11 @@ export const api = {
   changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
     post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
-  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode, expectedRuns?: string[]) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, expectedRuns }),
   /** Team for a project: off, or ask (docs/team.md). */
-  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode, expectedRuns?: string[]) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedRuns }),
   /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
   setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),
@@ -353,7 +354,7 @@ export const api = {
     ),
   /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
   teamRuns: (project: string, signal?: AbortSignal) =>
-    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project, scoped: "1" }), signal),
   /** The newest `limit` things a run's sessions sent about its tasks, and how many came before them. */
   teamUpdates: (run: string, limit: number, signal?: AbortSignal) =>
     get<import("../../src/api-types.ts").TeamUpdates>("/api/v1/working-state/runs/updates?" + new URLSearchParams({ run, limit: String(limit) }), signal),
@@ -366,7 +367,13 @@ export const api = {
   teamWakes: (about: { run: string } | { project: string }, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamWakesAnswer>("/api/v1/working-state/wakes?" + new URLSearchParams(about), signal),
   changeTeamWake: (change: { action: "dismiss"; wake: string }) => post<{ ok: true; result: unknown }>("/api/v1/working-state/wakes", change),
-  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/runs", change),
+  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) =>
+    post<{ ok: true; result: unknown }>(
+      change.action === "execution" || change.action === "resolve-handoff" || "epoch" in change
+        ? "/api/v1/working-state/runs/scoped"
+        : "/api/v1/working-state/runs",
+      change,
+    ),
   changeTeamPlan: (change: import("./team-contract.ts").TeamPlanChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/plans", change),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>

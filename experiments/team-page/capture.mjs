@@ -230,6 +230,44 @@ const steps = {
     world.step("lead", "Edit", { file_path: join(world.folder, "a-very-long-file-name-that-somebody-chose-for-the-page-that-signs-people-up.tsx") });
     world.does("lead", "running");
   },
+  // The independent mode walk provisions only private fixture sessions, one per live role.
+  "workstreams-begin": async () => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.trust("mobile", "corroborated");
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    const streams = ["Checkout", "Mobile app", "Help pages"].map((name) => world.stream(name));
+    for (const [i, session] of ["docs", "lead", "auth"].entries()) await world.scoped(session, ROLE.lead, streams[i]);
+    world.changed();
+    return streams;
+  },
+  "workstreams-plans": async ({ streams }) => {
+    const address = (scope) => world.runs.execution(world.project).targets.find((t) => t.scope === scope);
+    const [a,b,c] = streams;
+    for (const [scope, session] of [[null, "lead"], [a, "mobile"], [b, "lead"], [c, "auth"]])
+      if (address(scope)?.session !== world.keyOf(session)) throw Error("Wrong leader after handover");
+    const propose = async (scope, session, title, agent) => {
+      const {run, designation} = address(scope);
+      const plan = { schema:"plan/1", workstream:{existing:scope}, tasks:[planTask("check",title,{agent})] };
+      await world.call(session,"propose_plan",{run, designation,plan});
+      if (world.plans.waitingFor(run)?.revision !== 1) throw Error("Each plan starts at revision one");
+    };
+    await propose(a, "mobile", "Check tax at checkout", world.keyOf("docs"));
+    const first=world.plans.waitingFor(address(a).run);
+    await world.claims.readWaiting(world.plans.named(first.id));
+    world.plans.approve(first.id, first.revision);
+    await world.settled();
+    const claim=await accept("docs", "check");
+    await world.call("docs","report_progress",{claim,progress:"blocked",blocker:"Waiting for the tax fixture."});
+    for(const [scope, session, goal, turnLimit, title] of [[b,"lead","Verify mobile sign in.",20,"Check sign-in on mobile"],[c,"auth","Check links in the help pages.",32,"Check help links"]]) {
+      const {designation:leader,epoch}=address(scope);
+      world.runs.start(world.project,{scope,leader,goal,turnLimit,epoch});
+      await propose(scope,session,title,null);
+      world.say(session,"agent",`I drafted the plan to ${title.toLowerCase()}. Ready for your review.`);
+    }
+    world.changed();
+    return streams.map(address);
+  },
+  "workstreams-states": ({streams}) => streams.map((scope) => world.runs.list(world.project).find((r)=>world.runs.record(r.id).leaderScope===scope)?.state),
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */
   "threads-begin": async () => {

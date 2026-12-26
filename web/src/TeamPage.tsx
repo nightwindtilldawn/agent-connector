@@ -158,6 +158,8 @@ import {
 } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
+import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory } from "./TeamStreams.tsx";
+import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
   Actions,
   Avatar,
@@ -509,10 +511,12 @@ export function TeamPage({
   }, []);
   const place = placeOf(prefs, project.id);
   // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
-  const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
+  const independent = load?.state === "ready" && load.answers.runs.execution?.mode === "workstreams";
+  const workspace = independent ? JSON.stringify([project.id, place.stream]) : project.id;
+  const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? workspace : "sample"}`);
   // The goal in the form that starts a run, and where it came from when it was taken from the owner's own words.
   // Kept as the form keeps them (StartRun), by the project that is shown.
-  const goalOf = load?.state === "sample" ? load.data.project : project.id;
+  const goalOf = load?.state === "sample" ? load.data.project : workspace;
   const [, setGoal] = useUnsaved<string>(goalKey(goalOf));
   const [, setFrom] = useUnsaved<GoalFrom>(goalFromKey(goalOf));
   const [, setKeptGoals] = useUnsaved<string[]>(goalKeptKey(goalOf));
@@ -543,6 +547,7 @@ export function TeamPage({
   const [placed, setPlaced] = useState<readonly string[]>([]);
   const [refresh] = useState(() => new EventTarget());
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [leaderRequest, preview] = useState<LeaderRequest>();
   // A column that doesn't fit beside the conversation opens over it.
   const [drawer, setDrawer] = useState<"rail" | "side" | null>(null);
   const [search, setSearch] = useState<string | null>(null);
@@ -600,12 +605,22 @@ export function TeamPage({
   const team = data ? roster(data, new Set([...(unsent ?? []), ...(holds === null ? [] : [holds])])) : null;
   const canOpen = (stream: string | null) => stream === null || !!team?.workstreams.some((w) => w.id === stream) || rows.some((r) => r.id === stream);
   const shown = canOpen(place.stream) ? place.stream : null;
+  const overview = independent && shown === null;
+  const activeScope = data ? shown : place.stream;
+  const changing = independent && load.answers.scope !== shown;
   const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
   if (opened.stream !== shown) setOpened({ stream: shown, seen });
   const seenAtOpen = opened.stream === shown ? opened.seen : seen;
-  const [draft = "", setDraft] = useUnsaved<string>(messageKey(here, shown));
+  const [draft = "", writeDraft] = useUnsaved<string>(messageKey(here, shown));
+  const [address, remember] = useUnsaved<string>(`to:${messageKey(here, shown)}`);
+  const currentAddress = data?.target && JSON.stringify(data.target);
+  const readdress = !!draft && address !== currentAddress;
+  const setDraft = (text: string | undefined) => {
+    if (!text || !draft) remember(text ? currentAddress : undefined);
+    writeDraft(text);
+  };
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
   // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
   // read, the read works out itself from the board it is answered (team-source.ts): nothing an earlier read showed
@@ -614,11 +629,14 @@ export function TeamPage({
   const asks = useRef<TeamAsks>({});
   const organized = organizes(data?.organization);
   useEffect(() => {
-    asks.current = { updates, listed: context.sessions.map((s) => s.key), organized };
+    asks.current = { updates, listed: context.sessions.map((s) => s.key), organized, scope: activeScope };
   });
   useEffect(() => {
     if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
   }, [updates, refresh]);
+  useEffect(() => {
+    if (changing) refresh.dispatchEvent(new Event("change"));
+  }, [changing, refresh]);
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));
@@ -663,6 +681,11 @@ export function TeamPage({
   /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
     async (id: string, action: TeamAction) => {
+      if (action.to === "preview-leader") {
+        setSheet(null);
+        preview(action.request);
+        return false;
+      }
       const done = await room.press(here, id, action);
       refresh.dispatchEvent(new Event("change"));
       return done;
@@ -701,6 +724,28 @@ export function TeamPage({
       </div>
     );
 
+  const selectPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+    keep((now) => withPlace(now, project.id, next));
+    setSearch(null);
+    setDrawer(null);
+  };
+  if (changing)
+    return (
+      <div className="team team--plain">
+        {load.stale ? (
+          <Notice tone="danger" actions={again}>
+            Couldn't load this workstream. Nothing was sent.
+          </Notice>
+        ) : (
+          <Notice tone="neutral">Reading the workstream…</Notice>
+        )}
+        {shown && (
+          <PressButton subject="all" onPress={() => selectPlace({ stream: null, session: null })}>
+            All workstreams
+          </PressButton>
+        )}
+      </div>
+    );
   const state = pageState(data);
   const waiting = needs(data, shown);
   // What session organization asks: every question, or those about the workstream or the session that is shown.
@@ -710,7 +755,8 @@ export function TeamPage({
     waiting: organization.waiting.filter((p) => (shown === null || p.workstream === shown) && (only === null || p.session === only)),
   };
   const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
-  const owed = waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
+  const attention = overview ? (data.streams ?? []).filter((s) => s.attention.length > 0) : [];
+  const owed = attention.length + waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
   const settings = load.state === "ready" ? load.answers.board.projects.find((p) => p.project === project.id) : undefined;
   const nameOf = (s: string) => sessionName(data, s);
   const shared: Shared = {
@@ -718,7 +764,10 @@ export function TeamPage({
     send,
     // One change at a time, and none by data that isn't current: after a change of the page's own, and after a read
     // that wasn't answered, every control waits until the team has been read again.
-    control: (id) => ({ busy: sending.busy === id, disabled: fresh !== "current" || (sending.busy !== null && sending.busy !== id) }),
+    control: (id) => ({
+      busy: sending.busy === id,
+      disabled: fresh !== "current" || (independent && !!shown && !data.target && id !== "pause-all") || (sending.busy !== null && sending.busy !== id),
+    }),
     outcome: (id) =>
       sending.refused
         .filter((r) => r.id === id)
@@ -751,9 +800,16 @@ export function TeamPage({
   const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
-    keep((now) => withPlace(now, project.id, next));
-    setSearch(null);
-    setDrawer(null);
+    if (independent && next.session) next.stream = team.sessions.find((s) => s.session === next.session)?.place.workstream ?? shown;
+    if (independent && next.stream !== shown) {
+      setTab("talk");
+      setOpenTaskId(null);
+      setSheet(null);
+      preview(undefined);
+      setStripOpen(false);
+      read(TEAM_UPDATES_SHOWN);
+    }
+    selectPlace(next);
   };
   const railInline = parts.includes("streams");
   const sideInline = parts.includes("side");
@@ -763,7 +819,7 @@ export function TeamPage({
     const t = [data, ...data.earlier].flatMap((of) => of.tasks).find((x) => x.id === task);
     // An independent session's task is no run's: it is on the board.
     if (!t && hasTask(task)) return openTask(task);
-    if (t && (only !== null || (shown !== null && t.workstream !== shown))) setPlace({ stream: null, session: null });
+    if (t && (only !== null || (shown !== null && t.workstream !== shown))) setPlace({ stream: independent ? shown : null, session: null });
     setDrawer(null);
     setOpenTaskId(task);
     setTab("tasks");
@@ -782,7 +838,7 @@ export function TeamPage({
   };
   /** The card of one thing that waits, whatever it is about. Where the filter leaves it out, the filter is lifted. */
   const seeCard = (need: Need) => {
-    if (!waiting.some((n) => n.id === need.id)) setPlace({ stream: null, session: null });
+    if (!waiting.some((n) => n.id === need.id)) setPlace({ stream: independent ? shown : null, session: null });
     showSide();
     setJump({ to: "need", task: need.id });
   };
@@ -820,25 +876,40 @@ export function TeamPage({
     streamSaved(typed);
     setSheet((now) => (now === "new-stream" ? null : now));
   };
-  const destination = (state: Fresh) => ({ ...recipient(data, state), stream: shown ?? undefined });
+  const destination = (state: Fresh) => {
+    const to = recipient(data, state);
+    return { ...to, stream: shown ?? undefined, held: to.held ?? (readdress ? { why: "Check the new recipient before sending.", retry: false } : null) };
+  };
   const to = destination(fresh);
+  const sent = independent ? mail.sent.filter((m) => m.stream === shown) : mail.sent;
   const options = leaderOptions(data);
-  const items = feed(data, { stream: shown, session: only, text: search ?? "" }, mail.sent, seenAtOpen);
+  const items = feed(data, { stream: shown, session: only, text: search ?? "" }, sent, seenAtOpen);
   const end = feedEnd(items);
   const filteredBy = only !== null ? sessionName(data, only) : shown !== null ? streamName(data, shown) : null;
-  const title = tab === "plan" ? "The run's plan" : tab === "tasks" ? "Tasks and rubrics" : (filteredBy ?? "Team chat");
+  const title = overview
+    ? "All Workstreams"
+    : independent
+      ? streamName(data, shown)
+      : tab === "plan"
+        ? "The run's plan"
+        : tab === "tasks"
+          ? "Tasks and rubrics"
+          : (filteredBy ?? "Team chat");
   const working = team.sessions.filter((s) => s.state === "running").length;
   const lead = leaderState(data);
   // How many work in the project is no word on the run, nor on what was asked of the leader: it is said apart, as the project's.
   const about = [
     sample ? "Sample project" : project.name,
-    STATE[state],
+    overview ? "Independent runs" : STATE[state],
     // A leader that can't lead as things stand is said where the leader is chosen.
-    lead.state === "ready" ? "" : lead.label,
+    overview || lead.state === "ready" ? "" : lead.label,
     `Across the project: ${team.sessions.length === 1 ? "1 agent" : `${team.sessions.length} agents`}${working ? `, ${working} working` : ""}`,
   ]
     .filter(Boolean)
     .join(" · ");
+  const startTitle = independent ? `Start a run in ${streamName(data, shown)}` : data.run ? "Start another run" : "Start a run";
+  const leaderTitle = independent ? `Leader for ${streamName(data, shown)}` : "Leader";
+  if (overview && (sheet === "start" || sheet === "who-leads")) setSheet(null);
   const live = runOpen(data);
   const note = !live
     ? "A message is ordinary chat and gives nobody a task. A team run gives the leader a goal, and assigns work once you approve its plan."
@@ -850,6 +921,7 @@ export function TeamPage({
   return (
     <div
       className="team"
+      key={workspace}
       ref={roomRef}
       data-state={state}
       data-sample={sample || undefined}
@@ -907,70 +979,76 @@ export function TeamPage({
             </Badge>
           )}
           <div className="team-main-tools">
-            <Segmented
-              label="What to show"
-              size="sm"
-              value={tab}
-              onChange={setTab}
-              options={[
-                ["talk", "Conversation"],
-                ["plan", "Plan"],
-                ["tasks", "Tasks and rubrics"],
-              ]}
-            />
-            <Menu
-              label="Leader"
-              align="end"
-              variant={data.leader ? "secondary" : "primary"}
-              icon={<LeaderIcon />}
-              className="team-leader-menu"
-              disabled={shared.control("choose-leader").disabled}
-              items={options.map((o, i) => ({
-                id: o.session,
-                label: o.label,
-                tail: o.mark === null ? undefined : `· ${o.mark}`,
-                title: o.name,
-                subject: o.subject,
-                help: o.help,
-                mark: <Avatar size="sm" agent={agentOf(o.session)} />,
-                checked: o.current,
-                disabled: !o.current && o.action === null,
-                group: o.other && !options[i - 1]?.other ? "Other sessions" : i === 0 ? "Sessions in this project" : undefined,
-              }))}
-              onChoose={(session) => {
-                const chosen = options.find((o) => o.session === session);
-                if (chosen?.action && !chosen.current) send("choose-leader", chosen.action);
-              }}
-              footer={(close) => (
-                <PressButton
-                  variant="quiet"
-                  role="menuitem"
-                  tabIndex={-1}
-                  subject="who-leads"
-                  onPress={() => {
-                    close();
-                    seeLeader();
+            {!overview && (
+              <>
+                <Segmented
+                  label="What to show"
+                  size="sm"
+                  value={tab}
+                  onChange={setTab}
+                  options={[
+                    ["talk", "Conversation"],
+                    ["plan", "Plan"],
+                    ["tasks", "Tasks and rubrics"],
+                  ]}
+                />
+                <Menu
+                  label="Leader"
+                  align="end"
+                  variant={data.leader ? "secondary" : "primary"}
+                  icon={<LeaderIcon />}
+                  className="team-leader-menu"
+                  disabled={shared.control("choose-leader").disabled}
+                  items={options.map((o, i) => ({
+                    id: o.session,
+                    label: o.label,
+                    tail: o.mark === null ? undefined : `· ${o.mark}`,
+                    title: o.name,
+                    subject: o.subject,
+                    help: o.help,
+                    mark: <Avatar size="sm" agent={agentOf(o.session)} />,
+                    checked: o.current,
+                    disabled: !o.current && o.action === null,
+                    group: o.other && !options[i - 1]?.other ? "Other sessions" : i === 0 ? "Sessions in this project" : undefined,
+                  }))}
+                  onChoose={(session) => {
+                    const chosen = options.find((o) => o.session === session);
+                    if (chosen?.action && !chosen.current) send("choose-leader", chosen.action);
                   }}
+                  footer={(close) => (
+                    <PressButton
+                      variant="quiet"
+                      role="menuitem"
+                      tabIndex={-1}
+                      subject="who-leads"
+                      onPress={() => {
+                        close();
+                        seeLeader();
+                      }}
+                    >
+                      Leader details…
+                    </PressButton>
+                  )}
                 >
-                  Leader details…
-                </PressButton>
-              )}
-            >
-              <span className="team-leader-name">
-                {data.leader ? <NameOf data={data} session={data.leader.session} before="Leader · " /> : "Choose a leader"}
-              </span>
-            </Menu>
+                  <span className="team-leader-name">
+                    {data.leader ? <NameOf data={data} session={data.leader.session} before="Leader · " /> : "Choose a leader"}
+                  </span>
+                </Menu>
+              </>
+            )}
             <span className="team-main-icons">
-              <PressIcon
-                label={search === null ? "Search the conversation" : "Close the search"}
-                icon={<SearchIcon />}
-                aria-pressed={search !== null}
-                subject={search === null ? "search" : "search-close"}
-                onPress={() => {
-                  setSearch(search === null ? "" : null);
-                  setTab("talk");
-                }}
-              />
+              {!overview && (
+                <PressIcon
+                  label={search === null ? "Search the conversation" : "Close the search"}
+                  icon={<SearchIcon />}
+                  aria-pressed={search !== null}
+                  subject={search === null ? "search" : "search-close"}
+                  onPress={() => {
+                    setSearch(search === null ? "" : null);
+                    setTab("talk");
+                  }}
+                />
+              )}
               <PressIcon
                 label={sideShown ? "Hide the overview" : owed ? `Show the overview: ${owed} need you` : "Show the overview"}
                 icon={<PanelIcon />}
@@ -989,6 +1067,11 @@ export function TeamPage({
         </header>
         <div className="team-top">
           {sheet !== "who-leads" && shared.outcome("choose-leader")}
+          {independent && !!shown && !data.target && (
+            <Notice tone="warning" actions={again}>
+              Workstream unavailable or changing. Check again before acting.
+            </Notice>
+          )}
           {/* Team on, agent claims Off: the step the project's setup has is here too, so nothing sends the owner elsewhere. */}
           {load.state === "ready" && data.mode === "off" && (
             <ClaimsOff
@@ -1045,7 +1128,7 @@ export function TeamPage({
               {making.why} What you typed is still in the form.
             </Notice>
           )}
-          {tab === "talk" && (search !== null || filteredBy !== null) && (
+          {!overview && tab === "talk" && (search !== null || filteredBy !== null) && (
             <div className="team-filter">
               {search !== null && (
                 <TextField
@@ -1063,14 +1146,16 @@ export function TeamPage({
                     ? `Team activity for ${filteredBy}.`
                     : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
-                    Show everything
+                    {independent ? "All workstreams" : "Show everything"}
                   </PressButton>
                 </p>
               )}
             </div>
           )}
         </div>
-        {tab === "talk" ? (
+        {overview ? (
+          <AllWorkstreams {...shared} openSession={openSession} open={(stream) => setPlace({ stream, session: null })} />
+        ) : tab === "talk" ? (
           <Scroller
             short={short}
             key={JSON.stringify([shown, only])}
@@ -1127,50 +1212,68 @@ export function TeamPage({
           <div className="team-scroll-wrap">
             <div className="team-scroll team-scroll--page">
               {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
+              {tab === "plan" && <RunHistory data={data} />}
               {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} heading={jumpedTo} openTask={openTask} inPlan={inPlan} />}
             </div>
           </div>
         )}
-        <TeamNow
-          data={data}
-          sent={mail.sent}
-          stream={shown}
-          session={only}
-          current={sample || fresh !== "stale"}
-          fixed={sample ? data.at : undefined}
-          narrow={!railInline}
-          short={short}
-          whole={stripOpen}
-          onWhole={setStripOpen}
-          list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
-          openSession={sample ? undefined : openSession}
-          seePlan={seePlan}
-          seeNeed={seeCard}
-          seeTask={seeTask}
-          seeTasks={() => {
-            setPlace({ stream: null, session: null });
-            setTab("tasks");
-          }}
-        />
-        <footer className="team-compose">
-          <TeamComposer
-            data={data}
-            to={to}
-            toNow={() => destination(fresh === "stale" ? fresh : room.fresh())}
-            sent={mail.sent}
-            send={mail.send}
-            draft={draft}
-            setDraft={setDraft}
-            note={note}
-            shortRoom={short}
-            // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
-            startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
-            field={field}
-            onFix={(fix) =>
-              fix === "refresh" ? refresh.dispatchEvent(new Event("change")) : fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session)
-            }
-          />
-        </footer>
+        {!overview && (
+          <>
+            <TeamNow
+              data={data}
+              sent={sent}
+              stream={shown}
+              session={only}
+              current={sample || fresh !== "stale"}
+              fixed={sample ? data.at : undefined}
+              narrow={!railInline}
+              short={short}
+              whole={stripOpen}
+              onWhole={setStripOpen}
+              list={tab !== "talk" ? "none" : railInline ? "open" : "folded"}
+              openSession={sample ? undefined : openSession}
+              seePlan={seePlan}
+              seeNeed={seeCard}
+              seeTask={seeTask}
+              seeTasks={() => {
+                setPlace({ stream: independent ? shown : null, session: null });
+                setTab("tasks");
+              }}
+            />
+            <footer className="team-compose">
+              {readdress && data.leader && (
+                <Notice
+                  tone="warning"
+                  actions={
+                    <PressButton size="sm" subject={pressOn(data, ["draft", draft])} onPress={() => remember(currentAddress)}>
+                      Use this recipient
+                    </PressButton>
+                  }
+                >
+                  The leader or run changed. This draft would go to {to.name}
+                  {shown && ` in ${streamName(data, shown)}`}.
+                </Notice>
+              )}
+              <TeamComposer
+                data={data}
+                to={to}
+                toNow={() => destination(fresh === "stale" ? fresh : room.fresh())}
+                sent={sent}
+                send={mail.send}
+                draft={draft}
+                setDraft={setDraft}
+                note={note}
+                shortRoom={short}
+                // What is typed becomes the goal, and stays in the field: closing the form loses nothing.
+                startRun={live ? undefined : () => (draft.trim() ? startFrom("draft", draft.trim()) : setSheet("start"))}
+                field={field}
+                onFix={(fix) =>
+                  fix === "refresh" ? refresh.dispatchEvent(new Event("change")) : fix === "choose-leader" ? seeLeader() : to.session && openSession(to.session)
+                }
+              />
+            </footer>
+          </>
+        )}
       </main>
       <aside className="team-side" aria-label="Decisions and run status" ref={side} hidden={!sideShown}>
         {sideInline && (
@@ -1184,7 +1287,7 @@ export function TeamPage({
         <div className="team-side-head">
           <h2>Overview</h2>
           <Badge tone={state === "running" ? "success" : state === "limit" ? "warning" : "neutral"} icon={state === "limit"}>
-            {STATE[state]}
+            {overview ? "Project" : STATE[state]}
           </Badge>
           <PressButton
             size="sm"
@@ -1198,19 +1301,28 @@ export function TeamPage({
         </div>
         {shared.outcome("pause-all")}
         {/* Pause all is said at the top of every view (PausedNotice.tsx). A sample's isn't the app's, so it is said here. */}
-        {notices(data)
-          .filter((n) => sample || n.id !== "paused-all")
-          .map((n) => (
-            <Notice key={n.id} tone={n.tone} title={n.title} live={false}>
-              {n.text}
-            </Notice>
-          ))}
+        {!overview &&
+          notices(data)
+            .filter((n) => sample || n.id !== "paused-all")
+            .map((n) => (
+              <Notice key={n.id} tone={n.tone} title={n.title} live={false}>
+                {n.text}
+              </Notice>
+            ))}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
           {owed === 0 && !asking.said ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
+              {attention.map(({ scope, attention }) => (
+                <div key={scope}>
+                  <PressButton size="sm" subject={scope} onPress={() => setPlace({ stream: scope, session: null })}>
+                    {streamName(data, scope)}
+                  </PressButton>
+                  <p className="team-meta">{attention.join(" · ")}</p>
+                </div>
+              ))}
               {waiting.map((n) => (
                 <div key={n.id} className="team-need" data-task={"task" in n ? n.task : undefined} data-need={n.id}>
                   <NeedCard
@@ -1249,16 +1361,26 @@ export function TeamPage({
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
         </section>
-        <Progress data={data} rows={rows} seeTask={seeTask} />
-        <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />
+        {!overview && <Progress data={data} rows={rows} seeTask={seeTask} />}
+        {!overview && <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />}
+        {data.target?.run && (
+          <TeamWorkers
+            key={data.target.run}
+            run={data.target.run}
+            disabled={fresh !== "current" || sending.busy !== null}
+            onChange={() => refresh.dispatchEvent(new Event("change"))}
+          />
+        )}
+        {(!independent || overview) && <ExecutionSetting {...shared} />}
       </aside>
 
-      <Dialog open={sheet === "start"} title={data.run ? "Start another run" : "Start a run"} onClose={() => setSheet(null)}>
+      {leaderRequest && <LeaderPreview {...shared} request={leaderRequest} close={() => preview(undefined)} />}
+      <Dialog open={sheet === "start"} title={startTitle} onClose={() => setSheet(null)}>
         <p className="team-meta">A run gives the team a goal. Its leader proposes a plan, and nothing is assigned until you approve it.</p>
         <StartRun
           {...shared}
           openMessaging={leaving(openMessaging)}
-          sent={mail.sent}
+          sent={sent}
           done={(started, from) => {
             setSheet(null);
             // The run has what was typed as a message and never sent, so it isn't left there to be sent as well.
@@ -1266,7 +1388,7 @@ export function TeamPage({
           }}
         />
       </Dialog>
-      <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
+      <Dialog open={sheet === "who-leads"} title={leaderTitle} onClose={() => setSheet(null)}>
         <Leader
           {...shared}
           section={leading}
@@ -1485,6 +1607,8 @@ export function ClaimsOff({
 
 // ---- the leader ----
 
+const scopeKey = (data: TeamPageData) => (data.streams ? JSON.stringify([data.project, data.target?.scope]) : data.project);
+
 export function Leader({
   data,
   send,
@@ -1508,23 +1632,33 @@ export function Leader({
     `${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`,
     stands,
     data.candidates && [...choices, ...others.map((o) => o.session)],
-    `leader:${data.project}`,
+    `leader:${scopeKey(data)}`,
   );
   const change = pick.value ? leaderChange(data, pick.value) : null;
   // One that no list has: its key, checked by the engine like any other.
-  const [typed = "", setTyped] = useUnsaved<string>(`leader-key:${data.project}`);
+  const [typed = "", setTyped] = useUnsaved<string>(`leader-key:${scopeKey(data)}`);
   const type = (key: string) => setTyped(key || undefined);
   const entered = SESSION_KEY.test(typed.trim()) ? typed.trim() : "";
   const byKey = entered ? leaderChange(data, entered) : null;
   const why = [change, byKey].find((c) => c?.label === null);
-  const lane = data.leader ? data.leader.scope : (data.runScope?.workstream ?? null);
+  const lane = data.target?.scope ?? data.leader?.scope ?? data.runScope?.workstream ?? null;
   return (
     <section className="team-leader" aria-label="Leader" ref={section}>
       <h2>Leader</h2>
       <StatusList wrap>
         <StatusItem
           tone={leader.tone}
-          label={data.leader ? <Who data={data} session={data.leader.session} /> : runOpen(data) ? "Nobody leads this run" : "Nobody leads this project"}
+          label={
+            data.leader ? (
+              <Who data={data} session={data.leader.session} />
+            ) : data.streams ? (
+              "Nobody leads this workstream"
+            ) : runOpen(data) ? (
+              "Nobody leads this run"
+            ) : (
+              "Nobody leads this project"
+            )
+          }
           value={leader.label}
           note={leader.note ?? (data.leader ? `${leaderMode(data.leader)}.` : undefined)}
         />
@@ -2854,15 +2988,16 @@ export function StartRun({
   const { leaders, why, without } = startLeaders(data);
   // Everything the owner entered here is the window's, and none of it this form's: the goal, the limit and the leader
   // are still there when the dialog around the form was closed, by them or to open something else, and opened again.
-  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(goalKey(data.project));
-  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(data.project));
-  const [kept = [], setKept] = useUnsaved<string[]>(goalKeptKey(data.project));
+  const key = scopeKey(data);
+  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(goalKey(key));
+  const [from, setFrom] = useUnsaved<GoalFrom>(goalFromKey(key));
+  const [kept = [], setKept] = useUnsaved<string[]>(goalKeptKey(key));
   const keepOnly = (goals: string[]) => setKept(goals.length ? goals : undefined);
   const asked = alreadyAsked(goal, from, sent);
   const over = goal.trim().length - TEAM_LIMITS.goalChars;
-  const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${data.project}`);
+  const [limit = String(TEAM_DEFAULTS.turnLimit), setLimit] = useUnsaved<string>(`start-limit:${key}`);
   const keys = [...new Set(leaders.map(leaderKey))];
-  const pick = usePick(data.project, "", keys, `start-leader:${data.project}`);
+  const pick = usePick(key, "", keys, `start-leader:${key}`);
   // The first one shown is a choice as well: it isn't swapped for another behind the owner's back.
   if (!pick.value && !pick.dropped && keys.length) pick.choose(keys[0]);
   const leader = leaders.find((l) => leaderKey(l) === pick.value);
@@ -2871,7 +3006,17 @@ export function StartRun({
   const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
   const start: TeamAction | null = leader
-    ? { to: "runs", change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted } }
+    ? {
+        to: "runs",
+        change: {
+          action: "start",
+          project: data.project,
+          goal: goal.trim(),
+          leader: leader.designation,
+          turnLimit: wanted,
+          ...(data.target?.scope && { scope: data.target.scope, epoch: data.target.epoch }),
+        },
+      }
     : null;
   return (
     <div className="ui-stack">
@@ -2959,7 +3104,7 @@ export function StartRun({
               setLimit(undefined);
               pick.forget();
               setFrom(undefined);
-              keepOnly(keptBeside(goal, keptGoals(data.project)));
+              keepOnly(keptBeside(goal, keptGoals(key)));
               done?.(goal.trim(), from);
             }
           }}

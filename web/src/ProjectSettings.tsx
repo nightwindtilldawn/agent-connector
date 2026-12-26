@@ -9,7 +9,7 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, expectedRuns, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OrganizeSetting } from "./SessionOrganization.tsx";
 import { ORGANIZE_SETTING } from "./session-places.ts";
@@ -62,9 +62,10 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
             {/* Either button leaves with this note, so the keyboard goes back to the setting. A refused change keeps the note. */}
             <Action
               primary
+              subject={JSON.stringify([project, mode, next, run])}
               act={() => {
                 select.current?.focus();
-                act(() => api.setProjectMode(project, next));
+                act(() => api.setProjectMode(project, next, next === "off" && team ? expectedRuns(run) : undefined));
               }}
             >
               Change to {MODES[next].label}
