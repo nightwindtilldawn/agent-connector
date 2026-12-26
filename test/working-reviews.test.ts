@@ -1571,9 +1571,18 @@ test("a ledger with settings, designations, offers, claims and proposals upgrade
       // The settings table has the triggers it had, word for word; so has every other table, but for the one this
       // milestone replaces. No temporary table is left behind.
       const now = triggers(db as never);
-      // Beside them only session organization's own, which turn that setting off and no other (migration 45).
+      // Subsequent migrations add organization controls (45), scoped target invalidation (46)
+      // and revocation of delegated worker grants if designated offers are disabled (47).
       const added = onSettings(db as never).filter((name) => !hadOnSettings.includes(name));
-      assert.deepEqual(added, ["work_project_settings_organize_needs_team", "work_project_settings_organize_off", "work_project_settings_organize_team_first"]);
+      assert.match(now.get("team_target_policy")!, /INSERT INTO team_target_events/);
+      assert.match(now.get("team_worker_offers")!, /UPDATE team_worker_grants SET revoked/);
+      assert.deepEqual(added, [
+        "team_target_policy",
+        "team_worker_offers",
+        "work_project_settings_organize_needs_team",
+        "work_project_settings_organize_off",
+        "work_project_settings_organize_team_first",
+      ]);
       assert.equal(onSettings(db as never).length, hadOnSettings.length + added.length);
       for (const [name, sql] of hadTriggers)
         if (name === "work_designations_one_holder") {
