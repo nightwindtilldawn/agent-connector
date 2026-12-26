@@ -2,6 +2,7 @@
 // owner's edit of it, and the revisions before it. Approving names exactly the revision shown (docs/team.md, "Plans").
 import { useEffect, useId } from "react";
 import { type PlanProposal, TEAM_LIMITS } from "../../src/api-types.ts";
+import { Markdown } from "./markdown.tsx";
 import type { PlanCard, TeamAction, TeamPageData } from "./team-contract.ts";
 import { LOST } from "./team-pick.ts";
 import {
@@ -108,7 +109,7 @@ function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: Pla
             {t.reviewer ? <Who data={data} session={t.reviewer} /> : "nobody named"}
             {t.dependencies.length > 0 && ` · After: ${quoted(t.dependencies.map(titleOf))}`}
           </span>
-          <span className="team-agent-text">{t.objective}</span>
+          <Markdown text={t.objective} />
           <ul className="team-reasons" aria-label="Done when">
             {t.acceptance.map((c, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: a criterion is its position, and two may read the same

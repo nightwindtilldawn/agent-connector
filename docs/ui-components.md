@@ -241,6 +241,43 @@ for what has no component of its own:
 Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
 do. A state that is fine shows no warning colour at all.
 
+### An agent's words
+
+Agents write Markdown. Every view that shows an agent's words draws them with one renderer, `web/src/markdown.tsx`, so an answer looks the same in Team, the Workbench and Messages, whichever provider wrote it. Don't show an agent's text in a plain `<p>` or `<pre>`, and don't write a second renderer.
+
+| Component | Use |
+| --- | --- |
+| `Markdown` | An answer, a message, a plan or a task's objective, whole |
+| `FoldedMarkdown` | An answer in a feed where other things follow it: shown to a height, with "Show more". All of it stays in the page: a screen reader reads it whole, and the Tab key reaching the hidden part opens it. |
+| `MarkdownLine` | A short text inside a sentence of the page's own (a report's summary, a reason, a note): its bold, code and links, and no blocks |
+| `Fold` (`rich/Fold.tsx`) | The same folding for something that isn't Markdown, such as a long message of the owner's |
+
+It draws headings (an answer's first level is the page's third), nested and numbered lists, task lists, tables, quotes, rules, footnotes, links, bold, italics, strikethrough, inline code, code blocks with their language's colours and Copy, and two kinds of picture:
+
+- **A `mermaid` block** is drawn as a diagram, with "Show code", "Open larger" and Copy. It is read by Mermaid 13, in the page's own colours.
+- **A `chart` block** is drawn as a chart, with "Show data" (all its values as a table) and Copy. It is JSON in Chart.js's shape, or flat:
+
+  ```json
+  { "type": "bar", "title": "Failed payments per day", "unit": "", "labels": ["Mon", "Tue"],
+    "series": [{ "name": "Before", "values": [38, 41] }, { "name": "After", "values": [12, null] }] }
+  ```
+
+  `type` is `bar`, `line`, `area` or `pie`; `stacked` and `horizontal` (bars) are optional; `null` is a missing value. A chart that would mislead is refused: two scales, mixed kinds, a pie of negative values, more than 8 series.
+
+A block that can't be drawn is shown as code with the reason. One whose end isn't written yet is code until it is complete.
+
+What an agent writes is only ever text on the page:
+
+- The text is read into a tree and drawn as React elements. No HTML string is made from it, and HTML in it is shown as typed (a `<br>` is a line break).
+- Nothing is loaded. A picture's address is shown as a link: loading it would tell that address the owner reads this, and the app sends its key with requests to its own engine.
+- A link opens a web page (`http`, `https`) in the browser, and shows its address on hover. Any other target is written out beside its words and isn't a link.
+- A diagram is made in a worker, with a time limit, and shown as an image, in which nothing runs.
+- Text beyond the reader's limits (100,000 characters, 4,000 lines, thousands of loose marks in one paragraph) is shown as written.
+
+Some text stays exactly as written, because the owner decides on it to the letter: a command or file change that waits for approval, a held message, a tool's output, and what the owner typed. A plan that waits for approval is drawn, with "As the agent wrote it" below it.
+
+Its styles are in `web/src/rich/rich.css`. A view sets the size of the text around an answer; it doesn't restyle the answer's parts. The colours of code and of a chart's series are there too, once for each theme. `test/rich-text.test.ts` checks their contrast, and draws `experiments/rich-text/*.md`, which have one of everything.
+
 ## Exceptions
 
 - **Switch knob.** A switch's knob is white while off in both themes, as Windows draws it, so `--switch-knob` is a

@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
+import { Markdown } from "./markdown.tsx";
+import { Disclosure } from "./ui/index.ts";
 
 /** Agents whose answer can carry the user's words back with a denial. */
 const DENY_WITH_WORDS = new Set(["claude", "codex"]);
@@ -220,7 +222,13 @@ function Plan({ request, busy, send }: Props) {
   const [feedback, setFeedback] = useState("");
   return (
     <>
-      <pre className="card-detail plan">{request.plan}</pre>
+      <div className="card-detail card-plan">
+        <Markdown text={request.plan ?? ""} />
+      </div>
+      {/* What is approved is the plan's text: it is here as the agent wrote it, links and comments included. */}
+      <Disclosure summary="As the agent wrote it">
+        <pre className="card-detail">{request.plan}</pre>
+      </Disclosure>
       <div className="card-reply">
         <input
           aria-label="Feedback for the plan"
