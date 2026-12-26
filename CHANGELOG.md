@@ -18,6 +18,14 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- An offline study of [request-level reservations in the Billing Ledger](experiments/billing-ledger-requests/README.md),
+  with a [measured comparison of three ways to write it](experiments/billing-ledger-requests/architecture.md): agents
+  writing SQLite directly, the Engine's main thread, and a worker thread. It also says
+  [what changes when the budget is followed closely and not to the cent](experiments/billing-ledger-requests/close-budget.md):
+  three pauses that are no longer needed, a simpler way to keep up with many requests, and how far over the budget
+  each form ran. Experiments and a recommendation only. No production billing code, provider, key or paid request is
+  involved.
+
 - **Claude Agent API billing, offline.** Try a sample prompt, a one-time edit decision, parallel requests and a missing usage report in Usage & Billing. Agents lists the requirements for live use. The [offline route](docs/api-funded-routes.md) checks Monitored Budget and gateway accounting on synthetic data. No live requests or credentials are enabled.
 
 - **The Team room keeps the conversation in sight in short and zoomed windows.** At 200% zoom in a 1280 by 720 window, the strip over the composer left 8 pixels of the conversation, and its words ran into the strip's. In a smaller window the composer ran off the page. Now at least 120 pixels of the conversation are always there with nothing over them, also with the strip opened, a notice, "Jump to latest" or a draft that grows, and an owner who reads back keeps the line they are at. In a short room the header and the strip take one line each, and the strip opens with a press and folds again for an owner who writes. Where even that is too much the whole column scrolls. `capture.mjs --only room --room short` and `--room writing` measure what can really be seen, at 640 by 360, 480 by 320 and other sizes.
