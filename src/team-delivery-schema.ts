@@ -9,6 +9,16 @@ export function teamDeliverySchema(db: Db): void {
     ) WITHOUT ROWID;
     CREATE TRIGGER team_delivery_fixed BEFORE UPDATE ON team_delivery_bindings
       BEGIN SELECT RAISE(ABORT, 'A delivery never changes its original run.'); END;
+    CREATE TRIGGER team_delivery_kept BEFORE DELETE ON team_delivery_bindings
+      WHEN EXISTS (SELECT 1 FROM agent_messages WHERE id = OLD.message)
+      BEGIN SELECT RAISE(ABORT, 'A delivery binding stays with its message.'); END;
+    -- Historical single-mode turns may span several projects. A scoped debit only belongs to its bound run.
+    CREATE TRIGGER team_delivery_debit BEFORE INSERT ON team_turns
+      WHEN EXISTS (SELECT 1 FROM team_delivery_bindings WHERE message = NEW.message AND run IS NOT NULL AND run <> NEW.run)
+        OR (EXISTS (SELECT 1 FROM team_runs r JOIN team_parallel p ON p.project = r.project WHERE r.id = NEW.run)
+           AND NOT EXISTS (SELECT 1 FROM team_delivery_bindings b JOIN team_membership m ON m.session = b.recipient
+             WHERE b.message = NEW.message AND b.run = NEW.run AND m.run = b.run AND m.epoch = b.recipient_epoch))
+      BEGIN SELECT RAISE(ABORT, 'A Team turn needs the original run and recipient.'); END;
     CREATE INDEX team_delivery_recipient ON team_delivery_bindings(recipient);
     -- As with the turn record, an unresolved handoff can outlive retained journal text and metadata.
     CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages

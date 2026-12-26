@@ -31,6 +31,8 @@ import type { Db } from "./db.ts";
 import { executionMode, executionPolicy, executionError, assertParticipant, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { askFirst } from "./transaction.ts";
 import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
+import { boundDelivery, captureDelivery, deliveryBinding, placementRefusal, validateDelivery } from "./team-delivery.ts";
+import { checkoutHeld, executionMode } from "./team-execution.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";
@@ -340,9 +342,12 @@ export class TeamRuns {
     this.clock = deps.clock ?? Date.now;
     this.limiter = {
       id: "team",
+      capture: (intent) => captureDelivery(db, intent),
+      validate: (request) => validateDelivery(db, request),
+      bound: (message) => boundDelivery(db, message),
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
+      reserve: (request) => (request.delivers ? this.admit(request) : (validateDelivery(db, request) ?? { ok: true })),
       claim: (request) => this.admit(request),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
       recheck: (request) =>
@@ -1047,15 +1052,11 @@ export class TeamRuns {
   // ---- the turn limit and the pauses, for the messenger ----
 
   /**
-   * Decides one delivery by what stands now, and reserves its turn: asked inside the transaction that allows the
-   * delivery, and again as the last look before its handoff. Both times it reads the same things, as they are then:
-   * Pause all, the recipient's project, the run there that hasn't ended (whichever run that is now), its pause and
-   * its limit. So a run started, paused or replaced while a delivery waited is not bypassed, nor is the run of a
-   * project the recipient came to be in meanwhile: a delivery that holds no turn of the run that exists now reserves
-   * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
-   * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
+   * Reserve in the deciding transaction and check again at each handoff. In workstreams mode the recipient alone
+   * selects the run and can't move a delivery to a new run. A paused sender can't start a turn elsewhere. A pair
+   * with no participation remains ordinary traffic. The owner's messages are never counted or held.
    *
-   * One rule says which runs have a say (Projects.whereNow). The projects the recipient may belong to are the ordinary
+   * Single mode keeps its existing accounting. The projects the recipient may belong to are the ordinary
    * placement's and the strict lookup's: a run in either holds the delivery and counts it, and so do both when both
    * have one. Any other run's project may still claim it, by its list of worktrees or, when the strict lookup found no
    * project, by the last turn counted for its folder. Lying inside a project is evidence only for the nearest one. Then
@@ -1067,16 +1068,29 @@ export class TeamRuns {
    * message was allowed for any more, nothing is sent. With no run having a say, a move changes nothing here. After a
    * look at the recipient's folder the messenger asks its guards again itself, by where both are now, and says of no move.
    */
-  private admit(request: Omit<DeliveryRequest, "to"> & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
+  private admit(request: DeliveryRequest & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
     const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return refused(TEAM_REFUSALS.pausedAll);
+    const binding = deliveryBinding(this.db, request);
+    if ("ok" in binding) return binding;
+    const misplaced = placementRefusal(this.db, binding, request);
+    if (misplaced) return misplaced;
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
     const where = request.where();
     const counted = typeof where.project === "string" ? undefined : this.lastCountedIn(where);
-    const its = open.filter((r) => where.projects.includes(r.project));
-    if (open.some((r) => !its.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    const placed = open.filter((r) => where.projects.includes(r.project));
+    if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
+    if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
+    const its = scoped ? placed.filter((r) => r.id === binding.run) : placed;
+    if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
+      return refused("The sender's Team run is paused. Wait for the owner to resume it.");
+    if (binding.sender_run && !binding.run)
+      return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
+    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder))
+      return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
     // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;
     if (moved?.who === "recipient") return refused(moved.how === "moved" ? TEAM_REFUSALS.recipientMoved : TEAM_REFUSALS.unplaced);
@@ -1113,7 +1127,7 @@ export class TeamRuns {
   /**
    * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back,
    * whether the client refused the message at the handoff or after taking it; an uncertain outcome keeps it, for
-   * good. A turn given back stays so, and a repeated call changes nothing. A delivery that waited through a run's
+   * good. A turn given back stays so, and a repeated call changes nothing. In single mode a delivery that waited through a run's
    * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {

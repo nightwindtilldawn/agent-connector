@@ -48,6 +48,8 @@ import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { deliveryDraining } from "../src/team-delivery-schema.ts";
+import { deliveryRun } from "./team/delivery-scope.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-runs-"));
 /** Releases of files a test still holds (locked, below): a failing test must not keep the folder from being removed. */
@@ -895,6 +897,232 @@ test("a reply that waits for get_replies uses no turn; its native fallback reser
     [[answer.id, "retrieved"]],
   );
   assert.equal(s.runs.run(run.id)!.turnsUsed, 3);
+});
+
+// ---- Workstream delivery isolation ----
+
+function scoped(opts: Parameters<typeof setup>[0] = {}) {
+  const s = setup(opts);
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1", 12);
+  const b = deliveryRun(s.db, s.ids.P1, "beta:b2", 20);
+  const c = deliveryRun(s.db, s.ids.P1, "alpha:a2", 3);
+  const used = () => [a, b, c].map(({ id }) => s.runs.run(id)!.turnsUsed);
+  const remove = (run: string) => s.db.prepare("UPDATE team_runs SET leader = NULL WHERE id = ?").run(run);
+  const restore = ({ id, leader }: typeof a) => s.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader, id);
+  s.alpha.sessions.free = P1;
+  s.beta.sessions.free = P1;
+  return { ...s, a, b, c, used, remove, restore };
+}
+const unassigned = who("alpha", "free", P1);
+
+test("workstream delivery counts once, keeps three budgets independent, and never uses the sender's budget", async () => {
+  const s = scoped({ policy: { sendsPerMinute: 60 } });
+  for (let i = 0; i < 12; i++) {
+    const sent = await s.send(A2, toA1, "for A");
+    assert.equal(sent.state, "queued", sent.reason);
+    s.seen(s.alpha, sent.id!);
+    assert.deepEqual(s.used(), [i + 1, 0, 0]);
+  }
+  assert.equal((await s.send(A2, toA1, "over A's limit")).state, "denied");
+  s.runs.pause(s.a.id);
+  assert.equal((await s.send(A1, toB2, "paused sender")).state, "denied");
+  assert.equal((await s.send(A2, toA1, "paused recipient")).state, "denied");
+  for (let i = 0; i < 20; i++) {
+    const sent = await s.send(A2, toB2, "for B");
+    assert.equal(sent.state, "queued", sent.reason);
+    s.seen(s.beta, sent.id!);
+    assert.deepEqual(s.used(), [12, i + 1, 0]);
+  }
+  assert.equal((await s.send(unassigned, toB2, "over B's limit")).state, "denied");
+  const direct = await s.owner(toA1, "from owner");
+  assert.equal(direct.state, "queued");
+  s.seen(s.alpha, direct.id!);
+  s.runs.stop(s.a.id);
+  assert.equal((await s.send(A2, toA1, "no run left to charge")).state, "denied");
+  assert.equal((await s.send(unassigned, { agent: "beta", sessionId: "free" }, "unrelated")).state, "queued");
+  assert.equal((await s.send(unassigned, { agent: "alpha", sessionId: "a2" }, "for C")).state, "queued");
+  assert.deepEqual(s.used(), [12, 20, 1]);
+  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 33);
+});
+
+test("workstream delivery freezes both generations before eligibility and first contact, including a no-run sender", async () => {
+  for (const side of ["sender", "recipient", "none", "new run"] as const) {
+    const s = scoped({ policy: { firstContactApproval: true } });
+    if (side === "none") s.remove(s.a.id);
+    const held = await s.send(A1, toB2, "approval needed");
+    assert.equal(held.state, "held", held.reason);
+    if (side === "new run") {
+      s.runs.stop(s.b.id);
+      s.b.start();
+    } else {
+      const endpoint = side === "recipient" ? s.b : s.a;
+      if (side !== "none") s.remove(endpoint.id);
+      s.restore(endpoint);
+    }
+    const result = await s.messenger.approve(held.id!);
+    assert.equal(result.state, "denied", side);
+    assert.equal(s.projects.pairApproved("alpha:a1", "beta:b2"), false);
+    assert.equal(s.messenger.journal.get(held.id!)!.text, null);
+    assert.deepEqual(s.used(), [0, 0, 0]);
+  }
+  const s = scoped();
+  const g = gate();
+  s.beta.state.gate = g.promise;
+  const waiting = s.send(A1, toB2, "eligible later");
+  s.remove(s.a.id);
+  s.restore(s.a);
+  g.open();
+  assert.equal((await waiting).state, "denied");
+  assert.deepEqual(s.used(), [0, 0, 0]);
+});
+
+test("workstream delivery returns a failed debit once after a handover, rejects resend and guards a queued prompt", async () => {
+  const s = scoped();
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  const waiting = s.send(A1, toB2, "waiting on a native client");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(s.used(), [0, 1, 0]);
+  assert.equal(deliveryDraining(s.db, "beta:b2"), true);
+  s.runs.stop(s.a.id);
+  const next = s.a.start();
+  g.open();
+  const failed = await waiting;
+  assert.equal(failed.state, "failed");
+  assert.equal(deliveryDraining(s.db, "beta:b2"), false);
+  assert.equal((await s.messenger.sendAgain(failed.id!, "again")).state, "denied");
+  assert.equal(s.runs.run(next)!.turnsUsed, 0);
+  assert.equal(s.beta.dispatched.length, 0);
+  assert.equal(s.turns()[failed.id!], "returned");
+  let dequeue!: () => string | undefined;
+  s.beta.integration.delivery!.dispatch = async (_session, message, opts) => {
+    dequeue = opts.beforePrompt!;
+    return { state: "queued", receipt: message.id };
+  };
+  const queued = await s.send(A1, toB2, "a local queue");
+  assert.equal(queued.state, "queued");
+  assert.equal(dequeue(), undefined);
+  assert.deepEqual(s.used(), [0, 1, 0]);
+  s.runs.pause(next);
+  const reason = dequeue();
+  assert.ok(reason);
+  s.beta.evidence.set(queued.id!, { failed: reason });
+  s.messenger.follow();
+  s.messenger.follow();
+  assert.equal(s.turns()[queued.id!], "returned");
+  assert.deepEqual(s.used(), [0, 0, 0]);
+});
+
+test("workstream delivery keeps the original exchange across late replies, first and repeated pull and native fallback", async () => {
+  for (const action of ["late reply", "pull", "again", "fallback", "stale fallback"] as const) {
+    const s = scoped();
+    s.alpha.state.turn.a1 = true;
+    const request = await s.send(A1, toB2, "question", { replyDelivery: "pull" });
+    s.seen(s.beta, request.id!);
+    const pull = async () => (await s.messenger.getReplies({ caller: A1, messageId: request.id })).replies;
+    if (action === "late reply") {
+      s.runs.stop(s.a.id);
+      deliveryRun(s.db, s.ids.P1, "alpha:a1");
+    }
+    const reply = await s.send(B2, null, "answer", { replyTo: request.id! });
+    if (action === "late reply") {
+      assert.equal(reply.state, "denied");
+      continue;
+    }
+    assert.equal(reply.state, "retrievable", reply.reason);
+    if (action === "again") assert.match((await pull())[0].text!, /answer/);
+    if (action === "fallback") {
+      s.alpha.state.turn.a1 = false;
+      s.runs.pause(s.b.id);
+      assert.equal(await s.messenger.followPulls(), 0);
+      s.runs.resume(s.b.id);
+      assert.equal(await s.messenger.followPulls(), 1);
+      assert.equal(await s.messenger.followPulls(), 0);
+      assert.deepEqual(s.used(), [1, 1, 0]);
+      continue;
+    }
+    s.runs.stop(s.b.id);
+    s.b.start();
+    if (action === "stale fallback") {
+      s.alpha.state.turn.a1 = false;
+      assert.equal(await s.messenger.followPulls(), 0);
+    }
+    assert.equal(
+      (await pull()).some((r) => r.text),
+      false,
+    );
+    assert.deepEqual(s.used(), [0, 1, 0]);
+    assert.equal(s.alpha.dispatched.length, 0);
+  }
+});
+
+test("workstream delivery keeps uncertain spend and the draining hold across restart and journal cleanup", async (t) => {
+  const file = join(root, "delivery-restart.db");
+  const s = scoped({ db: openDb(file) });
+  s.beta.state.next = "uncertain";
+  const sent = await s.send(A1, toB2, "unknown handoff");
+  assert.equal(sent.state, "uncertain", sent.reason);
+  s.runs.stop(s.b.id);
+  s.db.close();
+  const later = setup({ db: openDb(file) });
+  t.after(() => later.db.close());
+  assert.equal(later.runs.reconcile(), 0);
+  assert.equal(later.turns()[sent.id!], "uncertain");
+  assert.equal(deliveryDraining(later.db, "beta:b2"), true);
+  later.messenger.retain(Date.now() + (later.policy.metadataRetentionDays + 1) * 86400000);
+  assert.equal(later.messenger.journal.get(sent.id!), undefined);
+  assert.equal(deliveryDraining(later.db, "beta:b2"), true);
+  assert.equal(later.runs.run(s.b.id)!.turnsUsed, 1);
+  assert.equal(later.beta.dispatched.length, 0);
+});
+
+test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold or exchange cannot follow a new membership", async () => {
+  for (const outcome of ["accepted", "queued", "observed", "held"] as const) {
+    const s = setup({ policy: { firstContactApproval: outcome === "held" } });
+    const g = gate();
+    if (outcome === "accepted") s.beta.state.preparing = g.promise;
+    const sending = s.send(A1, toB2, "pre-opt-in");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const sent = outcome === "accepted" ? undefined : await sending;
+    if (outcome === "observed") s.seen(s.beta, sent!.id!);
+    s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+    if (outcome === "accepted" || outcome === "queued") {
+      assert.equal(deliveryDraining(s.db, "beta:b2"), true);
+      assert.throws(() => deliveryRun(s.db, s.ids.P1, "beta:b2"), /Team session unavailable/);
+      g.open();
+      const done = await sending;
+      assert.equal(done.state, "queued");
+      s.seen(s.beta, done.id!);
+      assert.equal(deliveryDraining(s.db, "beta:b2"), false);
+      continue;
+    }
+    const b = deliveryRun(s.db, s.ids.P1, "beta:b2");
+    if (outcome === "held") {
+      assert.equal((await s.messenger.approve(sent!.id!)).state, "denied");
+      assert.equal(s.projects.pairApproved("alpha:a1", "beta:b2"), false);
+    } else {
+      assert.equal((await s.send(B2, null, "late answer", { replyTo: sent!.id! })).state, "denied");
+    }
+    assert.equal(s.runs.run(b.id)!.turnsUsed, 0);
+  }
+});
+
+test("workstream delivery holds a conflicting checkout until the previous queue drains", async () => {
+  const s = scoped();
+  const toA = await s.send(A2, toA1, "one checkout");
+  assert.throws(
+    () => s.db.prepare("INSERT INTO team_turns(message, run, state, reserved_at, handed_at) VALUES (?, ?, 'reserved', 1, 1)").run(toA.id!, s.b.id),
+    /original run and recipient/,
+  );
+  assert.throws(() => s.db.prepare("DELETE FROM team_delivery_bindings WHERE message = ?").run(toA.id!), /stays with its message/);
+  const blocked = await s.send(A2, toB2, "same checkout");
+  assert.equal(blocked.state, "denied");
+  assert.match(blocked.reason!, /checkout/);
+  assert.deepEqual(s.used(), [1, 0, 0]);
+  s.seen(s.alpha, toA.id!);
+  assert.equal((await s.send(A2, toB2, "free checkout")).state, "queued");
+  assert.deepEqual(s.used(), [1, 1, 0]);
 });
 
 // ---- Team off changes nothing ----

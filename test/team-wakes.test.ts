@@ -28,6 +28,8 @@ import { Projects } from "../src/messaging/projects.ts";
 import { catalogDigest, Readiness, readinessOf } from "../src/messaging/readiness.ts";
 import { Grants } from "../src/messaging/grants.ts";
 import { MIGRATIONS, migrate, SCHEMA_VERSION } from "../src/migrations.ts";
+import { deliveryRun } from "./team/delivery-scope.ts";
+import { deliveryDraining } from "../src/team-delivery-schema.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { needsPlan } from "../src/team-plans.ts";
@@ -353,6 +355,62 @@ const code = (fn: () => unknown) => {
   }
   return null;
 };
+
+test("workstream wakes reserve the original run only, and a task read answers only a shown cause", async () => {
+  const s = setup({ showsPlan: true });
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+  const b = deliveryRun(s.db, s.ids.P1, "beta:b2", 1);
+  s.runs.pause(a.id);
+  await s.tick();
+  const wake = s.wakes.list().find((w) => w.run === b.id)!;
+  assert.equal(wake.state, "sent", JSON.stringify(wake));
+  assert.deepEqual([s.used(a.id), s.used(b.id)], [0, 1]);
+  assert.equal(s.db.prepare("SELECT run FROM team_delivery_bindings WHERE message = ?").get(wake.messageId!)?.run, b.id);
+  assert.equal(deliveryDraining(s.db, "beta:b2"), true);
+  s.wakes.seen("beta:b2", { project: s.ids.P2 }, s.wakes.mark());
+  assert.equal(s.wakes.wake(wake.id)!.state, "sent");
+  s.wakes.seen("alpha:a1", { project: s.ids.P1 }, s.wakes.mark());
+  assert.equal(s.wakes.wake(wake.id)!.state, "sent");
+  s.wakes.seen("beta:b2", { project: s.ids.P1 }, s.wakes.mark());
+  assert.equal(s.wakes.wake(wake.id)!.state, "answered");
+  assert.equal(deliveryDraining(s.db, "beta:b2"), true, "a read while the prompt is queued cannot prove it arrived");
+  s.beta.evidence.set(wake.messageId!, "observed");
+  s.messenger.follow();
+  assert.equal(deliveryDraining(s.db, "beta:b2"), false);
+});
+
+test("workstream wakes hold a cause for an unrelated recipient before any debit", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+  const b = deliveryRun(s.db, s.ids.P1, "beta:b2");
+  s.runs.pause(b.id);
+  s.alpha.state.shut.add("a1");
+  s.wakes.arise(offer("other"), "beta:b2", a.id);
+  await s.tick();
+  assert.deepEqual([s.used(a.id), s.used(b.id)], [0, 0]);
+  assert.equal(s.count("SELECT count(*) AS n FROM team_turns"), 0);
+  assert.equal(s.count("SELECT count(*) AS n FROM agent_messages"), 0);
+  assert.equal(s.beta.dispatched.length, 0);
+});
+
+test("workstream wakes keep uncertain handoffs through retention until the owner dismisses", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+  s.alpha.state.next = "uncertain";
+  await s.tick();
+  const wake = s.wakes.list()[0]!;
+  assert.equal(wake.state, "uncertain");
+  assert.equal(deliveryDraining(s.db, "alpha:a1"), true);
+  s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+  assert.equal(s.messenger.journal.get(wake.messageId!), undefined);
+  assert.equal(deliveryDraining(s.db, "alpha:a1"), true);
+  s.wakes.dismiss(wake.id);
+  assert.equal(deliveryDraining(s.db, "alpha:a1"), false);
+  assert.equal(s.used(a.id), 1);
+});
 
 // ---- storage ----
 

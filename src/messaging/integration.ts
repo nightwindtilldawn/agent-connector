@@ -151,7 +151,14 @@ export interface Delivery {
   dispatch(
     sessionId: string,
     message: { id: string; text: string },
-    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
+    opts: {
+      mayWake: false;
+      billingId?: string;
+      beforeLook?: () => Promise<void>;
+      lastLook?: (looked?: boolean) => string | undefined;
+      /** If a prompt waits in the engine's queue, check again at actual submission. A reason cancels it. */
+      beforePrompt?: () => string | undefined;
+    },
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
