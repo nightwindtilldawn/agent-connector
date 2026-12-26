@@ -121,15 +121,15 @@ export function checkoutHeld(db: Db, run: string, recipient: string, listed: str
   const project = db.prepare("SELECT project FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run)?.project;
   if (typeof project !== "string") return false;
   const occupied = db
-    .prepare(`SELECT DISTINCT live.session, coalesce(l.folder,t.folder,h.folder,s.cwd) folder
+    .prepare(`SELECT DISTINCT live.session, coalesce(t.folder,h.folder,l.folder,a.folder,s.cwd) folder
     FROM team_draining live LEFT JOIN team_membership m ON m.session=live.session
-    LEFT JOIN turn_records l ON l.session=live.session AND l.ended_at IS NULL AND l.idle_at IS NULL
-    LEFT JOIN team_delivery_draining d ON d.session=live.session
-    LEFT JOIN team_turns t ON t.message=d.message AND t.run=d.run
-    LEFT JOIN team_prompt_handoffs h ON h.session=live.session
+    LEFT JOIN turn_records a ON a.session=live.session AND a.ended_at IS NULL AND a.idle_at IS NULL
+    LEFT JOIN team_turns t ON t.message=live.message AND t.run=live.origin
+    LEFT JOIN team_prompt_handoffs h ON h.id=live.handoff
+    LEFT JOIN team_unbound_places l ON l.message=live.message
     LEFT JOIN sessions s ON s.key=live.session
-    JOIN team_runs r ON r.id=coalesce(d.run,h.run,m.run,m.previous)
-    WHERE live.session<>? AND r.project=? AND r.id<>?`)
+    LEFT JOIN team_runs r ON r.id=coalesce(live.origin,m.run,m.previous)
+    WHERE live.session<>? AND coalesce(l.project,h.project,r.project)=? AND live.origin IS NOT ?`)
     .all(recipient, project, run);
   if (!occupied.length) return false;
   if (!listed || !verify) return true;

@@ -3386,6 +3386,7 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["team_prompt_handoffs", "project"],
   ["team_runs", "project"],
   ["team_target_events", "project"],
+  ["team_unbound_places", "project"],
   ["work_claim_requests", "project"],
   ["work_claims", "project"],
   ["work_delegations", "project"],

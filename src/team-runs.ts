@@ -1116,12 +1116,29 @@ export class TeamRuns {
    */
   private admit(request: DeliveryRequest & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
     const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
-    if (request.from.kind === "user") return { ok: true };
+    // An ordinary or owner prompt has no scoped debit. Pin the checkout at
+    // native admission and refresh it on the last look, including recipients
+    // which have never held a role. Pull reads bypass admission altogether.
+    const unbound = () => {
+      if (!this.db.prepare("SELECT 1 FROM team_parallel LIMIT 1").get()) return;
+      const place = request.where();
+      if (place.projects.length !== 1 || !place.project || place.projects[0] !== place.project || executionMode(this.db, place.project) !== "workstreams")
+        return;
+      this.db
+        .prepare(`INSERT INTO team_unbound_places(message,project,folder) VALUES(?,?,?)
+        ON CONFLICT(message) DO UPDATE SET project=excluded.project,folder=excluded.folder`)
+        .run(request.messageId, place.project, place.folder);
+    };
+    if (request.from.kind === "user") {
+      unbound();
+      return { ok: true };
+    }
     if (this.pausedAll().paused) return refused(TEAM_REFUSALS.pausedAll);
     const binding = deliveryBinding(this.db, request);
     if ("ok" in binding) return binding;
     const misplaced = placementRefusal(this.db, binding, request);
     if (misplaced) return misplaced;
+    if (!binding.run && !binding.single_run) unbound();
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
     const where = request.where();

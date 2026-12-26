@@ -69,11 +69,15 @@ export function teamExecutionSchema(db: Db) {
         AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions WHERE message=NEW.id)
       BEGIN
         INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,started,folder)
-          SELECT 'journal:'||NEW.id, r.project,m.session,coalesce(b.run,b.single_run),NEW.updated_at,1,t.folder
-          FROM team_membership m LEFT JOIN team_delivery_bindings b ON b.message=NEW.id
-          JOIN team_runs r ON r.id=coalesce(b.run,b.single_run,m.run,m.previous)
+          SELECT 'journal:'||NEW.id, x.project,NEW.to_agent||':'||NEW.to_session,coalesce(b.run,b.single_run),
+                 NEW.updated_at,1,coalesce(t.folder,l.folder)
+          FROM team_parallel x
+          LEFT JOIN team_membership m ON m.session=NEW.to_agent||':'||NEW.to_session
+          LEFT JOIN team_delivery_bindings b ON b.message=NEW.id
+          LEFT JOIN team_unbound_places l ON l.message=NEW.id
+          LEFT JOIN team_runs r ON r.id=coalesce(b.run,b.single_run,m.run,m.previous)
           LEFT JOIN team_turns t ON t.run=r.id AND t.message=NEW.id
-          WHERE m.session=NEW.to_agent||':'||NEW.to_session AND r.project IN (SELECT project FROM team_parallel);
+          WHERE x.project=coalesce(l.project,r.project);
       END;
     -- The previous membership locates the owner who can reconcile a hold and
     -- tells us which project must wait to downgrade. It is never attribution.
@@ -86,16 +90,18 @@ export function teamExecutionSchema(db: Db) {
       UNION ALL SELECT session, NULL, NULL, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
 
     CREATE VIEW team_unavailable AS
-      SELECT DISTINCT d.session,m.previous,d.message,d.origin FROM team_draining d
-        LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
+      SELECT DISTINCT d.session,m.previous,d.message,d.origin,l.project FROM team_draining d
+        LEFT JOIN team_membership m ON m.session=d.session
+        LEFT JOIN team_unbound_places l ON l.message=d.message WHERE m.run IS NULL;
 
     -- An ordinary prompt after departure has no Team debit. Keep its hold even
     -- when the journal expires, without attributing the prompt to a run.
     CREATE TRIGGER team_unbound_retention BEFORE DELETE ON agent_messages WHEN OLD.state='uncertain'
       BEGIN
-        INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain)
-          SELECT 'retained:'||OLD.id,project,session,NULL,sent_at,1
-          FROM team_unresolved_deliveries WHERE message=OLD.id AND run IS NULL;
+        INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain,folder)
+          SELECT 'retained:'||OLD.id,d.project,d.session,NULL,d.sent_at,1,l.folder
+          FROM team_unresolved_deliveries d LEFT JOIN team_unbound_places l ON l.message=d.message
+          WHERE d.message=OLD.id AND d.run IS NULL;
       END;
   `);
   for (const [suffix, action] of [
@@ -107,7 +113,7 @@ export function teamExecutionSchema(db: Db) {
         WHEN EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')
           OR EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE project=NEW.project)
           OR EXISTS(SELECT 1 FROM team_runs r JOIN team_wakes w ON w.run=r.id WHERE r.project=NEW.project AND w.settled_at IS NULL)
-          OR EXISTS(SELECT 1 FROM team_unavailable u JOIN team_runs r ON r.id=u.previous WHERE r.project=NEW.project)
+          OR EXISTS(SELECT 1 FROM team_unavailable u LEFT JOIN team_runs r ON r.id=u.previous WHERE u.project=NEW.project OR r.project=NEW.project)
         BEGIN SELECT RAISE(ABORT,'Team is still draining.'); END;
     `);
   }

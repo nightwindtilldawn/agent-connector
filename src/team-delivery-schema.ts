@@ -34,6 +34,15 @@ export function teamDeliverySchema(db: Db): void {
         OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned')
       BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
 
+    -- A first-time candidate need not have any membership history. Remember only
+    -- its verified placement to protect the checkout and locate the owner. This
+    -- never grants a role, attributes the prompt to a run or creates a debit.
+    CREATE TABLE team_unbound_places (
+      message TEXT PRIMARY KEY, project TEXT NOT NULL, folder TEXT
+    ) WITHOUT ROWID;
+    CREATE TRIGGER team_unbound_cleanup AFTER DELETE ON agent_messages
+      BEGIN DELETE FROM team_unbound_places WHERE message=OLD.id; END;
+
     -- Keep this separate from the debit. The owner can confirm a prompt has drained
     -- without changing the journal, crediting back the turn or retrying a delivery.
     CREATE TABLE team_delivery_resolutions (
@@ -61,10 +70,12 @@ export function teamDeliverySchema(db: Db): void {
       WHERE (m.id IS NULL OR m.state='uncertain') AND t.state IN ('uncertain','used')
         AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message)
       UNION ALL
-      SELECT 'delivery:'||d.message,d.message,d.session,NULL,r.project,coalesce(m.accepted_at,m.created_at)
+      SELECT 'delivery:'||d.message,d.message,d.session,NULL,x.project,coalesce(m.accepted_at,m.created_at)
       FROM team_delivery_draining d JOIN agent_messages m ON m.id=d.message
-      JOIN team_membership p ON p.session=d.session AND p.run IS NULL
-      JOIN team_runs r ON r.id=p.previous JOIN team_parallel x ON x.project=r.project
+      LEFT JOIN team_unbound_places l ON l.message=d.message
+      LEFT JOIN team_membership p ON p.session=d.session
+      LEFT JOIN team_runs r ON r.id=coalesce(p.run,p.previous)
+      JOIN team_parallel x ON x.project=coalesce(l.project,r.project)
       WHERE d.run IS NULL AND m.state='uncertain'
         AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message);
   `);

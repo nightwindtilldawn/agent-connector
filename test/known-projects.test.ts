@@ -46,6 +46,7 @@ const NOT_A_PROJECT: Record<string, string> = {
   "team_plans.folder": "the identity of the project's folder, not a path",
   "team_prompt_handoffs.folder": "the original delivery checkout. Its project is recorded alongside it",
   "team_turns.folder": "the folder of a session of the run's own project",
+  "team_unbound_places.folder": "the verified delivery checkout. Its project is recorded alongside it",
   "team_wakes.folder_since": "a time",
   "turn_records.folder": "the folder a turn began in, which says nothing of a project",
   "workstream_bindings.root": "a checkout; its project is beside it",

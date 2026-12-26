@@ -946,7 +946,10 @@ test("workstream delivery counts once, keeps three budgets independent, and neve
   await settleStarted(s.db, s.integrations);
   s.runs.stop(s.a.id);
   assert.equal((await s.send(A2, toA1, "no run left to charge")).state, "denied");
-  assert.equal((await s.send(unassigned, { agent: "beta", sessionId: "free" }, "unrelated")).state, "queued");
+  const unrelated = await s.send(unassigned, { agent: "beta", sessionId: "free" }, "unrelated");
+  assert.equal(unrelated.state, "queued");
+  s.seen(s.beta, unrelated.id!);
+  await settleStarted(s.db, s.integrations);
   assert.equal((await s.send(unassigned, { agent: "alpha", sessionId: "a2" }, "for C")).state, "queued");
   assert.deepEqual(s.used(), [12, 20, 1]);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 33);
@@ -1245,6 +1248,70 @@ test("workstream delivery holds a conflicting checkout until the previous queue 
   await settleStarted(s.db, s.integrations);
   assert.equal((await s.send(A2, toB2, "free checkout")).state, "queued");
   assert.deepEqual(s.used(), [1, 1, 0]);
+});
+
+function plannedFor(s: ReturnType<typeof scoped>, run: string, agent?: string) {
+  const [task] = s.ws.create([{ id: "next", title: "Next", objective: "check", acceptance: ["works"], project: s.ids.P1 }]);
+  s.runs.recordTask(run, { task: "next", key: "next", revision: task.revision, agent });
+}
+
+test("workstream delivery protects a first-time candidate through observation and journal expiry without a debit", async () => {
+  for (const kind of ["observed", "retained", "owner"]) {
+    const s = scoped();
+    plannedFor(s, s.a.id);
+    const candidate = { agent: "beta", sessionId: "free" };
+    const sent = kind === "owner" ? await s.owner(candidate, "owner") : await s.send(unassigned, candidate, "ordinary");
+    assert.equal(sent.state, "queued");
+    const assign = () => s.runs.setAgent("next", "beta:free");
+    assert.throws(assign, { code: "participant-unavailable" });
+    if (kind === "retained") {
+      s.beta.evidence.set(sent.id!, "unknown");
+      s.messenger.follow();
+      s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+      assert.equal(s.messenger.journal.get(sent.id!), undefined);
+      assert.throws(assign, { code: "participant-unavailable" });
+      const [held] = s.runs.execution(s.ids.P1).unresolved!;
+      assert.equal(held.run, null);
+      assert.equal(held.session, "beta:free");
+      await s.runs.resolveHandoff(s.ids.P1, held.id);
+    } else {
+      s.beta.state.turn.free = true;
+      s.seen(s.beta, sent.id!);
+      await settleStarted(s.db, s.integrations);
+      assert.throws(assign, { code: "participant-unavailable" });
+      s.beta.state.turn.free = false;
+      await settleStarted(s.db, s.integrations);
+    }
+    assert.equal(assign().agent, "beta:free");
+    assert.deepEqual(s.used(), [0, 0, 0]);
+    s.db.close();
+  }
+});
+
+test("workstream delivery checks the actual checkout origin with a former participant or a first-time candidate", async () => {
+  for (const kind of ["same", "previous", "first"]) {
+    const s = scoped();
+    plannedFor(s, s.b.id, "beta:free");
+    if (kind === "previous") s.remove(s.b.id);
+    const target = kind === "first" ? { agent: "beta", sessionId: "new" } : toB2;
+    s.beta.sessions.new = P1;
+    const ordinary = await s.send(unassigned, target, "one checkout");
+    assert.equal(ordinary.state, "queued", ordinary.reason);
+    const key = target.sessionId;
+    const adapter = s.beta;
+    adapter.state.turn[key] = true;
+    s.seen(adapter, ordinary.id!);
+    await settleStarted(s.db, s.integrations);
+    const verify = (folder: string) => ({ project: s.ids.P1, identity: folder, root: folder });
+    const path = s.db.prepare("SELECT folder FROM team_prompt_handoffs WHERE session=?").get("beta:" + key)?.folder;
+    assert.ok(typeof path === "string");
+    assert.equal(checkoutHeld(s.db, s.b.id, "beta:free", path, verify), kind !== "same");
+    assert.equal(checkoutHeld(s.db, s.b.id, "beta:free", P2, verify), false);
+    const next = await s.send(A1, { agent: "beta", sessionId: "free" }, "task");
+    assert.equal(next.state, kind === "same" ? "queued" : "denied", next.reason);
+    assert.deepEqual(s.used(), kind === "same" ? [0, 2, 0] : [0, 0, 0]);
+    s.db.close();
+  }
 });
 
 test("workstream delivery permits return to its own pending run only if every outstanding item belongs to it", async () => {
