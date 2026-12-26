@@ -229,7 +229,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 
 With the run stopped, or Team switched off, no wake-up goes. Messages are decided as if there were no run. An answer collected with `get_replies` begins no turn, so nothing here holds it but a revoked access.
 
-With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
+With no run and nothing paused, ordinary delivery still needs no strict project lookup or turn charge. With Team and claims enabled, the engine keeps an unassigned handoff so a later switch to [concurrent workstreams](team-workstreams.md) cannot reuse a session while its delivery is unresolved. An owner's reply to an unblocked session reserves that handoff, attaches the receipt and records its outcome. With Team off in every project, neither path adds a Team receipt.
 
 ### Routes
 
