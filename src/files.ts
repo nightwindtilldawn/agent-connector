@@ -1,22 +1,39 @@
 // Small file helpers shared by agents.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 import { join } from "node:path";
 
-/** Every file under `root` whose name passes `keep`, searched to `depth` levels. */
-export function findFiles(root: string, keep: (name: string) => boolean, depth = 6): string[] {
+/** The id that clients give a session, as they write it into the names of its folder and its files. */
+const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const FOLDER_OF = new RegExp(`^(?:[a-z]+-)?(${ID})$`, "i");
+const FILE_OF = new RegExp(`(?:^|-)(${ID})\\.`, "i");
+
+/** Whether a folder, or a file, is by its name a session's that is none of these. One that names no id is anybody's. */
+function anothers(form: RegExp, name: string, sessions: ReadonlySet<string>): boolean {
+  const id = form.exec(name)?.[1].toLowerCase();
+  return id !== undefined && ![...sessions].some((session) => session.toLowerCase().includes(id));
+}
+export const anothersFile = (name: string, sessions: ReadonlySet<string>) => anothers(FILE_OF, name, sessions);
+
+/**
+ * Every file under `root` whose name passes `keep`, searched to `depth` levels. With `sessions` (their ids), for a look
+ * that has to be quick and sure: a folder that is another session's by its name isn't listed, and one that is there and
+ * can't be listed throws, since nobody knows then what is in it.
+ */
+export function findFiles(root: string, keep: (name: string) => boolean, depth = 6, sessions?: ReadonlySet<string>): string[] {
   const out: string[] = [];
   const walk = (dir: string, level: number) => {
-    let entries;
+    let entries: import("node:fs").Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (sessions && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return; // missing or unreadable: the agent simply has nothing here
     }
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (level < depth) walk(path, level + 1);
+        if (level < depth && !(sessions && anothers(FOLDER_OF, entry.name, sessions))) walk(path, level + 1);
       } else if (entry.isFile() && keep(entry.name)) {
         out.push(path);
       }
@@ -31,6 +48,21 @@ export function statOrNull(path: string) {
     return statSync(path);
   } catch {
     return null;
+  }
+}
+
+/** The last `bytes` of a file as text, from its first whole line. Throws when it can't be read. */
+export function readTail(path: string, bytes: number): string {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, bytes);
+    const buf = Buffer.alloc(length);
+    readSync(fd, buf, 0, length, size - length);
+    const text = buf.toString("utf8");
+    return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    closeSync(fd);
   }
 }
 

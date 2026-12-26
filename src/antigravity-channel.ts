@@ -87,8 +87,9 @@ export class AntigravityChannel extends ClaudeChannel {
     if (result?.message) return { session, prompt, message: result.message, finished: false };
   }
 
-  override status(sessionId: string, id: string) {
-    const receipt = super.status(sessionId, id);
+  // `status` is this read, without what it throws.
+  override read(sessionId: string, id: string) {
+    const receipt = super.read(sessionId, id);
     // Older helpers treated exit 0 as "started". There is no correlated step.
     return receipt?.state === "started"
       ? { id, state: "refused" as const, reason: "Delivery unconfirmed. Check the Antigravity conversation before sending again." }

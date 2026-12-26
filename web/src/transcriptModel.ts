@@ -60,7 +60,8 @@ export function nodesOf(items: ConversationItem[], live: boolean, mode: DisplayM
       turnEdits = [];
       return;
     }
-    if (mode !== "raw" && turnEdits.length) {
+    // A lone edit is already its own row.
+    if (mode !== "raw" && turnEdits.length >= 2) {
       const byFile = new Map<string, FileChange>();
       for (const s of turnEdits) {
         const path = s.view.path!;
@@ -70,9 +71,7 @@ export function nodesOf(items: ConversationItem[], live: boolean, mode: DisplayM
         f.diffs.push(editDiff(s.item.tool!.name, s.item.tool!.input));
         byFile.set(key, f);
       }
-      const files = [...byFile.values()];
-      // A lone edit is already its own row.
-      if (turnEdits.length >= 2) out.push({ kind: "changes", id: `c:${turnEdits[0].item.id}`, files });
+      out.push({ kind: "changes", id: `c:${turnEdits[0].item.id}`, files: [...byFile.values()] });
     }
     turnEdits = [];
   };

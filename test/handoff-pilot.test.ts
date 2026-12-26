@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";

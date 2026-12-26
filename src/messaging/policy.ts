@@ -67,12 +67,12 @@ export function applyChange(current: MessagingPolicy, change: unknown): { ok: tr
     if (k === "schema") continue;
     if ((BOOLEAN_KEYS as readonly string[]).includes(k)) {
       if (typeof value !== "boolean") problems.push(`${k} must be true or false.`);
-      else (next as any)[k] = value;
+      else next[k as (typeof BOOLEAN_KEYS)[number]] = value;
     } else if ((NUMERIC_KEYS as string[]).includes(k)) {
       const b = POLICY_BOUNDS[k as NumericKey];
       if (typeof value !== "number" || !Number.isInteger(value)) problems.push(`${k} must be a whole number.`);
       else if (value < b.min || value > b.max) problems.push(`${k} must be between ${b.min} and ${b.max}.`);
-      else (next as any)[k] = value;
+      else next[k as NumericKey] = value;
     } else problems.push(`${k} isn't a messaging setting.`);
   }
   if (next.metadataRetentionDays < next.contentRetentionDays) problems.push("Metadata retention can't be shorter than content retention.");

@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";

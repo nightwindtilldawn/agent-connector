@@ -1,13 +1,11 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 import { museData, museEnvironment, museProcessPipes } from "../../src/muse-native-process.ts";
 import { museFixtureDestination, musePipeSession, type MuseAccount, type MuseSessionOptions } from "../../src/muse-native-session.ts";
 import { directoryPin, installationFileIdentity, temporaryDirectory } from "../../src/windows-installation.ts";
+import { compileFixture } from "./compile.ts";
 
 // Compile a disposable local stand-in for an MSP host. No configurable program, account
 // path, workspace, model, URL or launcher registration can turn this into hosted use.
@@ -28,14 +26,7 @@ export async function prepareNativeMuseFixture() {
     const login = join(data, "synthetic-login");
     await writeFile(login, "fixture-" + randomUUID().replaceAll("-", ""), { flag: "wx" });
     const executable = join(root, "fixture.exe");
-    const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-    const source = fileURLToPath(new URL("./native-msp.cs", import.meta.url));
-    await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/reference:System.Web.Extensions.dll", "/out:" + executable, source], {
-      cwd: root,
-      windowsHide: true,
-      timeout: 10000,
-      env: museEnvironment(home, root),
-    });
+    await compileFixture("native-msp.cs", executable, museEnvironment(home, root));
     const file = installationFileIdentity(executable),
       signIn = installationFileIdentity(login);
     if (!file || !signIn) throw Error("Unqualified Windows fixture.");

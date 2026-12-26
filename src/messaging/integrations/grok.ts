@@ -4,12 +4,37 @@ export { grokSessionId } from "../../agents/grok-presence.ts";
 import { grokTurnOpen } from "../../agents/grok.ts";
 import { openGrokSessions } from "../../live.ts";
 import { config } from "../../config.ts";
-import { processEvidence, STRICT_EVIDENCE_MS } from "../../live.ts";
+import { processEvidence, SessionProcesses, STRICT_EVIDENCE_MS } from "../../live.ts";
+import type { TurnEvidence } from "../../turn-records.ts";
 import { canonicalPath } from "../projects.ts";
-import { isUnavailable, type AgentIntegration, type Unavailable } from "../integration.ts";
+import { isUnavailable, type AgentIntegration, type SessionLog, type Unavailable } from "../integration.ts";
 export const grokKeyFile = (dir: string) => join(dir, "grok-mcp-tls-key");
 const pending = (reason: string, retryAfterMs = 1000): Unavailable => ({ ok: false, unavailable: true, reason, retryAfterMs });
 const mismatch = { ok: false as const, reason: "Grok session does not match the runtime evidence." };
+
+/**
+ * What Grok's own registry shows for a session now, for turn records (src/turn-records.ts). It names each open
+ * session's process, and Windows says whether that process still runs. "gone" is said of that process alone, and
+ * only for a turn that began while it was known alive (SessionProcesses): a crash leaves the row behind.
+ *
+ * A session that isn't listed isn't proof of anything: a Grok run without its screen, or hosted by another program,
+ * needn't be listed. When a row goes (Grok quits, or the next one tidies up after a crash), the process it named is
+ * asked about.
+ */
+export function grokTurnEvidence(home: string, log: SessionLog, evidence = processEvidence, now: () => number = Date.now, ticks?: () => number) {
+  const processes = new SessionProcesses(evidence, now, ticks);
+  return async (id: string, turnAt: number, readAt?: number): Promise<TurnEvidence> => {
+    if (!grokSessionId.test(id)) return "unknown";
+    let row: { pid: number; opened: number } | undefined;
+    try {
+      row = grokRows(home).get(id);
+    } catch {
+      // The registry can't be read whole now. The process it named before can still be asked about.
+    }
+    const found = await processes.look(id, turnAt, row && { pid: row.pid, at: row.opened, open: true }, log(id)?.at ?? null, readAt);
+    return found === "running" && !row ? "unknown" : found;
+  };
+}
 
 export function grokIntegration(
   recordedWorkspace: (id: string) => string | undefined,
@@ -18,6 +43,7 @@ export function grokIntegration(
   executable = grokExecutable,
   /** When Agent Connector's server was first written into this home's Grok config, if known (src/grok-install.ts). */
   installedAt: () => number | undefined = () => undefined,
+  log: SessionLog = () => undefined,
 ): AgentIntegration {
   // Read at most once a second: the footer is asked for every open session on every listing.
   let lifecycle = { at: 0, since: undefined as number | undefined, opened: new Map<string, number>() };
@@ -71,6 +97,7 @@ export function grokIntegration(
     id: "grok",
     name: "Grok",
     billing: { note: "Regular CLI sessions are send-only. A hosted owner session requires a separately qualified and selected Grok Build installation." },
+    teamOverview: true,
     tools: [
       "whoami",
       "list_sessions",
@@ -82,6 +109,9 @@ export function grokIntegration(
       "release_task",
       "assign_task",
       "review_task",
+      "propose_plan",
+      "team_overview",
+      "organize_sessions",
       "get_guidelines",
     ],
     workbench: {
@@ -103,6 +133,7 @@ export function grokIntegration(
               }
             : undefined,
     },
+    turnEvidence: grokTurnEvidence(home, log, evidence),
     sessions: { eligibility: qualify },
     identity: {
       grantContextKey: (c) => "grok:" + c.meta?.grokSessionId,

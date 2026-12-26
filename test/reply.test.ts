@@ -1,7 +1,7 @@
 // Replies into a Claude Code session: the shared folder the engine and the
 // plugin use, and the server's reply endpoint. The plugin is played by this
 // test (it writes the check-in and settles prompt files as the plugin does).
-import { freePort, APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -20,8 +20,6 @@ process.env.DSH_HOME ??= join(root, "dsh");
 const { ClaudeChannel, CHECK_IN_LIFETIME_MS } = await import("../src/claude-channel.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
-const { Requests } = await import("../src/requests.ts");
-const { startServer } = await import("../src/server.ts");
 const { Integrations } = await import("../src/messaging/integration.ts");
 
 const SESSION = "0b6c2f1e-4a5d-4c3b-9e8f-1a2b3c4d5e6f";
@@ -94,15 +92,11 @@ test("tidy removes settled prompts after a while and keeps waiting ones", () => 
 test("the reply endpoint needs the key, checks the session, and reports status", async () => {
   const dir = join(root, "c4");
   const channel = new ClaudeChannel(dir);
-  const port = await freePort();
   const db = openDb(":memory:");
-  const server = startServer({
+  const { server, base } = await serveWorkbench({
     db,
-    engine: new Engine(db, []),
-    requests: new Requests(),
     webDir: join(root, "web"),
     dataDir: join(root, "data"),
-    port,
     // A synthetic, verified recipient exercises the transport. Real queued sessions lack this proof.
     integrations: new Integrations({ billing: new (await import("../src/billing.ts")).Billing(db) })
       .register({
@@ -110,11 +104,7 @@ test("the reply endpoint needs the key, checks the session, and reports status",
         billing: { verify: () => ({ source: "subscription", paidFallback: false }) },
       })
       .register((await import("../src/messaging/integrations/codex.ts")).codexIntegration(db)),
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
   });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
   const key = encodeURIComponent(`claude:${SESSION}`);
   try {
     const post = (path: string, body: unknown, withKey = true) =>
@@ -175,22 +165,10 @@ test("a registered workbench channel serves raw replies and receipts without mes
   const { channelReplies } = await import("../src/messaging/channel-delivery.ts");
   const dir = join(root, "custom-channel");
   const db = openDb(":memory:");
-  const port = await freePort();
   const integrations = new Integrations().register({ id: "fixture", replies: channelReplies(new ClaudeChannel(dir)) });
   checkIn(dir, SESSION);
   db.prepare("INSERT INTO sessions(key, agent, session_id, updated_at) VALUES (?, ?, ?, ?)").run("fixture:" + SESSION, "fixture", SESSION, 1);
-  const server = startServer({
-    db,
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: root,
-    dataDir: join(root, "fixture-data"),
-    port,
-    integrations,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
+  const { server, port } = await serveWorkbench({ db, webDir: root, dataDir: join(root, "fixture-data"), integrations });
   t.after(() => {
     server.closeAllConnections();
     server.close();

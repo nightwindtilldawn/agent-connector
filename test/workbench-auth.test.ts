@@ -165,7 +165,9 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       launched = true;
       return {
         ready: Promise.resolve(),
-        stop: async () => void (launched = false),
+        stop: async () => {
+          launched = false;
+        },
         release() {},
         ended: () => !launched,
         key: () => (launched ? "fake:1" : undefined),

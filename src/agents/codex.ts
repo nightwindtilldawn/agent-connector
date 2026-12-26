@@ -6,7 +6,7 @@ import { config } from "../config.ts";
 import { PlanReader, planInputs, type PlanInput, type PlanAdapter } from "../run-plan.ts";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
-import { questionReplyText } from "./codex-questions.ts";
+import { questionReplyText } from "./codex-question-reply.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens } from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
@@ -170,8 +170,8 @@ export const codex: Agent = {
   name: "Codex",
   reportsOwnership: true,
 
-  discover() {
-    return [...findFiles(join(config.codexHome, "sessions"), isRollout), ...findFiles(join(config.codexHome, "archived_sessions"), isRollout)];
+  discover(sessions) {
+    return ["sessions", "archived_sessions"].flatMap((folder) => findFiles(join(config.codexHome, folder), isRollout, undefined, sessions));
   },
 
   parseLine(v, line, sink) {
@@ -203,9 +203,28 @@ export const codex: Agent = {
 
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
 
+    // What was copied stands before the session's first turn. After that a turn mark is its own, also when the
+    // computer's clock was set back to before the session began.
+    if (!inherited && v.type === "event_msg" && payload.type === "task_started") s.began = true;
+    if ((!inherited || s.began) && v.type === "event_msg") {
+      // Codex names each turn (turn_id): two tasks are two turns however close their starts, and an end is its own turn's.
+      const turn = typeof payload.turn_id === "string" && payload.turn_id ? { turn: payload.turn_id as string } : {};
+      if (payload.type === "task_started") sink.turn?.({ sessionId: s.sessionId, phase: "start", at, ...turn });
+      // How a turn ends in a rollout. A completed task that carries an error failed (its codex_error_info names
+      // the kind; "usage_limit_exceeded" is Codex's name for the plan's limit). An aborted turn gives its reason:
+      // "interrupted" is someone stopping it. Any other reason says only that the turn ended.
+      else if (payload.type === "task_complete")
+        sink.turn?.({
+          sessionId: s.sessionId,
+          phase: "end",
+          at,
+          ended: !payload.error ? "finished" : payload.error.codex_error_info === "usage_limit_exceeded" ? "usage-limit" : "error",
+          ...turn,
+        });
+      else if (payload.type === "turn_aborted")
+        sink.turn?.({ sessionId: s.sessionId, phase: "end", at, ...(payload.reason === "interrupted" && { ended: "stopped" as const }), ...turn });
+    }
     if (!inherited && v.type === "event_msg") {
-      if (payload.type === "task_started") sink.turn?.({ sessionId: s.sessionId, phase: "start", at });
-      else if (payload.type === "task_complete" || payload.type === "turn_aborted") sink.turn?.({ sessionId: s.sessionId, phase: "end", at });
       let words: string | undefined;
       if (payload.type === "user_message") words = payload.message;
       else if (payload.type === "item_completed" && payload.item?.type === "UserMessage") {

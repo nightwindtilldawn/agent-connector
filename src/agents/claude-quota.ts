@@ -51,13 +51,23 @@ export function claudeWindows(limits: any): QuotaWindow[] | null {
     const w = window(limits?.[`seven_day_${f}`], "utilization");
     if (w) families.set(f, w);
   }
+  const unnamed: [string, { percent: number; reset: number | null }][] = [];
   for (const entry of Array.isArray(limits?.limits) ? limits.limits : []) {
     if (entry?.kind !== "weekly_scoped") continue;
     const model = entry.scope?.model ?? {};
     const name = String(model.display_name ?? model.id ?? "").toLowerCase();
-    const family = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f)) ?? (model.display_name ? name : "");
+    const known = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f));
     const w = window(entry, "percent");
-    if (family && w) families.set(family, w);
+    if (!name || !w) continue;
+    if (known || model.display_name) families.set(known ?? name, w);
+    else unnamed.push([name, w]);
+  }
+  // A model given only by an id this code doesn't know keeps a window of its own: it may share another's words, and
+  // replacing that one could hide a limit that is used up.
+  for (const [id, w] of unnamed) {
+    let key = id;
+    for (let n = 2; families.has(key); n++) key = `${id} (${n})`;
+    families.set(key, w);
   }
   const out: QuotaWindow[] = [];
   if (session) out.push({ id: "session", name: "Current session", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
@@ -73,10 +83,8 @@ export function claudePlan(profile: any, reported?: string): string | undefined 
   const type = String(profile?.organizationType ?? "").replace(/^claude_/, "") || reported;
   if (!type) return undefined;
   const tier = String(profile?.userRateLimitTier ?? profile?.organizationRateLimitTier ?? "");
-  if (type === "max") {
-    if (tier.includes("max_20x")) return "Max 20x";
-    if (tier.includes("max_5x")) return "Max 5x";
-  }
+  const times = type === "max" && /max_(\d+x)/.exec(tier)?.[1];
+  if (times) return `Max ${times}`;
   return capital(type);
 }
 

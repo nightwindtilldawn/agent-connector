@@ -12,23 +12,13 @@
 // go under "+N"; the buttons and what needs the user always stay.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { limitLevel, resetsIn } from "./activity.ts";
+import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
 import { convertDays, convertOn, currenciesOf, dayOf, formatMoney, rateDay, spendingByCurrency, toolbarBalance } from "./money.ts";
 import { setMoneyPrefs, useMoneyPrefs } from "./moneyPrefs.ts";
 import { arcOf, percentText, remainingOf, RING, RING_RADIUS, ringOf, ringPercent, ringReadings, ringSummary, worstLevel } from "./ring.ts";
 import { fitCount, useTitleBar } from "./titlebar.ts";
 import type { WaitingRow } from "./waiting.ts";
-
-/** What a reading is called, and whose mark it wears. */
-const READING: Record<string, { name: string; mark: string; tokensOf?: string }> = {
-  claude: { name: "Claude Code", mark: "claude", tokensOf: "claude" },
-  codex: { name: "Codex", mark: "codex", tokensOf: "codex" },
-  grok: { name: "SuperGrok", mark: "grok", tokensOf: "grok" },
-  "grok-bot": { name: "SuperGrok · Bot", mark: "grok-bot" },
-  deepseek: { name: "DeepSeek Harness", mark: "deepseek", tokensOf: "deepseek" },
-  antigravity: { name: "Antigravity", mark: "antigravity", tokensOf: "antigravity" },
-};
 
 /** How long the pointer rests before the card opens, and how long it may wander off before it closes. */
 const OPEN_MS = 250;
@@ -115,7 +105,6 @@ function BalancePopover({
   q,
   name,
   plan,
-  mark,
   used,
   align,
   up,
@@ -125,7 +114,6 @@ function BalancePopover({
   q: QuotaReading;
   name: string;
   plan?: string;
-  mark: string;
   used?: number;
   align: "start" | "end";
   up: boolean;
@@ -155,7 +143,11 @@ function BalancePopover({
     let live = true;
     api
       .fx(dayOf(Date.now(), 31))
-      .then((r) => live && (setFx(r), setFxError(r.error ?? null)))
+      .then((r) => {
+        if (!live) return;
+        setFx(r);
+        setFxError(r.error ?? null);
+      })
       .catch((e) => live && setFxError(`Exchange rates couldn't be loaded (${(e as Error).message}).`));
     return () => {
       live = false;
@@ -180,7 +172,7 @@ function BalancePopover({
   return (
     <div id={id} role="dialog" aria-labelledby={headId} tabIndex={-1} className={`hovercard ring-popover align-${align}${up ? " up" : ""}`}>
       <div className="hc-head">
-        <AgentLogo agent={mark} size={20} label={name} />
+        <AgentLogo agent={q.agent} size={20} label={name} />
         <strong id={headId}>{name}</strong>
         {plan && <span className="plan">{plan}</span>}
         <button type="button" className="bp-close" aria-label="Close" onClick={onClose}>
@@ -398,9 +390,11 @@ function BalancePopover({
 // ---- One ring ----
 
 function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
-  const info = READING[q.agent] ?? { name: AGENTS[q.agent]?.name ?? q.agent, mark: q.agent };
-  const used = info.tokensOf ? today?.byAgent.find((a) => a.agent === info.tokensOf)?.total : undefined;
-  const plan = q.account?.plan && !info.name.startsWith(q.account.plan) ? q.account.plan : undefined;
+  const name = quotaName(q.agent);
+  // Today's tokens, for an agent that reports any.
+  const reportsTokens = AGENTS[q.agent] && AGENTS[q.agent].tokens !== false;
+  const used = reportsTokens ? today?.byAgent.find((a) => a.agent === q.agent)?.total : undefined;
+  const plan = q.account?.plan && !name.startsWith(q.account.plan) ? q.account.plan : undefined;
 
   // The tooltip opens after a short rest (hover or keyboard focus) and closes
   // on leave, blur or Escape. A click opens the details instead.
@@ -475,7 +469,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
         ref={button}
         type="button"
         className="ring-hit"
-        aria-label={`${info.name}${plan ? ` (${plan})` : ""} usage`}
+        aria-label={`${name}${plan ? ` (${plan})` : ""} usage`}
         aria-describedby={tipId}
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
@@ -504,7 +498,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
               />
             )}
           </svg>
-          <AgentLogo agent={info.mark} size={RING.mark} label={info.name} />
+          <AgentLogo agent={q.agent} size={RING.mark} label={name} />
         </span>
         {/* What's remaining, or "—": every indicator has one, as wide at "—" as at "100%". Amounts stay in the tooltip and details. */}
         <span className={`ring-value ${tone}`} aria-hidden="true">
@@ -514,7 +508,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
       </button>
       <span id={tipId} role="tooltip" className={`ring-tip align-${align}${up ? " up" : ""}`} hidden={!tip || open}>
         <strong className="ring-tip-head">
-          {info.name}
+          {name}
           {plan && <span className="ring-tip-plan"> · {plan}</span>}
         </strong>
         {lines.map((l, i) => (
@@ -528,9 +522,8 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
         <BalancePopover
           id={popId}
           q={q}
-          name={info.name}
+          name={name}
           plan={plan}
-          mark={info.mark}
           used={used}
           align={align}
           up={up}
@@ -629,14 +622,13 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const nameOf = (q: QuotaReading) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent;
   // A ring near its limit stays visible when it's hidden here: "+N" takes its colour and names it.
   const worst = worstLevel(rest);
   const near = rest
     .map((q) => ({ q, s: ringOf(q) }))
     .filter(({ s }) => s.kind === "limit" && s.level !== "low")
-    .map(({ q, s }) => `${nameOf(q)} ${ringPercent(s)} remaining`);
-  const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
+    .map(({ q, s }) => `${quotaName(q.agent)} ${ringPercent(s)} remaining`);
+  const label = `${rest.length} more plan limits: ${rest.map((q) => quotaName(q.agent)).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
     <span
       className="rings-more"
@@ -803,6 +795,8 @@ export function TopBar({
   workspaceOpen = false,
   onOpenMessages,
   messagesOpen = false,
+  onOpenTeam,
+  teamOpen = false,
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
@@ -820,6 +814,9 @@ export function TopBar({
   workspaceOpen?: boolean;
   onOpenMessages?: () => void;
   messagesOpen?: boolean;
+  /** Given while a project has Team on: the Team room is then a destination of its own. */
+  onOpenTeam?: () => void;
+  teamOpen?: boolean;
 }) {
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
@@ -827,16 +824,15 @@ export function TopBar({
   const shown = ringReadings(quotas);
   // Limits nearly spent (10% or less remaining): their rings show it; screen readers hear it here.
   const nearly = shown.map((q) => ({ q, s: ringOf(q) })).filter(({ s }) => s.kind === "limit" && s.level === "high");
-  const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
   // Settings that can't be read are an error (danger); an update or trust to give is something to do (warning).
   const hookTrouble: { text: string; severity: Severity } | null =
-    (Object.keys(HOOK_NAMES) as Array<keyof typeof HOOK_NAMES>)
+    (["claude", "codex"] as const)
       .map((a): { text: string; severity: Severity } | null => {
         const h = hooks?.[a];
         return h?.error
-          ? { text: `${HOOK_NAMES[a]} approvals: settings can't be read`, severity: "danger" }
+          ? { text: `${AGENTS[a].name} approvals: settings can't be read`, severity: "danger" }
           : h?.installed && h.outdated
-            ? { text: `${HOOK_NAMES[a]} approvals need an update`, severity: "warning" }
+            ? { text: `${AGENTS[a].name} approvals need an update`, severity: "warning" }
             : null;
       })
       .find(Boolean) ??
@@ -849,6 +845,7 @@ export function TopBar({
         <span className="brand">Agent Connector</span>
         {onOpenMessages && (
           <button
+            type="button"
             className={`icon-button${messagesOpen ? " on" : ""}`}
             aria-label="Messages"
             title="Messages"
@@ -875,14 +872,40 @@ export function TopBar({
             </svg>
           </button>
         )}
+        {onOpenTeam && (
+          <button type="button" className={`icon-button${teamOpen ? " on" : ""}`} aria-label="Team" title="Team" aria-pressed={teamOpen} onClick={onOpenTeam}>
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="9" cy="8" r="3.2" />
+              <path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" />
+              <path d="M16 5.2a3.2 3.2 0 0 1 0 5.6M18 14.4c1.8.9 3 2.8 3 5" />
+            </svg>
+          </button>
+        )}
         {onOpenStats && (
-          <button className={`icon-button${statsOpen ? " on" : ""}`} onClick={onOpenStats} aria-label="Statistics" aria-pressed={statsOpen} title="Statistics">
+          <button
+            type="button"
+            className={`icon-button${statsOpen ? " on" : ""}`}
+            onClick={onOpenStats}
+            aria-label="Statistics"
+            aria-pressed={statsOpen}
+            title="Statistics"
+          >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M5 20V12M12 20V5M19 20v-9" />
             </svg>
           </button>
         )}
-        <button className="icon-button" onClick={() => onOpenSettings()} aria-label="Settings" title="Settings">
+        <button type="button" className="icon-button" onClick={() => onOpenSettings()} aria-label="Settings" title="Settings">
           <svg
             width="16"
             height="16"
@@ -904,7 +927,7 @@ export function TopBar({
           screen readers still hear it. */}
       <div className="topbar-attention">
         <span className="sr-only" aria-live="polite">
-          {nearly.map(({ q, s }) => `${READING[q.agent]?.name ?? q.agent}: ${ringPercent(s)} remaining.`).join(" ")}
+          {nearly.map(({ q, s }) => `${quotaName(q.agent)}: ${ringPercent(s)} remaining.`).join(" ")}
         </span>
         {hookTrouble && (
           <button type="button" className={`attention ${hookTrouble.severity}`} onClick={() => onOpenSettings("agents")}>

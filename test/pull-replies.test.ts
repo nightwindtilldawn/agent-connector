@@ -3,7 +3,7 @@
 // active, and leaves that state by exactly one path: get_replies (retrieved)
 // or the follower's native fallback (accepted → dispatch). Fake integrations
 // only: nothing in the core knows an agent.
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +22,9 @@ import { ClaudeChannel } from "../src/claude-channel.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import { codexTurnOpen } from "../src/agents/codex.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const root = mkdtempSync(join(tmpdir(), "ac-pull-"));
 after(() => rmSync(root, { recursive: true, force: true }));

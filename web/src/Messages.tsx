@@ -496,7 +496,7 @@ function MessageParties({ m, name, ambiguous, openSession }: { m: Entry; name: N
   );
 }
 
-function MessageDetails({
+export function MessageDetails({
   mobileFeedback,
   m,
   rows,
@@ -604,7 +604,10 @@ function MessageDetails({
   const additional = m.exchange?.participants.filter((p) => !parties.some((e) => address(e) === address(p))) ?? [];
   const exchangeHeading = useRef<HTMLHeadingElement>(null);
   const longBody = !!m.text && (m.text.length > 600 || m.text.split("\n").length > 8);
-  const canAttemptAgain = m.text !== null && (m.state === "failed" || m.state === "uncertain");
+  const undelivered = m.state === "failed" || m.state === "uncertain";
+  // The engine's own messages are its team wake-ups. It sends none of them again on request (Messenger.sendRequest).
+  const byEngine = !("agent" in m.from) && m.from.kind === "system";
+  const canAttemptAgain = undelivered && m.text !== null && !byEngine;
   return (
     <div className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
       {mobileFeedback}
@@ -639,6 +642,11 @@ function MessageDetails({
             </button>{" "}
             Removes pair approval. Inactive while first-contact approval is off.
           </div>
+        )}
+        {undelivered && byEngine && (
+          <p className="msg-note">
+            Agent Connector sent this for a team run. If it needs anything from you, that is under “Needs you” on the project's Team page.
+          </p>
         )}
         {canAttemptAgain &&
           (m.resendOriginKnown ? (

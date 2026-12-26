@@ -7,7 +7,7 @@ import { renameSync } from "node:fs";
 // pair approvals, the session view, and the messaging workbench routes.
 // Everything is made in a temporary folder; a subst drive, if one is made, is
 // removed again.
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -19,6 +19,9 @@ import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, type AgentIntegration, type SessionInfo } from "../src/messaging/integration.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-projects-")));
 after(() => rmSync(root, { recursive: true, force: true }));

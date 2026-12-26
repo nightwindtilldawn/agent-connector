@@ -2,7 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
-import { APP_BEARER, freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -27,10 +27,8 @@ mkdirSync(join(root, "codex"), { recursive: true });
 const { parseCodexRequest, codexReviewerIsUser } = await import("../src/agents/codex-requests.ts");
 const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await import("../src/hooks-install.ts");
 const { openDb } = await import("../src/db.ts");
-const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { startServer } = await import("../src/server.ts");
 const { DeepSeekAsks, parseAsk, deepseekResponse } = await import("../src/deepseek-asks.ts");
 const { DSH_PLUGIN_SOURCE } = await import("../src/dsh-plugin-install.ts");
 const plugin = await import(pathToFileURL(DSH_PLUGIN_SOURCE).href);
@@ -107,22 +105,9 @@ test("Codex: the hook goes into ~/.codex/hooks.json and comes out, leaving a val
 });
 
 test("Codex: hook → card → decision, and a turn reviewed by someone else is not held", async () => {
-  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({
-    db,
-    integrations: workbenchIntegrations(db),
-    engine: new Engine(db, []),
-    requests,
-    webDir: join(root, "web"),
-    dataDir,
-    port,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, integrations: workbenchIntegrations(db), requests, webDir: join(root, "web"), dataDir });
   const runHook = (payload: object) => {
     const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "codex"], {
       env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
@@ -178,11 +163,11 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
 
 /** A Harness host: one session, and an approval card the user answers (or not) after `harnessMs`. */
 function fakeHarness(harness: { answer?: unknown; ms?: number }) {
-  const handlers = new Map<string, Function>();
+  const handlers = new Map<string, (...args: any[]) => any>();
   const ctx = {
     agents: { list: () => [{ id: "session-1" }] },
     get: () => undefined,
-    on: (name: string, fn: Function) => handlers.set(name, fn),
+    on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
   };
   let harnessCardClosed = false;
   /** The Harness's own card: answers after `ms` unless its signal aborts first. */
@@ -338,8 +323,24 @@ process.stdin.on("data", (d) => {
   assert.equal(outbox.status(thread, sent.id)!.state, "taken");
   const unclear = await codexEnqueue(thread, "missing client id", [process.execPath, fake], () => assert.fail("No wake"), { beforeQueue: () => undefined });
   assert.ok("error" in unclear && unclear.uncertain);
-  // Codex runs it: the log shows it as the user's message.
-  writeFileSync(log, JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "user_message", message: "say hi" } }) + "\n");
+  // Another message of the user's is not this one: neither one with these words in it, nor one with the same words,
+  // nor this submission's id in another thread or quoted in a tool's output.
+  const line = (o: object) => `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`;
+  const user = (message: string, client_id: string, thread_id = thread) => [
+    line({ type: "event_msg", payload: { type: "user_message", message } }),
+    line({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: message }] } }),
+    line({ type: "event_msg", payload: { type: "item_completed", thread_id, item: { type: "UserMessage", client_id } } }),
+  ];
+  const others = [
+    ...user("Now say hi to them, please.", "agent-connector:another"),
+    ...user("say hi", "agent-connector:another"),
+    ...user("say hi", call.clientUserMessageId, "01a225f8-4741-7b73-8ac1-000000000000"),
+    line({ type: "response_item", payload: { type: "function_call_output", output: `{"client_id":"${call.clientUserMessageId}"}` } }),
+  ];
+  writeFileSync(log, others.join(""));
+  assert.equal(outbox.status(thread, sent.id)!.state, "taken");
+  // Codex runs it: the log shows this submission as the user's message.
+  writeFileSync(log, [...others, ...user("say hi", call.clientUserMessageId)].join(""));
   assert.equal(outbox.status(thread, sent.id)!.state, "started");
   assert.match(((await outbox.send(thread, "refuse me", log, [process.execPath, fake], () => {})) as any).error, /thread not found/);
   assert.match(((await outbox.send("not-a-uuid", "hi", log, [process.execPath, fake], () => {})) as any).error, /Not a Codex thread/);

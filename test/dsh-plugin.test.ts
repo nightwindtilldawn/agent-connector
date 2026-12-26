@@ -21,14 +21,19 @@ const plugin = await import(pathToFileURL(DSH_PLUGIN_SOURCE).href);
 /** A Harness host with one root session and one subagent. */
 function fakeHost() {
   const prompted: any[] = [];
-  const handlers = new Map<string, Function>();
+  const handlers = new Map<string, (...args: any[]) => any>();
   const ctx = {
     agents: { list: () => [{ id: "session-1" }, { id: "session-sub", parent: "session-1" }] },
     get: (key: string) =>
       key === "sessionController"
-        ? { prompt: async (req: any) => (prompted.push(req), req.content[0].text === "no" ? { accepted: false, reason: "busy" } : { accepted: true }) }
+        ? {
+            prompt: async (req: any) => {
+              prompted.push(req);
+              return req.content[0].text === "no" ? { accepted: false, reason: "busy" } : { accepted: true };
+            },
+          }
         : undefined,
-    on: (name: string, fn: Function) => handlers.set(name, fn),
+    on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
   };
   return { ctx, prompted, handlers };
 }

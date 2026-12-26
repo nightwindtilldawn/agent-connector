@@ -6,6 +6,7 @@
 import type { AcceptancePolicy, BoardTask, ProjectWorkSettings, ProposalView, ReviewSeparation, ReviewTrust, ReviewView } from "../../src/api-types.ts";
 import { findingCriterion, matchesProposal, verdictBody } from "./report-view.ts";
 import { api } from "./api.ts";
+import { confirmationNeed, words } from "./confirmation.ts";
 
 /**
  * Whether the running engine keeps reviews. A page newer than a still-running engine gets a board without them, and
@@ -28,6 +29,7 @@ export function ReviewSettings({
 }) {
   const off = (settings?.mode ?? "off") === "off";
   const afterReview = settings?.acceptance === "owner-after-review";
+  const team = (settings?.team ?? "off") !== "off";
   return (
     <>
       <label className="board-project">
@@ -36,7 +38,7 @@ export function ReviewSettings({
           value={settings?.acceptance ?? "owner"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { acceptance: e.target.value as AcceptancePolicy }))}
-          title="What confirming an agent's completion proposal needs. Either way only you confirm, you can always decline, and you can set a task done yourself. After a review: your confirmation also needs the agent's completion report and an approving review that counts, from a session separate from every session that held the task."
+          title={`What confirming an agent's completion proposal needs. ${team ? "Outside a team run, only you confirm. In every case" : "Either way only you confirm,"} you can always decline, and you can set a task done yourself. After a review: your confirmation also needs the agent's completion report and an approving review that counts, from a session separate from every session that held the task.`}
         >
           <option value="owner">Your confirmation</option>
           <option value="owner-after-review">Your confirmation, after an approving review</option>
@@ -60,7 +62,7 @@ export function ReviewSettings({
           value={settings?.reviewTrust ?? "corroborated"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { reviewTrust: e.target.value as ReviewTrust }))}
-          title={`Which verdicts count toward a review this project requires${afterReview ? "" : " (used when done needs an approving review)"}. A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
+          title={`Which verdicts count toward a review this project requires${afterReview || team ? "" : " (used when done needs an approving review)"}. ${team ? "In a team run, an approving review that counts completes a task by itself, unless something about the task needs you. Only reviews given after you choose a level count from it there: one given before stays advice. " : ""}A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
         >
           <option value="corroborated">Sessions with corroborated identity</option>
           <option value="routing">Any session, routing-level identity too</option>
@@ -71,7 +73,6 @@ export function ReviewSettings({
 }
 
 const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleString());
-const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
 /** How separate the reviewer is from the sessions that held the task, as the engine can show now. */
 export const SEPARATION: Record<ReviewView["independence"], string> = {
@@ -81,18 +82,6 @@ export const SEPARATION: Record<ReviewView["independence"], string> = {
   unknown: "its separation from the sessions that held the task can’t be told now",
 };
 
-/** What the owner's confirmation still needs, in the engine's own reasons. */
-const NEEDS: Record<string, string> = {
-  "needs-report": "the agent’s completion report: this proposal has none, so it can be declined but not confirmed",
-  "needs-approving-review": "an approving review that counts, as the latest counting verdict",
-  "reviewer-revoked": "an approving reviewer whose access isn’t revoked: the one who approved is revoked now",
-  separation: "an approving reviewer separate from the sessions that held the task: the one who approved isn’t, as this project is set now",
-  "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
-};
-
-export function confirmationNeed(code: string) {
-  return NEEDS[code] ?? words(code);
-}
 function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
   const said = verdictBody(review);
   if (!said)
@@ -155,7 +144,7 @@ export function ProposalReviews({ task, proposal }: { task: BoardTask; proposal:
       )}
       {proposal.confirmationNeeds && (
         <div className="board-meta" role="note">
-          Confirming needs {confirmationNeed(proposal.confirmationNeeds)}.
+          Confirming needs {confirmationNeed(proposal.confirmationNeeds, proposal.openTurn)}.
         </div>
       )}
       {earlier.length > 0 && (

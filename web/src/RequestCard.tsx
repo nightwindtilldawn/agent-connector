@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
+import { Markdown } from "./markdown.tsx";
+import { Disclosure } from "./ui/index.ts";
 
 /** Agents whose answer can carry the user's words back with a denial. */
 const DENY_WITH_WORDS = new Set(["claude", "codex"]);
@@ -73,26 +75,27 @@ function Permission({ request, busy, send }: Props) {
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send({ kind: "deny", message })}
           />
-          <button disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>
+          <button type="button" disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>
             Deny
           </button>
-          <button disabled={busy} onClick={() => setReplying(false)}>
+          <button type="button" disabled={busy} onClick={() => setReplying(false)}>
             Back
           </button>
         </div>
       ) : (
         <div className="card-actions">
-          <button disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>
+          <button type="button" disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>
             Deny
           </button>
           {DENY_WITH_WORDS.has(request.agent) && (
-            <button disabled={busy} onClick={() => setReplying(true)}>
+            <button type="button" disabled={busy} onClick={() => setReplying(true)}>
               Deny with reply…
             </button>
           )}
           <span className="spacer" />
           {request.alwaysRule && (
             <button
+              type="button"
               disabled={busy}
               onClick={() => send({ kind: "always" })}
               title={
@@ -104,7 +107,7 @@ function Permission({ request, busy, send }: Props) {
               {request.sessionRead ? "Allow" : "Always allow"} <code>{request.alwaysRule}</code>
             </button>
           )}
-          <button disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>
+          <button type="button" disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>
             Allow once
           </button>
         </div>
@@ -187,12 +190,13 @@ function Questions({ request, busy, send }: Props) {
       ))}
       <div className="card-actions">
         {request.canSkip !== false && (
-          <button disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
+          <button type="button" disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
             Skip
           </button>
         )}
         <span className="spacer" />
         <button
+          type="button"
           disabled={busy || !!request.answerBlocked || !complete}
           className="primary"
           onClick={() =>
@@ -218,7 +222,13 @@ function Plan({ request, busy, send }: Props) {
   const [feedback, setFeedback] = useState("");
   return (
     <>
-      <pre className="card-detail plan">{request.plan}</pre>
+      <div className="card-detail card-plan">
+        <Markdown text={request.plan ?? ""} />
+      </div>
+      {/* What is approved is the plan's text: here it is to the letter. */}
+      <Disclosure summary="Exactly as written">
+        <pre className="card-detail">{request.plan}</pre>
+      </Disclosure>
       <div className="card-reply">
         <input
           aria-label="Feedback for the plan"
@@ -226,16 +236,16 @@ function Plan({ request, busy, send }: Props) {
           value={feedback}
           onChange={(e) => setFeedback(e.target.value)}
         />
-        <button disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>
+        <button type="button" disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>
           Keep planning
         </button>
       </div>
       <div className="card-actions">
         <span className="spacer" />
-        <button disabled={busy} onClick={() => send({ kind: "approve_plan", acceptEdits: true })}>
+        <button type="button" disabled={busy} onClick={() => send({ kind: "approve_plan", acceptEdits: true })}>
           Approve and auto-accept edits
         </button>
-        <button disabled={busy} className="primary" onClick={() => send({ kind: "approve_plan" })}>
+        <button type="button" disabled={busy} className="primary" onClick={() => send({ kind: "approve_plan" })}>
           Approve
         </button>
       </div>

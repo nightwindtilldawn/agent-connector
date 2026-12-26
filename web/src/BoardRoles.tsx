@@ -9,24 +9,10 @@
 import { useEffect, useState } from "react";
 import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
-import { providerName, SESSION_KEY } from "./settingsParts.tsx";
+import { CHECKED_WHEN_NAMED, otherSessions, rolesFor, SESSION_KEY } from "./roles-view.ts";
+import { providerName } from "./settingsParts.tsx";
+import { shortIds } from "./short-ids.ts";
 import { watchQuery } from "./watchQuery.ts";
-
-/**
- * For each session key shown, the start of its own id: at least 8 characters, and as many as it takes for no two of
- * the ids shown to look alike. The full key goes in the element's title.
- */
-function shortIds(keys: Iterable<string>): (key: string) => string {
-  const ids = new Map([...keys].map((key) => [key, key.slice(key.indexOf(":") + 1)]));
-  const distinct = new Set(ids.values()).size;
-  const longest = Math.max(0, ...[...ids.values()].map((id) => id.length));
-  let length = 8;
-  while (length < longest && new Set([...ids.values()].map((id) => id.slice(0, length))).size < distinct) length++;
-  return (key) => {
-    const id = ids.get(key) ?? key.slice(key.indexOf(":") + 1);
-    return id.length > length ? `${id.slice(0, length)}…` : id;
-  };
-}
 
 /** Why a live designation can't be used yet, as far as the engine has seen; null when it can, or nothing needs saying. */
 function cantActNote(d: DesignationView): string | null {
@@ -107,10 +93,7 @@ export function BoardRoles({
     );
   }, [changes, project, offering]);
   const placed = new Set((candidates ?? []).map((c) => c.session));
-  // Every other session the workbench knows that could be named: the engine decides when one is designated. A session
-  // working for another session is left out, known owner or not (a null parent is one whose owner is unknown), because
-  // the engine never lets one take part; its key can still be entered.
-  const others = sessions.filter((s) => !placed.has(s.key) && s.parentKey === undefined && SESSION_KEY.test(s.key));
+  const others = otherSessions(sessions, placed);
   const offered = new Set([...placed, ...others.map((s) => s.key)]);
   // A session picked earlier that is no longer in the list is not designated: the choice is dropped.
   const stillOffered = offering && offered.has(picked);
@@ -130,7 +113,10 @@ export function BoardRoles({
     const s = byKey.get(key);
     return s ? named(key, s.title, s.agent) : `A session not in the list now · ${short(key)}`;
   };
-  const chosenRole = board.roles.find((r) => r.id === role);
+  // Only the roles this project can have now. One chosen earlier that it no longer can have (the owner turned Team off
+  // since) is not given: the choice reads as none.
+  const roles = rolesFor(board, project);
+  const chosenRole = roles.find((r) => r.id === role);
   // An exclusive role's actions have one holder in a project: giving it ends every live role here that grants one of
   // them, whichever session holds it. (The same session's same role is refused instead, so it isn't listed.)
   const replaced = chosenRole?.exclusive
@@ -173,8 +159,8 @@ export function BoardRoles({
           className="board-role-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!session || !role) return;
-            act(() => api.designate(project, session, role));
+            if (!session || !chosenRole) return;
+            act(() => api.designate(project, session, chosenRole.id));
             setPicked("");
             setTyped("");
           }}
@@ -221,24 +207,21 @@ export function BoardRoles({
           </label>
           <label>
             Role{" "}
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
+            <select value={chosenRole?.id ?? ""} onChange={(e) => setRole(e.target.value)}>
               <option value="">Choose a role…</option>
-              {board.roles.map((r) => (
+              {roles.map((r) => (
                 <option key={r.id} value={r.id} title={r.summary}>
                   {r.label}
                 </option>
               ))}
             </select>
           </label>
-          <button type="submit" className="set-button" disabled={!session || !role}>
+          <button type="submit" className="set-button" disabled={!session || !chosenRole}>
             Give role
           </button>
           {entered && !session && <span className="board-meta">Enter the key as agent:session id, for example claude:0a1b2c3d.</span>}
           {session && !placed.has(session) && (
-            <span className="board-meta">
-              Agent Connector checks this session when you give the role: its agent must list it now, its access must not be revoked, and it must be in this
-              project. If it isn’t, nothing changes and you’re told why.
-            </span>
+            <span className="board-meta">Agent Connector checks this session when you give the role: {CHECKED_WHEN_NAMED}</span>
           )}
           {chosenRole && (
             <span className="board-meta muted">

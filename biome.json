@@ -11,6 +11,8 @@
       "app/**",
       "claude-plugin/**",
       "deepseek-plugin/**",
+      "antigravity-sidecar/**",
+      "operators/**",
       "!**/*.css",
       "!**/*.json"
     ]
@@ -20,7 +22,7 @@
     "indentWidth": 2,
     "lineWidth": 160,
     "lineEnding": "lf",
-    "includes": ["**", "!deepseek-plugin/**"]
+    "includes": ["**", "!deepseek-plugin/**", "!antigravity-sidecar/**", "!operators/**"]
   },
   "assist": { "enabled": false },
   "linter": {

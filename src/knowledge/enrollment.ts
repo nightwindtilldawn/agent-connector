@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
 import { Projects } from "../messaging/projects.ts";
+import { writeTransaction } from "../transaction.ts";
 
 import type { EnrollmentView } from "../api-types.ts";
 
@@ -75,8 +76,7 @@ export class KnowledgeEnrollment {
     const { action, id, root } = body as Record<string, unknown>;
     if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))
       throw new EnrollmentError("Invalid enrollment ID.");
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    writeTransaction(this.db, () => {
       const active = this.active();
       if (action === "enroll" && typeof root === "string") {
         const identity = this.directoryIdentity(root);
@@ -113,11 +113,7 @@ export class KnowledgeEnrollment {
       } else {
         throw new EnrollmentError("Invalid enrollment action.");
       }
-      this.db.exec("COMMIT");
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
     return this.view();
   }
 }

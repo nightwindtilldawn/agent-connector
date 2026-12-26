@@ -1,20 +1,47 @@
 // The engine: finds every agent's transcripts, reads what is new in each and
 // stores it. Files are read from where the last read stopped, whole lines
-// only, so a line being written is picked up on the next pass.
+// only, so a line being written is picked up on the next pass. Turn marks are
+// taken from the same reading, and listened for beyond it (turn-marks.ts).
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
+import { basename } from "node:path";
 import type { Db } from "./db.ts";
-import { isArchive, readText, statOrNull } from "./files.ts";
+import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
+import { CHUNK, Listener } from "./turn-marks.ts";
 
-/** A turn's start or end, with the agent it belongs to ("turn" event). */
+/** A turn's start or end as the engine gives it ("turn" and "turns" events). */
 export interface TurnEvent extends TurnMark {
   agent: string;
+  /**
+   * The folder the session was in when this mark was read, by the log up to the mark; null when none is known. A
+   * session's folder changes, also within one read, so it goes with the mark: by the time the mark is used, the
+   * session may be somewhere else. The engine always gives it.
+   */
+  cwd?: string | null;
+  /** The file it stands in. The engine always gives it. */
+  path?: string;
+  /** The start of the session's last turn stands after it in this file, and was read before, in another: it is older. */
+  past?: true;
+  /**
+   * The turn that was open in this file when the mark was written: its start there, and before it any that may be an
+   * earlier part of the same prompt. An end has it only if it can be that turn's. The file's own order says it, kept
+   * from read to read: however the reads of a file are split, it is the same.
+   */
+  after?: Array<Pick<TurnMark, "at" | "turn"> & { missed?: true }>;
+  /** Of a start: the end of its turn in this file, where that was read with it. */
+  ends?: { at: number; ended: NonNullable<TurnMark["ended"]> | null };
+  /** This file had the same mark before: it is written again there. */
+  again?: true;
+  /** It stands after that start, in a file that wasn't known to be read as far as that before now, or was gone for a time. */
+  late?: true;
+  /** A line between the mark before and this one was passed over unread (passedOver): it may have been a mark. */
+  missed?: true;
+  /** The log went on with the beginning of a line when this was read: what it says was already being written. */
+  cut?: true;
 }
-
-const CHUNK = 4 * 1024 * 1024;
 
 interface FileRow {
   path: string;
@@ -28,10 +55,14 @@ interface FileRow {
 export class Engine extends EventEmitter {
   private agents: Map<string, Agent>;
   private db: Db;
+  private chunk: number;
+  /** The files whose last read failed. */
+  private readonly failed = new Set<string>();
 
-  constructor(db: Db, agents: Agent[]) {
+  constructor(db: Db, agents: Agent[], chunk = CHUNK) {
     super();
     this.db = db;
+    this.chunk = chunk;
     this.agents = new Map();
     for (const agent of agents) {
       if (!validIntegrationId(agent.id)) throw new Error("Invalid agent id.");
@@ -55,31 +86,80 @@ export class Engine extends EventEmitter {
   }
 
   /**
+   * Of these sessions, by key, the ones with no log that is yet to be found, as their clients' folders are at this very
+   * instant: the folders are listed now, and every file there that can hold a line of such a session was read, and said
+   * whose lines it holds. Whether it grew since isn't asked here (TurnRecords.readNow does). A file that was never tried
+   * can be of any session of its client, whatever its name. One that can't be read, or says nothing of whose it is, holds
+   * back every session but where its name says that it is another's: it may stay like that. And a session isn't in the
+   * answer when a folder of its client's can't be listed. Synchronous. Nothing is registered or read here: that is for
+   * the next `discover` and `poll`.
+   */
+  allFound(sessions: readonly string[]): string[] {
+    const ids = Map.groupBy(sessions, (session) => session.slice(0, session.indexOf(":")));
+    return [...ids].flatMap(([id, keys]) => {
+      const agent = this.agents.get(id);
+      if (!agent) return keys;
+      const own = new Set(keys.map((key) => key.slice(id.length + 1)));
+      try {
+        const rows = this.db.prepare("SELECT path, mtime, path IN (SELECT path FROM session_files WHERE session <> '') AS said FROM files WHERE agent = ?");
+        const files = new Map(rows.all(id).map((row) => [String(row.path), row]));
+        const unknown = (path: string) => {
+          const file = files.get(path);
+          if (!file || (file.mtime === 0 && !this.failed.has(path))) return true;
+          return !file.said && !anothersFile(basename(path), own);
+        };
+        return agent.discover(own).some(unknown) ? [] : keys;
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
    * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
    * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
+   *
+   * Turn marks are given twice, in the log's order: that is the order they happened in, whatever their times say. (A
+   * computer's clock can be set back.) Each mark of a file's read is given by itself ("turn" event) at the end of
+   * that read, inside the transaction that stores it: what a listener writes to the ledger there is stored with the
+   * file's new offset or not at all, and a listener that throws undoes the read, which is made again on the next
+   * pass. So nothing else may be done there: whatever it started would go on, and be started again. The same marks
+   * are given together once that read is stored ("turns" event): that is where work that outlives the call begins.
+   * By then the whole read has been stored, so what a mark needs of its own moment (the session's folder) goes with
+   * it. The files whose reads were stored are named at the end ("files" event).
    */
   poll(): number {
     const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
     let changed = 0;
     const sessions = new Set<string>();
+    const files: string[] = [];
     for (const row of rows) {
       const agent = this.agents.get(row.agent);
       const st = statOrNull(row.path);
       if (!agent || !st) continue;
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
       try {
-        if (this.read(agent, row, st.size, st.mtimeMs, sessions)) changed++;
+        const marks: TurnEvent[] = [];
+        if (this.read(agent, row, st.size, st.mtimeMs, sessions, marks)) changed++;
+        this.failed.delete(row.path);
+        files.push(row.path);
+        if (marks.length) this.emit("turns", marks);
       } catch (error) {
+        this.failed.add(row.path);
         console.error(`[engine] could not read ${row.path}:`, error);
       }
     }
     if (changed) this.emit("change");
     if (sessions.size) this.emit("sessions", [...sessions]);
+    if (files.length) this.emit("files", files);
     return changed;
   }
 
-  /** Reads what is new in one file. The keys of the sessions it stored records for are added to `sessions` once committed. */
-  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number, sessions: Set<string>): boolean {
+  /**
+   * Reads what is new in one file. The keys of the sessions it stored records for are added to `sessions` once
+   * committed, and so are its turn marks to `marks`.
+   */
+  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number, sessions: Set<string>, marks: TurnEvent[]): boolean {
     let offset = row.offset;
     let state: Record<string, any> = JSON.parse(row.state || "{}");
     // A compressed log (.jsonl.zstd) is read as its text: offsets count
@@ -93,19 +173,24 @@ export class Engine extends EventEmitter {
       state = {};
     }
     const seen = new Set<string>();
-    const sink = this.sink(agent.id, seen);
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
     try {
       this.db.exec("BEGIN");
+      const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
+      const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
+      const sink = listener.beside(this.sink(agent.id, seen));
       while (offset < size) {
-        const length = Math.min(CHUNK, size - offset);
+        const length = Math.min(this.chunk, size - offset);
         const buffer = Buffer.alloc(length);
         const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
         const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
         if (end < 0) {
           // No whole line in this chunk. A line longer than a chunk is skipped.
-          if (length === CHUNK) offset += got;
+          if (length === this.chunk) {
+            listener.leave(offset);
+            offset += got;
+          }
           break;
         }
         let start = 0;
@@ -130,11 +215,14 @@ export class Engine extends EventEmitter {
         }
         offset += end + 1;
       }
+      listener.finish(offset);
+      for (const mark of listener.marks) this.emit("turn", mark);
       this.db
         .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
         .run(offset, fileSize, mtime, JSON.stringify(state), row.path);
       this.db.exec("COMMIT");
       for (const key of seen) sessions.add(key);
+      marks.push(...listener.marks);
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -188,9 +276,7 @@ export class Engine extends EventEmitter {
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
       fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
-    const emitTurn = (mark: TurnMark) => this.emit("turn", { agent, ...mark } satisfies TurnEvent);
     return {
-      turn: emitTurn,
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);
         touch(key, u.at ?? null, u);

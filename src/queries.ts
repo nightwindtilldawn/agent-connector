@@ -1,4 +1,5 @@
 // What the workbench asks of the ledger.
+import { listedBy } from "./session-place.ts";
 import { readText } from "./files.ts";
 import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
 import { planReports } from "./plan-reports.ts";
@@ -35,7 +36,27 @@ function totals(row: any): TokenTotals {
 
 const openIfReachable = (state: SessionView["state"], reachable: boolean) => (state === "closed" && reachable ? "idle" : state);
 
-/** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
+/** Whether a session of the ledger runs, waits or is closed now, and takes messages: as `listSessions` shows it. */
+export function presence(
+  integrations: Integrations,
+  s: { key: string; agent: string; id: string; file: string | null; updatedAt: number | null; client: string | null },
+  claude: Map<string, ClaudeProcess>,
+  waiting: Set<string>,
+  reachable: Set<string>,
+): { state: SessionView["state"]; reachable: boolean } {
+  const integration = integrations.get(s.agent);
+  const observed = integration?.workbench?.state?.(s.id, s.file, s.updatedAt as number, claude, s.client as never);
+  const state = observed ?? (s.updatedAt && Date.now() - s.updatedAt < RECENT_MS ? "running" : "closed");
+  return {
+    state: waiting.has(s.key) ? "waiting" : openIfReachable(state, reachable.has(s.key)),
+    reachable: reachable.has(s.key) || (integration?.replies?.canQueue?.() ?? false),
+  };
+}
+
+/**
+ * `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. `beyond`: those that are listed past the
+ * limit too, however old they are (Organizer.listed).
+ */
 export function listSessions(
   db: Db,
   integrations: Integrations,
@@ -44,27 +65,27 @@ export function listSessions(
   limit = 300,
   reachable: Set<string> = new Set(),
   key?: string,
+  beyond: readonly string[] = [],
 ): SessionView[] {
   // A link can point outside the sidebar's most recent page. Restrict the SQL
   // before limiting rows, then apply the same visibility and live-state rules.
+  // The page's sessions are chosen first, so only their calls are added up, not the whole ledger's.
   const keys = key === undefined ? [] : [key];
+  const organized = new Set(key === undefined ? beyond : []);
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
-       WHERE s.updated_at IS NOT NULL ${key === undefined ? "" : "AND s.key = ?"}
-       GROUP BY s.key ORDER BY s.updated_at DESC LIMIT ?`,
+       WHERE s.key IN (
+         SELECT key FROM sessions WHERE updated_at IS NOT NULL ${key === undefined ? "" : "AND key = ?"} ORDER BY updated_at DESC, key LIMIT ?
+       ) OR (s.updated_at IS NOT NULL AND s.key IN (SELECT value FROM json_each(?)))
+       GROUP BY s.key ORDER BY s.updated_at DESC, s.key`,
     )
-    .all(...keys, limit) as any[];
-  // A session's model is the one that wrote most of its output.
-  const models = new Map<string, string>();
-  const best = new Map<string, number>();
-  const modelQuery = `SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' ${key === undefined ? "" : "AND session = ?"} GROUP BY session, model`;
-  for (const m of db.prepare(modelQuery).all(...keys) as any[]) {
-    if ((best.get(m.session) ?? -1) < m.output) {
-      best.set(m.session, m.output);
-      models.set(m.session, m.model);
-    }
-  }
+    .all(...keys, limit, JSON.stringify([...organized])) as any[];
+  // A session's model is the one that wrote most of its output; the first by name when two wrote the same.
+  const topModel = db.prepare(
+    "SELECT model, SUM(output) AS written FROM events WHERE session = ? AND model <> 'Unknown' GROUP BY model ORDER BY written DESC, model LIMIT 1",
+  );
+  const modelOf = (session: string) => (topModel.get(session)?.model as string | undefined) ?? null;
   const visibility = new Map(integrations.all().map((i) => [i.id, i.workbench?.visibility?.()]));
   const fromLedger: SessionView[] = rows
     .filter((r) => visibility.get(r.agent)?.(r.session_id, r.file, totals(r).total > 0) ?? true)
@@ -91,7 +112,7 @@ export function listSessions(
         state: waiting.has(r.key) ? "waiting" : openIfReachable(state, checkedIn),
         ...(signalAt != null && signalAt <= now && signalAt > now - RECENT_MS && { executionUntil: signalAt + RECENT_MS }),
         reachable: checkedIn || (integration?.replies?.canQueue?.() ?? false),
-        model: models.get(r.key) ?? null,
+        model: modelOf(r.key),
         tokens: totals(r),
         ...(typeof r.parent === "string" && { parentKey: r.parent || null }),
         ...((r.role_task || r.role_nickname) && { role: { task: r.role_task ?? null, nickname: r.role_nickname ?? null } }),
@@ -99,6 +120,8 @@ export function listSessions(
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
   const external: SessionView[] = [];
+  const inLedger = new Set(rows.map((r) => r.key));
+  const outside = [...organized].filter((k) => !inLedger.has(k));
   let indexed: ReturnType<Db["prepare"]> | undefined;
   for (const { id, workbench } of integrations.all()) {
     if (key !== undefined && !key.startsWith(id + ":")) continue;
@@ -130,18 +153,19 @@ export function listSessions(
       });
     }
     if (!workbench?.list) continue;
-    for (const s of workbench.list(limit, key?.slice(id.length + 1))) {
+    const list = (most: number, one?: string) => workbench.list?.(most, one) ?? [];
+    for (const s of key === undefined ? listedBy(id, list, limit, outside) : list(limit, key.slice(id.length + 1))) {
       if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
       external.push({
         ...s,
         reachable: reachable.has(s.key) || s.reachable,
-        ...(workbench.ledgerUsage && { model: models.get(s.key) ?? s.model, tokens: totals(usage.get(s.key)) }),
+        ...(workbench.ledgerUsage && { model: modelOf(s.key) ?? s.model, tokens: totals(usage.get(s.key)) }),
       });
     }
   }
   return [...fromLedger, ...external]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .slice(0, limit)
+    .filter((s, i) => i < limit || organized.has(s.key))
     .map((s) => ({ ...s, reply: integrations.get(s.agent)?.workbench?.footer?.(s), openIn: openIn(s.agent, s.sessionId) }));
 }
 
@@ -175,7 +199,9 @@ const NO_PLAN: PlanView = { plan: null, previous: null, run: null };
 
 /**
  * Read the native records once for the transcript and its optional session/run projection. `supported`: the
- * agent's own planning records are read, or the session has published a plan through Agent Connector.
+ * agent's own planning records are read, or the session has published a plan through Agent Connector. `unreadable`:
+ * there is a log, and it couldn't be read, so no items says nothing about the conversation. Set without `withPlan`
+ * only: with it, a log that can't be read is an error.
  */
 export function conversationView(
   db: Db,
@@ -185,7 +211,7 @@ export function conversationView(
   withPlan: boolean,
   source?: string | null,
   integrations?: Integrations,
-): ({ items: ConversationItem[]; supported: boolean } & PlanView) | null {
+): ({ items: ConversationItem[]; supported: boolean; unreadable?: true } & PlanView) | null {
   const separator = key.indexOf(":");
   const external = separator > 0 ? (integrations ?? historyOnly).get(key.slice(0, separator))?.workbench : undefined;
   if (external?.conversation) {
@@ -209,7 +235,7 @@ export function conversationView(
     return blank ? { items: [], ...NO_PLAN, supported: true } : null;
   }
   const agent = engine.agent(row.agent);
-  if (!agent?.items) return { items: [], ...NO_PLAN, supported: false };
+  if (!agent?.items) return { items: [], ...NO_PLAN, supported: false, ...(!withPlan && { unreadable: true as const }) };
   const native = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
   const published = withPlan ? planReports(db, key) : [];
   // Without native planning records, published plans still have a reader: they belong to the session.
@@ -220,7 +246,7 @@ export function conversationView(
     text = readText(row.file).toString("utf8");
   } catch (error) {
     if (withPlan) throw error;
-    return { items: [], ...NO_PLAN, supported: !!reader };
+    return { items: [], ...NO_PLAN, supported: !!reader, unreadable: true };
   }
   const items: ConversationItem[] = [];
   let offset = 0;

@@ -333,6 +333,41 @@ export const api = {
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  /** Team for a project: off, or ask (docs/team.md). */
+  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
+  setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),
+  /** A project's workstreams and sessions as they are organized, what waits for the owner, and what changed lately. */
+  organization: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").Organization>("/api/v1/working-state/organization?" + new URLSearchParams({ project }), signal),
+  /** Every automatic place. An engine from before session organization has no such route. */
+  automaticPlaces: (signal?: AbortSignal) => get<import("../../src/api-types.ts").AutomaticPlaces>("/api/v1/working-state/organization", signal),
+  organize: (request: import("../../src/api-types.ts").OrganizationRequest) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").OrganizationResult }>("/api/v1/working-state/organization", request),
+  /** What sessions sent about a project's tasks, in a run or not. */
+  projectUpdates: (project: string, limit: number, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").ProjectUpdates>(
+      "/api/v1/working-state/runs/updates?" + new URLSearchParams({ project, limit: String(limit) }),
+      signal,
+    ),
+  /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
+  teamRuns: (project: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+  /** The newest `limit` things a run's sessions sent about its tasks, and how many came before them. */
+  teamUpdates: (run: string, limit: number, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").TeamUpdates>("/api/v1/working-state/runs/updates?" + new URLSearchParams({ run, limit: String(limit) }), signal),
+  /** Pause all by itself, for the whole app: read on every view, whatever any project's Team setting. */
+  teamPause: (signal?: AbortSignal) => get<{ paused: boolean; at: number }>("/api/v1/working-state/runs/pause", signal),
+  teamPlans: (run: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamPlansAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ run }), signal),
+  teamWorkstreams: (project: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamWorkstreamsAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ project }), signal),
+  teamWakes: (about: { run: string } | { project: string }, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamWakesAnswer>("/api/v1/working-state/wakes?" + new URLSearchParams(about), signal),
+  changeTeamWake: (change: { action: "dismiss"; wake: string }) => post<{ ok: true; result: unknown }>("/api/v1/working-state/wakes", change),
+  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/runs", change),
+  changeTeamPlan: (change: import("./team-contract.ts").TeamPlanChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/plans", change),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, offers }),
@@ -352,18 +387,21 @@ export const api = {
   decideClaimRequest: (request: string, action: "approve" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/requests", { action, request }),
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
-  decideProposal: (proposal: string, action: "confirm" | "decline") =>
-    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
+  /** `shown`: for a run's task, the name of what the page showed with it (TeamTaskView.proposal, ProposalView.shown). */
+  decideProposal: (proposal: string, action: "confirm" | "decline", shown?: string) =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal, shown }),
   /** The owner gives a session in a project a role, or removes one (docs/working-state-teams.md §2). */
   previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
     post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
   applyScope: (token: string) => post<{ ok: true }>("/api/v1/working-state/designations", { action: "scope-apply", token }),
-  designate: (project: string, session: string, role: string) =>
+  /** With `run`, the session also becomes that team run's leader: one decision, made whole or not at all. */
+  designate: (project: string, session: string, role: string, run?: string) =>
     post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
       action: "designate",
       project,
       session,
       role,
+      run,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
   designationCandidates: (project: string, signal?: AbortSignal) =>
@@ -380,9 +418,16 @@ export const api = {
     post<{ ok: true }>("/api/v1/operations/decisions", { action, request: r.id, operation: r.operation, digest: r.digest }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
   importTasks: (file: unknown) => post<{ ok: true; added: string[] }>(TASKS, { action: "import", file }, AbortSignal.timeout(30_000)),
-  /** Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). */
-  updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number) =>
-    post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(TASKS, { action: "update", task, expectedRevision }, AbortSignal.timeout(30_000)),
+  /**
+   * Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). `shown`: to set a
+   * run's task to Done while a proposal of it waits, the name of what the page showed with that (ProposalView.shown).
+   */
+  updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number, shown?: string) =>
+    post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(
+      TASKS,
+      { action: "update", task, expectedRevision, shown },
+      AbortSignal.timeout(30_000),
+    ),
   /** Every project that has guidelines saved, without their text: what the Workbench lists (docs/working-state-teams.md §8). */
   guidelinesList: (signal?: AbortSignal) => get<import("../../src/api-types.ts").GuidelinesList>("/api/v1/working-state/guidelines", signal),
   /** A project's guidelines with their text: your advice to its agents, which Agent Connector doesn't enforce. */
@@ -451,13 +496,28 @@ export const api = {
     if (Array.isArray(result)) return { items: result, supported: false, ...planViewFromEngine(result) };
     return { items: result.items, supported: result.supported, ...planViewFromEngine(result) };
   },
+  /** The newest `limit` items of a session's conversation, without its plan, and whether its log couldn't be read. */
+  async transcript(key: string, limit: number, signal?: AbortSignal): Promise<{ items: ConversationItem[]; unreadable: boolean }> {
+    const result = await get<ConversationItem[] | { items: ConversationItem[]; unreadable: boolean }>(
+      `/api/sessions/${encodeURIComponent(key)}/conversation?limit=${limit}&read=1`,
+      signal,
+    );
+    // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
+    return Array.isArray(result) ? { items: result, unreadable: false } : result;
+  },
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
   decideHeld: (id: string, choice: "approve" | "decline", decisionKey?: string) =>
     post<{ id: string | null; state: string; reason?: string; pairApproved: boolean }>(`/api/v1/messages/${id}/${choice}`, { decisionKey }),
-  reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
+  /**
+   * `leading`: the Team room's condition on a message. It is for the session that leads that project, in that run or
+   * outside one (null), and the engine refuses it (409, with a `code`) when the session isn't that now. Left out, the
+   * session is written to whoever it is, as its own conversation's composer does.
+   */
+  reply: (key: string, text: string, leading?: { project: string; run: string | null }) =>
+    post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, leading ? { text, leading } : { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */

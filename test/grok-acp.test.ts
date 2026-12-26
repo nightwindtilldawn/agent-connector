@@ -632,6 +632,132 @@ test("unqualified hosted delivery and replies stop before inference", async (t) 
   assert.equal(f.prompts.length, 0);
 });
 
+test("a pause during the usage check stops the message before the prompt, and the owner's one-time confirmation isn't spent", async (t) => {
+  const paused = "The owner paused all team activity.";
+  // An ordinary turn: the engine's last look is asked after the check, and its answer is a definite refusal.
+  // Once the session is open, each usage check waits until the test lets it answer; `checking` waits until one has
+  // been asked for. (Opening the session makes a check of its own, which answers at once.)
+  const heldCheck = (answer: PremiumCheck) => {
+    const waiting: Array<() => void> = [];
+    let holding = false;
+    return {
+      beforeTurn: () => (holding ? new Promise<PremiumCheck>((resolve) => waiting.push(() => resolve(answer))) : Promise.resolve(answer)),
+      hold: () => (holding = true),
+      async checking() {
+        for (let i = 0; i < 500 && !waiting.length; i++) await setImmediate();
+        assert.equal(waiting.length, 1, "one usage check is waiting");
+        return waiting.shift()!;
+      },
+    };
+  };
+  const usage = heldCheck(undefined);
+  const f = await setup(t, undefined, usage.beforeTurn);
+  usage.hold();
+  const id = f.session.sessionId;
+  let reason: string | undefined;
+  let looks = 0;
+  // Right before the look comes what it goes by and has to be waited for. The session is taken for this very message
+  // by then, which is no turn: only another message finds it busy.
+  const read: string[] = [];
+  const dispatch = () => {
+    const message = "m-" + looks;
+    const request = { from: { kind: "system" as const, component: "team-wakes" as const }, text: "hello" };
+    const asks = (message?: string) => [
+      f.integration.delivery!.turnActive!(id, message),
+      f.integration.delivery!.availability(id, { ...request, ...(message && { message }) }).ok,
+    ];
+    return f.integration.delivery!.dispatch(
+      id,
+      { id: message, text: "hello" },
+      {
+        mayWake: false,
+        beforeLook: async () => {
+          await setImmediate();
+          read.push(message);
+          assert.deepEqual(
+            [asks(message), asks("m-other"), asks()],
+            [
+              [false, true],
+              [true, false],
+              [true, false],
+            ],
+          );
+        },
+        lastLook: () => (looks++, assert.equal(read.at(-1), message), assert.equal(f.prompts.length, 0), reason),
+      },
+    );
+  };
+  const stopped = dispatch();
+  const release = await usage.checking();
+  assert.deepEqual([looks, f.prompts.length], [0, 0], "still checking usage");
+  reason = paused;
+  release();
+  assert.deepEqual(await stopped, { state: "refused", reason: paused });
+  assert.deepEqual([looks, f.prompts.length], [1, 0]);
+  // Nothing of the refused turn is left behind: the session takes the next message once the pause is lifted.
+  reason = undefined;
+  const next = dispatch();
+  (await usage.checking())();
+  assert.equal((await next).state, "queued");
+  assert.deepEqual([looks, f.prompts.length], [2, 1]);
+  assert.equal(f.integration.delivery!.turnActive!(id), true);
+
+  // A supervised, confirmed turn, through Messenger: refused by the look, the same confirmation still releases one.
+  const confirmation = { codexSession: "codex-test", text: "reply once", expiresAt: Date.now() + 60_000 };
+  const premium = heldCheck(confirmation);
+  const g = await setup(t, 5000, premium.beforeTurn);
+  premium.hold();
+  const projects = new Projects(g.db);
+  assert.ok(projects.register(g.session.workspace!).ok);
+  const from = {
+    kind: "agent-session" as const,
+    agent: "codex",
+    sessionId: confirmation.codexSession,
+    workspace: g.session.workspace,
+    evidence: [],
+    trust: "routing" as const,
+  };
+  const registry = new Integrations()
+    .register({ ...g.integration, delivery: { ...g.integration.delivery!, availability: () => ({ ok: true, needsWake: false }) } })
+    .register({
+      id: "codex",
+      sessions: { eligibility: (sessionId) => ({ ok: true, session: { agent: "codex", sessionId, workspace: from.workspace, title: "Codex" } }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "pending" },
+    });
+  let pause = false;
+  let look = () => {};
+  const messenger = new Messenger(g.db, registry, {
+    projects,
+    access: new AgentAccess(g.db),
+    policy: () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false }),
+    limiters: () => [{ id: "pause", reserve: () => ({ ok: true }), recheck: () => (look(), pause ? { ok: false, reason: paused } : { ok: true }) }],
+  });
+  const send = async (key: string, during: () => void) => {
+    const sending = messenger.send({
+      from,
+      to: { agent: g.integration.id, sessionId: g.session.sessionId },
+      text: confirmation.text,
+      presenter: "codex:" + from.sessionId,
+      idempotencyKey: key,
+      requireReply: true,
+    });
+    const answer = await premium.checking();
+    during();
+    answer();
+    return sending;
+  };
+  const held = await send("first", () => (pause = true));
+  assert.deepEqual([held.state, held.reason, g.prompts.length], ["failed", paused, 0]);
+  pause = false;
+  // A look that outlasts the confirmation releases nothing, and doesn't spend it.
+  const late = await send("late", () => (look = () => t.mock.timers.enable({ apis: ["Date"], now: confirmation.expiresAt })));
+  t.mock.timers.reset();
+  look = () => {};
+  assert.deepEqual([late.state, late.reason, g.prompts.length], ["failed", PREPAID_REASON, 0]);
+  const sent = await send("second", () => {});
+  assert.deepEqual([sent.state, sent.reason, g.prompts.length], ["queued", undefined, 1]);
+});
+
 test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const blocked = "Included usage unavailable.";

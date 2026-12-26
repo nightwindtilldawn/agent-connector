@@ -12,7 +12,7 @@
 //
 // Nothing here counts money or changes a reading: it only chooses what to show.
 import { timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
-import { limitLevel, resetsIn, type LimitLevel } from "./activity.ts";
+import { byAgentOrder, limitLevel, resetsIn, type LimitLevel } from "./activity.ts";
 import { formatMoney, toolbarBalance, type ToolbarBalance } from "./money.ts";
 
 /**
@@ -22,20 +22,11 @@ import { formatMoney, toolbarBalance, type ToolbarBalance } from "./money.ts";
 export const RING = { size: 26, stroke: 2.5, mark: 14 } as const;
 export const RING_RADIUS = (RING.size - RING.stroke) / 2;
 
-/** The order rings take in the bar and under "+N"; an agent not listed goes after, by name. */
-export const RING_ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
-
 /**
  * Every reading gets a ring (an agent not on this computer has no reading),
  * in a fixed order that doesn't depend on the order they arrived in.
  */
-export function ringReadings(quotas: QuotaReading[]): QuotaReading[] {
-  const rank = (agent: string) => {
-    const i = RING_ORDER.indexOf(agent);
-    return i < 0 ? RING_ORDER.length : i;
-  };
-  return [...quotas].sort((a, b) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent));
-}
+export const ringReadings = (quotas: QuotaReading[]): QuotaReading[] => [...quotas].sort(byAgentOrder);
 
 /** The plan limits that count (a product's share of a total doesn't). */
 const limitsOf = (q: QuotaReading) => q.windows.filter((w) => !w.id.startsWith("product:"));
