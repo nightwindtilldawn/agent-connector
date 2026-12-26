@@ -252,7 +252,7 @@ test("operations show their exact scope, and only the desktop app's page offers 
 
 test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {
   const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
-  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onChange() {}, ...props }));
+  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onRead() {}, ...props }));
   const html = render({
     quotas: [
       {

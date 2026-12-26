@@ -527,7 +527,7 @@ export const api = {
   stopStatus: (key: string, id: string) => get<StopStatus>(`/api/v1/sessions/${encodeURIComponent(key)}/stop/${id}`),
   hooks: () => get<Hooks>("/api/hooks"),
   integrations: () => get<Integrations>("/api/integrations"),
-  quotas: () => get<QuotaReading[]>("/api/quotas"),
+  quotas: (signal?: AbortSignal) => get<QuotaReading[]>("/api/quotas", signal),
   registry: (signal?: AbortSignal) => get<import("../../src/api-types.ts").RegistryView>("/api/registry", signal),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
   /** The currency an account's toolbar ring shows. */

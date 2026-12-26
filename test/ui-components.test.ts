@@ -126,7 +126,7 @@ test("a Settings page refreshes through PageRefresh, in the header", () => {
 const LEGACY: Record<string, string[]> = {
   "set-button": ["BoardGuidelines.tsx", "BoardOffers.tsx", "BoardRoles.tsx", "Messages.tsx", "OperationApprovals.tsx", "TaskCard.tsx", "Workbench.tsx"],
   "ms-input": ["BoardOffers.tsx", "BoardRoles.tsx"],
-  segmented: ["Stats.tsx"],
+  segmented: [],
   "icon-button": ["TopBar.tsx"],
   "ms-button": [],
   "ms-notice": [],

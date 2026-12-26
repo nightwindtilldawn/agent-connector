@@ -182,7 +182,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. |
 | `Checkbox` | An option inside a form that is saved with the form, or a consent. `consent` for a sentence or two the person confirms; `help` for a line under the label. Other attributes (`aria-label`, `value`) reach the native input. |
 | `Segmented` | One of two to four short options, applied at once. Arrow keys move the selection. `size="sm"` inside panels. |
-| `ChoiceList` | One of a few options, each needing a line of explanation. |
+| `ChoiceList` | One of a few options, each needing a line of explanation. Labels may include a measured quantity or status. Keep the label free of nested controls. |
 | `Select` | One of many options, or options that change at run time. |
 
 ### Fields
@@ -311,7 +311,6 @@ only shrink:
 | --- | --- | --- | --- |
 | `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardRoles.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
 | `ms-input` | `BoardOffers.tsx`, `BoardRoles.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
-| `segmented` | `Stats.tsx` | `Segmented` | Statistics |
 | `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
 
 When a file moves over, remove it from the test's list and from this table in the same change.

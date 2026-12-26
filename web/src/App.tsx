@@ -12,9 +12,8 @@ import {
   type Hooks,
   type PendingRequest,
   type HeldMessage,
-  type QuotaReading,
 } from "./api.ts";
-import { LimitsPanel } from "./Limits.tsx";
+import { LimitsPanel, usePlanLimits } from "./Limits.tsx";
 import { RunInspector } from "./RunPlan.tsx";
 import type { PlanView } from "../../src/run-plan.ts";
 import { ConversationPane } from "./ConversationPane.tsx";
@@ -149,16 +148,17 @@ export function App() {
     setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
   const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
-  const [quotas, setQuotas] = useState<QuotaReading[]>([]);
-  const [quotaRead, setQuotaRead] = useState<"loading" | "available" | "unavailable">("loading");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
-  const openSettings = useCallback((section?: SettingsSection) => {
-    if (settingsOpen) return;
-    if (section) setSettingsSection(section);
-    setSettingsOpen(true);
-  }, [settingsOpen]);
+  const openSettings = useCallback(
+    (section?: SettingsSection) => {
+      if (settingsOpen) return;
+      if (section) setSettingsSection(section);
+      setSettingsOpen(true);
+    },
+    [settingsOpen],
+  );
   const [theme, setTheme] = useTheme();
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [, tick] = useState(0);
@@ -191,22 +191,7 @@ export function App() {
     [changes, signals],
   );
 
-  useEffect(
-    () =>
-      watchQuery(
-        changes,
-        () => api.quotas(),
-        (values) => {
-          setQuotas(values);
-          setQuotaRead("available");
-        },
-        () => {
-          setQuotas([]);
-          setQuotaRead("unavailable");
-        },
-      ),
-    [changes],
-  );
+  const limits = usePlanLimits(changes);
 
   // Refresh when the engine says something changed, at most every 500 ms.
   useEffect(() => {
@@ -363,7 +348,7 @@ export function App() {
           if (shownPlan) setSourceJump({ key: current.key, run: shownPlan.id, id });
         }}
       >
-        <LimitsPanel quotas={quotas} onChange={setQuotas} />
+        <LimitsPanel {...limits} />
         <Details s={current} />
         {assignment}
       </RunInspector>
@@ -372,7 +357,7 @@ export function App() {
   return (
     <div className={inWorkspace ? "app workspace-open" : "app"}>
       <TopBar
-        quotas={quotas}
+        quotas={limits.rings}
         today={today}
         waiting={waitingNow}
         onOpenWaiting={openSession}
@@ -461,18 +446,7 @@ export function App() {
                   </button>
                 </div>
               ))}
-              planLimits={
-                <LimitsPanel
-                  inspector
-                  loading={quotaRead === "loading"}
-                  unavailable={quotaRead === "unavailable"}
-                  quotas={quotas}
-                  onChange={(values) => {
-                    setQuotas(values);
-                    setQuotaRead("available");
-                  }}
-                />
-              }
+              planLimits={<LimitsPanel inspector {...limits} />}
             />
           ) : (
             <>
@@ -486,7 +460,7 @@ export function App() {
                 inspector()
               ) : (
                 <aside className="details">
-                  <LimitsPanel quotas={quotas} onChange={setQuotas} />
+                  <LimitsPanel {...limits} />
                 </aside>
               )}
             </>
