@@ -1,7 +1,8 @@
 // The Team room's composer: the owner writes to the leader that stands now, without leaving the page. A message goes
 // through the app's own delivery into that session's conversation (api.reply, the route its own composer uses), and is
 // followed until the session took it. It is only ever a message: a run is started, and a plan approved, by their own
-// controls, and the line under the field says so.
+// controls, and the line under the field says so. How a message stands is said under it in the feed, and not here,
+// where it took the place of that line; here it is only announced to a screen reader.
 //
 // The record of what was sent isn't this component's: it is the store's (web/src/team-sent.ts), which goes on when
 // the room is taken off the page. A message sent just before the owner went elsewhere gets its answer recorded, and
@@ -9,7 +10,19 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
-import { followed, type Outgoing, outgoingAs, quickPrompts, type Recipient, SENT_KEY, type SentMessage, sendOn, sentNote, sentStep } from "./team-room.ts";
+import {
+  followed,
+  type Outgoing,
+  outgoingAs,
+  quickPrompts,
+  type Recipient,
+  SENT_KEY,
+  type SentMessage,
+  sendOn,
+  sentNote,
+  undelivered,
+  sentStep,
+} from "./team-room.ts";
 import { sentStore } from "./team-sent.ts";
 import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
@@ -100,6 +113,7 @@ export function TeamComposer({
   draft,
   setDraft,
   note,
+  startRun,
   onFix,
   field,
 }: {
@@ -113,8 +127,10 @@ export function TeamComposer({
   /** What is typed and not sent. The page keeps it while the owner is somewhere else. */
   draft: string;
   setDraft: (text: string | undefined) => void;
-  /** What else the owner can do from here, said under the field: start a run, look at the plan that waits. */
+  /** What a message is and isn't, said under the field, with what else the owner can do from here. */
   note: ReactNode;
+  /** Opens the form that starts a run, with what is typed as its goal. Left out while a run is open: there is one at a time. */
+  startRun?: () => void;
   /** Does what would let a message be written: opens the leader's choice or the session's own conversation, or reads the team again. */
   onFix: (fix: "choose-leader" | "open-session" | "refresh") => void;
   field: RefObject<HTMLTextAreaElement | null>;
@@ -146,6 +162,14 @@ export function TeamComposer({
       disabled={to.blocked !== null}
       busy={busy}
       held={to.held !== null}
+      action="Message leader"
+      beside={
+        startRun && (
+          <PressButton subject="start" onPress={startRun}>
+            Start a team run…
+          </PressButton>
+        )
+      }
       tools={
         <>
           <Menu
@@ -191,8 +215,12 @@ export function TeamComposer({
             )}
           </span>
         ) : (
-          <span className="team-compose-note" role="status">
-            {last && last.state !== "started" && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : note}
+          <span className="team-compose-note">
+            {note}
+            <span className="sr-only" role="status">
+              {/* One that didn't go through says so by itself, in the feed. */}
+              {last && !undelivered(last) && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : ""}
+            </span>
           </span>
         )
       }

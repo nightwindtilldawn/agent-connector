@@ -8,6 +8,7 @@
 // board and the run's answer are still two answers of one read. What a task's buttons act on (its proposal and
 // verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
 // is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
+import { lastSeen } from "./team-activity.ts";
 import { organizes } from "./team-organized.ts";
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
@@ -525,6 +526,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       title: s?.title ?? c?.title ?? o?.title ?? null,
       open: s ? s.state !== "closed" : c ? true : o ? o.state !== "closed" : null,
       working: s?.working ?? o?.state === "running",
+      state: s?.state ?? o?.state,
       trust: trustOf(key),
       replies: s?.replies ?? null,
     };
@@ -551,6 +553,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     planBlocked: (open && run.planBlocked) || null,
     planStalled: (open && run.planStalled) || null,
     leader,
+    // Of the session that leads now, and of no other: another leader's is another session's.
+    seen: leader && lastSeen(answers.talks[leader.session]?.items ?? [], leader.session),
     planless: answers.runs.planless ?? [],
     leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },

@@ -8,7 +8,8 @@
 // has a part in on its one row. This module imports nothing, reads nothing and decides no place.
 
 /** How a session stands with its agent's client: in a turn, open, closed, or not listed by it now. */
-export type Presence = "running" | "open" | "closed" | "unknown";
+/** `silent`: its agent says that it is in a turn, and nothing was heard of it for a while. It may work or not. */
+export type Presence = "running" | "silent" | "open" | "closed" | "unknown";
 
 export interface RosterWorkstream {
   id: string;
@@ -74,7 +75,7 @@ export interface Roster extends RosterInput {
 
 export const WHOLE_PROJECT = "Whole project";
 export const NOT_ORGANIZED = "Not organized yet";
-const PRESENCE: Record<Presence, string> = { running: "Working", open: "Available", closed: "Closed", unknown: "Not listed" };
+const PRESENCE: Record<Presence, string> = { running: "Working", silent: "May be working", open: "Available", closed: "Closed", unknown: "Not listed" };
 export const presenceName = (state: Presence): string => PRESENCE[state];
 
 /**

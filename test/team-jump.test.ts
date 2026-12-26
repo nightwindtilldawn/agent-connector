@@ -70,7 +70,8 @@ test("every control of the Team page that jumps goes through the one helper", ()
   const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
   const page = read("TeamPage.tsx");
   // The room's other parts as well: none moves the focus or the page by itself.
-  for (const file of ["TeamPage.tsx", "TeamComposer.tsx", "TeamRail.tsx", "TeamRoom.tsx"]) assert.doesNotMatch(read(file), /\.focus\(|scrollIntoView/, file);
+  for (const file of ["TeamPage.tsx", "TeamComposer.tsx", "TeamNow.tsx", "TeamRail.tsx", "TeamRoom.tsx"])
+    assert.doesNotMatch(read(file), /\.focus\(|scrollIntoView/, file);
   assert.match(page, /seePlan=\{seePlan\}/);
   assert.match(page, /seeLeader=\{seeLeader\}/);
   // The plan, a task, the leader's choice in its dialog, and what waits for the owner in the overview: each is a jump,

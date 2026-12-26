@@ -156,7 +156,7 @@ const item = (text: string) => `[...document.querySelectorAll("[role=menu] [role
 const leaderButton = `document.querySelector(".team-leader-menu")`;
 const composer = `document.querySelector(".team-compose textarea")`;
 const enter = `${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); void 0`;
-const sendButton = labelled("Send", ".team-compose");
+const sendButton = button("Message leader", ".team-compose");
 const canSend = `${sendButton}?.getAttribute("aria-disabled") !== "true" && ${sendButton}?.getAttribute("aria-busy") !== "true"`;
 const mine = (text: string) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${q(text)})`;
 const chip = (text: string) => `[...document.querySelectorAll('[aria-label="What to show"] [role=radio]')].find((b) => b.textContent === ${q(text)})`;
@@ -396,7 +396,7 @@ try {
 
   await point("Unified conversation", async () => {
     await team();
-    await p.press(button("Start a run…", ".team-compose"), "Start a run");
+    await p.press(button("Start a team run…", ".team-compose"), "Start a team run");
     await p.type(field("Goal", "dialog[open]"), GOAL, "the goal");
     await p.press(button("Start run", "dialog[open]"), "Start run");
     await p.until(line("The leader proposed a plan"), "the leader's plan is in the conversation", 100);
@@ -465,7 +465,7 @@ try {
     await p.release();
     await p.until(`${leaderButton}.textContent.includes("Plan the release")`, "the header names the new leader");
     await p.until(
-      `${composer}.getAttribute("aria-label")?.includes("Plan the release") && ${labelled("Send", ".team-compose")}.getAttribute("aria-disabled") !== "true"`,
+      `${composer}.getAttribute("aria-label")?.includes("Plan the release") && ${sendButton}.getAttribute("aria-disabled") !== "true"`,
       "the composer writes to it",
     );
     await p.run(enter);

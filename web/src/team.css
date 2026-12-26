@@ -95,6 +95,35 @@
 .team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
 .team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
 .team .team-compose > * { max-width: 860px; margin-inline: auto; }
+/* What the leader is doing and who has work: two lines over the composer that change in place, and never push it away. */
+.team-now {
+  display: flex; flex-direction: column; gap: var(--space-1); max-height: 34vh; overflow-y: auto; margin-block-end: var(--space-2);
+  padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl); background: var(--color-bg-raised);
+  font-size: var(--font-size-md);
+}
+.team-now-row { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.team-now-row > .ui-button { flex: none; }
+.team-now-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: var(--line-height-normal); font-variant-numeric: tabular-nums; }
+.team-now-text b, .team-now-who { font-weight: var(--font-weight-semibold); }
+.team-now-who { display: inline-flex; min-width: 0; max-width: 100%; vertical-align: bottom; }
+.team-now-about { color: var(--color-fg-secondary); }
+.team-now-need { color: var(--color-warning-fg); }
+.team-now > .ui-disclosure > .ui-disclosure-body { padding-block: 0; }
+.team .team-now-tasks { display: flex; flex-direction: column; }
+/* One line a task where there is room: who, how it stands, which, and why it doesn't move. */
+.team-now-tasks > li { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.team-now-tasks .ui-badge { flex: none; }
+.team-now-title.ui-button { flex: 0 1 auto; min-width: 0; }
+.team-now-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--line-height-normal); }
+.team-now-said { overflow-wrap: anywhere; }
+.team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
+.team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.team-kept-goal-text { white-space: pre-wrap; }
+.team-sent-to { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); max-width: 100%; overflow-wrap: anywhere; text-align: end; }
+/* On every message but the newest it waits for the pointer or the keyboard, so the feed stays a conversation. */
+.team-line--owner:not(.team-line--newest) .team-as-goal { opacity: 0; }
+.team-line--owner:is(:hover, :focus-within) .team-as-goal { opacity: 1; }
+@media (hover: none) { .team-line--owner .team-as-goal { opacity: 1; } }
 .team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
 /* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
 .team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }

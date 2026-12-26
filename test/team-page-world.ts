@@ -114,12 +114,18 @@ export function teamWorld(
   /** The sessions whose client refuses what the owner writes to them from the app, and each reply it refused. */
   const noReplies = new Set<Player>();
   const repliesRefused = new Map<string, Player>();
+  /** The sessions whose client holds what the owner writes until their turn ends, and each reply it holds. */
+  const holdsReplies = new Set<Player>();
+  const repliesHeld = new Map<string, { to: Player; text: string }>();
+  /** What a session's agent says it does, where a test sets it: else it is told from how recent its log is. */
+  const does = new Map<Player, "running" | "idle">();
   let said = 0;
-  const say = (p: Player, by: "owner" | "agent", text: string, at = Date.now()) => {
-    const message = by === "owner" ? { role: "user", content: text } : { role: "assistant", content: [{ type: "text", text }] };
-    const line = { type: by === "owner" ? "user" : "assistant", uuid: `said-${++said}`, timestamp: new Date(at).toISOString(), message };
+  const write = (p: Player, by: "user" | "assistant", content: unknown, at: number) => {
+    const line = { type: by, uuid: `said-${++said}`, timestamp: new Date(at).toISOString(), message: { role: by, content } };
     appendFileSync(log(p), `${JSON.stringify(line)}\n`);
   };
+  const say = (p: Player, by: "owner" | "agent", text: string, at = Date.now()) =>
+    by === "owner" ? write(p, "user", text, at) : write(p, "assistant", [{ type: "text", text }], at);
   const integration = (id: string, name: string): AgentIntegration => {
     const mine = (sessionId: string) => players.find((p) => p === sessionId && titles[p][0] === id);
     const info = (p: Player) => ({ agent: id, sessionId: p, title: titles[p][1], workspace: folder });
@@ -163,10 +169,15 @@ export function teamWorld(
           send: (session: string, text: string) => {
             const p = mine(session);
             if (!p || closed.has(p)) return { error: `That ${name} session isn't open.` };
-            const reply = `reply-${written.size + repliesRefused.size + 1}`;
+            const reply = `reply-${written.size + repliesRefused.size + repliesHeld.size + 1}`;
             // The engine took it, and the session's client didn't: nothing reaches the conversation.
             if (noReplies.has(p)) {
               repliesRefused.set(reply, p);
+              return { id: reply };
+            }
+            // It is in a turn: its client holds the reply, and nothing is in the conversation yet.
+            if (holdsReplies.has(p)) {
+              repliesHeld.set(reply, { to: p, text });
               return { id: reply };
             }
             written.set(reply, p);
@@ -177,10 +188,18 @@ export function teamWorld(
           status: (session: string, reply: string) =>
             repliesRefused.get(reply) === mine(session)
               ? { id: reply, state: "refused" as const, reason: "The client refused it." }
-              : written.get(reply) === mine(session)
-                ? { id: reply, state: "started" as const }
-                : undefined,
+              : repliesHeld.has(reply) && repliesHeld.get(reply)?.to === mine(session)
+                ? { id: reply, state: "taken" as const }
+                : written.get(reply) === mine(session)
+                  ? { id: reply, state: "started" as const }
+                  : undefined,
           checkedIn: () => new Set<string>(players.filter((p) => titles[p][0] === id && !closed.has(p))),
+        },
+        workbench: {
+          state: (session: string) => {
+            const p = mine(session);
+            return p && !closed.has(p) ? does.get(p) : undefined;
+          },
         },
       }),
       // Codex's turns can be stopped from Agent Connector here, and Claude's can't.
@@ -406,11 +425,34 @@ export function teamWorld(
     takes: (p: Player, answer: "queued" | "refused" | "uncertain") => void takes.set(p, answer),
     /** The session's client refuses what the owner writes to it from the app, or takes it again (`server.replies`). */
     refusesReplies: (p: Player, on: boolean) => void (on ? noReplies.add(p) : noReplies.delete(p)),
-    /** The session's client says it is in a turn, or no longer. */
+    /** The session's client holds what the owner writes to it from the app (`server.replies`), or lets all of it in, in order. */
+    holdsReplies(p: Player, on: boolean) {
+      if (on) return void holdsReplies.add(p);
+      holdsReplies.delete(p);
+      for (const [reply, held] of [...repliesHeld].filter(([, h]) => h.to === p)) {
+        repliesHeld.delete(reply);
+        written.set(reply, p);
+        say(p, "owner", held.text);
+      }
+      changed();
+    },
+    /** What the session's agent says it does (`server.replies`), and when anything was last heard of it. */
+    does(p: Player, what: "running" | "idle", heardAt = Date.now()) {
+      does.set(p, what);
+      db.prepare("UPDATE sessions SET updated_at = ? WHERE key = ?").run(heardAt, keyOf(p));
+      changed();
+    },
+    /** One step of a session in its own conversation, as its agent's log would hold it: the call, and with `ended` its result. */
+    step(p: Player, name: string, input: Record<string, unknown>, at = Date.now(), ended?: string) {
+      const id = `call-${said + 1}`;
+      write(p, "assistant", [{ type: "tool_use", id, name, input }], at);
+      if (ended !== undefined) write(p, "user", [{ type: "tool_result", tool_use_id: id, content: ended }], at);
+    },
     /** How well a session's calls are identified from now on. */
     trust(p: Player, trust: TrustLevel) {
       titles[p][2] = trust;
     },
+    /** The session's client says it is in a turn, or no longer. */
     inTurn: (p: Player, on: boolean) => void (on ? inTurn.add(p) : inTurn.delete(p)),
     /** The owner turns agent messaging on or off, as in Settings. */
     messaging(on: boolean) {

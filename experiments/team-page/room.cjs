@@ -15,7 +15,7 @@ const SIZES = [
   [900, 800],
   [390, 800],
 ];
-const THEMES = ["light", "dark"];
+const THEMES = process.env.TEAM_PREVIEW_THEMES ? process.env.TEAM_PREVIEW_THEMES.split(",") : ["light", "dark"];
 const ALL = ["run", "no-leader", "no-run", "paused", "ended", "leader-closed", "nothing", "limit"];
 const STATES = process.env.TEAM_PREVIEW_STATES ? process.env.TEAM_PREVIEW_STATES.split(",") : ALL;
 
@@ -134,6 +134,20 @@ app
       await wait(`document.querySelector(".team[data-state]")`, "the Team room");
     };
 
+    const done = () => {
+      if (failures.length) {
+        console.error(failures.join("\n"));
+        return app.exit(1);
+      }
+      console.log(`Team room checks passed. ${saved.length} pictures.`);
+      app.exit(0);
+    };
+    // One message and what follows it, by itself (feedback.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "feedback") {
+      await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, composer, sleep, THEMES });
+      return done();
+    }
+
     // ---- Team off: the top bar offers it, its address shows the project's setup, and nothing of the room is drawn or
     // kept (setup.cjs walks through the setup itself) ----
     await open({ web: "this", replies: true });
@@ -228,7 +242,7 @@ app
         await click(`document.querySelector('.team-main-tools [aria-label^="Show the overview"]')`, "Show the overview");
         // Start a run opens over the conversation, never above it.
         await room("&team-sample=ended", theme);
-        await click(button("Start another run…", ".team-compose"), "Start another run");
+        await click(button("Start a team run…", ".team-compose"), "Start a team run");
         await wait(`document.querySelector("dialog[open]")?.textContent.includes("Start another run")`, "the start dialog");
         await shot(`room-start-run-${theme}-1440x900`);
         await click(labelled("Close", "dialog[open]"), "Close");
@@ -353,7 +367,7 @@ app
     await real("before-run");
 
     // A run is started from a dialog, and its goal is the owner's line in the same conversation.
-    await click(button("Start a run…", ".team-compose"), "Start a run");
+    await click(button("Start a team run…", ".team-compose"), "Start a team run");
     await type(field("Goal", "dialog[open]"), "Get login stable by Friday, and keep the mobile build moving.", "the goal");
     await type(field("Turn limit", "dialog[open]"), "20", "the turn limit");
     await click(button("Start run", "dialog[open]"), "Start run");
@@ -449,7 +463,7 @@ app
     await real("ended");
 
     // ---- what becomes of a message the owner writes ----
-    const send = `document.querySelector('.team-compose [aria-label="Send"]')`;
+    const send = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Message leader")`;
     const mine = (text) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${JSON.stringify(text)})`;
     const toEnd = () => run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
     // The owner leaves Team while the engine hasn't answered a send, and comes back: the message has its answer, and
@@ -551,7 +565,7 @@ app
       w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(40);
     }
-    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Send", "Pause all"])
+    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Message leader", "Pause all"])
       check(
         seen.some((s) => s.includes(name)),
         `Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`,
@@ -968,12 +982,7 @@ app
     await ask({ step: "messaging-on" });
     w.webContents.debugger.detach();
 
-    if (failures.length) {
-      console.error(failures.join("\n"));
-      return app.exit(1);
-    }
-    console.log(`Team room checks passed. ${saved.length} pictures.`);
-    app.exit(0);
+    done();
   })
   .catch((error) => {
     console.error(error);

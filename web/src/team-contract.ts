@@ -37,6 +37,7 @@ import type {
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import type { ReportedTask } from "./report-view.ts";
+import type { SeenActivity } from "./team-activity.ts";
 
 // ---- what the engine answers ----
 
@@ -251,6 +252,8 @@ export interface TeamSession {
   open: boolean | null;
   /** In the middle of a turn now. */
   working: boolean;
+  /** What its agent says of it, where something lists it. `running` without `working`: nothing was heard of that turn for a while. */
+  state?: LiveState;
   /** The identity level last seen for it here, or null when it was never seen. */
   trust: PlanSessionFacts["trust"];
   /** Whether the workbench can write into its conversation from here, or null when nothing says. */
@@ -446,6 +449,8 @@ export interface TeamPageData {
   planStalled: { session: string; at: number } | null;
   /** The designation that leads the open run; with no open run, the project's own leader. */
   leader: TeamLeader | null;
+  /** The newest thing the leader was seen doing, by its own log (web/src/team-activity.ts). Null where that couldn't be read or says no time. */
+  seen?: SeenActivity | null;
   /** Every live designation that may lead a run here, the project's own first. */
   leaders: TeamLeader[];
   /** The agents whose sessions can't lead a run that needs a plan, since their client isn't given the tool that proposes one. None from an engine that doesn't say. */

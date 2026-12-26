@@ -727,7 +727,7 @@ test("a task's controls are what the engine says the owner can do now, each made
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).
 test("the Team page draws no control of its own, and its stylesheet uses only tokens and colour roles", () => {
-  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "TeamSetting.tsx", "TeamRail.tsx", "TeamComposer.tsx", "TeamRoom.tsx"]) {
+  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "TeamSetting.tsx", "TeamRail.tsx", "TeamComposer.tsx", "TeamNow.tsx", "TeamRoom.tsx"]) {
     const page = read(`web/src/${file}`);
     for (const tag of ["button", "select", "textarea", "input", "details", "dialog"])
       assert.doesNotMatch(page, new RegExp(`<${tag}\\b`), `${file} draws its own <${tag}>`);

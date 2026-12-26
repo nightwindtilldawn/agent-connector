@@ -184,7 +184,11 @@ test("a plan's tasks are offered, held, reviewed and completed by the engine, an
     const before = Date.now();
     const claim = await s.accept("auth", "reset");
     data = await s.page();
-    assert.deepEqual([s.label(data, "reset"), s.task(data, "reset").holder, needs(data, null)], ["Working", s.world.keyOf("auth"), []]);
+    // It was taken, and nothing more is known: "Working" is said once its session has reported on it.
+    assert.deepEqual([s.label(data, "reset"), s.task(data, "reset").holder, needs(data, null)], ["Claimed", s.world.keyOf("auth"), []]);
+    await s.world.call("auth", "report_progress", { claim, note: "I can see the wrong expiry in the log." });
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), needs(data, null)], ["Working", []]);
     await s.propose("auth", "reset", claim);
     data = await s.page();
     // A review that is on its way is not the owner's to do.

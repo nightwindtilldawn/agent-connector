@@ -57,7 +57,10 @@ export function PlanView({ edit, setEdit, savedEdit, ...shared }: Props) {
   const { data } = shared;
   const card = data.card;
   const earlier = data.plans.filter((p) => p.id !== card?.plan.id).reverse();
-  if (!data.run) return <EmptyState>No run yet, so no plan.</EmptyState>;
+  if (!data.run)
+    return (
+      <EmptyState>No Team run, so no plan. What the leader says it will do in chat isn't one: a plan is proposed in a run, and you approve it here.</EmptyState>
+    );
   return (
     <div className="ui-stack">
       {edit ? (
