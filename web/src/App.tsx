@@ -155,9 +155,10 @@ export function App() {
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback((section?: SettingsSection) => {
+    if (settingsOpen) return;
     if (section) setSettingsSection(section);
     setSettingsOpen(true);
-  }, []);
+  }, [settingsOpen]);
   const [theme, setTheme] = useTheme();
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [, tick] = useState(0);

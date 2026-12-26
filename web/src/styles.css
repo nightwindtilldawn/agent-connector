@@ -556,9 +556,9 @@ button.link:disabled { color: var(--muted); cursor: default; }
 
 /* ==== Settings: categories on the left, the chosen one on the right ==== */
 .modal.settings { width: min(880px, calc(100vw - 32px)); height: min(700px, calc(100vh - 12vh - 16px)); max-height: none; padding: 0; overflow: hidden; display: grid; grid-template-columns: 196px minmax(0, 1fr); }
-.settings-nav { border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
+.settings-nav { min-height: 0; border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
 .settings-nav h2 { margin: 0; padding: 4px 12px 6px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
-.settings-nav [role=tablist] { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.settings-nav [role=tablist] { overflow-y: auto; position: relative; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav [role=tab] { position: relative; z-index: 1; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .settings-nav [role=tab]:hover { background: var(--color-bg-hover); }
 .settings-nav [role=tab].on { font-weight: 600; }
@@ -1438,7 +1438,7 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .ms-page { display: flex; flex-direction: column; padding-bottom: 24px; }
 .ms-page-tail { padding-bottom: 28px; }
 .ms-status { margin-top: var(--gap-stack); }
-.billing-name { display: inline-flex; gap: var(--space-2); align-items: center; }
+.billing-name { min-width: 0; overflow-wrap: anywhere; display: inline-flex; gap: var(--space-2); align-items: center; }
 .billing-usage { display: block; margin-top: var(--space-1); font-variant-numeric: tabular-nums; }
 .billing-provider { border-bottom: var(--border-width) solid var(--color-border-subtle); }
 .billing-provider > summary { min-height: calc(var(--control-height-md) + var(--space-3)); }
@@ -1446,9 +1446,9 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .billing-provider .ui-row { border: 0; }
 .billing-editor { padding-bottom: var(--space-2); }
 .api-budget-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: var(--gap-stack); }
-.billing-fields { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); margin: var(--space-3) 0; font-size: var(--font-size-sm); }
+.billing-fields { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); font-size: var(--font-size-sm); }
 .billing-fields label { flex: 1 0 auto; }
-.billing-fields label:has(.ui-input) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); flex-basis: 100px; }
+.billing-fields > .ui-field { flex: 1 1 100px; }
 .billing-fields input.ui-input { width: 100%; font-variant-numeric: tabular-nums; }
 .billing-save { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-controls); padding-top: var(--space-3); }
 @container (max-width: 420px) {

@@ -153,8 +153,8 @@ from `settingsParts.tsx`. Agents, Usage & Billing and Capabilities use it.
 - **Announcements.** Screen readers hear `progress` while a read runs. After a refresh someone asked for, they
   hear `done`.
 - **Drafts.** `refresh` resolves `true` once the page shows the new state. A refresh replaces only what the engine
-  reports. A field being edited keeps its draft unless the saved value itself changed. Key editors by the saved
-  revision, not by the read.
+  reports. A field being edited keeps its draft unless the saved value itself changed. Key replaceable editors by the saved
+  revision. Retain unsaved billing drafts across revision changes and require explicit review of the changed terms.
 - **Failure.** `refresh` resolves `false` when any of its reads fails, even if others worked. The page shows what
   it could read, keeps the rest as it was, drafts included, and shows a danger `Notice` at the top titled "<what>
   not updated". A read in the background (an engine event) stays quiet and keeps the last good state. Reads that
@@ -211,7 +211,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
-| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` draws it as a drawer at the right edge; `footer` for its closing actions. It renders nothing while closed. Nothing inside it opens another surface behind it, where it couldn't be reached: a control that leaves the page or opens Settings closes the dialog first, and what was entered is kept outside the form so that it is there when the dialog opens again. A second native dialog opened from inside one is drawn over it by the browser. |
+| `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
 | `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
@@ -334,7 +334,7 @@ Every change to the interface is reviewed with screenshots:
    This uses a private engine with synthetic data and writes every Settings page in light and dark, wide
    (1100px) and narrow (600px). It also writes the whole Agents page, Shared Memory with the Project Trusted
    editor, and each page refresh's tooltip and failure notice. The window signs in as the desktop app does, so
-   Usage & Billing is editable, but nothing is ever saved. On Agents and Usage & Billing the checks confirm that:
+   The private renderer intercepts billing writes to exercise Save and refusal without sending any to the engine. On Agents and Usage & Billing the checks confirm that:
    - the refresh sits right before Close, and the page has no other refresh button;
    - a draft (a typed workspace, an unsaved billing change) survives both a refresh and a failed one;
    - a failed refresh shows its notice, and the next refresh that succeeds clears it;
