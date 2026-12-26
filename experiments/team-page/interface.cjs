@@ -186,8 +186,11 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   const paragraph = ".msg-content > .msg-body p:nth-of-type(15)";
   await wait(el(paragraph), "the long exchange");
   await focus(".msg-detail-body");
-  await run(`${el(paragraph)}.scrollIntoView({ block: "start", behavior: "instant" })`);
-  await sleep(100);
+  const readFrom = async (selector) => {
+    await run(`${el(selector)}.scrollIntoView({ block: "start", behavior: "instant" })`);
+    await sleep(100);
+  };
+  await readFrom(paragraph);
   const onScreen = (selector) => run(`(() => {
     const node = ${el(selector)}, r = node.getBoundingClientRect();
     return [r.top + 2, r.bottom - 2].every(y => node.contains(document.elementFromPoint(r.left + 8, y)));
@@ -202,6 +205,22 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await key("Tab");
   await size([390, 650]);
   check(await run('document.activeElement.matches(".msg-technical summary")') && await onScreen(".msg-technical summary"), "lost Technical details when growing");
+
+  // A wheel or Page Up can move the reader away from the still-focused
+  // control. A resize must not pull them back, even within one layout.
+  await readFrom(paragraph);
+  await size([400, 650]);
+  check(await run('document.activeElement.matches(".msg-technical summary")') && await onScreen(paragraph), "resizing returned to an offscreen control");
+  await size([400, 300]);
+  check(await onScreen(paragraph), "switching scroll containers returned to an offscreen control");
+  await focus(".msg-inspector .msg-narrow");
+  await key("Space");
+  await wait('document.activeElement.matches(".msg-row-pick")', "return to the long message");
+  await key("Home");
+  const middle = ".msg-journal > div:nth-of-type(10) .msg-row-pick";
+  await readFrom(middle);
+  await size([400, 270]);
+  check(await onScreen(middle), "resizing returned to the top of the message list");
 
   // Exercise native Tab in both directions. A focused element behind the shade
   // can have a perfectly valid rectangle and still fail all four hit tests.

@@ -135,8 +135,20 @@ function keepMessagePosition(content: HTMLElement | null) {
   const headerHeight = () => content.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
   let current = host();
   let position = 0;
+  // Wheel and Page Up can leave focus on a control the reader has passed.
+  // Only follow focus through a resize if it was still in view beforehand.
+  let away = false;
+  const rememberFocus = () => {
+    const focus = document.activeElement;
+    if (!focus || focus === content || !pane.contains(focus)) return;
+    const bounds = (content.contains(focus) ? current : pane).getBoundingClientRect();
+    const rect = focus.getBoundingClientRect();
+    away = rect.bottom <= bounds.top || rect.top >= bounds.bottom;
+  };
   const remember = () => {
-    if (pane.clientHeight && current === host()) position = current === pane ? pane.scrollTop - headerHeight() : content.scrollTop;
+    if (!pane.clientHeight || current !== host()) return;
+    position = current === pane ? pane.scrollTop - headerHeight() : content.scrollTop;
+    rememberFocus();
   };
   remember();
   const observer = new ResizeObserver(() => {
@@ -147,15 +159,17 @@ function keepMessagePosition(content: HTMLElement | null) {
       current.scrollTop = position > 0 ? position + (current === pane ? headerHeight() : 0) : 0;
     }
     const focus = document.activeElement;
-    if (focus && focus !== content && pane.contains(focus) && focus.matches(":focus-visible")) {
+    if (!away && focus && focus !== content && pane.contains(focus) && focus.matches(":focus-visible")) {
       focus.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
   });
   observer.observe(pane);
+  pane.addEventListener("focusin", rememberFocus);
   pane.addEventListener("scroll", remember);
   content.addEventListener("scroll", remember);
   return () => {
     observer.disconnect();
+    pane.removeEventListener("focusin", rememberFocus);
     pane.removeEventListener("scroll", remember);
     content.removeEventListener("scroll", remember);
   };

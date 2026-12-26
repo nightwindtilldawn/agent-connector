@@ -144,8 +144,12 @@ const steps = {
         VALUES (?,'agent-message/1',?,?,'preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
     );
     insert.run("m-preview", "x-preview", "i-preview", sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+    for (let i = 1; i <= 16; i++) {
+      const time = now - i * 1000;
+      insert.run("m-preview" + i, "x-preview" + i, "i-preview" + i, sender, "Check " + i, time, time);
+    }
     const letter = Array.from({ length: 35 }, (_, i) => `Paragraph ${i} about the mobile reset flow and this deadline.`).join("\n\n");
-    insert.run("m-letter", "x-letter", "i-letter", sender, letter, now - 1000, now - 1000);
+    insert.run("m-letter", "x-letter", "i-letter", sender, letter, now - 17000, now - 17000);
     world.changed();
   },
   "interface-progress": async () => {
