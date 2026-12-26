@@ -6,6 +6,7 @@
 // version than this list knows) is refused rather than written to.
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
+import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
 import { seedUnverifiedNames } from "./initiative-names.ts";
@@ -3325,6 +3326,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       teamDeliverySchema(db);
       teamExecutionSchema(db);
     },
+  },
+  {
+    version: 47,
+    description: "Team worker delegations, launch receipts and request history",
+    up: teamWorkerSchema,
   },
 ];
 

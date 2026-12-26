@@ -20,6 +20,11 @@ export function teamWorkerSchema(db: Db) {
       UNIQUE(caller, request), UNIQUE(caller, transport)
     );
     CREATE INDEX team_worker_offer ON team_worker_requests(offer) WHERE offer IS NOT NULL;
+    CREATE TRIGGER team_worker_drained BEFORE UPDATE OF mode ON team_execution
+      WHEN NEW.mode='single' AND EXISTS (
+        SELECT 1 FROM team_worker_requests w JOIN team_runs r ON r.id=w.run
+        WHERE r.project=NEW.project AND w.action='create' AND w.state IN ('reserved','opening','waiting','assigned','quarantined'))
+      BEGIN SELECT RAISE(ABORT,'Team worker still held.'); END;
     CREATE INDEX team_worker_run ON team_worker_requests(run,updated);
     CREATE INDEX team_worker_scope ON team_worker_requests(task,action);
     CREATE UNIQUE INDEX team_worker_session ON team_worker_requests(session) WHERE action='create' AND session IS NOT NULL;

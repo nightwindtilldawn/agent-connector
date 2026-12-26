@@ -750,15 +750,15 @@ export function startServer({
             const scoped = url.searchParams.get("scoped") === "1";
             if (!scoped && execution?.mode === "workstreams")
               return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
-            const parallel = execution?.mode === "workstreams";
+            const includeHistory = scoped && !!execution?.revision;
             return json(res, 200, {
               ...(scoped && execution && { execution }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
-              runs: teamRuns.list(project, parallel ? -1 : undefined).map((run) => ({
+              runs: teamRuns.list(project, includeHistory ? -1 : undefined).map((run) => ({
                 ...run,
-                ...(parallel && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
+                ...(includeHistory && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
                 ...teamRuns.record(run.id),
                 tasks: teamRuns.tasks(run.id),
                 work: workClaims?.runTasks(run.id) ?? [],

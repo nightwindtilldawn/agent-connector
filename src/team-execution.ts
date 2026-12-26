@@ -53,6 +53,8 @@ export const participantRefusal = () =>
 
 export function executionError(error: unknown) {
   if (error instanceof Error) {
+    if (error.message === "Team worker still held.")
+      return new ClaimError("worker-held", "Reconcile temporary workers in run history before changing execution mode.");
     if (error.message === "Team session unavailable.") return participantRefusal();
     if (error.message === "Team is still draining.")
       return new ClaimError("run-open", "Finish open runs, deliveries and turns before changing execution mode.");
