@@ -30,6 +30,7 @@ import { Grants } from "../src/messaging/grants.ts";
 import { MIGRATIONS, migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { deliveryRun } from "./team/delivery-scope.ts";
 import { deliveryDraining } from "../src/team-delivery-schema.ts";
+import { teamShows } from "../src/team-work.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { needsPlan } from "../src/team-plans.ts";
@@ -175,6 +176,8 @@ function setup(
     wakes?: boolean;
     /** The ledger is one of an earlier version, before what this one adds. */
     oldLedger?: boolean;
+    /** Exercise real claim and blocker reporting with scoped leader identities. */
+    blockers?: boolean;
     showsPlan?: boolean;
     /** False: the run has no tasks yet. */
     tasks?: boolean;
@@ -214,6 +217,11 @@ function setup(
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    ...(opts.blockers && {
+      scopeIdentity: () => "test",
+      scopeProject: projectOf,
+      teamWork: { causes: { arise: (...args) => wakes.arise(...args) } },
+    }),
     // Which projects a ledger names is read from every table of this version; an older ledger has only its registered ones.
     projectNow: (folder) => (opts.oldLedger ? projectOf(folder) : projects.onlyProject(folder)),
     sessionNow: async (p) => {
@@ -240,7 +248,7 @@ function setup(
   /** Sessions working is what a test says, or with null the engine's own count of those at work. */
   const readings: { workingSessions: number | null; freeMemoryMb: number } = { workingSessions: 0, freeMemoryMb: 100_000 };
   let changes = 0;
-  const wakes = new TeamWakes(db, {
+  const wakes: TeamWakes = new TeamWakes(db, {
     runs,
     integrations,
     access,
@@ -262,7 +270,9 @@ function setup(
     });
     // The owning module says whether this very answer showed the record: here, any answer about the run's project does,
     // unless the test hides the record.
-    wakes.shows.register(reason, (cause, _recipient, run, answer) => (answer as { project?: unknown }).project === run.project && !hidden.has(cause.subject));
+    if (opts.blockers && reason === "task-blocked") wakes.shows.register(reason, teamShows(db)[reason]);
+    else
+      wakes.shows.register(reason, (cause, _recipient, run, answer) => (answer as { project?: unknown }).project === run.project && !hidden.has(cause.subject));
   }
   wakes.stands.register("plan-requested", (_cause, _recipient, run) => needsPlan(db, run.id));
   // These claims are given no plans, so no answer here shows the run. A test that needs one that does says so.
@@ -410,6 +420,110 @@ test("workstream wakes keep uncertain handoffs through retention until the owner
   s.wakes.dismiss(wake.id);
   assert.equal(deliveryDraining(s.db, "alpha:a1"), false);
   assert.equal(s.used(a.id), 1);
+});
+
+test("workstream wakes share one slot across continuously eligible runs, even with older work in the first", async () => {
+  const s = setup({ showsPlan: true, limits: () => ({ workingSessions: 1, freeMemoryMb: 512, leaderDigestMs: 0 }) });
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+  for (const session of ["a2", "a3"]) {
+    s.alpha.sessions[session] = own(session);
+    s.ws.create([{ id: session, title: session, objective: "Do it", acceptance: ["Done"], project: s.ids.P1 }]);
+    s.runs.recordTask(a.id, { task: session, key: session, revision: s.ws.task(session)!.revision, agent: "alpha:" + session });
+    s.wakes.arise(offer("offer-" + session, session), "alpha:" + session, a.id);
+  }
+  const b = deliveryRun(s.db, s.ids.P1, "beta:b2");
+  const used = () => [s.used(a.id), s.used(b.id)];
+  s.readings.freeMemoryMb = 511;
+  await s.tick();
+  assert.deepEqual(used(), [0, 0]);
+  assert.ok(s.wakes.list().every((w) => w.hold === "low-memory"));
+  s.readings.freeMemoryMb = 512;
+  await s.tick();
+  assert.deepEqual(used(), [1, 0]);
+  assert.equal(s.alpha.dispatched[0]!.session, "a1");
+  await s.tick();
+  assert.deepEqual(used(), [1, 0], "a queued handoff still takes the only slot");
+  // The older backlog in A doesn't get a second turn before B. Delay B's client lookup intentionally.
+  const eligibility = s.beta.integration.sessions!.eligibility;
+  s.beta.integration.sessions!.eligibility = async (id) => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return eligibility(id);
+  };
+  await s.read(A1);
+  await s.tick();
+  assert.deepEqual(used(), [1, 1]);
+  await s.read(who("beta", "b2", own("b2")));
+  s.wakes.arise(offer("next-b"), "beta:b2", b.id);
+  await s.tick();
+  assert.deepEqual(used(), [2, 1]);
+  assert.equal(s.alpha.dispatched[1]!.session, "a2");
+  await s.read(who("alpha", "a2", own("a2")));
+  await s.tick();
+  assert.deepEqual(used(), [2, 2]);
+});
+
+test("workstream wakes keep simultaneous worker blockers separate and a late receipt cannot answer a replacement", async () => {
+  const s = setup({ blockers: true });
+  s.claims.setSettings(s.ids.P1, { mode: "allow", team: "ask" });
+  const a = deliveryRun(s.db, s.ids.P1, "alpha:a1");
+  const b = deliveryRun(s.db, s.ids.P1, "beta:b2");
+  s.alpha.sessions.a3 = own("a3");
+  s.alpha.sessions.a4 = own("a4");
+  let request = 0;
+  const caller = (principal: AgentSessionPrincipal) => ({ principal, integration: principal.agent, request: "claim-" + ++request });
+  const blocked = (session: string, task: string) => {
+    const worker = who("alpha", session, s.alpha.sessions[session]!);
+    const claim = s.claims.claim(caller(worker), task);
+    assert.ok(claim.ok, JSON.stringify(claim));
+    const reported = s.claims.report(caller(worker), { claim: claim.claim, progress: "blocked", blocker: "I need access." });
+    assert.ok(reported.ok, JSON.stringify(reported));
+    return { worker, claim: claim.claim };
+  };
+  const create = (task: string, run: string, session: string) => {
+    s.ws.create([{ id: task, title: task, objective: "Do it", acceptance: ["Done"], project: s.ids.P1 }]);
+    s.db.prepare("UPDATE work_task_scopes SET scope=(SELECT leader_scope FROM team_runs WHERE id=?), identity='test' WHERE task=?").run(run, task);
+    s.runs.recordTask(run, { task, key: task, revision: s.ws.task(task)!.revision, agent: "alpha:" + session });
+    return blocked(session, task);
+  };
+  const first = create("task-a", a.id, "a2");
+  create("task-b", b.id, "a3");
+  const supervised = (principal: AgentSessionPrincipal) =>
+    s.claims
+      .view(caller(principal))
+      .tasks.filter((task) => task.overseen)
+      .map((task) => task.id);
+  assert.deepEqual(supervised(A1), ["task-a"]);
+  assert.deepEqual(supervised(B2), ["task-b"]);
+  const wakeState = (run: string) => s.db.prepare("SELECT state FROM team_wake_causes WHERE run = ? AND reason = 'task-blocked'").get(run)?.state;
+  assert.deepEqual([wakeState(a.id), wakeState(b.id)], ["waiting", "waiting"]);
+  s.wakes.seen("alpha:a1", { project: s.ids.P1, tasks: [] }, s.wakes.mark());
+  assert.deepEqual([wakeState(a.id), wakeState(b.id)], ["waiting", "waiting"]);
+  await s.read(A1);
+  assert.deepEqual([wakeState(a.id), wakeState(b.id)], ["seen", "waiting"]);
+  const queued = await s.messenger.send({
+    from: A1,
+    presenter: "alpha:a1",
+    to: { agent: "alpha", sessionId: "a2" },
+    text: "Answer for the original worker",
+    idempotencyKey: "one",
+  });
+  assert.equal(queued.state, "queued", queued.reason);
+  const facts = () =>
+    s.db
+      .prepare("SELECT task,kind FROM team_blockers_facts ORDER BY id")
+      .all()
+      .map(({ task, kind }) => [task, kind]);
+  assert.deepEqual(facts(), [["task-a", "told"]]);
+  assert.ok(s.claims.release(caller(first.worker), { claim: first.claim, reason: "Replacement" }).ok);
+  s.runs.setAgent("task-a", "alpha:a4");
+  blocked("a4", "task-a");
+  s.alpha.evidence.set(queued.id!, "observed");
+  s.messenger.follow();
+  assert.equal(s.messenger.journal.get(queued.id!)!.state, "observed");
+  assert.deepEqual(facts(), [["task-a", "told"]]);
+  assert.equal(wakeState(b.id), "waiting");
+  assert.deepEqual([s.used(a.id), s.used(b.id)], [1, 0]);
 });
 
 // ---- storage ----

@@ -674,6 +674,15 @@ export class TeamWakes {
         const upto = JSON.stringify(this.ledgerPlace(id, recipient));
         for (const row of rows) {
           if (scoped && row.state === "sent" && row.recipient === null && row.leader !== run.leader) continue;
+          if (
+            scoped &&
+            row.wake &&
+            !this.db
+              .prepare(`SELECT 1 FROM team_wakes w JOIN team_delivery_bindings b ON b.message = w.message
+            WHERE w.id = ? AND b.run = ? AND b.recipient = ? AND b.recipient_epoch = ?`)
+              .get(row.wake, id, recipient, epoch)
+          )
+            continue;
           if (!this.shown(row, recipient, run, answer)) continue;
           if (row.wake) shown.add(row.wake);
           n += Number(settle.run(now, row.recipient === null ? run.leader : null, upto, row.seq).changes);
@@ -824,6 +833,30 @@ export class TeamWakes {
   }
 
   /**
+   * One queue per independent run, oldest cause first within the run. The journal orders actual admissions,
+   * even when the wall clock moves backwards or a new engine takes over. A resource hold has no journal row.
+   * The ordinary single-mode recipients keep their existing independent decisions.
+   */
+  private queues(recipients: string[]) {
+    const single: string[] = [];
+    const runs = new Map<string, { last: number; waiting: string[] }>();
+    if (!this.db.prepare("SELECT 1 FROM team_membership WHERE run IS NOT NULL LIMIT 1").get()) return { single: recipients, scoped: [] };
+    const last = this.db.prepare(`SELECT max(m.rowid) AS admission FROM team_wakes w
+      JOIN agent_messages m ON m.id = w.message WHERE w.run = ? AND m.state <> 'failed'`);
+    for (const recipient of recipients) {
+      const [run] = participantRuns(this.db, recipient);
+      if (!run) {
+        single.push(recipient);
+        continue;
+      }
+      const queue = runs.get(run) ?? { last: Number(last.get(run)?.admission ?? 0), waiting: [] };
+      queue.waiting.push(recipient);
+      runs.set(run, queue);
+    }
+    return { single, scoped: [...runs.values()].sort((a, b) => a.last - b.last) };
+  }
+
+  /**
    * One pass: follow what is outstanding in the journal, time out what nobody answered, and for each recipient with
    * something waiting, decide whether its wake-up goes now. With no team run anywhere it is one read and nothing
    * else. Run from the engine's housekeeping. A recipient an earlier pass is still deciding for is left to that pass.
@@ -848,15 +881,33 @@ export class TeamWakes {
     if (!this.inFlight.size) for (const about of this.word.keys()) if (!maybe.some((u) => u.about === about)) this.word.delete(about);
     await this.ask(maybe);
     const sends: Array<Promise<boolean>> = [];
-    for (const recipient of this.recipients()) {
-      if (this.deciding.has(recipient)) continue;
+    const start = (recipient: string, admitted?: () => void) => {
       this.deciding.add(recipient);
-      sends.push(this.consider(recipient, now).finally(() => this.deciding.delete(recipient)));
+      const result = this.consider(recipient, now, admitted)
+        .catch((error) => {
+          console.error("team wake-ups: a wake-up couldn't be decided:", (error as Error)?.message);
+          return false;
+        })
+        .finally(() => this.deciding.delete(recipient));
+      sends.push(result);
+      return result;
+    };
+    const { single, scoped } = this.queues(this.recipients().filter((recipient) => !this.deciding.has(recipient)));
+    for (const recipient of single) start(recipient);
+    // Order the reservations, not client handoffs. A slow client after admission can't take another slot.
+    // Skip held recipients within a run, then rotate on admission so a busy run can't monopolize the next slot.
+    while (scoped.length) {
+      const queue = scoped.shift()!;
+      while (queue.waiting.length) {
+        const recipient = queue.waiting.shift()!;
+        if (this.deciding.has(recipient)) continue;
+        const admission = Promise.withResolvers<boolean>();
+        void start(recipient, () => admission.resolve(true)).then(() => admission.resolve(false));
+        if (await admission.promise) break;
+      }
+      if (queue.waiting.length) scoped.push(queue);
     }
-    for (const result of await Promise.allSettled(sends)) {
-      if (result.status === "fulfilled") changed ||= result.value;
-      else console.error("team wake-ups: a wake-up couldn't be decided:", (result.reason as Error)?.message);
-    }
+    for (const result of await Promise.all(sends)) changed ||= result;
     if (changed) this.deps.onChange?.();
   }
 
@@ -1433,7 +1484,7 @@ export class TeamWakes {
    * holds it, once more with its client's own word. Of the runs it can go for, the one that has waited longest is sent.
    * With none, its waiting wake-up stays with its run and says why. Returns whether anything was written.
    */
-  private async consider(recipient: string, now: number): Promise<boolean> {
+  private async consider(recipient: string, now: number, admitted?: () => void): Promise<boolean> {
     const look = (client: ClientReading | null) =>
       this.tx(() => {
         const before = this.writes();
@@ -1465,7 +1516,7 @@ export class TeamWakes {
     const shown = next ?? found.find((c) => c.run.id === current) ?? found[0]!;
     const moved = this.place(id, shown.run.id, typeof shown.answer === "object" && "hold" in shown.answer ? shown.answer.hold : null);
     if (!next || !client) return moved || wrote;
-    await this.send(id, recipient, client, next.run.id, now);
+    await this.send(id, recipient, client, next.run.id, now, admitted);
     return true;
   }
 
@@ -1505,7 +1556,7 @@ export class TeamWakes {
    * message, it becomes `sending` with the causes it goes for (`accepted`). Then come the waits, the last of them for
    * the session's client (`beforeLook`), the last look, the handoff, and what that gave is recorded.
    */
-  private async send(id: string, recipient: string, client: ClientReading, runId: string, now: number): Promise<void> {
+  private async send(id: string, recipient: string, client: ClientReading, runId: string, now: number, admitted?: () => void): Promise<void> {
     const to = endpointOf(recipient)!;
     let going: CauseRow[] = [];
     let leader: string | null = null;
@@ -1549,6 +1600,7 @@ export class TeamWakes {
             // A wake-up always costs a turn of its own run. If the limiters placed the session elsewhere and
             // reserved none here, it isn't sent: this takes the message back, and the wake-up waits.
             const turn = this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ? AND state = 'reserved'").get(messageId, runId);
+            if (turn) admitted?.();
             return turn ? undefined : NO_TURN;
           },
           beforeLook: async () => {
