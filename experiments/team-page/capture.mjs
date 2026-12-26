@@ -28,7 +28,7 @@
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
-//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --themes light takes one theme, so two walks can go on side by side.
+//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs). --themes light takes one theme, so two walks can go on side by side.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -152,6 +152,18 @@ const steps = {
   },
   "feedback-hold": () => world.holdsReplies("lead", true),
   "feedback-let-in": () => world.holdsReplies("lead", false),
+  // ---- one leader, and a conversation for each workstream (threads.cjs) ----
+  /** Team on, a leader between two turns, and two workstreams nothing was said in. */
+  "threads-begin": async () => {
+    await steps["feedback-begin"]();
+    for (const name of ["Checkout", "Mobile app"]) world.stream(name);
+    world.changed();
+  },
+  "threads-answer": ({ text }) => {
+    world.say("lead", "agent", text);
+    world.changed();
+  },
+  "threads-refuse": ({ on }) => world.refusesReplies("lead", on),
   "feedback-runs": () => world.runs.list(world.project).length,
   "feedback-claims": async () => {
     const claim = await accept("auth", "reset");

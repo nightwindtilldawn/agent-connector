@@ -23,6 +23,7 @@ import {
   sessionName,
   sessionOf,
   stoppedAs,
+  streamName,
   taskState,
   type Tone,
   waitsAs,
@@ -200,11 +201,18 @@ function stateOf(s: TeamSession | undefined): Pick<ActivityLine, "state" | "tone
  * whether what was seen came after one of them or before. Without a message it can be told of, it is the session's own
  * activity and nothing more. `current`: whether the page's data is; a session's state isn't, once it is not.
  */
-export function activityLine(data: TeamPageData, sent: readonly SentMessage[], now: number, current = true): ActivityLine | null {
+export function activityLine(
+  data: TeamPageData,
+  sent: readonly SentMessage[],
+  now: number,
+  current = true,
+  stream: string | null = null,
+  all = sent,
+): ActivityLine | null {
   if (!data.leader) return null;
   const { session } = data.leader;
   const as = current ? stateOf(sessionOf(data, session)) : { state: "Not updated", tone: "off" as const };
-  const about = aboutOf(data, session, sent);
+  const about = aboutOf(data, session, sent, stream, all);
   const line = data.seen?.session === session ? data.seen : null;
   if (!line) return { session, ...as, seen: ["No activity details available"], about };
   const s = sessionOf(data, session);
@@ -220,14 +228,20 @@ export function activityLine(data: TeamPageData, sent: readonly SentMessage[], n
   return { session, ...as, seen, about };
 }
 
-/** What an activity has to do with the owner's messages, by the order of the session's own log and by nothing else. */
-function aboutOf(data: TeamPageData, session: string, sent: readonly SentMessage[]): string {
+/**
+ * What an activity has to do with the owner's messages, by the order of the session's own log and by nothing else.
+ * `sent`: those of the conversation that is shown. A leader has one log for all of them, so the message it is on is
+ * looked for in `all`, and where that one was written elsewhere, the conversation is named.
+ */
+function aboutOf(data: TeamPageData, session: string, sent: readonly SentMessage[], stream: string | null, all: readonly SentMessage[]): string {
   const waits = sent.findLast((m) => m.session === session && (m.state === "sending" || m.state === "waiting" || m.state === "taken"));
   // How that message stands is said beside it, and not here again.
   if (waits) return `Not tied to your message from ${clock(waits.at)}`;
   const after = data.seen?.session === session ? data.seen.after : null;
-  const mine = after === null ? undefined : matchSent(data.conversation, sent).mine.get(after);
-  return mine ? `Since your message from ${clock(mine.at)} reached it` : "Session activity, not tied to a message of yours";
+  const mine = after === null ? undefined : matchSent(data.conversation, all).mine.get(after);
+  if (!mine) return "Session activity, not tied to a message of yours";
+  const elsewhere = (mine.stream ?? null) === stream ? "" : ` in ${mine.stream ? streamName(data, mine.stream) : "All workstreams"}`;
+  return `Since your message from ${clock(mine.at)}${elsewhere} reached it`;
 }
 
 // ---- how a message stands ----

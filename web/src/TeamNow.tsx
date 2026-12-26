@@ -8,7 +8,7 @@ import { MarkdownLine } from "./markdown.tsx";
 import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
-import type { SentMessage } from "./team-room.ts";
+import { type SentMessage, sentIn } from "./team-room.ts";
 import { type Need, runOpen } from "./team-view.ts";
 import { NameOf, PressButton, PressIcon } from "./TeamParts.tsx";
 import { Badge, Disclosure, OpenIcon, StatusDot } from "./ui/index.ts";
@@ -30,6 +30,8 @@ const Told = ({ parts }: { parts: Record<string, ReactNode> }) =>
 export function TeamNow({
   data,
   sent,
+  stream = null,
+  session = null,
   current,
   fixed,
   list,
@@ -41,8 +43,11 @@ export function TeamNow({
   seeTasks,
 }: {
   data: TeamPageData;
-  /** What the owner sent from the room, to say whose activity this is. */
+  /** Everything the owner sent from the room, to say whose activity this is. */
   sent: readonly SentMessage[];
+  /** The conversation that is shown: a workstream's, one session's part, or with neither all of it. */
+  stream?: string | null;
+  session?: string | null;
   /** Whether what the page shows is current: else nothing is said of what a session does now. */
   current: boolean;
   /** The time it is in made-up data. */
@@ -59,8 +64,9 @@ export function TeamNow({
   seeTasks: () => void;
 }) {
   const now = useNow(fixed);
-  const doing = activityLine(data, sent, now, current);
-  const work = assignments(data, sent);
+  const here = sentIn(sent, stream, session);
+  const doing = activityLine(data, here, now, current, stream, sent);
+  const work = assignments(data, here);
   const { decision, open } = work;
   // Nobody leads and no run is open: the header says both, and there is nobody to say more of.
   if (!doing && !decision && !runOpen(data)) return null;

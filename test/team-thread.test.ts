@@ -17,6 +17,7 @@ import {
   sendAgain,
   sendOn,
   sentIn,
+  type SentMessage,
   writeRoom,
 } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
@@ -205,4 +206,31 @@ test("starting a project run clears only the source draft, even with identical d
     assert.equal(unsaved.get(key(stream)), "goal");
     unsaved.set(key(stream), undefined);
   }
+});
+
+test("the leader's work for a message of another conversation is said to be that, and never not to be the owner's", () => {
+  const data = teamSample("no-run");
+  const session = data.leader!.session;
+  const name = (id: string) => data.workstreams.find((w) => w.id === id)!.name;
+  const on = (stream: string | undefined) => {
+    const m = { id: "m", session, state: "started" as const, text: "Same words", at: 1, ...(stream && { stream }) };
+    data.seen = lastSeen([{ id: "q", at: 2, role: "user" as const, text: m.text }], session);
+    data.conversation = [{ id: `talk:${session}:q`, at: 2, kind: "to-leader", session, text: m.text, ...(stream && { workstream: stream }) }];
+    return (shown: string | null, only: string | null = null, more: SentMessage[] = []) =>
+      activityLine(data, sentIn([m, ...more], shown, only), 6, true, shown, [m, ...more])!.about;
+  };
+  const inA = on(a);
+  assert.match(inA(a), /^Since your message from [^a-z]+ reached it$/);
+  for (const about of [inA(b), inA(null), inA(null, "another session")])
+    assert.ok(about.startsWith("Since your message from") && about.endsWith(` in ${name(a)} reached it`), about);
+  // One that waits in the conversation that is shown comes first there, and changes nothing in the others.
+  const waits = { id: "w", session, stream: b, state: "taken" as const, text: "Later", at: 3 };
+  assert.match(inA(b, null, [waits]), /^Not tied to your message/);
+  assert.match(inA(a, null, [waits]), /^Since your message from [^a-z]+ reached it$/);
+  const inAll = on(undefined);
+  assert.match(inAll(null), /^Since your message from [^a-z]+ reached it$/);
+  assert.match(inAll(a), / in All workstreams reached it$/);
+  // Something nobody sent from the room is still nobody's message.
+  data.conversation = [{ id: `talk:${session}:q`, at: 2, kind: "to-leader", session, text: "Something else" }];
+  assert.equal(activityLine(data, [], 6, true, b, [waits])!.about, "Session activity, not tied to a message of yours");
 });

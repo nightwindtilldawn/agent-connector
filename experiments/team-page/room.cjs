@@ -147,6 +147,11 @@ app
       await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, composer, sleep, THEMES });
       return done();
     }
+    // Between workstreams, each with a conversation of its own (threads.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "threads") {
+      await require("./threads.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, composer, sleep, THEMES });
+      return done();
+    }
 
     // ---- Team off: the top bar offers it, its address shows the project's setup, and nothing of the room is drawn or
     // kept (setup.cjs walks through the setup itself) ----

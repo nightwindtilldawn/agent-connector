@@ -43,7 +43,6 @@ import {
   seenIn,
   type SentMessage,
   sendAgain,
-  sentIn,
   sentNote,
   SIDE_WIDTH,
   undelivered,
@@ -960,7 +959,9 @@ export function TeamPage({
         <footer className="team-compose">
           <TeamNow
             data={data}
-            sent={sentIn(mail.sent, shown, only)}
+            sent={mail.sent}
+            stream={shown}
+            session={only}
             current={sample || fresh !== "stale"}
             fixed={sample ? data.at : undefined}
             narrow={!railInline}
