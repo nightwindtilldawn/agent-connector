@@ -1,11 +1,11 @@
 // A run is inferred from a session's live work, never from message text, a thread tag or a project label.
 import type { Db } from "./db.ts";
-import type { DeliveryIntent, DeliveryRequest, LimitRefusal } from "./messaging/limiters.ts";
+import type { DeliveryIntent, DeliveryRequest, LimitRefusal, RecipientPlace } from "./messaging/limiters.ts";
 import { sessionKey } from "./messaging/principal.ts";
 import { executionMode, participantRuns, participationEpoch } from "./team-execution.ts";
 import { readTransaction } from "./transaction.ts";
 
-type Binding = {
+type Endpoints = {
   recipient: string;
   run: string | null;
   recipient_epoch: number;
@@ -13,6 +13,21 @@ type Binding = {
   sender_run: string | null;
   sender_epoch: number;
 };
+
+type Binding = Endpoints & { single_run: string | null };
+
+// If just one endpoint participates, the other may be charged by its project's single run. Keep that
+// context in either direction of the exchange. A run-less project must stay run-less through a hold.
+const mixed = (b: Endpoints) => b.sender !== null && !!b.run !== !!b.sender_run;
+const singles = "SELECT project, id FROM team_runs WHERE state <> 'ended' AND project NOT IN (SELECT project FROM team_parallel)";
+type SingleRun = { project: string; id: string };
+
+function bind(db: Db, b: Endpoints, place: RecipientPlace, before?: SingleRun[]): Binding {
+  const other = mixed(b) ? (b.sender_run ? place.where() : place.whereFrom?.()) : null;
+  const project = other?.projects.length === 1 && other.project === other.projects[0] ? other.project : null;
+  const row = !project ? undefined : before ? before.find((r) => r.project === project) : db.prepare(singles + " AND project = ?").get(project);
+  return { ...b, single_run: typeof row?.id === "string" ? row.id : null };
+}
 
 const changed = (): LimitRefusal => ({
   ok: false,
@@ -27,7 +42,7 @@ function unavailable(db: Db, session: string, message?: string): boolean {
     .get(session, message ?? null);
 }
 
-function live(db: Db, { from, to }: DeliveryIntent, message?: string): Binding | null {
+function live(db: Db, { from, to }: DeliveryIntent, message?: string): Endpoints | null {
   const recipient = sessionKey(to);
   const sender = from.kind === "agent-session" ? sessionKey(from) : null;
   const toRuns = participantRuns(db, recipient);
@@ -58,6 +73,7 @@ function initial(b: Binding): boolean {
 
 function matches(b: Binding, old: Binding | undefined, reply = false): boolean {
   if (!old) return initial(b);
+  if (b.single_run !== old.single_run) return false;
   return reply
     ? b.recipient === old.sender &&
         b.run === old.sender_run &&
@@ -74,12 +90,21 @@ function matches(b: Binding, old: Binding | undefined, reply = false): boolean {
 }
 
 /** Capture before the first await, then validate and bind in the transaction that holds or accepts the message. */
-export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string) => LimitRefusal | null {
+export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string, place: RecipientPlace) => LimitRefusal | null {
   if (intent.from.kind === "user") return () => null;
-  const original = db.isTransaction ? live(db, intent) : readTransaction(db, () => live(db, intent));
-  return (message) => {
-    const b = live(db, intent);
-    if (!original || !b || !matches(b, original)) return changed();
+  // The recipient's project is not known until eligibility answers. Snapshot the single runs now,
+  // but compare only the one for the other endpoint, so unrelated changes cannot invalidate this send.
+  const snapshot = () => {
+    const original = live(db, intent);
+    const before = original && mixed(original) ? (db.prepare(singles).all() as SingleRun[]) : [];
+    return { original, before };
+  };
+  const { original, before } = db.isTransaction ? snapshot() : readTransaction(db, snapshot);
+  return (message, place) => {
+    const current = live(db, intent);
+    if (!original || !current) return changed();
+    const b = bind(db, current, place);
+    if (!matches(b, bind(db, original, place, before))) return changed();
     if (intent.resendOf && !matches(b, stored(db, intent.resendOf))) return changed();
     if (intent.replyTo && !matches(b, stored(db, intent.replyTo), true)) return changed();
     if (intent.noticeKey) {
@@ -92,8 +117,8 @@ export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string) =>
       if ((b.run || (wake && executionMode(db, wake.project) === "workstreams")) && wake?.run !== b.run) return changed();
     }
     if (!initial(b))
-      db.prepare(`INSERT INTO team_delivery_bindings(message, recipient, run, recipient_epoch, sender, sender_run, sender_epoch)
-                  VALUES (?, ?, ?, ?, ?, ?, ?)`).run(message, b.recipient, b.run, b.recipient_epoch, b.sender, b.sender_run, b.sender_epoch);
+      db.prepare(`INSERT INTO team_delivery_bindings(message, recipient, run, recipient_epoch, sender, sender_run, sender_epoch, single_run)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(message, b.recipient, b.run, b.recipient_epoch, b.sender, b.sender_run, b.sender_epoch, b.single_run);
     return null;
   };
 }
@@ -105,8 +130,10 @@ export function boundDelivery(db: Db, message: string): boolean {
 
 /** Re-read *both* endpoints, even after a run ended and even if no runs are left. */
 export function deliveryBinding(db: Db, request: DeliveryRequest): Binding | LimitRefusal {
-  const b = live(db, request, request.messageId);
-  return b && matches(b, stored(db, request.messageId)) ? b : changed();
+  const current = live(db, request, request.messageId);
+  if (!current) return changed();
+  const b = bind(db, current, request);
+  return matches(b, stored(db, request.messageId)) ? b : changed();
 }
 
 export function validateDelivery(db: Db, request: DeliveryRequest): LimitRefusal | null {

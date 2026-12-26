@@ -536,7 +536,7 @@ export class Messenger extends EventEmitter {
   /** Keep the original endpoints across waits, including the first contact decision. */
   private capture(intent: DeliveryIntent) {
     const checks = new Map(this.limiters.map((limiter) => [limiter, limiter.capture?.(intent)]));
-    return (limiter: Limiter, id: string) => checks.get(limiter)?.(id) ?? null;
+    return (limiter: Limiter, id: string, place: RecipientPlace) => checks.get(limiter)?.(id, place) ?? null;
   }
 
   private invalid(request: DeliveryRequest): LimitRefusal | null {
@@ -551,8 +551,12 @@ export class Messenger extends EventEmitter {
    * Inside the transaction, once the guards allowed: every limiter reserves in a savepoint, or all are rolled back.
    * Returns the refusal, or null when every reservation held (the caller then accepts inside the savepoint's scope).
    */
-  private reserveAll(request: LimitRequest, accept: () => void, capture?: (limiter: Limiter, id: string) => LimitRefusal | null): LimitRefusal | null {
-    return this.limited((limiter) => capture?.(limiter, request.messageId) ?? limiter.reserve(request), accept);
+  private reserveAll(
+    request: LimitRequest,
+    accept: () => void,
+    capture?: (limiter: Limiter, id: string, place: RecipientPlace) => LimitRefusal | null,
+  ): LimitRefusal | null {
+    return this.limited((limiter) => capture?.(limiter, request.messageId, request) ?? limiter.reserve(request), accept);
   }
 
   /** The same, for a waiting reply claimed for a native handoff: only what a handoff costs is asked for. */
@@ -810,8 +814,9 @@ export class Messenger extends EventEmitter {
           const reason = "A message from this session to that one is already waiting for the user's approval.";
           return denied(reason, `${verdict.guard}: ${reason}`);
         }
+        const place = this.placeIn(judged);
         const refusal = this.limited(
-          (limiter) => capture(limiter, id) ?? { ok: true },
+          (limiter) => capture(limiter, id, place) ?? { ok: true },
           () => {},
         );
         if (refusal) return denied(refusal.reason, refusal.reason);

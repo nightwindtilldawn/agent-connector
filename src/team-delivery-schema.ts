@@ -5,7 +5,7 @@ export function teamDeliverySchema(db: Db): void {
   db.exec(`
     CREATE TABLE team_delivery_bindings (
       message TEXT PRIMARY KEY, recipient TEXT NOT NULL, run TEXT, recipient_epoch INTEGER NOT NULL,
-      sender TEXT, sender_run TEXT, sender_epoch INTEGER NOT NULL
+      sender TEXT, sender_run TEXT, sender_epoch INTEGER NOT NULL, single_run TEXT
     ) WITHOUT ROWID;
     CREATE TRIGGER team_delivery_fixed BEFORE UPDATE ON team_delivery_bindings
       BEGIN SELECT RAISE(ABORT, 'A delivery never changes its original run.'); END;
@@ -14,7 +14,8 @@ export function teamDeliverySchema(db: Db): void {
       BEGIN SELECT RAISE(ABORT, 'A delivery binding stays with its message.'); END;
     -- Historical single-mode turns may span several projects. A scoped debit only belongs to its bound run.
     CREATE TRIGGER team_delivery_debit BEFORE INSERT ON team_turns
-      WHEN EXISTS (SELECT 1 FROM team_delivery_bindings WHERE message = NEW.message AND run IS NOT NULL AND run <> NEW.run)
+      WHEN EXISTS (SELECT 1 FROM team_delivery_bindings WHERE message = NEW.message AND (run IS NOT NULL OR sender_run IS NOT NULL)
+        AND coalesce(run, single_run) IS NOT NEW.run)
         OR (EXISTS (SELECT 1 FROM team_runs r JOIN team_parallel p ON p.project = r.project WHERE r.id = NEW.run)
            AND NOT EXISTS (SELECT 1 FROM team_delivery_bindings b JOIN team_membership m ON m.session = b.recipient
              WHERE b.message = NEW.message AND b.run = NEW.run AND m.run = b.run AND m.epoch = b.recipient_epoch))

@@ -1313,6 +1313,60 @@ test("workstream delivery into a single-mode project charges its sole run, prese
   assert.equal((await s.send(A1, toB1, "no legacy budget")).state, "denied");
 });
 
+test("workstream delivery keeps the single-mode end of a pull exchange through native fallback", async () => {
+  const s = scoped();
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  const first = s.runs.start(s.ids.P2, { goal: "First", leader });
+  s.projects.allow(s.ids.P1, s.ids.P2);
+  s.projects.allow(s.ids.P2, s.ids.P1);
+  s.beta.state.turn.b1 = true;
+  const question = await s.send(who("beta", "b1", P2), toA1, "request", { replyDelivery: "pull" });
+  assert.equal(question.state, "queued", question.reason);
+  s.seen(s.alpha, question.id!);
+  const reply = await s.send(A1, null, "answer", { replyTo: question.id! });
+  assert.equal(reply.state, "retrievable", reply.reason);
+  s.runs.stop(first.id);
+  const second = s.runs.start(s.ids.P2, { goal: "Second", leader });
+  s.beta.state.turn.b1 = false;
+  assert.equal(await s.messenger.followPulls(), 0);
+  assert.equal(s.beta.dispatched.length, 0);
+  assert.equal(s.runs.run(first.id)!.turnsUsed, 0);
+  assert.equal(s.runs.run(second.id)!.turnsUsed, 0);
+  assert.deepEqual(s.used(), [1, 0, 0]);
+  assert.equal((await s.send(A1, null, "late answer", { replyTo: question.id! })).state, "denied");
+  s.db.close();
+});
+
+for (const change of ["replacement", "run appeared", "run ended", "eligibility", "same run", "pure single"] as const)
+  test(`workstream delivery preserves a mixed-mode first contact decision: ${change}`, async () => {
+    const opts = { policy: { firstContactApproval: true } };
+    const s = change === "pure single" ? setup(opts) : scoped(opts);
+    s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+    const start = () => s.runs.start(s.ids.P2, { goal: "Single", leader });
+    const old = change === "run appeared" ? null : start();
+    s.projects.allow(s.ids.P1, s.ids.P2);
+    const wait = gate();
+    if (change === "eligibility") s.beta.state.gate = wait.promise;
+    const sending = s.send(A1, toB1, "first contact");
+    const held = change === "eligibility" ? undefined : await sending;
+    if (held) assert.equal(held.state, "held", held.reason);
+    if (old && change !== "same run") s.runs.stop(old.id);
+    const current = change === "same run" ? old : change === "run ended" ? null : start();
+    wait.open();
+    const final = held ? await s.messenger.approve(held.id!) : await sending;
+    const allowed = change === "same run" || change === "pure single";
+    assert.equal(final.state, allowed ? "queued" : "denied", final.reason);
+    assert.equal(s.projects.pairApproved("alpha:a1", "beta:b1"), allowed);
+    assert.equal(s.beta.dispatched.length, Number(allowed));
+    assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), Number(allowed));
+    if (old && old !== current) assert.equal(s.runs.run(old.id)!.turnsUsed, 0);
+    if (current) assert.equal(s.runs.run(current.id)!.turnsUsed, Number(allowed));
+    if (held && !allowed) assert.equal(s.messenger.journal.get(held.id!)!.text, null);
+    s.db.close();
+  });
+
 // ---- Team off changes nothing ----
 
 /**

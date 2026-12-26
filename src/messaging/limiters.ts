@@ -74,7 +74,7 @@ export interface DeliveryIntent extends Pick<DeliveryRequest, "from" | "to"> {
 export interface Limiter {
   id: string;
   /** Pin an intent across waits. The returned function checks and records it in the hold or reservation transaction. */
-  capture?(intent: DeliveryIntent): (messageId: string) => LimitRefusal | null;
+  capture?(intent: DeliveryIntent): (messageId: string, place: RecipientPlace) => LimitRefusal | null;
   /** Revalidate a stored intent before consent or a pull, without starting a turn. */
   validate?(request: DeliveryRequest): LimitRefusal | null;
   /** Recheck ordinary permissions too at every handoff of a bound delivery. */

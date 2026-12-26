@@ -1135,15 +1135,7 @@ export class TeamRuns {
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     // An approved project pair may include a single-mode recipient. A scoped sender still requires one
     // unambiguous budget there, and a delayed handoff cannot switch to a replacement run.
-    if (
-      binding.sender_run &&
-      !binding.run &&
-      (scoped ||
-        its.length !== 1 ||
-        where.projects.length !== 1 ||
-        where.project !== its[0].project ||
-        this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run <> ?").get(request.messageId, its[0].id))
-    )
+    if (binding.sender_run && !binding.run && (scoped || its.length !== 1 || its[0].id !== binding.single_run))
       return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
     if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder, this.deps.checkout))
       return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
