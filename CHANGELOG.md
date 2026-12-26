@@ -976,6 +976,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Sessions keeps questions, answers and replies in reach in narrow windows. Navigation and details
   can open as keyboard-accessible drawers. Similar session titles keep a distinguishing word or ID.
   Decision labels, activity text and waiting-strip metadata have stronger contrast.
+- In short or zoomed windows, Messages scrolls the sender and recipient with the message so there
+  is room to read the exchange. Resizing keeps your place when you scroll away from a focused control
+  and keeps the control in view when you are using it.
 - Workbench drawers keep focus inside and return it on close. Role changes report their outcome beside
   the editor and preserve refused input. Session creation can recheck available providers and open Capabilities.
 - Usage & Billing identifies unsaved rules and guards leaving the editor. Statistics and plan limits
