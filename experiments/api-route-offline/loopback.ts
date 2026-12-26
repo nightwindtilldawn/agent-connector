@@ -1,0 +1,81 @@
+// A private, one-request stand-in for the SDK's model endpoint. Only the
+// generated sample for this attempt can enter. There is no upstream URL.
+import { randomUUID } from "node:crypto";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { sendSample, type SampleRequest, type SampleTransport } from "../../src/api-routes/claude-agent.ts";
+import type { PromptGateway } from "../../src/api-routes/gateway.ts";
+
+export async function loopbackRequest(gateway: PromptGateway, attempt: string, transport: SampleTransport) {
+  const host = "127.0.0.1";
+  const token = "Bearer " + randomUUID();
+  const sample: SampleRequest = { model: "sample", input: 100, maxOutput: 100 };
+  const body = JSON.stringify(sample);
+  let consumed = false;
+  const server = createServer({ maxHeaderSize: 4096 }, (req, res) => {
+    const refuse = () => res.writeHead(403, { Connection: "close" }).end();
+    if (
+      consumed ||
+      req.method !== "POST" ||
+      req.url !== "/sample" ||
+      req.headers.authorization !== token ||
+      req.headers.origin ||
+      req.headers["content-length"] !== String(body.length)
+    ) {
+      refuse();
+      return;
+    }
+    let received = "";
+    req.setEncoding("utf8");
+    req.on("error", () => res.destroy());
+    req.on("data", (chunk) => {
+      received += chunk;
+    });
+    req.on("end", () => {
+      if (consumed || received !== body) {
+        refuse();
+        return;
+      }
+      consumed = true;
+      const sent = sendSample(gateway, attempt, sample, transport);
+      const state = gateway.snapshot();
+      if (state.pending) gateway.stop("Usage not confirmed.");
+      const ok = sent === "sent" && !state.pending && !state.stopped;
+      res.writeHead(ok ? 204 : 409, { Connection: "close" }).end();
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, host, () => resolve());
+    });
+    const { port } = server.address() as AddressInfo;
+    return await new Promise<boolean>((resolve, reject) => {
+      const client = request(
+        {
+          host,
+          port,
+          path: "/sample",
+          method: "POST",
+          agent: false,
+          timeout: 3000,
+          headers: { Authorization: token, "Content-Length": body.length, "Content-Type": "application/json" },
+        },
+        (res) => {
+          res.on("error", reject);
+          res.on("end", () => resolve(res.statusCode === 204));
+          res.resume();
+        },
+      );
+      client.on("timeout", () => client.destroy(Error("Sample timed out.")));
+      client.on("error", reject);
+      client.end(body);
+    });
+  } catch {
+    gateway.stop("Sample connection failed.");
+    return false;
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
