@@ -213,12 +213,14 @@ const insists: Script = async (turn) => {
     if (!about) continue;
     const { sessions, workstreams } = (await turn.call("team_overview")).result;
     const session = sessions.find((s: any) => `${s.name ?? ""} ${s.purpose ?? ""}`.includes(about))?.session;
-    const existing = workstreams.find((w: any) => w.name === name)?.id;
-    const { results } = (await turn.call("organize_sessions", { sessions: [{ session, workstream: { existing } }] })).result;
-    insisted.push({ session, existing, outcome: results?.[0]?.outcome });
+    // An empty workstream that organization made is archived with the last place in it: then it asks for it anew.
+    const there = workstreams.find((w: any) => w.name === name);
+    const workstream = there ? { existing: there.id } : { create: { name, purpose: about } };
+    const { ok, results } = (await turn.call("organize_sessions", { sessions: [{ session, workstream }] })).result;
+    insisted.push({ ok, session, name, outcome: results?.[0]?.outcome });
   }
 };
-const insisted: Array<{ session?: string; existing?: string; outcome?: string }> = [];
+const insisted: Array<{ ok?: boolean; session?: string; name: string; outcome?: string }> = [];
 
 /** The last thing it says in a turn the owner wrote to. */
 const answers =
@@ -663,18 +665,23 @@ try {
     await places();
     await p.until(`${setting}?.value === "suggest"`, "the choice is still there");
     // Another window turns organization off, and this one gets no answer when it reads the team again. What was left
-    // here can't be sent over that.
+    // here can't be sent over that, nor a question confirmed that was open already.
+    await p.press(button("Undo all", "dialog[open]"), "Undo all");
+    const question = (name: string) => button(name, "dialog[open] .ui-confirm");
+    await p.until(`${question("Undo all")} && !${question("Undo all")}.disabled`, "it asks first");
     await p.cut("/working-state/runs");
     await owner.settings(project, { organize: "off" });
     await p.until(has("Team not updated", ".team-main"), "the page says that it may be out of date");
-    const before = (await posts("/working-state/projects")).length;
+    const before = (await posts("/working-state/")).length;
     const change = button("Change to Suggest", "dialog[open]");
     assert.equal(await p.run(`${change}?.disabled`), true, "the setting can't be changed from it");
-    await p.run(`${change}.click(); void 0`);
+    assert.equal(await p.run(`${question("Undo all")}?.disabled`), true, "nor is the open question confirmed");
+    await p.run(`${change}.click(); ${question("Undo all")}.click(); void 0`);
     await sleep(500);
-    assert.equal((await posts("/working-state/projects")).length, before, "nothing was sent");
+    assert.equal((await posts("/working-state/")).length, before, "nothing was sent");
     assert.equal((await organization()).policy, "off", "it is as the other window left it");
     await p.shot("8-out-of-date");
+    await p.press(question("Cancel"), "Cancel, which still works");
     await p.cut(null);
     await p.until(
       `${button("Session organization: Off", ".team-rail")} && ${setting}?.value === "off"`,
@@ -694,13 +701,7 @@ try {
     const asked = "Put “Rebuild the search index” in Search.";
     await owner.say(lead, asked);
     await p.until(line("The first leader here.", asked), "the leader answered");
-    const search = (await organization()).workstreams.find((w) => w.name === "Search")?.id;
-    assert.deepEqual(
-      insisted.map((i) => [i.session, i.existing]),
-      [[quiet, search]],
-      "it asked for that session, in that workstream",
-    );
-    assert.notEqual(insisted[0].outcome, "placed", "it isn't told that it was done");
+    assert.deepEqual(insisted, [{ ok: true, session: quiet, name: "Search", outcome: "kept" }], "it asked for that session there, and was told that it stays");
     assert.equal((await placeOf(quiet))?.in, null, "what the owner took back isn't placed again");
     await inTeam("Rebuild the search index", "Not organized yet");
     await inWorkbench("Rebuild the search index", "General sessions");

@@ -36,6 +36,14 @@ test("without a subject a question behaves as it always did, and Cancel leaves n
   assert.deepEqual(confirmStep(opened, { type: "cancel" }), RESTING);
 });
 
+test("an open question can't be confirmed while its action can't be done, and can always be cancelled", () => {
+  const source = readFileSync(new URL("../web/src/ui/Confirm.tsx", import.meta.url), "utf8");
+  const [cancel, confirm] = source.slice(source.indexOf("ui-confirm-text")).split("<Button").slice(1);
+  assert.match(cancel, /disabled=\{working\}/);
+  // Its own work is no reason: the button then says that it is working, and keeps the focus.
+  assert.match(confirm, /disabled=\{disabled && !working\}/);
+});
+
 test("every confirmation on the Team page names what it is about", () => {
   for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamSetting.tsx"]) {
     const page = readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
