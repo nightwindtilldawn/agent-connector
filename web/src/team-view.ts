@@ -1854,7 +1854,8 @@ export const PLAN_STATE: Record<TeamPlanState, string> = {
   approved: "Approved",
   declined: "Declined",
   superseded: "Replaced by a later revision",
-  stale: "Its leader changed",
+  // Stopping a run also makes its pending plan stale. The state alone does not say which happened.
+  stale: "No longer current",
 };
 
 /** Its role to review in the plan's part of the project, by the check a review makes. Holding one isn't being able to use it. */

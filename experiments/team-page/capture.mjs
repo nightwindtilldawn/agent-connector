@@ -268,6 +268,14 @@ const steps = {
     return streams.map(address);
   },
   "workstreams-states": ({streams}) => streams.map((scope) => world.runs.list(world.project).find((r)=>world.runs.record(r.id).leaderScope===scope)?.state),
+  // Represent a launch whose receipt was lost. No native session is ever started in the walk.
+  "workstreams-quarantine": ({ run }) => {
+    const stopped = world.runs.run(run);
+    if (stopped?.state !== "ended") throw Error("Expected an ended run");
+    world.db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,action,state,created,updated)
+      VALUES ('synthetic-request','test:lead','request','synthetic','{}',?,'check',1,'ended-leader','create','quarantined',?,?)`).run(run, Date.now(), Date.now());
+    world.changed();
+  },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */
   "threads-begin": async () => {

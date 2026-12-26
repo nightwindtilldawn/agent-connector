@@ -607,7 +607,8 @@ export function TeamPage({
   const shown = canOpen(place.stream) ? place.stream : null;
   const overview = independent && shown === null;
   const activeScope = data ? shown : place.stream;
-  const changing = independent && load.answers.scope !== shown;
+  const loadedScope = independent ? load.answers.scope : shown;
+  const changing = independent && loadedScope !== shown;
   const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
@@ -635,8 +636,9 @@ export function TeamPage({
     if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
   }, [updates, refresh]);
   useEffect(() => {
-    if (changing) refresh.dispatchEvent(new Event("change"));
-  }, [changing, refresh]);
+    // A second switch can arrive while the first read is still pending. Queue the newest selection too.
+    if (loadedScope !== shown) refresh.dispatchEvent(new Event("change"));
+  }, [loadedScope, shown, refresh]);
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));

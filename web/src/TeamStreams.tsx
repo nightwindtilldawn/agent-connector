@@ -6,6 +6,8 @@ import { api } from "./api.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { clock, goalOf, PLAN_STATE, planBy, sessionName, streamName } from "./team-view.ts";
 import { PlanTasks } from "./TeamPlan.tsx";
+import { TeamWorkers } from "./TeamWorkers.tsx";
+import { room } from "./team-window.ts";
 import { confirmSends, NameOf, PressButton, pressSends, type Shared } from "./TeamParts.tsx";
 import { Actions, Badge, Card, Confirm, Dialog, EmptyState, FieldMessage, Notice, ProgressBar } from "./ui/index.ts";
 
@@ -190,6 +192,7 @@ export function RunHistory({ data }: { data: TeamPageData }) {
         <Dialog open title="Run history" onClose={() => choose(undefined)}>
           <p>{selected.goal}</p>
           <p className="team-meta">{selected.id}</p>
+          {selected.leaderScope && <TeamWorkers run={selected.id} disabled onChange={room.outdated} />}
           <PastPlans key={selected.id} run={selected.id} data={data} />
         </Dialog>
       )}

@@ -115,6 +115,12 @@ test("All is never an address. Each workstream has its own immutable run, leader
       action: { to: "preview-leader", request: { kind: "grant", scope, project, role: "lead", session: "test:z", epoch: 101 + i } },
     });
   }
+  const rolledBack = fixture(null);
+  rolledBack.runs.execution = { mode: "single", revision: 2, targets: [] };
+  for (const run of rolledBack.runs.runs) run.state = "ended";
+  const previous = composeTeam(rolledBack, context);
+  assert.equal(previous.history?.length, 3, "Keep the stopped runs available to settle worker requests");
+  assert.equal(previous.streams, undefined);
   const open = openRunOf(initial.runs);
   assert.deepEqual(expectedRuns(open), ["r-a", "r-b", "r-c"]);
   for (const scope of streams) assert.match(modeEffects(initial.board, project, "off", open).join(" "), new RegExp("goal-" + scope));

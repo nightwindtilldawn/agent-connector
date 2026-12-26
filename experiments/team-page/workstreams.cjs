@@ -82,6 +82,48 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await wait(says("Start a team run",".team-compose"),"mobile stopped");
   check(await state()==="running,ended,running","Stop affected another workstream");
   await all();
+  await ask({step:"workstreams-quarantine",run:targets[1].run});
+  await room();
   await click(button("View run history"));
   await wait(says("Check sign-in on mobile","dialog[open]"),"the historical plan after stop");
+  // Check the real owner route can release uncertain work after a stop without reopening a run.
+  await run(`(() => {
+    const real=window.fetch;
+    window.workerActions=[];
+    window.fetch=(url,init)=>{
+      if(!String(url).endsWith("/api/v1/workbench/team-workers"))return real(url,init);
+      const body=JSON.parse(init.body);
+      window.workerActions.push(body);
+      return real(url,init);
+    }
+  })()`);
+  await click('[...document.querySelectorAll("dialog[open] summary")].find((el)=>el.textContent.includes("Worker delegation"))');
+  await wait(says("quarantined", "dialog[open]"), "historical worker duty");
+  check(!(await run(button("Release worker duty","dialog[open]"))),"Worker release did not require confirmation");
+  await shot("workstreams-ended-worker-light-1440x900");
+  await click('document.querySelector("dialog[open] input[type=checkbox]")');
+  await click(button("Release worker duty","dialog[open]"));
+  await wait("window.workerActions.length===2","view and resolve exactly once");
+  await wait(says("released","dialog[open]"),"duty released");
+  const [view,resolve]=await run("window.workerActions");
+  check(view.action==="view" && view.run===targets[1].run && resolve.run===view.run && resolve.action==="resolve" && resolve.id==="synthetic-request","Worker action lost the stopped run");
+  await room();
+  // Hold the detail read, leave for All and then release it. No stale composer or hidden target may survive.
+  await run(`(() => {
+    const real=window.fetch;
+    window.scopeReads=0;
+    window.fetch=(url,init)=>{
+      if(String(url).includes("/runs?project=")) window.scopeReads++;
+      return String(url).includes("/plans?run=")
+        ? new Promise((resolve)=>{ window.releasePlan=()=>resolve(real(url,init)); }) : real(url,init)
+    }
+  })()`);
+  await click(labelled("Open Help pages"));
+  await wait("typeof window.releasePlan==='function'","delayed plan read");
+  check(!(await run(composer)),"The old recipient was left available while switching");
+  await click(button("All workstreams"));
+  await run("window.releasePlan()");
+  await wait("window.scopeReads >= 2","read after the stale plan response");
+  await wait(labelled("Open Help pages"),"return to All after a delayed switch");
+  check(!(await run(composer)),"The delayed response restored a recipient");
 };
