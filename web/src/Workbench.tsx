@@ -2922,14 +2922,6 @@ export function Workspace({
           )}
         </div>
       )}
-    </>
-  );
-  const paneNotices = <div className="paneNotices">{notices}</div>;
-  const inspectorTitle = (s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream") + " details";
-  return (
-    <div className="workspaceRoot">
-      {!drawer && notices}
-      <input ref={file} type="file" accept=".json,application/json" aria-label="Task file" hidden onChange={(e) => void importFile(e.target.files?.[0])} />
       {modal !== TASK_FORM && form && unfinished(form) && (
         <div className="orgNotice" role="status" data-task-form={form.kind}>
           <span>
@@ -2960,6 +2952,14 @@ export function Workspace({
           </button>
         </div>
       )}
+    </>
+  );
+  const paneNotices = <div className="paneNotices">{notices}</div>;
+  const inspectorTitle = (s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream") + " details";
+  return (
+    <div className="workspaceRoot">
+      {!drawer && notices}
+      <input ref={file} type="file" accept=".json,application/json" aria-label="Task file" hidden onChange={(e) => void importFile(e.target.files?.[0])} />
       <div className="wb">
         <Dialog
           open={nav}

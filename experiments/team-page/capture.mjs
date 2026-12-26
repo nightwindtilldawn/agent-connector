@@ -134,6 +134,19 @@ const steps = {
     world.say("lead", "agent", "```mermaid\nflowchart TD\nA[Review] --> B{Ready?}\nB -->|Yes| C[Accept]\nB -->|No| D[Revise]\n```");
     world.changed();
   },
+  "interface-progress": async () => {
+    const claim = await world.claim("auth", "help-pages");
+    await world.call("auth", "report_progress", {
+      claim,
+      report: {
+        revision: world.state.task("help-pages").revision,
+        summary: "Moved the account and settings pages. " + "Reviewed the old addresses and checked their redirects. ".repeat(7),
+        criteria: [{ index: 0, status: "in-progress" }],
+        next: "Check links from the home page.",
+      },
+    });
+    world.changed();
+  },
   "interface-requests": async () => {
     const { parseClaudeRequest } = await import("../../src/agents/claude-requests.ts");
     const request = (session_id, tool_name, tool_input) => {

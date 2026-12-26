@@ -23,3 +23,19 @@ test("shared short ids, aliases, missing words and common endings keep their ori
   assert.ok([...compact.values()].every((label) => label.length <= 10));
   assert.deepEqual([...sessionTails(keys.slice(0, 2), (key) => "Common prefix / " + (key === keys[0] ? "北区" : "南区")).values()], ["北区", "南区"]);
 });
+
+test("a longer distinguishing word does not add ids to a group of different titles", () => {
+  const words = ["passwords", "caching", "sign-in"];
+  const tags = sessionTails(words, (word) => "Implement " + word);
+  for (const word of words) assert.equal(tags.get(word), word);
+});
+
+test("a long filename keeps the difference in the title instead of appending an unrelated id", () => {
+  const words = ["dashboard-section-87-configuration", "dashboard-section-88-configuration"];
+  const cues = sessionTails(words, (word) => "Review src/" + word);
+  for (const word of words) {
+    const cue = cues.get(word)!;
+    assert.ok(word.includes(cue) && cue.includes(word.slice(18, 20)));
+  }
+  assert.equal(new Set(cues.values()).size, 2);
+});

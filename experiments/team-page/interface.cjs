@@ -185,9 +185,32 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   check(tree.nodes.some(x => !x.ignored && x.name?.value?.includes("Archiving does not stop")), "archive message outside the accessibility tree");
   await key("Escape");
 
+  // The interrupted draft and both actions must remain reachable before the navigation pane closes.
+  await focus('[aria-label="Open navigation"]');
+  await key("Space");
+  await focus(".rail .newTask");
+  await key("Space");
+  const taskTitle = el(".wb-dialog input[name=title]");
+  await wait(taskTitle);
+  await type(taskTitle, "Keep this task");
+  await key("Escape");
+  const draft = ".rail [data-task-form]";
+  await wait(el(draft), "draft in the open drawer");
+  const draftTree = await wc.debugger.sendCommand("Accessibility.getFullAXTree");
+  check(draftTree.nodes.some(x => !x.ignored && x.name?.value?.includes("this form isn't finished")), "draft outside the accessibility tree");
+  await shot("task-draft");
+  await focus(draft + " button");
+  await key("Space");
+  await wait(`${taskTitle}?.value === "Keep this task"`, "Continue restores the task");
+  await key("Escape");
+  await focus(draft + " button:last-child");
+  await key("Space");
+  await wait(`!${el(draft)}`, "Discard clears the task");
+  await key("Escape");
+
   // Start over with the same three short aliases. The cue should take up
   // space only once, wherever a session appears.
-  const aliases = { "claude:lead": "Implement search", "claude:docs": "Implement caching", "codex:auth": "Implement sign-in" };
+  const aliases = { "claude:lead": "Implement passwords", "claude:docs": "Implement caching", "codex:auth": "Implement sign-in" };
   const sessions = Object.fromEntries(Object.entries(aliases).map(([id, name]) => [id, { name }]));
   await run(`localStorage.setItem("agent-connector.sidebar.v1", ${JSON.stringify(JSON.stringify({ sessions }))})`);
   await size([1000, 750]);
@@ -235,5 +258,25 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await key("Down");
   await wait('document.activeElement.matches("dialog:modal .ui-dialog-body") && document.activeElement.scrollTop > 0', "diagram scroll by keyboard");
   await shot("diagram-scroll");
+  await key("Escape");
+
+  // A read-only report in a custom panel scrolls just like the diagram in a standard dialog.
+  await ask({ step: "interface-progress" });
+  await size([1280, 340]);
+  await load("?view=workspace", "light");
+  await focus(".selectTask");
+  await key("Space");
+  const progress = '[...document.querySelectorAll(".inspection button")].find(e => e.textContent.includes("Progress report"))';
+  await wait(progress, "a progress report in the inspector");
+  await run(`${progress}.focus()`);
+  await key("Space");
+  await focus('.wb-dialog:modal [aria-label="Close"]');
+  await key("Tab");
+  await key("Down");
+  await wait('document.activeElement.matches(".wb-dialog .reading") && document.activeElement.scrollTop > 0', "progress report scroll by keyboard");
+  await shot("progress-scroll");
+  await key("Tab");
+  check(await run('document.activeElement.matches(".wb-dialog [aria-label=Close]")'), "Tab after the report did not return to Close");
+  await key("Escape");
   wc.debugger.detach();
 };

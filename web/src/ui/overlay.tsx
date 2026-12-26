@@ -49,6 +49,29 @@ function tabStops(root: HTMLElement) {
   );
 }
 
+// Chromium includes overflowing regions without controls in the Tab order. Look only
+// beyond the outer controls. The browser handles everything between them, including
+// nested forms. Standard dialogs, custom panels and drawers can all have such regions.
+function tabEdge(root: HTMLElement, control: HTMLElement | undefined, start: boolean) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  if (control) walker.currentNode = control;
+  const next = () => (start && control ? walker.previousNode() : walker.nextNode());
+  let edge = control;
+  for (let el = next(); el; el = next()) {
+    if (!(el instanceof HTMLElement) || el.hasAttribute("tabindex") || (control && el.contains(control))) continue;
+    if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
+    if (el.closest("[inert], details:not([open]) > :not(summary)")) continue;
+    const { overflowX, overflowY, visibility } = getComputedStyle(el);
+    const scrolls = (value: string) => value === "auto" || value === "scroll";
+    if (visibility !== "visible") continue;
+    if ((scrolls(overflowY) && el.scrollHeight > el.clientHeight) || (scrolls(overflowX) && el.scrollWidth > el.clientWidth)) {
+      edge = el;
+      if (!control && start) break;
+    }
+  }
+  return edge;
+}
+
 // At the ends of a drawer keep Tab in the window as well as out of the underlying page. Leave movement
 // between controls (radio groups, menu rows, etc.) to the browser and to the controls themselves.
 function wrapTab(this: HTMLDialogElement, event: globalThis.KeyboardEvent) {
@@ -56,13 +79,8 @@ function wrapTab(this: HTMLDialogElement, event: globalThis.KeyboardEvent) {
   const active = document.activeElement;
   if (active?.closest("dialog") !== this) return;
   const controls = tabStops(this);
-  // A scrollable body with no interactive children is itself a native Chromium Tab stop.
-  const body = this.querySelector<HTMLElement>(":scope > .ui-dialog-box > .ui-dialog-body");
-  if (body && (body.scrollHeight > body.clientHeight || body.scrollWidth > body.clientWidth) && !controls.some((el) => body.contains(el))) {
-    controls.splice(1, 0, body);
-  }
-  const first = controls[0],
-    last = controls.at(-1);
+  const first = tabEdge(this, controls[0], true),
+    last = tabEdge(this, controls.at(-1), false);
   if (active === this || active === (event.shiftKey ? first : last)) {
     event.preventDefault();
     (event.shiftKey ? last : first)?.focus();
