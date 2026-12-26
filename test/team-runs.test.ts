@@ -1217,6 +1217,38 @@ for (const route of ["plain", "legacy", "unplaced", "unknown before opt-in", "of
     s.db.close();
   });
 
+test("workstream delivery remembers an already observed or expired prompt before idle single mode opts in", async () => {
+  for (const source of ["owner", "ordinary"]) {
+    for (const outcome of ["observed", "expired"]) {
+      const s = setup();
+      const p = s.ids.P1;
+      s.claims.setSettings(p, { team: "ask", mode: "ask" });
+      const sent = source === "owner" ? await s.owner(toB2, "single") : await s.send(A1, toB2, "single");
+      assert.equal(sent.state, "queued");
+      s.beta.state.turn.b2 = true;
+      if (outcome === "observed") {
+        s.seen(s.beta, sent.id!);
+        await settleStarted(s.db, s.integrations);
+      } else {
+        s.beta.evidence.set(sent.id!, "unknown");
+        s.messenger.follow();
+        s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+      }
+      s.runs.setExecution(p, "workstreams", 0);
+      const a = deliveryRun(s.db, p, "alpha:a1");
+      plannedFor(s, a.id);
+      const assign = () => s.runs.setAgent("next", "beta:b2");
+      assert.throws(assign, { code: "participant-unavailable" });
+      s.beta.state.turn.b2 = false;
+      if (outcome === "observed") await settleStarted(s.db, s.integrations);
+      else await s.runs.resolveHandoff(p, s.runs.execution(p).unresolved![0].id);
+      assert.equal(assign().agent, "beta:b2");
+      assert.equal(s.runs.run(a.id)!.turnsUsed, 0);
+      s.db.close();
+    }
+  }
+});
+
 test("workstream delivery keeps a bound prompt busy across Team or claims Off until the client reports idle", async () => {
   for (const toggle of ["team", "mode"] as const) {
     const s = scoped();
@@ -1234,6 +1266,10 @@ test("workstream delivery keeps a bound prompt busy across Team or claims Off un
     s.claims.setSettings(p, { team: "ask", mode: "ask" });
     s.claims.sweep();
     await settleStarted(s.db, s.integrations);
+    if (toggle === "mode") {
+      s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+      assert.equal(s.messenger.journal.get(sent.id!), undefined);
+    }
     const restart = () =>
       s.runs.start(p, { scope: s.b.scope, leader: s.b.leader, goal: "new", epoch: s.runs.execution(p).targets.find((t) => t.scope === s.b.scope)!.epoch });
     // Claims Off revokes designations. A fresh designation must still be
@@ -1243,6 +1279,8 @@ test("workstream delivery keeps a bound prompt busy across Team or claims Off un
     assert.deepEqual(s.used(), [0, 1, 0]);
     s.beta.state.turn.b2 = false;
     await settleStarted(s.db, s.integrations);
+    assert.equal(s.count("SELECT count(*) n FROM team_draining WHERE session='beta:b2'"), 0);
+    assert.equal(s.runs.execution(p).unresolved, undefined);
     const fresh = toggle === "team" ? restart() : s.runs.run(deliveryRun(s.db, p, "beta:b2").id)!;
     assert.equal(fresh.turnsUsed, 0);
     assert.deepEqual(s.used(), [0, 1, 0]);
@@ -1445,7 +1483,7 @@ test("workstream delivery holds a conflicting checkout until the previous queue 
   assert.deepEqual(s.used(), [1, 1, 0]);
 });
 
-function plannedFor(s: ReturnType<typeof scoped>, run: string, agent?: string) {
+function plannedFor(s: ReturnType<typeof setup>, run: string, agent?: string) {
   const [task] = s.ws.create([{ id: "next", title: "Next", objective: "check", acceptance: ["works"], project: s.ids.P1 }]);
   s.runs.recordTask(run, { task: "next", key: "next", revision: task.revision, agent });
 }

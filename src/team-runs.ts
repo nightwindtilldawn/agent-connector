@@ -1129,16 +1129,19 @@ export class TeamRuns {
     // native admission and refresh it on the last look, including recipients
     // which have never held a role. Pull reads bypass admission altogether.
     const unbound = () => {
-      // Idle single-mode projects must not trigger a new filesystem lookup.
-      // At opt-in the ledger carries outstanding, unplaced sessions forward.
-      if (
-        !this.db
-          .prepare(`SELECT 1 FROM work_project_settings s WHERE s.team<>'off' AND s.mode<>'off'
-            AND (EXISTS(SELECT 1 FROM team_parallel p WHERE p.project=s.project)
-              OR EXISTS(SELECT 1 FROM team_runs r WHERE r.project=s.project AND r.state<>'ended')) LIMIT 1`)
-          .get()
-      )
+      // Idle single mode must not trigger a new filesystem lookup. Its
+      // per-session marker survives observation and retention, even if opt-in
+      // comes later. Use a verified location only where Team already needs one.
+      const policy = this.db
+        .prepare(`SELECT max(EXISTS(SELECT 1 FROM team_parallel p WHERE p.project=s.project)
+              OR EXISTS(SELECT 1 FROM team_runs r WHERE r.project=s.project AND r.state<>'ended')) AS locating
+              FROM work_project_settings s WHERE s.team<>'off' AND s.mode<>'off'`)
+        .get();
+      if (policy?.locating == null) return;
+      if (!policy.locating) {
+        this.db.prepare("INSERT OR IGNORE INTO team_unbound_places(message,project) VALUES(?,'')").run(request.messageId);
         return;
+      }
       const place = request.where();
       if (
         place.projects.length !== 1 ||

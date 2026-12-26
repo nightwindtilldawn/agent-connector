@@ -3208,7 +3208,7 @@ export class WorkClaims {
     this.handing.add(ref);
     return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
-      if (owner && this.row("SELECT 1 FROM team_active_handoffs WHERE id=?", ref)) {
+      if (owner && this.row("SELECT 1 FROM team_active_handoffs WHERE id=? AND frozen=0", ref)) {
         if (uncertain) this.db.prepare("UPDATE team_prompt_handoffs SET uncertain=1 WHERE id=?").run(ref);
         else if (id === undefined) this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(ref);
         else {
@@ -3281,7 +3281,9 @@ export class WorkClaims {
   }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followHandoffs() {
-    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_active_handoffs WHERE started=0")) {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>(
+      "SELECT * FROM team_active_handoffs WHERE started=0 AND frozen=0",
+    )) {
       if (this.handing.has(h.id)) continue;
       const split = h.session.indexOf(":");
       let state: string | undefined;

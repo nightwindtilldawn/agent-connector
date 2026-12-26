@@ -59,13 +59,24 @@ export function teamExecutionSchema(db: Db) {
 
     CREATE TABLE team_prompt_handoffs (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, scope TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
-      uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT
+      uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT, frozen INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID;
     CREATE INDEX team_prompt_handoffs_session ON team_prompt_handoffs(session);
     -- An owner may turn Team off with a native call still in flight. Freeze its
     -- Team records until the project is on again, including during recovery.
     CREATE VIEW team_active_handoffs AS SELECT h.* FROM team_prompt_handoffs h
       WHERE h.project='' OR EXISTS(SELECT 1 FROM work_project_settings s WHERE s.project=h.project AND s.team<>'off' AND s.mode<>'off');
+    -- An old single-run blocker stops following the owner's reply when
+    -- its run ends. Preserve an outstanding dispatch for manual reconciliation
+    -- at that boundary. A late callback cannot change the closed record.
+    CREATE TRIGGER team_close_reply AFTER UPDATE OF state ON team_runs
+      WHEN NEW.state='ended' AND OLD.state<>'ended' AND NEW.project NOT IN (SELECT project FROM team_parallel)
+      BEGIN
+        UPDATE team_prompt_handoffs SET uncertain=1,frozen=1
+          WHERE project=NEW.project AND started=0 AND id IN (
+            SELECT f.ref FROM team_blockers_facts f JOIN team_blockers b ON b.id=f.blocker
+              WHERE f.kind='answer' AND f.how='o' AND f.state='sent' AND b.run=NEW.id);
+      END;
     -- The journal's observation ends queueing but a turn may not have reached the log.
     -- Protect the session and its checkout until the client affirms it is idle.
     CREATE TRIGGER team_prompt_observed AFTER UPDATE OF state ON agent_messages

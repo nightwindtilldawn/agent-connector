@@ -32,7 +32,7 @@ export function teamDeliverySchema(db: Db): void {
     CREATE TRIGGER team_delivery_cleanup AFTER DELETE ON agent_messages
       WHEN (OLD.state NOT IN ('accepted','queued','uncertain')
         OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned'))
-        AND NOT EXISTS (SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||OLD.id)
+        AND NOT EXISTS (SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||OLD.id AND started=0)
       BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
 
     -- A first-time candidate need not have any membership history. Remember only
