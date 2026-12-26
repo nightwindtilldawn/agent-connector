@@ -246,7 +246,10 @@ test("B1, the rule: a message is sent as what the press began with or not at all
     page,
     /const go = againAs\(drawn, sendAgain\(data, m, room\.fresh\(\)\), m\);\s+if \(!go\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\);/,
   );
-  assert.match(page, /pressOn\(data, \["again", i\.sent\.id, \{ session: resend\.session, text: i\.sent\.text, leading: resend\.leading \}\]\)/);
+  assert.match(
+    page,
+    /pressOn\(data, \["again", i\.sent\.id, \{ session: resend\.session, text: i\.sent\.text, stream: i\.sent\.stream, leading: resend\.leading \}\]\)/,
+  );
   assert.equal(page.match(/subject=\{resendOn\}/g)?.length, 2, "the button, and the question it asks first");
   assert.equal(page.match(/again\(i\.sent, resend\)/g)?.length, 2);
 });
@@ -587,7 +590,7 @@ test("B3, the sweep: what the browser keeps of the room is changed one thing at 
     "keep((now) => withPlace(now, project.id, next));",
     'keep((now) => ({ ...now, side: true })) : setDrawer("side"));',
     "keep((now) => ({ ...now, side }));",
-    "keep((now) => readTo(now, project.id, end));",
+    "keep((now) => readTo(now, project.id, end, shown));",
     "keep((now) => ({ ...now, sideWidth: Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, Math.round(w))) }))}",
   ]);
   assert.equal(page.match(/\bkeep\(/g)?.length, changes.length, "every change the page keeps is one of these");

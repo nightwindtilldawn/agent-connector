@@ -28,7 +28,7 @@
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
-//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --themes light takes one theme, so two walks can go on side by side.
+//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --themes light takes one theme, so two walks can go on side by side.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -152,6 +152,59 @@ const steps = {
   },
   "feedback-hold": () => world.holdsReplies("lead", true),
   "feedback-let-in": () => world.holdsReplies("lead", false),
+  // ---- short windows (short.cjs) ----
+  /** A run whose leader has said a few things and proposed a plan, which waits for the owner. */
+  "short-plan": async () => {
+    await steps["threads-begin"]();
+    const { designations } = await world.call("lead", "list_tasks");
+    world.runs.start(world.project, { goal: "Make signing up simpler as well.", leader: designations[0].id });
+    for (let i = 1; i <= 6; i++) {
+      world.say("lead", "owner", `Question ${i}: what about step ${i} of signing up?`);
+      world.say("lead", "agent", `Answer ${i}: step ${i} asks for something we already know, so it can go.`);
+    }
+    await steps.propose();
+    world.changed();
+  },
+  /** The approved plan's first task is worked on and then blocked, for a reason that takes several lines. */
+  "short-blocked": async () => {
+    await steps["feedback-claims"]();
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("reset")).claim.id;
+    const blocker = "I need a mailbox in another time zone to test it. The one the tests use is in the server's own zone, so a link that is already old when it arrives looks right there, and I can't tell the two apart.";
+    await world.call("auth", "report_progress", { claim, progress: "blocked", blocker });
+    world.step("lead", "Edit", { file_path: join(world.folder, "a-very-long-file-name-that-somebody-chose-for-the-page-that-signs-people-up.tsx") });
+    world.does("lead", "running");
+  },
+  // ---- one leader, and a conversation for each workstream (threads.cjs) ----
+  /** Team on, a leader between two turns, and two workstreams nothing was said in. */
+  "threads-begin": async () => {
+    await steps["feedback-begin"]();
+    for (const name of ["Checkout", "Mobile app"]) world.stream(name);
+    world.changed();
+  },
+  "threads-answer": ({ text }) => {
+    world.say("lead", "agent", text);
+    world.changed();
+  },
+  "threads-refuse": ({ on }) => world.refusesReplies("lead", on),
+  /** Another window archives a workstream, or restores it. */
+  "threads-archive": ({ name, action }) => {
+    const { revision, workstreams } = world.streams.snapshot();
+    const { id } = workstreams.find((w) => w.name === name);
+    world.streams.apply({ action, expectedRevision: revision, workstream: id });
+    world.changed();
+  },
+  /** A run for one workstream that another session leads, while the project keeps its leader ("run-ends" ends it). */
+  "threads-other-run": async ({ goal, name }) => {
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === name).id;
+    world.runs.start(world.project, { goal, leader: await world.scoped("docs", ROLE.lead, lane) });
+    world.changed();
+  },
+  /** Another window starts a run with the session that leads the project ("run-ends" ends it). */
+  "threads-run": async ({ goal }) => {
+    const { designations } = await world.call("lead", "list_tasks");
+    world.runs.start(world.project, { goal, leader: designations[0].id });
+    world.changed();
+  },
   "feedback-runs": () => world.runs.list(world.project).length,
   "feedback-claims": async () => {
     const claim = await accept("auth", "reset");
@@ -593,6 +646,7 @@ const steps = {
   },
   "messaging-on": () => world.messaging(true),
   "close-leader": () => world.close("docs"),
+  "short-closed": () => world.close("lead"),
   "open-leader": () => world.open("docs"),
   "after-run": () => {
     world.say("docs", "agent", "Nothing more is running. Tell me when you want the next run.");

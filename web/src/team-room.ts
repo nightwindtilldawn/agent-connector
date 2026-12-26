@@ -37,6 +37,7 @@ export interface RoomPlace {
   session: string | null;
   /** The time of the newest line the owner has seen at the foot of the feed. */
   seen: number;
+  seenByStream?: Record<string, number>;
 }
 export interface RoomPrefs {
   project: string | null;
@@ -64,7 +65,13 @@ export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPre
     const places: Record<string, RoomPlace> = {};
     for (const [project, p] of Object.entries((kept.places ?? {}) as Record<string, Partial<RoomPlace> | null>))
       if (p && typeof p === "object")
-        places[project] = { stream: text(p.stream), session: text(p.session), seen: Number.isFinite(p.seen) ? Number(p.seen) : 0 };
+        places[project] = {
+          stream: text(p.stream),
+          session: text(p.session),
+          seen: Number.isFinite(p.seen) ? Number(p.seen) : 0,
+          ...(p.seenByStream &&
+            typeof p.seenByStream === "object" && { seenByStream: Object.fromEntries(Object.entries(p.seenByStream).filter(([, at]) => Number.isFinite(at))) }),
+        };
     const width = Number(kept.sideWidth);
     return {
       project: text(kept.project),
@@ -102,22 +109,48 @@ export const withPlace = (prefs: RoomPrefs, project: string, place: Partial<Room
   places: { ...prefs.places, [project]: { ...placeOf(prefs, project), ...place } },
 });
 
-/** The owner read a project's conversation as far as `end`, in whichever window: what was read is never unread again. */
-export const readTo = (prefs: RoomPrefs, project: string, end: number): RoomPrefs =>
-  end > placeOf(prefs, project).seen ? withPlace(prefs, project, { seen: end }) : prefs;
+export const seenIn = (place: RoomPlace, stream: Filter) => (stream === null ? place.seen : (place.seenByStream?.[stream] ?? 0));
+
+/** Reading a thread doesn't acknowledge another one, even when two windows are open. */
+export function readTo(prefs: RoomPrefs, project: string, end: number, stream: Filter = null): RoomPrefs {
+  const place = placeOf(prefs, project);
+  if (end <= seenIn(place, stream)) return prefs;
+  return withPlace(prefs, project, stream === null ? { seen: end } : { seenByStream: { ...place.seenByStream, [stream]: end } });
+}
 
 /**
  * What a window shows once another window kept something: how far the owner read there is read here as well. The
  * other window's filter, columns and project are its own view, and change nothing here.
  */
 export const seenElsewhere = (mine: RoomPrefs, stored: RoomPrefs): RoomPrefs =>
-  Object.entries(stored.places).reduce((now, [project, place]) => readTo(now, project, place.seen), mine);
+  Object.entries(stored.places).reduce(
+    (now, [project, place]) =>
+      Object.entries(place.seenByStream ?? {}).reduce((next, [stream, at]) => readTo(next, project, at, stream), readTo(now, project, place.seen)),
+    mine,
+  );
 
 /** The project the room opens on: the one remembered while it still has Team on, else the first that has. */
 export const roomProject = (prefs: RoomPrefs, projects: ReadonlyArray<{ id: string }>): string | null =>
   projects.find((p) => p.id === prefs.project)?.id ?? projects[0]?.id ?? null;
 
 // ---- who is in the team ----
+
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * The workstreams that hold words of the owner's nobody was sent: a draft in the field, or a message that didn't go
+ * through or of which that isn't known. Such a one stays in the left column when it is archived, in another window or
+ * by a leader: its draft can be reached nowhere else, and "Edit it" takes a message back to where it was written.
+ */
+export const unsentIn = (data: TeamPageData, draftOf: (stream: string) => unknown, sent: readonly SentMessage[]): ReadonlySet<string> =>
+  new Set(
+    data.workstreams
+      .map((w) => w.id)
+      .filter((id) => {
+        const draft = draftOf(id);
+        return (typeof draft === "string" && draft.trim() !== "") || sent.some((m) => m.stream === id && undelivered(m));
+      }),
+  );
 
 const presence = (s: TeamSession): Presence =>
   s.open === null ? "unknown" : !s.open ? "closed" : s.working ? "running" : s.state === "running" ? "silent" : "open";
@@ -129,16 +162,17 @@ const presence = (s: TeamSession): Presence =>
  * closed; an open session the engine places in the project is listed too, as someone who could be given a part. Its
  * primary workstream is the one its role is for, else the one of the task it works on, else of one it reviews, else of
  * one it was offered. A leader of the whole project belongs to no single workstream. An archived workstream is listed
- * while the run still has something in it, as the filter always listed it.
+ * while the run still has something in it, as the filter always listed it, and while it is one of `kept`: the owner
+ * wrote something there that isn't sent (`unsentIn`).
  */
-export function rosterInput(data: TeamPageData): RosterInput {
+export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
   const live = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
   // A task that was claimed is said to be worked on once its session has reported on it, as in its own row.
   const reported = (id: string) => live.some((t) => t.id === id && hasReported(data, t));
   const workstreams = data.workstreams
-    .filter((w) => !w.archived || row(w.id) !== undefined)
+    .filter((w) => !w.archived || row(w.id) !== undefined || kept.has(w.id))
     .map((w): RosterWorkstream => {
       const tasks = live.filter((t) => t.workstream === w.id);
       const counted = row(w.id);
@@ -245,8 +279,8 @@ export function rosterInput(data: TeamPageData): RosterInput {
 }
 
 /** The left column for the page as it stands now: the adapter (web/src/team-roster.ts), fed from the page's own data. */
-export function roster(data: TeamPageData): Roster {
-  const input = rosterInput(data);
+export function roster(data: TeamPageData, kept?: ReadonlySet<string>): Roster {
+  const input = rosterInput(data, kept);
   return rosterOf(
     data.organization ? organizedInput(input, data.organization, (s) => ({ name: sessionName(data, s), ...sessionParts(data, s) }), data.outside) : input,
   );
@@ -262,6 +296,7 @@ export function roster(data: TeamPageData): Roster {
  * engine answered, or the engine no longer knows the delivery. The others are the engine's word on the delivery.
  */
 export interface SentMessage {
+  stream?: string;
   /** The delivery's id once the engine took it; a local one until then, and for one that failed. */
   id: string;
   session: string;
@@ -279,7 +314,13 @@ export function readSent(storage: Pick<Storage, "getItem"> | undefined, project:
     if (!Array.isArray(kept)) return [];
     return kept.filter(
       (m): m is SentMessage =>
-        !!m && typeof m.id === "string" && typeof m.session === "string" && typeof m.text === "string" && Number.isFinite(m.at) && typeof m.state === "string",
+        !!m &&
+        (m.stream === undefined || typeof m.stream === "string") &&
+        typeof m.id === "string" &&
+        typeof m.session === "string" &&
+        typeof m.text === "string" &&
+        Number.isFinite(m.at) &&
+        typeof m.state === "string",
     );
   } catch {
     return [];
@@ -309,7 +350,7 @@ export function changeSent(storage: (Kept & Pick<Storage, "getItem">) | undefine
 }
 
 export type SentEvent =
-  | { type: "send"; local: string; session: string; text: string; at: number }
+  | { type: "send"; stream?: string; local: string; session: string; text: string; at: number }
   | { type: "accepted"; local: string; id: string }
   | { type: "status"; id: string; state: "waiting" | "taken" | "started" | "refused"; reason?: string }
   /** The engine answered the request with a refusal: nothing was sent. */
@@ -333,11 +374,12 @@ export const UNREAD_ANSWER =
 
 /** The record after one thing happened to a message. Nothing is ever sent twice from here: a retry is a new message. */
 export function sentStep(sent: readonly SentMessage[], e: SentEvent): SentMessage[] {
-  if (e.type === "send") return [...sent, { id: e.local, session: e.session, text: e.text, at: e.at, state: "sending" }];
+  if (e.type === "send") return [...sent, { ...(e.stream && { stream: e.stream }), id: e.local, session: e.session, text: e.text, at: e.at, state: "sending" }];
   if (e.type === "dismiss") return sent.filter((m) => m.id !== e.id);
   return sent.map((m) => {
     // Also one that was given up waiting for: the answer came after all, and what was said of it meanwhile goes.
-    if (e.type === "accepted") return m.id === e.local ? { id: e.id, session: m.session, text: m.text, at: m.at, state: "waiting" } : m;
+    if (e.type === "accepted")
+      return m.id === e.local ? { id: e.id, session: m.session, text: m.text, ...(m.stream && { stream: m.stream }), at: m.at, state: "waiting" } : m;
     if (e.type === "failed") return m.id === e.local ? { ...m, state: "failed", reason: e.reason } : m;
     // Only what still waits for its answer: one that was answered meanwhile keeps the answer.
     if (e.type === "unanswered") return m.id === e.local && m.state === "sending" ? { ...m, state: "unknown", reason: e.reason } : m;
@@ -402,7 +444,13 @@ export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMess
   for (const e of entries) {
     if (e.kind !== "to-leader") continue;
     const at = left.findIndex(
-      (m) => m.state === "started" && m.session === e.session && sameText(m.text, e.text) && e.at >= m.at && e.at <= m.at + MATCH_WITHIN,
+      (m) =>
+        m.state === "started" &&
+        m.session === e.session &&
+        m.stream === e.workstream &&
+        sameText(m.text, e.text) &&
+        e.at >= m.at &&
+        e.at <= m.at + MATCH_WITHIN,
     );
     if (at < 0) continue;
     mine.set(e.id, left[at]);
@@ -501,13 +549,13 @@ export type Again = { session: string; label: string; confirm: string | null; le
  * is current at the release (`now`). Nothing of it is made anew then: when a run ended, began or was replaced
  * meanwhile, or another session leads, nothing is sent.
  */
-export const againAs = (began: Again, now: Again, m: Pick<SentMessage, "text">): Outgoing | null =>
+export const againAs = (began: Again, now: Again, m: Pick<SentMessage, "text" | "stream">): Outgoing | null =>
   began.session !== null && now.session === began.session && now.leading.project === began.leading.project && now.leading.run === began.leading.run
-    ? { session: began.session, text: m.text, leading: began.leading }
+    ? { ...(m.stream && { stream: m.stream }), session: began.session, text: m.text, leading: began.leading }
     : null;
 export function sendAgain(
   data: TeamPageData,
-  m: Pick<SentMessage, "session"> & Partial<Pick<SentMessage, "state" | "text" | "at">>,
+  m: Pick<SentMessage, "session" | "stream"> & Partial<Pick<SentMessage, "state" | "text" | "at">>,
   fresh: Fresh = "current",
 ): Again {
   const to = recipient(data, fresh);
@@ -523,7 +571,10 @@ export function sendAgain(
   const there =
     text !== undefined &&
     at !== undefined &&
-    data.conversation.some((e) => e.kind === "to-leader" && e.session === m.session && e.at >= at && e.at <= at + MATCH_WITHIN && sameText(text, e.text));
+    data.conversation.some(
+      (e) =>
+        e.kind === "to-leader" && e.session === m.session && e.workstream === m.stream && e.at >= at && e.at <= at + MATCH_WITHIN && sameText(text, e.text),
+    );
   return {
     session: m.session,
     label: `Send again to ${was}`,
@@ -539,10 +590,10 @@ export function sendAgain(
 type Update = Extract<TeamEntry, { kind: "update" }>;
 export type FeedItem =
   /** The owner's own words: a run's goal, or a message sent from this page. `sent`: how its delivery stands. */
-  | { kind: "owner"; id: string; at: number; text: string; goal: boolean; to: string | null; sent: SentMessage | null }
+  | { kind: "owner"; stream?: string; id: string; at: number; text: string; goal: boolean; to: string | null; sent: SentMessage | null }
   /** Something written to the leader that nothing says the owner wrote. */
-  | { kind: "note"; id: string; at: number; text: string; to: string | null }
-  | { kind: "said"; id: string; at: number; session: string; text: string }
+  | { kind: "note"; stream?: string; id: string; at: number; text: string; to: string | null }
+  | { kind: "said"; stream?: string; id: string; at: number; session: string; text: string }
   /** One session's report, with the earlier ones it replaces folded under it. */
   | { kind: "update"; id: string; at: number; entry: Update; earlier: Update[]; needsOwner: boolean }
   /** Agent Connector's own line: the run began, the plan was approved, the leader changed. */
@@ -556,6 +607,10 @@ export interface FeedFilter {
   /** Words to find, in what was said and in who said it. */
   text: string;
 }
+/** The activity strip follows the same selection as the feed, independently of text search. */
+export const sentIn = (sent: readonly SentMessage[], stream: Filter, session: string | null) =>
+  sent.filter((m) => (stream === null || m.stream === stream) && (session === null || m.session === session));
+
 export const NO_FILTER: FeedFilter = { stream: null, session: null, text: "" };
 export const filtered = (f: FeedFilter): boolean => f.stream !== null || f.session !== null || f.text.trim() !== "";
 
@@ -590,8 +645,8 @@ export function partIn(data: Pick<TeamPageData, "run">, entry: Pick<Update, "ses
 /**
  * The feed: the page's one conversation, as it is drawn. What the owner sent from here is theirs; an update that
  * only replaces the one before it from the same session, about the same task, is folded under the newer one; a line
- * of Agent Connector's that repeats the one before it is dropped. A workstream's filter keeps that workstream's
- * updates with what was said to and by the leader; a session's keeps what that session said and what was written
+ * of Agent Connector's that repeats the one before it is dropped. A workstream shows only its own reports
+ * and turns, including messages still in flight; a session's keeps what that session said and what was written
  * to it. `seen` puts a mark before what arrived since, unless the owner wrote it.
  */
 export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: readonly SentMessage[] = [], seen = Number.POSITIVE_INFINITY): FeedItem[] {
@@ -601,8 +656,8 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
   const out: FeedItem[] = [];
   const only = filter.session;
   for (const e of data.conversation) {
+    if (filter.stream !== null && (!("workstream" in e) || e.workstream !== filter.stream)) continue;
     if (e.kind === "update") {
-      if (filter.stream !== null && e.workstream !== filter.stream) continue;
       if (only !== null && e.session !== only) continue;
       const last = out.at(-1);
       if (last?.kind === "update" && supersedes(e, last.entry)) {
@@ -616,10 +671,21 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
       if (only !== null && e.session !== only) continue;
       const record = mine.get(e.id);
       // Shown as it was sent: the record's own text, which is what the owner wrote.
-      if (record) out.push({ kind: "owner", id: e.id, at: e.at, text: record.text, goal: false, to: e.session ?? null, sent: record });
-      else out.push({ kind: "note", id: e.id, at: e.at, text: e.text, to: e.session ?? null });
+      if (record)
+        out.push({
+          kind: "owner",
+          ...(e.workstream && { stream: e.workstream }),
+          id: e.id,
+          at: e.at,
+          text: record.text,
+          goal: false,
+          to: e.session ?? null,
+          sent: record,
+        });
+      else out.push({ kind: "note", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, text: e.text, to: e.session ?? null });
     } else if (e.kind === "leader-said") {
-      if (only === null || e.session === only) out.push({ kind: "said", id: e.id, at: e.at, session: e.session, text: e.text });
+      if (only === null || e.session === only)
+        out.push({ kind: "said", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, session: e.session, text: e.text });
     } else if (only === null) {
       const text = e.kind === "leader-changed" ? leaderChanged(data, e.to) : e.kind === "missing" ? missingText(data, e) : runEvent(e.event);
       const last = out.at(-1);
@@ -629,12 +695,22 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
   }
   // What no line of a conversation stands for yet: still on its way, or never arrived.
   for (const m of pending) {
+    if (filter.stream !== null && m.stream !== filter.stream) continue;
     if (only !== null && m.session !== only) continue;
     // One that was delivered and isn't in the conversation that was read belongs to a part of it that isn't shown.
     if (m.state === "started" && data.conversation.length > 0 && m.at < data.conversation[0].at) continue;
     // The feed keeps the order it was put together in (oneConversation): the message goes before the first later line.
     const later = out.findIndex((i) => i.at > m.at);
-    out.splice(later < 0 ? out.length : later, 0, { kind: "owner", id: `sent:${m.id}`, at: m.at, text: m.text, goal: false, to: m.session, sent: m });
+    out.splice(later < 0 ? out.length : later, 0, {
+      kind: "owner",
+      ...(m.stream && { stream: m.stream }),
+      id: `sent:${m.id}`,
+      at: m.at,
+      text: m.text,
+      goal: false,
+      to: m.session,
+      sent: m,
+    });
   }
   const words = filter.text.trim().toLowerCase();
   const found = words
@@ -694,6 +770,7 @@ export interface Leading {
 }
 
 export interface Recipient {
+  stream?: string;
   /** The session a message goes to, or null when nobody leads. */
   session: string | null;
   name: string;
@@ -742,8 +819,16 @@ export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipie
   return { session: data.leader.session, name, leading, blocked: null, held };
 }
 
+/** Why nothing can be sent just now, in the one line a short room has for it; what can be done about it is on the button beside it. */
+export const briefly = (to: Recipient): string | null => {
+  if (to.blocked?.fix === "open-session") return "Nothing can be sent to this leader from here.";
+  if (to.blocked) return to.session === null ? "Nobody leads yet." : "The leader's session is closed. Open it in its own app.";
+  return to.held?.retry ? "Nothing is sent until the team is read again." : (to.held?.why ?? null);
+};
+
 /** One message as it leaves the room: to whom, the words, and as what that session is written to. */
 export interface Outgoing {
+  stream?: string;
   session: string;
   text: string;
   leading: Leading;
@@ -756,7 +841,7 @@ export interface Outgoing {
  */
 export const outgoing = (to: Recipient, draft: string): Outgoing | null =>
   to.session !== null && to.blocked === null && to.held === null && draft.trim() !== ""
-    ? { session: to.session, text: draft.trim(), leading: to.leading }
+    ? { ...(to.stream && { stream: to.stream }), session: to.session, text: draft.trim(), leading: to.leading }
     : null;
 
 /**
@@ -766,7 +851,11 @@ export const outgoing = (to: Recipient, draft: string): Outgoing | null =>
  * replaced under the press sends nothing, like a leader that changed.
  */
 export const outgoingAs = (began: Recipient, now: Recipient, draft: string): Outgoing | null =>
-  now.held === null && now.session === began.session && now.leading.project === began.leading.project && now.leading.run === began.leading.run
+  now.held === null &&
+  now.stream === began.stream &&
+  now.session === began.session &&
+  now.leading.project === began.leading.project &&
+  now.leading.run === began.leading.run
     ? outgoing(began, draft)
     : null;
 
@@ -776,7 +865,7 @@ export const outgoingAs = (began: Recipient, now: Recipient, draft: string): Out
  * go at all.
  */
 export const sendOn = (to: Recipient, draft: string): string =>
-  JSON.stringify([to.leading.project, to.leading.run, { send: to.session, text: draft.trim() }, [to.blocked === null, to.held === null]]);
+  JSON.stringify([to.leading.project, to.leading.run, { send: to.session, stream: to.stream, text: draft.trim() }, [to.blocked === null, to.held === null]]);
 
 /** The engine's codes for a message it refused because its session doesn't lead as the page said (src/team-runs.ts). */
 export const NOT_LEADING: readonly string[] = ["not-leading", "run-changed", "team-off"];

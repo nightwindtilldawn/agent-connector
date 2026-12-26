@@ -83,6 +83,40 @@ app
       await sleep(120);
     };
 
+    /** A key as the keyboard sends it, to whatever has the focus. */
+    const tap = async (keyCode, char) => {
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode });
+      if (char) w.webContents.sendInputEvent({ type: "char", keyCode: char });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode });
+      await sleep(150);
+    };
+    /** Text as the keyboard enters it, where the caret is. */
+    const insert = async (text) => {
+      await w.webContents.insertText(text);
+      await sleep(120);
+    };
+    /** The mouse, over the middle of something: down, and then up. It counts in the window's points, whatever the zoom. */
+    const mouse = async (code, whileDown) => {
+      const { x, y } = await run(`(() => { const r = ${code}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      const f = w.webContents.getZoomFactor();
+      const there = { x: Math.round(x * f), y: Math.round(y * f), button: "left", clickCount: 1 };
+      w.webContents.sendInputEvent({ type: "mouseMove", x: there.x, y: there.y });
+      w.webContents.sendInputEvent({ type: "mouseDown", ...there });
+      await sleep(150);
+      await whileDown?.();
+      w.webContents.sendInputEvent({ type: "mouseUp", ...there });
+      await sleep(200);
+    };
+    /** From here on the page has the focus, as a window that is worked in does. A hidden one hasn't, and hears of no focus that comes or goes. */
+    const focused = async () => {
+      w.webContents.debugger.attach();
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    };
+    const zoom = async (factor) => {
+      w.webContents.setZoomFactor(factor);
+      await sleep(120);
+    };
+
     // ---- the page's parts ----
     const button = (text, inside = "") => `[...document.querySelectorAll(${JSON.stringify(`${inside} button`)})].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
     const labelled = (label, inside = "") => `document.querySelector(${JSON.stringify(`${inside} [aria-label="${label}"]`)})`;
@@ -105,10 +139,66 @@ app
     const composer = `document.querySelector(".team-compose textarea")`;
     const enter = (shift = false) => run(`${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: ${shift}, bubbles: true, cancelable: true })); void 0`);
     const scroller = `document.querySelector(".team-scroll")`;
+    /**
+     * What can be seen now, with nothing scrolled for it. `clear`: the most rows in one piece where the conversation is
+     * drawn alone, across all of the width its words can take. `mixed`: words of it that are in its box and drawn with
+     * something else. `box`: how high that box says it is. The button that goes to the end counts as something else;
+     * only in a room that isn't short may it lie on words, under the least that is clear.
+     */
+    const inSight = () =>
+      run(`(() => {
+        const feed = document.querySelector(".team-scroll"), b = feed.getBoundingClientRect(), H = innerHeight;
+        const others = ".team-now, .team-compose, .team-main-head, .team-top, .topbar";
+        const alone = (x, y) => { const there = document.elementsFromPoint(x, y); return feed.contains(there[0]) && !there.some((el) => el.closest(others)); };
+        const wide = feed.clientWidth - parseFloat(getComputedStyle(feed).paddingRight);
+        const xs = [0.04, 0.25, 0.5, 0.75, 0.99].map((f) => b.left + f * wide);
+        const short = Boolean(document.querySelector(".team[data-short]"));
+        let clear = 0;
+        for (let y = 0, piece = 0; y < H; y++) {
+          piece = xs.every((x) => alone(x, y + 0.5)) ? piece + 1 : 0;
+          clear = Math.max(clear, piece);
+        }
+        const mixed = [];
+        const words = document.createTreeWalker(feed, NodeFilter.SHOW_TEXT);
+        for (let n = words.nextNode(); n; n = words.nextNode()) {
+          if (!n.nodeValue.trim() || n.parentElement.closest(".sr-only")) continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) {
+            const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) || x < 0 || x > innerWidth) continue;
+            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest"))) mixed.push(n.nodeValue.trim().slice(0, 40));
+          }
+        }
+        return { clear, mixed, box: Math.round(b.height) };
+      })()`);
+    const FLOOR = 120;
+    /** What can be seen as things stand: at least the floor, and no words of the conversation under or over anything. */
+    const clearly = async (name, where) => {
+      const { clear, mixed, box } = await inSight();
+      console.log(`Short: ${name}, ${where}: ${clear}px of the conversation can be seen (its box: ${box}px)${mixed.length ? `, and words of it run into something else: ${mixed.slice(0, 3).join(" | ")}` : ""}`);
+      check(clear >= FLOOR, `${name}, ${where}: ${clear}px of the conversation can be seen`);
+      check(!mixed.length, `${name}, ${where}: words of the conversation run into something else: ${mixed.slice(0, 4).join(" | ")}`);
+    };
+    /** Whether a control can be pressed where it is drawn: on the page whole, with nothing over it. */
+    const pressable = (code) =>
+      run(`(() => { const el = ${code}; if (!el) return false; const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.height > 0 && r.top >= -1 && r.bottom <= innerHeight + 1 && (el.contains(top) || top?.contains(el)); })()`);
+    const sends = `document.querySelector(".team-compose .ui-composer-acts > :last-child")`;
+    const at = async ([width, height, factor]) => {
+      await size([width, height]);
+      await zoom(factor);
+      return run("`${innerWidth}x${innerHeight}`");
+    };
+    /** The engine stops answering what the room reads, until the page is loaded again. */
+    const deaf = async () => {
+      await run(`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input).includes("/api/v1/working-state/runs") ? Promise.reject(new TypeError("Failed to fetch")) : real(input, init)); })()`);
+      await ask({ step: "feedback-working" });
+    };
     /** Nothing in the window may be wider than it, at any size: no column, no row, no dialog. */
     const fits = async (name) => {
       const wide = await run(`(() => { const limit = document.documentElement.clientWidth + 1;
-        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName));
+        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName) + " in " + String(el.parentElement?.className || el.parentElement?.tagName));
       })()`);
       const scrolls = await run("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1");
       if (wide.length || scrolls) failures.push(`${name}: wider than the window: ${wide.join(", ") || "the page scrolls sideways"}`);
@@ -144,7 +234,22 @@ app
     };
     // One message and what follows it, by itself (feedback.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "feedback") {
-      await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, composer, sleep, THEMES });
+      await require("./feedback.cjs")({ ask, open, room, run, wait, check, shot, size, fits, inSight, click, type, button, labelled, field, says, composer, sleep, THEMES });
+      return done();
+    }
+    // Short windows, and what can be seen of the conversation in them (short.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "short") {
+      await require("./short.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, at, tap, deaf, fits, clearly, pressable, click, type, button, labelled, says, row, item, composer, send: sends, sleep, THEMES });
+      return done();
+    }
+    // Writing in them: the strip opened, then the field, then a draft that grows (writing.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "writing") {
+      await require("./writing.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, deaf, clearly, pressable, click, type, button, labelled, says, row, composer, scroller, send: sends, sleep, THEMES });
+      return done();
+    }
+    // Between workstreams, each with a conversation of its own (threads.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "threads") {
+      await require("./threads.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, composer, sleep, THEMES });
       return done();
     }
 
@@ -199,14 +304,14 @@ app
         // An update opens to its details, in place.
         await run(`for (const d of document.querySelectorAll(".team-talk details")) d.open = true; void 0`);
         await shot(`room-details-${theme}-1440x900`);
-        // A workstream, then a session, filters the one conversation.
+        // A workstream has a conversation of its own, and a session its part of the team's.
         await click(row("Mobile app"), "the Mobile app workstream");
-        await wait(says("Only updates about Mobile app", ".team-filter"), "the workstream's filter");
-        check(!(await run(says("Reset email bug fixed", ".team-talk"))), "A workstream's filter shows another workstream's update");
-        check(await run(says("Get login stable by Friday", ".team-talk")), "A workstream's filter hides what the owner said");
+        await wait(says("Messages and updates for Mobile app.", ".team-filter"), "the workstream's conversation");
+        check(!(await run(says("Reset email bug fixed", ".team-talk"))), "A workstream's conversation shows another workstream's update");
+        check(!(await run(says("Get login stable by Friday", ".team-talk"))), "A workstream's conversation shows the run's goal, which is the project's");
         await shot(`room-workstream-${theme}-1440x900`);
         await click(row("Codex · Auth"), "the Codex · Auth session");
-        await wait(says("Only what Codex · Auth said", ".team-filter"), "the session's filter");
+        await wait(says("Team activity for Codex · Auth.", ".team-filter"), "the session's filter");
         check(await run(`document.querySelectorAll(".team-talk .team-msg").length === 1`), "A session's filter shows other sessions' updates");
         await shot(`room-agent-${theme}-1440x900`);
         await click(button("Show everything", ".team-filter"), "Show everything");
