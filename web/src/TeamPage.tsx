@@ -4,11 +4,14 @@
 //
 // It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
-// components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
+// components of web/src/ui/. An agent's words are drawn by web/src/markdown.tsx beside who wrote them, and
+// nothing is decided from them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Board, type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
+import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
+import { onGrew } from "./rich/grew.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
@@ -19,7 +22,6 @@ import { organizes } from "./team-organized.ts";
 import {
   type Again,
   againAs,
-  brief,
   changeRoom,
   feed,
   feedEnd,
@@ -287,6 +289,14 @@ function Scroller({ stamp, unread, onEnd, children }: { stamp: string; unread: n
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
     measure();
   }, [stamp]);
+  // A diagram is drawn a moment after its words: at the end of the feed the room stays at the end.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    return onGrew(el, () => {
+      if (atEnd.current) el.scrollTop = el.scrollHeight;
+    });
+  }, []);
   return (
     <div className="team-scroll-wrap">
       <div className="team-scroll" ref={box} onScroll={measure}>
@@ -1465,17 +1475,12 @@ function StreamNote({ data, stream, send, control, outcome }: Shared & { stream:
 /** How long ago a message was sent, while it waits. The one part of it that changes by itself. */
 const Since = ({ at }: { at: number }) => <> Sent {elapsed(useNow() - at)} ago.</>;
 
-/** A leader's answer at its full length only on request: the feed stays readable when it writes a page. */
-function Long({ by, children }: { by: string; children: string }) {
-  const short = brief(children);
-  if (short === children) return <p className="team-agent-text">{children}</p>;
+/** An answer as its writer formatted it, at its full length only on request: the feed stays readable when it writes a page. */
+function Long({ children }: { children: string }) {
   return (
-    <>
-      <p className="team-agent-text">{short}</p>
-      <Disclosure summary="Show all of it">
-        <Said by={by}>{children}</Said>
-      </Disclosure>
-    </>
+    <div className="team-answer">
+      <FoldedMarkdown text={children} />
+    </div>
   );
 }
 
@@ -1494,7 +1499,7 @@ function UpdateMore({ data, entry }: { data: TeamPageData; entry: Extract<FeedIt
 /**
  * The one conversation: what the owner wrote, what the leader answered, each session's reports, and Agent
  * Connector's own lines, oldest first (feed in team-room.ts). Each line says who, in which part, about which
- * workstream and when. A report shows its summary; the rest opens on request. An agent's words stay inert text.
+ * workstream and when. A report shows its summary; the rest opens on request.
  */
 export function Conversation({
   data,
@@ -1680,7 +1685,7 @@ export function Conversation({
           return (
             <li key={i.id} className="team-line team-line--note">
               <div className="team-meta">Message to the leader · {clock(i.at)}</div>
-              <p className="team-agent-text">{i.text}</p>
+              <Long>{i.text}</Long>
             </li>
           );
         const session = i.kind === "said" ? i.session : i.entry.session;
@@ -1699,7 +1704,7 @@ export function Conversation({
               <Avatar agent={agent} />
               <div className="team-msg-body">
                 {head("Leader")}
-                <Long by={sessionName(data, session)}>{i.text}</Long>
+                <Long>{i.text}</Long>
               </div>
             </li>
           );
@@ -1719,7 +1724,7 @@ export function Conversation({
                 </>,
               )}
               <p className="team-agent-text" title={DID[e.did]}>
-                {text.summary}
+                <MarkdownLine text={text.summary} />
               </p>
               <Actions>
                 {i.needsOwner && e.task && seeNeed && (
@@ -1740,7 +1745,10 @@ export function Conversation({
                     {/* Folded, never cut: each earlier update opens to everything its session wrote and reported, as the newest does. */}
                     {i.earlier.map((old) => (
                       <li key={old.id}>
-                        <span className="team-meta">{clock(old.at)}</span> <span className="team-agent-text">{updateText(old).summary}</span>
+                        <span className="team-meta">{clock(old.at)}</span>{" "}
+                        <span className="team-agent-text">
+                          <MarkdownLine text={updateText(old).summary} />
+                        </span>
                         <UpdateMore data={data} entry={old} />
                       </li>
                     ))}
@@ -1951,7 +1959,7 @@ function TaskRow({
         </p>
       ))}
       {waits && <p className="team-meta">{waits}</p>}
-      {task.objective && <p className="team-agent-text">{task.objective}</p>}
+      {task.objective && <Markdown text={task.objective} />}
       {task.dependencies.length > 0 && (
         <p className="team-meta">
           After:{" "}

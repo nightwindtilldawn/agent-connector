@@ -1,6 +1,7 @@
 // What the parts of the Team page share: what each is given, how a session is named, and how an agent's words are shown.
 import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { Markdown } from "./markdown.tsx";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { GONE, type Held, heldNow, LOST, MOVED, type Pick, pickOf } from "./team-pick.ts";
 import { unsaved } from "./team-unsaved.ts";
@@ -188,12 +189,14 @@ export function useUnsaved<T>(about: string): [T | undefined, (value: T | undefi
 /** Tasks named in a line of the page's own: their titles are often an agent's words, so each stands in quotation marks. */
 export const quoted = (titles: string[]) => titles.map((title) => `“${title}”`).join(", ");
 
-/** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */
+/** An agent's own words, with who wrote them. They are drawn as Markdown, never as HTML, and nothing is decided from them. */
 export function Said({ by, children }: { by: string; children: string }) {
   return (
     <figure className="team-said">
       <figcaption>{by} wrote</figcaption>
-      <blockquote>{children}</blockquote>
+      <blockquote>
+        <Markdown text={children} />
+      </blockquote>
     </figure>
   );
 }
