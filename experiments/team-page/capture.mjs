@@ -134,6 +134,17 @@ const steps = {
     world.say("lead", "agent", "```mermaid\nflowchart TD\nA[Review] --> B{Ready?}\nB -->|Yes| C[Accept]\nB -->|No| D[Revise]\n```");
     world.changed();
   },
+  // Populate the private message journal without invoking a provider or delivering anything.
+  "interface-message": () => {
+    const now = Date.now();
+    const sender = JSON.stringify({ kind: "agent-session", agent: "claude", sessionId: "lead", trust: "routing", evidence: [] });
+    world.db.prepare(
+      `INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,
+        from_agent,from_session,to_agent,to_session,text,state,created_at,updated_at)
+        VALUES ('m-preview','agent-message/1','x-preview','i-preview','preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
+    ).run(sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+    world.changed();
+  },
   "interface-progress": async () => {
     const claim = await world.claim("auth", "help-pages");
     await world.call("auth", "report_progress", {

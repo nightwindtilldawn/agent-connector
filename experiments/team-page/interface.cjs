@@ -145,6 +145,36 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await key("Space");
   await wait('document.querySelector(".msg-workbench").offsetWidth > 0', "the message list to return");
   await shot("message-list");
+  // At minimum height and double zoom a fixed sender and recipient used to leave
+  // less than one line for the content. Check the visible region, including real scrolling.
+  await ask({ step: "interface-message" });
+  await size([720, 480]);
+  wc.setZoomFactor(2);
+  await load("?view=messages", "dark");
+  await focus(".msg-row-pick");
+  await key("Space");
+  await wait('document.activeElement.matches(".msg-inspector .msg-narrow")', "message return control at 200%");
+  await wait(el(".msg-detail-body .msg-body strong"), "the delivered message");
+  await focus(".msg-detail-body");
+  await key("End");
+  await wait(`(() => {
+    const panel = document.querySelector("#msg-panel-details");
+    return panel.scrollTop > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1;
+  })()`, "scroll to the end of the message and exchange by keyboard");
+  const visibleMessage = await run(`(() => {
+    const region = document.querySelector(".msg-detail-body");
+    const body = region.querySelector(".msg-body");
+    body.scrollIntoView({ block: "center", behavior: "instant" });
+    const r = body.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].every(f => body.contains(document.elementFromPoint(r.x + 8, r.y + r.height * f)));
+  })()`);
+  check(visibleMessage, "the message inspector clips the delivered message at 200%");
+  await shot("message-zoom");
+  await focus(".msg-inspector .msg-narrow");
+  await key("Space");
+  await wait('document.activeElement.matches(".msg-row-pick")', "return to the opened message");
+  wc.setZoomFactor(1);
+
   // Exercise native Tab in both directions. A focused element behind the shade
   // can have a perfectly valid rectangle and still fail all four hit tests.
   await size([720, 480]);

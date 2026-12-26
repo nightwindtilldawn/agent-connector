@@ -1270,7 +1270,7 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 .msg-layout {
   grid-row: main; grid-column: 2 / 4; min-height: 0; min-width: 0;
   display: grid; grid-template: "main details" minmax(0,1fr) / minmax(0,1fr) var(--details-w,420px);
-  container: message-layout / inline-size;
+  container: message-layout / size;
 }
 .msg-workbench, .msg-inspector {
   --text: var(--color-fg-primary); --muted: var(--color-fg-muted); --accent: var(--color-accent-fg);
@@ -1393,6 +1393,12 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .msg-inspector .meter .mid { background: var(--color-warning-fg); }
 .msg-inspector .meter .high { background: var(--color-danger-fg); }
 .msg-narrow, .msg-mobile-feedback { display: none; }
+/* Keep the filters and addresses pinned in a tall pane. In a short pane let
+   them scroll with the content, leaving the inspector's return control in reach. */
+@container message-layout (max-height: 20rem) {
+  .msg-workbench, .msg-inspector > #msg-panel-details { overflow-y: auto; }
+  .msg-journal, .msg-detail-body { flex: none; overflow: visible; }
+}
 .msg-mobile-feedback:not(:empty) { padding-inline: 12px; }
 @container message-layout (max-width: 550px) {
   .msg-layout > :is(.msg-workbench,.msg-inspector) { grid-column: 1 / -1; }

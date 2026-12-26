@@ -394,7 +394,7 @@ export function MessagesPage({
             </div>
           )}
         </div>
-        <div id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
+        <div key={active?.id} id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
           {panel === "details" &&
             (active && rows ? (
               <>
@@ -404,7 +404,6 @@ export function MessagesPage({
                   openSession={(key) => openSession(key, active.id)}
                   onRefused={onRefused}
                   notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
-                  key={active.id}
                   m={active}
                   rows={rows}
                   name={name}
