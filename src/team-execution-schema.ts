@@ -69,20 +69,34 @@ export function teamExecutionSchema(db: Db) {
         AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions WHERE message=NEW.id)
       BEGIN
         INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,started,folder)
-          SELECT 'journal:'||NEW.id, r.project,m.session,r.id,NEW.updated_at,1,t.folder
+          SELECT 'journal:'||NEW.id, r.project,m.session,coalesce(b.run,b.single_run),NEW.updated_at,1,t.folder
           FROM team_membership m LEFT JOIN team_delivery_bindings b ON b.message=NEW.id
-          JOIN team_runs r ON r.id=coalesce(b.run,m.run,m.previous)
+          JOIN team_runs r ON r.id=coalesce(b.run,b.single_run,m.run,m.previous)
           LEFT JOIN team_turns t ON t.run=r.id AND t.message=NEW.id
           WHERE m.session=NEW.to_agent||':'||NEW.to_session AND r.project IN (SELECT project FROM team_parallel);
       END;
+    -- The previous membership locates the owner who can reconcile a hold and
+    -- tells us which project must wait to downgrade. It is never attribution.
+    -- In particular, a turn record alone cannot prove its originating run.
     CREATE VIEW team_draining AS
-      SELECT recipient AS session, message, NULL AS handoff FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
-      UNION ALL SELECT session, NULL, id FROM team_prompt_handoffs
-      UNION ALL SELECT session, message, NULL FROM team_delivery_draining
-      UNION ALL SELECT session, NULL, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
+      SELECT recipient AS session, message, NULL AS handoff, run AS origin FROM team_wakes
+        WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
+      UNION ALL SELECT session, NULL, id, run FROM team_prompt_handoffs
+      UNION ALL SELECT session, message, NULL, run FROM team_delivery_draining
+      UNION ALL SELECT session, NULL, NULL, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
 
     CREATE VIEW team_unavailable AS
-      SELECT DISTINCT d.session, m.previous,d.message FROM team_draining d LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
+      SELECT DISTINCT d.session,m.previous,d.message,d.origin FROM team_draining d
+        LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;
+
+    -- An ordinary prompt after departure has no Team debit. Keep its hold even
+    -- when the journal expires, without attributing the prompt to a run.
+    CREATE TRIGGER team_unbound_retention BEFORE DELETE ON agent_messages WHEN OLD.state='uncertain'
+      BEGIN
+        INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain)
+          SELECT 'retained:'||OLD.id,project,session,NULL,sent_at,1
+          FROM team_unresolved_deliveries WHERE message=OLD.id AND run IS NULL;
+      END;
   `);
   for (const [suffix, action] of [
     ["new", "INSERT"],
@@ -171,7 +185,7 @@ export function teamExecutionSchema(db: Db) {
         SELECT RAISE(ABORT, 'Team session unavailable.') WHERE EXISTS(
           SELECT 1 FROM team_participants p WHERE p.run=${run} AND (
             EXISTS(SELECT 1 FROM team_participants other WHERE other.session=p.session AND other.run<>p.run)
-            OR EXISTS(SELECT 1 FROM team_unavailable u WHERE u.session=p.session AND u.previous IS NOT p.run)
+            OR EXISTS(SELECT 1 FROM team_unavailable u WHERE u.session=p.session AND u.origin IS NOT p.run)
           )
         );
         INSERT INTO team_membership(session,run,epoch)

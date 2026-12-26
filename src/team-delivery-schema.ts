@@ -37,7 +37,7 @@ export function teamDeliverySchema(db: Db): void {
     -- Keep this separate from the debit. The owner can confirm a prompt has drained
     -- without changing the journal, crediting back the turn or retrying a delivery.
     CREATE TABLE team_delivery_resolutions (
-      message TEXT PRIMARY KEY, run TEXT NOT NULL, session TEXT NOT NULL, resolved_at INTEGER NOT NULL
+      message TEXT PRIMARY KEY, run TEXT, session TEXT NOT NULL, resolved_at INTEGER NOT NULL
     ) WITHOUT ROWID;
     -- Called by the membership guard, including for legacy and owner traffic already waiting in a native queue.
     -- A read is not proof that a queued prompt was taken. A dismissed uncertain wake no longer holds a session.
@@ -59,6 +59,13 @@ export function teamDeliverySchema(db: Db): void {
       FROM team_delivery_draining d JOIN team_turns t ON t.message=d.message AND t.run=d.run
       JOIN team_runs r ON r.id=d.run LEFT JOIN agent_messages m ON m.id=d.message
       WHERE (m.id IS NULL OR m.state='uncertain') AND t.state IN ('uncertain','used')
+        AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message)
+      UNION ALL
+      SELECT 'delivery:'||d.message,d.message,d.session,NULL,r.project,coalesce(m.accepted_at,m.created_at)
+      FROM team_delivery_draining d JOIN agent_messages m ON m.id=d.message
+      JOIN team_membership p ON p.session=d.session AND p.run IS NULL
+      JOIN team_runs r ON r.id=p.previous JOIN team_parallel x ON x.project=r.project
+      WHERE d.run IS NULL AND m.state='uncertain'
         AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message);
   `);
 }

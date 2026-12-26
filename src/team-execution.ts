@@ -66,7 +66,7 @@ export function assertParticipant(db: Db, run: string, session: string) {
   if (!db.prepare("SELECT 1 FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run)) return;
   if (
     db.prepare("SELECT 1 FROM team_participants WHERE session=? AND run<>?").get(session, run) ||
-    db.prepare("SELECT 1 FROM team_unavailable WHERE session=? AND previous IS NOT ?").get(session, run)
+    db.prepare("SELECT 1 FROM team_unavailable WHERE session=? AND origin IS NOT ?").get(session, run)
   )
     throw participantRefusal();
 }

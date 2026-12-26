@@ -1247,6 +1247,55 @@ test("workstream delivery holds a conflicting checkout until the previous queue 
   assert.deepEqual(s.used(), [1, 1, 0]);
 });
 
+test("workstream delivery permits return to its own pending run only if every outstanding item belongs to it", async () => {
+  const s = scoped();
+  const sent = await s.send(A1, toB2, "run B");
+  assert.equal(sent.state, "queued");
+  s.remove(s.b.id);
+  s.db.prepare("INSERT INTO turn_records(session,started_at) VALUES('beta:b2',1)").run();
+  assert.throws(() => s.restore(s.b), /Team session unavailable/);
+  s.db.prepare("UPDATE turn_records SET ended_at=2,ended='finished',closed_by='log' WHERE session='beta:b2'").run();
+  s.restore(s.b);
+  assert.deepEqual(s.used(), [0, 1, 0]);
+  s.db.close();
+});
+
+test("workstream delivery cannot restore a former leader over an intervening ordinary prompt", async () => {
+  for (const resolution of ["observed", "confirmed", "retained"]) {
+    const s = scoped();
+    s.remove(s.b.id);
+    const sent = await s.send(unassigned, toB2, "ordinary");
+    assert.equal(sent.state, "queued");
+    const restore = () => s.runs.chooseLeader(s.b.id, s.b.leader, s.runs.execution(s.ids.P1).targets.find((t) => t.scope === s.b.scope)!.epoch);
+    const blocked = () => {
+      assert.throws(restore, { code: "participant-unavailable" });
+      assert.throws(() => s.restore(s.b), /Team session unavailable/);
+      assert.equal(s.runs.run(s.b.id)!.leader, null);
+    };
+    blocked();
+    s.beta.evidence.set(sent.id!, "unknown");
+    s.messenger.follow();
+    blocked();
+    if (resolution === "observed") {
+      s.seen(s.beta, sent.id!);
+      blocked();
+      await settleStarted(s.db, s.integrations);
+    } else {
+      if (resolution === "retained") {
+        s.messenger.retain(Date.now() + (s.policy.metadataRetentionDays + 1) * 86400000);
+        assert.equal(s.messenger.journal.get(sent.id!), undefined);
+        blocked();
+      }
+      const [held] = s.runs.execution(s.ids.P1).unresolved!;
+      assert.equal(held.run, null);
+      await s.runs.resolveHandoff(s.ids.P1, held.id);
+    }
+    restore();
+    assert.deepEqual(s.used(), [0, 0, 0]);
+    s.db.close();
+  }
+});
+
 test("workstream delivery blocks uncharged traffic in both directions while a former participant drains", async () => {
   const s = scoped();
   const toFree = { agent: "beta", sessionId: "free" };

@@ -161,6 +161,22 @@ async function setup(named = false) {
   return { db, ws, runs, claims, make, status, workers, caller, act, grant, start, view, scope, apply, integrations };
 }
 
+test("a dormant owner handoff cannot accompany a named worker back into its previous run", async () => {
+  const { db, runs, scope, claims, apply } = await setup(true);
+  runs.setAgent(scope.task, null);
+  db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES('two',?,'Two',1,'active',0,1,1)").run(project);
+  await apply({ kind: "grant", scope: "two", session: "sample:old", role: "leader-2" });
+  const target = runs.execution(project).targets.find((t) => t.scope === "two")!;
+  claims.replying("sample:old", target)!(undefined, true);
+  const assign = () => runs.setAgent(scope.task, "sample:old");
+  assert.throws(assign, { code: "participant-unavailable" });
+  assert.throws(() => db.prepare("UPDATE team_run_tasks SET agent='sample:old' WHERE task=?").run(scope.task), /Team session unavailable/);
+  assert.equal(runs.tasks(scope.run)[0].agent, null);
+  await runs.resolveHandoff(project, runs.execution(project).unresolved![0].id);
+  assert.equal(assign().agent, "sample:old");
+  db.close();
+});
+
 test("worker requests default to owner only and exact role, task and trust", async () => {
   const s = await setup();
   assert.equal((await s.start("none")).ok, false);
