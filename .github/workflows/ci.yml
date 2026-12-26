@@ -30,15 +30,17 @@ jobs:
         run: npm run typecheck
       - name: Build the page
         run: npm run build:web
-  # All the tests of `npm test`, in four parts at once: Team's run whole engines on real Git folders, and one runner
-  # needs more than 45 minutes for them all. Node puts every test file in exactly one part.
+  # All the tests of `npm test`, in eight parts at once: Team's run whole engines on real Git folders, and one runner
+  # needs more than 45 minutes for them all. Node puts every test file in exactly one part, by its place in the sorted
+  # list of files and not by how long it takes, so the parts aren't equal: with four, the slowest took 13 to 17 minutes
+  # and set how long a run takes. The numbers in `part` and the one after the slash below must stay the same count.
   tests:
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,7 +54,7 @@ jobs:
         shell: powershell
         run: "[System.IO.DriveInfo]::new($env:GITHUB_WORKSPACE.Substring(0, 3)).DriveFormat; [System.IO.DriveInfo]::new($env:TEMP.Substring(0, 3)).DriveFormat"
       - name: Tests
-        run: node --test --test-shard=${{ matrix.part }}/4 "test/**/*.test.ts"
+        run: node --test --test-shard=${{ matrix.part }}/8 "test/**/*.test.ts"
   # Green only when every job above is: a part that failed, was cancelled or was skipped fails it.
   check:
     needs: [source, tests]
