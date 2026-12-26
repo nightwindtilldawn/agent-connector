@@ -1023,6 +1023,13 @@ export function Workspace({
       </details>
     );
   }
+  // Ellipsis can split a word across flex items. Give the button the unsplit
+  // title, retaining the visible disambiguator and the other row information.
+  function sessionName(id: string, ...details: Array<string | undefined>) {
+    const title = titleOf(id);
+    const cue = tails.get(id);
+    return [title, cue && !title.includes(cue) ? cue : undefined, provider(id), ...details].filter(Boolean).join(" · ");
+  }
   function sessionLabel(id: string) {
     const title = titleOf(id),
       tail = tails.get(id);
@@ -1052,6 +1059,7 @@ export function Workspace({
           e.dataTransfer.setData(dragType, token);
         }}
         onDragEnd={stopDrag}
+        aria-label={sessionName(id, detail, showStatus ? liveLabel(id) : undefined)}
         title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
         aria-description={personFor(id)?.cwd || personFor(id)?.project || undefined}
         className={"wb-btn person " + (session === id ? "chosen" : "")}
@@ -1797,6 +1805,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn sessionOpen"
+            aria-label={sessionName(id, role(id) + archiveLabel(id))}
             title={label(id)}
             aria-description={personFor(id)?.cwd || personFor(id)?.project || undefined}
             onClick={() => chat(id)}

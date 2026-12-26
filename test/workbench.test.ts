@@ -389,6 +389,15 @@ test("a permission card identifies the agent and offers persistent approval only
   assert.match(card({ agent: "claude", alwaysRule: "Bash(npm test:*)" }), /Always allow <code>Bash\(npm test:\*\)<\/code>/);
 });
 
+test("an unfamiliar provider keeps its identity and uses the same one-time decision controls", () => {
+  const html = card({ agent: "fixture" });
+  assert.match(html, /aria-label="fixture waits for you: Bash, Run tests"/);
+  assert.match(html, /class="agent-logo-fallback"/);
+  assert.match(html, /class="ui-button ui-button--primary"[^>]*>Allow once</);
+  assert.match(html, /class="ui-button ui-button--danger-quiet"[^>]*>Deny</);
+  assert.doesNotMatch(html, /Always allow/);
+});
+
 test("request decisions use the shared contrast pairs and fields, with space for a long approval scope", () => {
   const permission = card({ alwaysRule: "Bash(npm test:*)" });
   assert.match(permission, /class="ui-button ui-button--primary"[^>]*>Allow once</);

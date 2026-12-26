@@ -26,20 +26,22 @@ export function sessionTails(
     const words = group.map((key) => names.get(key)!.split(/[\s/\\·•]+/u));
     const first = words[0];
     const point = first.findIndex((word, i) => words.some((row) => row[i] !== word));
-    if (point >= 0) {
-      const parts = words.map((row) => row[point]);
-      if (parts.every(Boolean) && new Set(parts).size === group.length) {
-        // Preserve the word in place. For long paths or identifiers, keep a short span
-        // around the first differing character, so even a narrow row has space for the difference.
-        const letters = parts.map((word) => [...word]);
-        const difference = letters[0].findIndex((ch, i) => letters.some((row) => row[i] !== ch));
-        // One name can be a prefix of another. Retain context on either side of that boundary.
-        const from = Math.max(0, (difference < 0 ? letters[0].length : difference) - 2);
-        const cues = letters.map((row) => (row.length <= 12 ? row.join("") : row.slice(from, from + 8).join("")));
-        if (cues.every(Boolean) && new Set(cues).size === group.length) {
-          for (const [i, key] of group.entries()) tails.set(key, cues[i]);
-          continue;
-        }
+    // If several titles share the same word there or one ends early, try the
+    // last word before adding ids. Use the same rule whichever row comes first.
+    const candidates = point < 0 ? [] : [words.map((row) => row[point])];
+    candidates.push(words.map((row) => row.at(-1)!));
+    const parts = candidates.find((set) => set.every(Boolean) && new Set(set).size === group.length);
+    if (parts) {
+      // Preserve the word in place. For long paths or identifiers, keep a short span
+      // around the first differing character, so even a narrow row has space for the difference.
+      const letters = parts.map((word) => [...word]);
+      const difference = letters[0].findIndex((ch, i) => letters.some((row) => row[i] !== ch));
+      // One name can be a prefix of another. Retain context on either side of that boundary.
+      const from = Math.max(0, (difference < 0 ? letters[0].length : difference) - 2);
+      const cues = letters.map((row) => (row.length <= 12 ? row.join("") : row.slice(from, from + 8).join("")));
+      if (cues.every(Boolean) && new Set(cues).size === group.length) {
+        for (const [i, key] of group.entries()) tails.set(key, cues[i]);
+        continue;
       }
     }
     // Preserve the familiar #xxxx for identical titles. If providers share

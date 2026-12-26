@@ -39,3 +39,15 @@ test("a long filename keeps the difference in the title instead of appending an 
   }
   assert.equal(new Set(cues.values()).size, 2);
 });
+
+test("use the distinct ending when a title is a prefix or several names share a word", () => {
+  for (const names of [
+    ["Implement search", "Implement search again"],
+    ["Review the API docs", "Review the API tests", "Review the billing page"],
+  ]) {
+    for (const order of [names, [...names].reverse()]) {
+      const cues = sessionTails(order, (text) => text);
+      for (const name of names) assert.equal(cues.get(name), name.split(" ").at(-1));
+    }
+  }
+});

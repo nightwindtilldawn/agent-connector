@@ -278,5 +278,22 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await key("Tab");
   check(await run('document.activeElement.matches(".wb-dialog [aria-label=Close]")'), "Tab after the report did not return to Close");
   await key("Escape");
+  // Ellipsis uses several inline boxes. They must not turn one filename into
+  // several spoken words, or hide the provider and status of the result.
+  const files = {
+    "claude:lead": { name: "Review dashboard-87-config.ts" },
+    "codex:auth": { name: "Review dashboard-88-config.ts" },
+  };
+  await run(`localStorage.setItem("agent-connector.sidebar.v1", ${JSON.stringify(JSON.stringify({ sessions: files }))})`);
+  await size([1280, 640]);
+  await load("?view=workspace", "dark");
+  await type(el(".rail .search input"), "dashboard");
+  await wait('document.querySelectorAll(".rail .person .session-cue").length === 2', "two filename matches");
+  const results = await wc.debugger.sendCommand("Accessibility.getFullAXTree");
+  for (const { name } of Object.values(files)) {
+    const button = results.nodes.find(x => !x.ignored && x.role?.value === "button" && x.name?.value?.includes(name));
+    check(!!button, "filename split in the accessibility tree: " + name);
+  }
+  await shot("filenames");
   wc.debugger.detach();
 };
