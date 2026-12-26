@@ -1,6 +1,7 @@
 // The Team destination for a project that has Team off: what Team is, what is saved now, and the two settings a team
 // run needs, each changed here on the owner's confirmation and not before (docs/team.md, "Setting Team up"). Opening
-// this screen reads nothing of Team and writes nothing. The confirmations are the ones Project details uses under
+// this screen writes nothing, and reads nothing of Team but, where no project's settings were ever saved, whether the
+// engine keeps Team (a read of its pause route). The confirmations are the ones Project details uses under
 // Edit policies: the same words, the same effects, the same routes. Everything else about a project's policies stays
 // there, and stays as it is.
 import { useEffect, useId, useRef, useState } from "react";

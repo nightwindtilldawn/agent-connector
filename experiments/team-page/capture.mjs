@@ -188,6 +188,17 @@ const steps = {
     world.claims.setSettings(world.project, { mode: "off" });
     world.changed();
   },
+  /**
+   * Another window sets the first project's agent claims to Allow and a corroborated session claims a task under it,
+   * and the page isn't told: it goes on showing what it read before. Answers with the claim.
+   */
+  "allow-and-claim-unseen": async () => {
+    world.claims.setSettings(world.project, { mode: "allow" });
+    world.task("stale-room", "Check the stale room");
+    return { claim: await world.claim("lead", "stale-room") };
+  },
+  /** How a claim stands in the ledger. */
+  claim: ({ claim }) => ({ ...world.db.prepare("SELECT state, basis FROM work_claims WHERE id = ?").get(claim) }),
   /** A third project as a first launch has it: a registered folder whose settings were never saved, so the board has no row for it. */
   "fresh-project": () => {
     mkdirSync(fresh(), { recursive: true });
@@ -612,9 +623,10 @@ try {
       TEAM_PREVIEW_THEMES: args.themes,
     },
   });
-  child.on("message", async ({ id, world: open, step }) => {
+  child.on("message", async ({ id, world: open, step, ...more }) => {
     try {
-      const answer = open ? await openWorld(open) : await steps[step]();
+      // A step is given whatever else was sent with its name (the claim to look up, say).
+      const answer = open ? await openWorld(open) : await steps[step](more);
       child.send({ id, answer: answer ?? null });
     } catch (error) {
       child.send({ id, error: String(error?.stack ?? error) });

@@ -12,6 +12,7 @@ import {
   CLAIMS_NEEDED,
   CLAIMS_OFF_IN_ROOM,
   chosenAfterEnabling,
+  claimsStepRefused,
   saveIfStill,
   setupState,
   type TeamProject,
@@ -373,6 +374,21 @@ test("in a room, agent claims that are Off can be set to Ask there, on the owner
   assert.doesNotMatch(page, /api\.setProjectMode/);
   assert.match(read("web/src/team-contract.ts"), /\{ to: "claims"; project: string; mode: "ask" \}/, "the room can ask for Ask and nothing more");
   assert.equal(read("web/src/team-source.ts").match(/api\.setProjectMode\(/g)?.length, 1);
+  // The confirmed press is made only while what is saved is still what the confirmation said: claims Off, Team on.
+  // Where claims were set elsewhere since, Ask would turn that back, and from Allow it would end claims under way.
+  const on = (more: object) => boardOf(settings("p", { team: "ask", ...more }));
+  assert.equal(claimsStepRefused(on({}), "p"), null);
+  assert.equal(claimsStepRefused(on({ team: "auto" }), "p"), null);
+  assert.match(claimsStepRefused(on({ mode: "allow" }), "p") ?? "", /^Not changed: agent claims are Allow for this project now\./);
+  assert.match(claimsStepRefused(on({ mode: "ask" }), "p") ?? "", /^Not changed: agent claims are Ask for this project now\./);
+  assert.match(claimsStepRefused(on({ team: "off" }), "p") ?? "", /^Not changed: Team was turned off for this project elsewhere/);
+  assert.match(claimsStepRefused(boardOf(), "p") ?? "", /Team was turned off/, "a project with nothing saved has no room");
+  // And the room's sender asks that before it writes, in the one place it writes claims (test/team-requests.test.ts
+  // does it against an engine).
+  const sender = read("web/src/team-source.ts");
+  const branch = sender.slice(sender.indexOf('a.to === "claims"'), sender.indexOf("api.setProjectMode("));
+  assert.match(branch, /const board = await api\.workspace\(\)\.catch\(\(\) => null\);\s+if \(!board\) return \{ ok: false,/);
+  assert.match(branch, /const why = claimsStepRefused\(board, a\.project\);\s+if \(why\) return \{ ok: false, message: why \};/);
   // Starting a run with claims Off points to the step here, not to another page alone.
   assert.match(read("web/src/team-view.ts"), /Set them to Ask first, at the top of this page, or to Allow in Project details\./);
 });
