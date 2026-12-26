@@ -120,6 +120,7 @@ async function room(name: string) {
     const again = sendAgain(data, { session: former }, fresh());
     if (again.session !== null) await api.reply(again.session, "Sent before, and again.");
   };
+  // To whom, and the words: this file is about who a message goes to. What else it says is test/team-room-round4.test.ts's.
   const replies = () => posted.filter((r) => r.path.endsWith("/reply")).map((r) => [r.path, r.body]);
   return {
     world,

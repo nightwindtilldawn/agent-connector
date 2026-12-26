@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { type Recipient, sendOn } from "../web/src/team-room.ts";
 import { type Press, type PressEvent, pressStep } from "../web/src/ui/press-state.ts";
 
 /** How often the button acts over these events, each with what it means at that moment. */
@@ -103,14 +104,43 @@ test("the composer's send button follows its press: a message goes to the recipi
   assert.doesNotMatch(composer, /<button\b/);
   assert.match(composer, /<IconButton\b[\s\S]*?label="Send"[\s\S]*?subject=\{subject\}[\s\S]*?\/>/);
   assert.match(composer, /\n {2}subject: string;\n/, "a composer without a subject doesn't compile");
-  assert.match(read("TeamComposer.tsx"), /subject=\{`send:\$\{to\.session \?\? ""\}:\$\{to\.held \? "held" : "now"\}`\}/);
+  // The fifth review found what the subject left out: it named the session, and not the project and the run the
+  // message is written in, so a run that ended under a held press sent the message outside it. The subject is the
+  // message as it would leave, whole (`sendOn`), and what a press sends is what the composer drew (`outgoingAs`).
+  const team = read("TeamComposer.tsx");
+  assert.match(team, /subject=\{sendOn\(to, draft\)\}/);
+  assert.match(team, /const go = outgoingAs\(to, toNow\(\), draft\);/);
+  assert.doesNotMatch(team, /outgoing\(toNow\(\)/, "nothing of the message is made anew at the release");
+  const to = (session: string, run: string | null, held = false): Recipient => ({
+    session,
+    name: session,
+    leading: { project: "p1", run },
+    blocked: null,
+    held: held ? { why: "Reading the team again…", retry: false } : null,
+  });
+  const [lead, docs] = [sendOn(to("claude:lead", "run-1"), "Go on"), sendOn(to("claude:docs", "run-1"), "Go on")];
   // A press that began for one leader and ends on another sends nothing; so does a held key that the change came under.
-  const [lead, docs] = ["send:claude:lead", "send:claude:docs"];
   const pointer = pressStep(null, { type: "pointer" }, lead);
   assert.equal(pressStep(pointer.press, { type: "click", detail: 1 }, docs).acts, false);
   const key = pressStep(null, { type: "key", repeat: false }, lead);
   assert.equal(pressStep(key.press, { type: "click", detail: 0 }, docs).acts, false);
   assert.equal(pressStep(key.press, { type: "click", detail: 0 }, lead).acts, true);
+  // The same leader, and another run, no run, another project, other words, or data that isn't current: each is
+  // another thing to press, and a press that began on the first acts on none of them.
+  const others = [
+    sendOn(to("claude:lead", null), "Go on"),
+    sendOn(to("claude:lead", "run-2"), "Go on"),
+    sendOn({ ...to("claude:lead", "run-1"), leading: { project: "p2", run: "run-1" } }, "Go on"),
+    sendOn(to("claude:lead", "run-1"), "Go on, and stop after the first task"),
+    sendOn(to("claude:lead", "run-1", true), "Go on"),
+  ];
+  assert.equal(new Set([lead, docs, ...others]).size, 7);
+  for (const other of others) {
+    assert.equal(pressStep(key.press, { type: "click", detail: 0 }, other).acts, false, other);
+    assert.equal(pressStep(pointer.press, { type: "click", detail: 1 }, other).acts, false, other);
+  }
+  // A space at the end isn't sent, so it is no other message.
+  assert.equal(sendOn(to("claude:lead", "run-1"), "Go on "), lead);
 });
 
 test("the app asks the engine nothing for Team that it didn't ask before: whether Team is on anywhere comes from the workbench's own board", () => {

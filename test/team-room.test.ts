@@ -8,6 +8,7 @@ import { test } from "node:test";
 import type { TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
 import {
   brief,
+  changeSent,
   feed,
   feedEnd,
   filtered,
@@ -36,7 +37,6 @@ import {
   updateStatus,
   withPlace,
   writeRoom,
-  writeSent,
 } from "../web/src/team-room.ts";
 import { groupRoster, NOT_ORGANIZED, type RosterInput, type RosterSession, rosterOf, WHOLE_PROJECT } from "../web/src/team-roster.ts";
 import { teamSample } from "../web/src/team-sample.ts";
@@ -581,31 +581,57 @@ test("a sent message's record: each step the engine reports, kept for the projec
 
   // Kept by project, the newest only, and nothing that isn't a message is read back.
   const s = storage();
+  // Since the fifth review nothing writes a whole list: each thing that happens to a message is put into what the
+  // browser holds at that moment (`changeSent`; two windows over one record are in test/team-room-round5.test.ts).
   assert.deepEqual(readSent(s, "p1"), []);
-  writeSent(s, "p1", sent);
-  writeSent(s, "p2", all);
+  // One project's record, as the same steps leave it in the browser. Another project's is already there, and stays.
+  s.kept.set(SENT_KEY, JSON.stringify({ p2: all }));
+  changeSent(s, "p1", { type: "send", local: "local-1", session: LEAD, text: "Hello", at: 1000 });
+  changeSent(s, "p1", { type: "accepted", local: "local-1", id: "reply-9" });
+  changeSent(s, "p1", { type: "status", id: "reply-9", state: "taken" });
+  assert.deepEqual(changeSent(s, "p1", { type: "status", id: "reply-9", state: "started" }), sent);
   assert.deepEqual([...s.kept.keys()], [SENT_KEY]);
   assert.deepEqual([readSent(s, "p1"), readSent(s, "p2").length, readSent(s, "p3")], [sent, 6, []]);
-  writeSent(
-    s,
-    "p1",
-    Array.from({ length: SENT_KEPT + 20 }, (_, i) => ({ ...sent[0], id: `m${i}` })),
+  // The newest only: what the browser holds is cut at each change, from its oldest end.
+  s.kept.set(
+    SENT_KEY,
+    JSON.stringify({ ...JSON.parse(s.kept.get(SENT_KEY)!), p1: Array.from({ length: SENT_KEPT + 19 }, (_, i) => ({ ...sent[0], id: `m${i}` })) }),
   );
+  assert.deepEqual(changeSent(s, "p1", { type: "send", local: `m${SENT_KEPT + 19}`, session: LEAD, text: "The newest", at: 5000 })?.length, SENT_KEPT);
   assert.deepEqual([readSent(s, "p1").length, readSent(s, "p1").at(-1)?.id, readSent(s, "p2").length], [SENT_KEPT, `m${SENT_KEPT + 19}`, 6]);
   s.kept.set(SENT_KEY, JSON.stringify({ p1: [null, "x", { id: 1 }, { id: "ok", session: LEAD, text: "t", at: 1, state: "waiting" }], p2: "no" }));
   assert.deepEqual([readSent(s, "p1").map((m) => m.id), readSent(s, "p2")], [["ok"], []]);
   s.kept.set(SENT_KEY, "{");
   assert.deepEqual(readSent(s, "p1"), []);
+  // A record that can't be read is no record: the next message is kept, in a new one.
+  assert.equal(changeSent(s, "p1", { type: "send", local: "after", session: LEAD, text: "t", at: 1 })?.length, 1);
+  assert.deepEqual(
+    readSent(s, "p1").map((m) => m.id),
+    ["after"],
+  );
+  // A browser with no storage, or with a full one, keeps nothing, and says so: the window then holds the record itself.
+  assert.equal(changeSent(undefined, "p1", { type: "dismiss", id: "after" }), null);
+  const full = { getItem: () => null, setItem: () => assert.fail("full") };
+  assert.equal(changeSent(full, "p1", { type: "send", local: "x", session: LEAD, text: "t", at: 1 }), null);
 });
 
 test("the composer writes to whoever leads now, and says why it can't and what to do about it", () => {
-  const ready = recipient(teamSample("run"));
-  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", blocked: null, held: null });
-  // It doesn't need a run: the leader can be written to before one and after one.
-  for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) assert.deepEqual(recipient(teamSample(state)), ready, state);
+  const run = teamSample("run");
+  const ready = recipient(run);
+  // As what the session is written to goes with it: the leader of the open run.
+  const inRun = { project: run.project, run: run.run!.id };
+  assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", leading: inRun, blocked: null, held: null });
+  // It doesn't need a run: the leader can be written to before one and after one, as the project's leader then.
+  for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) {
+    const sample = teamSample(state);
+    const open = sample.run !== null && sample.run.state !== "ended";
+    assert.equal(open, state !== "no-run" && state !== "ended", state);
+    assert.deepEqual(recipient(sample), { ...ready, leading: { project: sample.project, run: open ? sample.run!.id : null } }, state);
+  }
   assert.deepEqual(recipient(teamSample("no-leader")), {
     session: null,
     name: "the leader",
+    leading: inRun,
     blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" },
     held: null,
   });

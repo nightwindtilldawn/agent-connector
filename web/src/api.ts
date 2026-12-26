@@ -511,7 +511,13 @@ export const api = {
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
   decideHeld: (id: string, choice: "approve" | "decline", decisionKey?: string) =>
     post<{ id: string | null; state: string; reason?: string; pairApproved: boolean }>(`/api/v1/messages/${id}/${choice}`, { decisionKey }),
-  reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
+  /**
+   * `leading`: the Team room's condition on a message. It is for the session that leads that project, in that run or
+   * outside one (null), and the engine refuses it (409, with a `code`) when the session isn't that now. Left out, the
+   * session is written to whoever it is, as its own conversation's composer does.
+   */
+  reply: (key: string, text: string, leading?: { project: string; run: string | null }) =>
+    post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, leading ? { text, leading } : { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */

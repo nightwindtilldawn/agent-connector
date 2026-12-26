@@ -14,6 +14,7 @@ import {
   leaderOthers,
   leaderState,
   needs,
+  pressOn,
   reportWords,
   runEvent,
   runOpen,
@@ -75,11 +76,23 @@ export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPre
   }
 }
 
-/** Keeps it. A browser without storage keeps it for the visit only. */
+/** Stores it. A browser without storage keeps it for the visit only. Only `changeRoom` writes with it. */
 export function writeRoom(storage: Kept | undefined, prefs: RoomPrefs): void {
   try {
     storage?.setItem(ROOM_KEY, JSON.stringify(prefs));
   } catch {}
+}
+
+/**
+ * Keeps one change of one window. The browser's copy is every window's: what it holds now is read again, and only
+ * what the change names is put into it. A window never writes back the whole of what it read earlier, which would
+ * undo what another window kept since: the project it opened, how far the owner read there, its filter. What a window
+ * shows is its own, and is changed beside this (web/src/TeamPage.tsx).
+ */
+export function changeRoom(storage: Kept | undefined, change: (stored: RoomPrefs) => RoomPrefs): void {
+  const stored = readRoom(storage);
+  const next = change(stored);
+  if (next !== stored) writeRoom(storage, next);
 }
 
 export const placeOf = (prefs: RoomPrefs, project: string): RoomPlace => prefs.places[project] ?? NO_PLACE;
@@ -87,6 +100,17 @@ export const withPlace = (prefs: RoomPrefs, project: string, place: Partial<Room
   ...prefs,
   places: { ...prefs.places, [project]: { ...placeOf(prefs, project), ...place } },
 });
+
+/** The owner read a project's conversation as far as `end`, in whichever window: what was read is never unread again. */
+export const readTo = (prefs: RoomPrefs, project: string, end: number): RoomPrefs =>
+  end > placeOf(prefs, project).seen ? withPlace(prefs, project, { seen: end }) : prefs;
+
+/**
+ * What a window shows once another window kept something: how far the owner read there is read here as well. The
+ * other window's filter, columns and project are its own view, and change nothing here.
+ */
+export const seenElsewhere = (mine: RoomPrefs, stored: RoomPrefs): RoomPrefs =>
+  Object.entries(stored.places).reduce((now, [project, place]) => readTo(now, project, place.seen), mine);
 
 /** The project the room opens on: the one remembered while it still has Team on, else the first that has. */
 export const roomProject = (prefs: RoomPrefs, projects: ReadonlyArray<{ id: string }>): string | null =>
@@ -257,12 +281,27 @@ export function readSent(storage: Pick<Storage, "getItem"> | undefined, project:
     return [];
   }
 }
-export function writeSent(storage: (Kept & Pick<Storage, "getItem">) | undefined, project: string, sent: readonly SentMessage[]): void {
+/**
+ * Keeps one thing that happened to one message. The browser's record is every window's: it is read again, the one
+ * event is applied to it by the message's id (`sentStep`), and that is stored. A window never writes back a list it
+ * read earlier: another window's message that wasn't sent, with its words and the reason, would be gone with the next
+ * delivery update here, and the engine has no copy of it. Answers the project's record as it is stored now, or null
+ * where the browser kept nothing of this (it has no storage, or the storage is full): the record then lasts for the
+ * visit, in the window that made it.
+ */
+export function changeSent(storage: (Kept & Pick<Storage, "getItem">) | undefined, project: string, e: SentEvent): SentMessage[] | null {
+  if (!storage) return null;
   try {
-    const all = JSON.parse(storage?.getItem(SENT_KEY) ?? "null");
-    const next = { ...(all && typeof all === "object" ? all : {}), [project]: sent.slice(-SENT_KEPT) };
-    storage?.setItem(SENT_KEY, JSON.stringify(next));
-  } catch {}
+    let all: unknown = null;
+    try {
+      all = JSON.parse(storage.getItem(SENT_KEY) ?? "null");
+    } catch {}
+    const next = sentStep(readSent(storage, project), e).slice(-SENT_KEPT);
+    storage.setItem(SENT_KEY, JSON.stringify({ ...(all && typeof all === "object" && !Array.isArray(all) ? all : {}), [project]: next }));
+    return next;
+  } catch {
+    return null;
+  }
 }
 
 export type SentEvent =
@@ -384,12 +423,25 @@ export function matchSent(entries: readonly TeamEntry[], sent: readonly SentMess
  * second source that could be older than the first. `reading`: 1 or 2 doesn't hold. `stale`: 3 doesn't, so anything
  * may have changed, a leader the owner just chose included. Only on `current` data does the page send or change
  * anything: who leads, which run is open and how a task stands are what its controls act on.
+ *
+ * The changes are the whole window's and not one page's (web/src/team-window.ts): the room is taken off the page and
+ * drawn again when the owner looks at another project or another view, and a change sent before that is still on its
+ * way after it. So a page that is drawn while a change is on its way isn't current (1), and a page that has just been
+ * drawn shows nothing that was read yet (2), whatever a page before it had read.
+ *
+ * The rule keeps a message from being written by what the page knows to be old. It can't know everything: a change
+ * made in another window, or one whose answer was lost when the window was loaded again, is nothing this window ever
+ * sent. So every message the room sends says who it is for (`Leading`), and the engine refuses it when that session
+ * doesn't lead at that moment. That refusal is what keeps a message from the wrong session; this rule is what keeps
+ * the owner from being refused where the page could have known.
  */
 export type Fresh = "current" | "reading" | "stale";
 
 /**
- * What the page knows of that. `writing`: changes sent and not answered yet. `wrote`: how often a change began or was
- * answered. `read`: `wrote` as it was when the read whose answer is shown began.
+ * What the window knows of that. `writing`: changes sent and not answered yet. `wrote`: how often something happened
+ * after which what was read before may be old: a change began or was answered, or the engine said that the page was
+ * out of date. `read`: `wrote` as it was when the read whose answer is shown began, or `NOTHING_READ` on a page that
+ * shows no answer yet.
  */
 export interface Currency {
   writing: number;
@@ -398,22 +450,30 @@ export interface Currency {
   failed: boolean;
 }
 export const CURRENT: Currency = { writing: 0, wrote: 0, read: 0, failed: false };
+/** `read` on a page that was just drawn: before anything that was ever written. */
+export const NOTHING_READ = -1;
 export type CurrencyEvent =
   /** A change is sent (`began`), or its answer came, whatever it says (`answered`). */
   | { type: "write"; phase: "began" | "answered" }
   /** A read was answered. `from`: `wrote` as it was when that read began. */
   | { type: "read"; from: number }
-  | { type: "read-failed" };
+  | { type: "read-failed" }
+  /** The room is drawn anew: what it shows is nothing yet, whatever the page before it had read. */
+  | { type: "opened" }
+  /** The engine refused something because what the page showed was no longer so. */
+  | { type: "outdated" };
 
 export function currencyStep(c: Currency, e: CurrencyEvent): Currency {
   if (e.type === "write") return { ...c, wrote: c.wrote + 1, writing: Math.max(0, c.writing + (e.phase === "began" ? 1 : -1)) };
+  if (e.type === "outdated") return { ...c, wrote: c.wrote + 1 };
+  if (e.type === "opened") return { ...c, read: NOTHING_READ, failed: false };
   if (e.type === "read-failed") return c.failed ? c : { ...c, failed: true };
   return { ...c, read: Math.max(c.read, e.from), failed: false };
 }
 export const freshOf = (c: Currency): Fresh => (c.failed ? "stale" : c.writing > 0 || c.read < c.wrote ? "reading" : "current");
 
 export const STALE_WHY = "Agent Connector didn't answer, so who leads may have changed. Nothing is sent until the team has been read again.";
-export const READING_WHY = "Reading the team again after your change…";
+export const READING_WHY = "Reading the team again…";
 /** Why nothing is sent or changed just now, or null on current data. */
 export const heldWhy = (fresh: Fresh): string | null => (fresh === "stale" ? STALE_WHY : fresh === "reading" ? READING_WHY : null);
 /** What a change that was asked for on data that isn't current is answered with. Nothing is sent. */
@@ -429,7 +489,18 @@ export const NOT_CURRENT = "The page was out of date when you pressed this, so n
  * twice. The button then asks first, in these words. Whether the same words stand in that session's conversation
  * since is said with it: that never makes the line the owner's, and it is the best there is to go by.
  */
-export type Again = { session: string; label: string; confirm: string | null } | { session: null; why: string };
+export type Again = { session: string; label: string; confirm: string | null; leading: Leading } | { session: null; why: string };
+
+/**
+ * What a press on "Send again", or on the question it asked first, sends: the message to the session the button
+ * named, as leader of the project in the run it was drawn in (`began`), and only while that is still so by data that
+ * is current at the release (`now`). Nothing of it is made anew then: when a run ended, began or was replaced
+ * meanwhile, or another session leads, nothing is sent.
+ */
+export const againAs = (began: Again, now: Again, m: Pick<SentMessage, "text">): Outgoing | null =>
+  began.session !== null && now.session === began.session && now.leading.project === began.leading.project && now.leading.run === began.leading.run
+    ? { session: began.session, text: m.text, leading: began.leading }
+    : null;
 export function sendAgain(
   data: TeamPageData,
   m: Pick<SentMessage, "session"> & Partial<Pick<SentMessage, "state" | "text" | "at">>,
@@ -441,7 +512,9 @@ export function sendAgain(
   if (to.session !== m.session)
     return { session: null, why: `It was written to ${was}, which doesn't lead now. Edit it to send it to ${to.session ? to.name : "whoever leads next"}.` };
   if (to.blocked) return { session: null, why: to.blocked.why };
-  if (m.state !== "unknown") return { session: m.session, label: `Send again to ${was}`, confirm: null };
+  // As whoever leads now, in the run that is open now: the message is sent anew, and the engine is asked about now.
+  const { leading } = to;
+  if (m.state !== "unknown") return { session: m.session, label: `Send again to ${was}`, confirm: null, leading };
   const { text, at } = m;
   const there =
     text !== undefined &&
@@ -450,6 +523,7 @@ export function sendAgain(
   return {
     session: m.session,
     label: `Send again to ${was}`,
+    leading,
     confirm: there
       ? `The same words are in ${was}'s conversation since you wrote this, so it very likely arrived. Sending it again gives it the same instruction twice.`
       : `This may already have reached ${was}. If it did, sending it again gives it the same instruction twice.`,
@@ -604,10 +678,23 @@ export function brief(text: string): string {
 
 // ---- the composer ----
 
+/**
+ * What every message from the room says of itself to the engine: it is for the session that leads this project, in
+ * this run or outside one (null). The engine refuses it when that session isn't where the team's messages go at that
+ * moment (src/team-runs.ts, `leadingRefusal`), so a page that is behind, in any way, is refused and never delivers to
+ * a session that led before.
+ */
+export interface Leading {
+  project: string;
+  run: string | null;
+}
+
 export interface Recipient {
   /** The session a message goes to, or null when nobody leads. */
   session: string | null;
   name: string;
+  /** As what the session is written to: the leader of this project, in the run that is open or outside one. */
+  leading: Leading;
   /** Null when a message can be written; else why not, and what the owner can do about it. */
   blocked: null | { why: string; fix: "choose-leader" | "open-session" | null };
   /**
@@ -621,20 +708,22 @@ export interface Recipient {
 /**
  * Who the composer writes to: the leader that stands now, of the open run or of the project. A message goes into
  * that session's own conversation, as one typed there would. It is never a run's goal and never an approval. The
- * engine delivers to the session it is given, and doesn't ask whether that session still leads: so the page sends
- * only by data that is current (`fresh`).
+ * page sends only by data that is current (`fresh`), and says with each message as what the session is written to
+ * (`leading`), which the engine holds it to.
  */
 export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipient {
   const why = heldWhy(fresh);
   const held = why === null ? null : { why, retry: fresh === "stale" };
+  const leading: Leading = { project: data.project, run: data.run && runOpen(data) ? data.run.id : null };
   if (!data.leader)
-    return { session: null, name: "the leader", blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" }, held };
+    return { session: null, name: "the leader", leading, blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" }, held };
   const s = sessionOf(data, data.leader.session);
   const name = sessionName(data, data.leader.session);
   if (s?.open === false)
     return {
       session: data.leader.session,
       name,
+      leading,
       blocked: { why: `${name} is closed. Agent Connector doesn't open it: open it in its own app, or choose another leader.`, fix: "choose-leader" },
       held,
     };
@@ -642,10 +731,18 @@ export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipie
     return {
       session: data.leader.session,
       name,
+      leading,
       blocked: { why: `Agent Connector can't write to ${name} from here. Write in its own conversation.`, fix: "open-session" },
       held,
     };
-  return { session: data.leader.session, name, blocked: null, held };
+  return { session: data.leader.session, name, leading, blocked: null, held };
+}
+
+/** One message as it leaves the room: to whom, the words, and as what that session is written to. */
+export interface Outgoing {
+  session: string;
+  text: string;
+  leading: Leading;
 }
 
 /**
@@ -653,8 +750,32 @@ export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipie
  * leader that can't be written to, data that isn't current, or nothing typed: Enter and the send button both ask
  * here, at the moment they are pressed.
  */
-export const outgoing = (to: Recipient, draft: string): { session: string; text: string } | null =>
-  to.session !== null && to.blocked === null && to.held === null && draft.trim() !== "" ? { session: to.session, text: draft.trim() } : null;
+export const outgoing = (to: Recipient, draft: string): Outgoing | null =>
+  to.session !== null && to.blocked === null && to.held === null && draft.trim() !== ""
+    ? { session: to.session, text: draft.trim(), leading: to.leading }
+    : null;
+
+/**
+ * What a press on Send, or Enter, sends: the message as the composer showed it when the press began (`began`), and
+ * only while that is still so at the release (`now`): the same session, as leader of the same project in the same
+ * run, by data that is current. It is never made anew from what stands at the release. A run that ended, began or was
+ * replaced under the press sends nothing, like a leader that changed.
+ */
+export const outgoingAs = (began: Recipient, now: Recipient, draft: string): Outgoing | null =>
+  now.held === null && now.session === began.session && now.leading.project === began.leading.project && now.leading.run === began.leading.run
+    ? outgoing(began, draft)
+    : null;
+
+/**
+ * What a press on the composer's Send is a press on, as `pressOn` (team-view.ts) says it for every control that
+ * writes: the project, the run that is open or none, who the message would go to and its words, and whether it would
+ * go at all.
+ */
+export const sendOn = (to: Recipient, draft: string): string =>
+  JSON.stringify([to.leading.project, to.leading.run, { send: to.session, text: draft.trim() }, [to.blocked === null, to.held === null]]);
+
+/** The engine's codes for a message it refused because its session doesn't lead as the page said (src/team-runs.ts). */
+export const NOT_LEADING: readonly string[] = ["not-leading", "run-changed", "team-off"];
 
 // ---- a new workstream ----
 
@@ -717,8 +838,8 @@ export interface LeaderOption {
   label: string;
   mark: string | null;
   /**
-   * What a press on it is a press on: the run that is shown, the leader that stands, and what choosing it sends. A
-   * press that began while it meant one of these and ends when it means another chooses nobody.
+   * What a press on it is a press on (`pressOn`): the project, the run that is shown, the leader that stands, and what
+   * choosing it sends. A press that began while it meant one of these and ends when it means another chooses nobody.
    */
   subject: string;
   /** Leads now. */
@@ -746,7 +867,7 @@ export function leaderOptions(data: TeamPageData): LeaderOption[] {
       session,
       name: sessionName(everyone, session),
       ...sessionParts(everyone, session),
-      subject: JSON.stringify([data.run?.id ?? null, data.leader?.designation ?? null, current ? null : action]),
+      subject: pressOn(data, current ? null : action, [data.run?.id ?? null, data.leader?.designation ?? null]),
     };
     if (current) return { ...named, current, action, help: `Leads now · ${state.label}`, other };
     if (change && change.label === null) return { ...named, current, action: null, help: change.why, other };

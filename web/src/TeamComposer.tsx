@@ -9,8 +9,9 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import type { TeamPageData } from "./team-contract.ts";
-import { followed, outgoing, quickPrompts, type Recipient, type SentMessage, sentNote, sentStep } from "./team-room.ts";
+import { followed, type Outgoing, outgoingAs, quickPrompts, type Recipient, SENT_KEY, type SentMessage, sendOn, sentNote, sentStep } from "./team-room.ts";
 import { sentStore } from "./team-sent.ts";
+import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
 import { NameOf, PressButton } from "./TeamParts.tsx";
 import { Composer, Menu } from "./ui/index.ts";
@@ -23,8 +24,17 @@ const kept = (): Storage | undefined => {
   }
 };
 let made = 0;
-/** This page's one record of what was sent, for every project: the app's own delivery, and this browser's storage. */
-const store = sentStore({ storage: kept, reply: api.reply, status: api.replyStatus });
+/**
+ * This page's one record of what was sent, for every project: the app's own delivery, and this browser's storage. A
+ * message the engine refused because its session no longer leads makes the room read the team again.
+ */
+const store = sentStore({ storage: kept, reply: api.reply, status: api.replyStatus, outdated: room.outdated });
+// The browser's record is every window's. When another one records something, this one shows it: a message that
+// wasn't sent there is here as well, and one that was taken out there is gone here.
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (e) => {
+    if (e.key === null || e.key === SENT_KEY) store.refresh();
+  });
 const NOTHING: readonly SentMessage[] = [];
 
 /**
@@ -59,8 +69,9 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
     };
   }, [follows, project]);
   const send = useCallback(
-    async (session: string, text: string): Promise<boolean> => {
-      if (!off) return store.send(project, session, text);
+    async (message: Outgoing): Promise<boolean> => {
+      if (!off) return store.send(project, message);
+      const { session, text } = message;
       const local = `local:${Date.now()}:${++made}`;
       setPretend((before) =>
         sentStep(sentStep(before, { type: "send", local, session, text, at: Date.now() }), {
@@ -83,6 +94,7 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
 export function TeamComposer({
   data,
   to,
+  toNow,
   sent,
   send,
   draft,
@@ -92,9 +104,12 @@ export function TeamComposer({
   field,
 }: {
   data: TeamPageData;
+  /** Who a message goes to and as what, as the page shows it now. A press sends this, or nothing. */
   to: Recipient;
+  /** The same at the moment of a press, which can be later than the drawing: how current the room is, is asked then, and only ever refuses. */
+  toNow: () => Recipient;
   sent: readonly SentMessage[];
-  send: (session: string, text: string) => Promise<boolean>;
+  send: (message: Outgoing) => Promise<boolean>;
   /** What is typed and not sent. The page keeps it while the owner is somewhere else. */
   draft: string;
   setDraft: (text: string | undefined) => void;
@@ -109,12 +124,15 @@ export function TeamComposer({
   const last = sent.at(-1);
   const short = to.name.split(" · ")[0];
   const submit = async () => {
-    // Never by data that isn't current: the leader may be another by now, and the engine delivers to whoever is named.
-    const go = outgoing(to, draft);
+    // What goes out is what this drawing shows, which is what the press began with (`sendOn`): who leads, in which
+    // run, and the words. Nothing of it is made anew at the release. What stands then only refuses: data that isn't
+    // current, another leader, another run. The message says as what its session is written to, and the engine
+    // refuses it if that isn't so when it arrives.
+    const go = outgoingAs(to, toNow(), draft);
     if (!go) return;
     setDraft(undefined);
     // A message that wasn't sent stays in the feed with its reason, where it can be sent again or taken back to edit.
-    await send(go.session, go.text);
+    await send(go);
   };
   return (
     <Composer
@@ -124,7 +142,7 @@ export function TeamComposer({
       value={draft}
       onChange={(v) => setDraft(v || undefined)}
       onSend={submit}
-      subject={`send:${to.session ?? ""}:${to.held ? "held" : "now"}`}
+      subject={sendOn(to, draft)}
       disabled={to.blocked !== null}
       busy={busy}
       held={to.held !== null}
