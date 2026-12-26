@@ -3,16 +3,20 @@
 // arch "direct": agents write the ledger themselves. "main": this thread writes. "worker": a worker thread writes.
 import { createServer } from "node:http";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { install, open, recoverAll, stats, tx } from "../request-holds.mjs";
+import { CLOSE, EXACT, install, open, recoverAll, stats, synced, tx } from "../request-holds.mjs";
 import { localService, threadedService } from "./service.mjs";
 
 const [file, arch, json] = process.argv.slice(2);
-const o = { batch: false, slowMs: 0, limit: 128, busyMs: 2000, background: true, ...JSON.parse(json ?? "{}") };
-const db = open(file, { busyMs: o.busyMs });
+// close-budget.md: `close` selects the CLOSE rules. `relaxedSync` leaves hold commits unsynced; the Engine's own
+// writes below stay synced, and each of them puts the holds written before it on disk too.
+const o = { batch: false, slowMs: 0, limit: 128, busyMs: 2000, background: true, close: false, relaxedSync: false, ...JSON.parse(json ?? "{}") };
+if ((o.close || o.relaxedSync) && arch !== "main") throw Error("The close-budget options are built for the main thread only.");
+o.policy = o.close ? CLOSE : EXACT;
+const db = open(file, { busyMs: o.busyMs, relaxedSync: o.relaxedSync });
 install(db);
 stats.slowMs = o.slowMs;
 // One owner per data directory: every hold found at start was left by the previous owner.
-const recovered = arch === "direct" ? 0 : recoverAll(db);
+const recovered = arch === "direct" ? 0 : recoverAll(db, Date.now(), o.policy);
 const service = arch === "main" ? localService(db, o) : arch === "worker" ? threadedService(file, o) : null;
 
 const pct = (a, p) => (a.length ? a.sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor((a.length * p) / 100))] : 0);
@@ -41,9 +45,11 @@ if (o.background)
     const batch = streamed.splice(0);
     const started = performance.now();
     try {
-      tx(db, () => {
-        for (let i = 0; i < 20 + batch.length; i++) insert.run(`e${process.pid}-${++serial}`, "s", "bench", "m", Date.now());
-      });
+      synced(db, () =>
+        tx(db, () => {
+          for (let i = 0; i < 20 + batch.length; i++) insert.run(`e${process.pid}-${++serial}`, "s", "bench", "m", Date.now());
+        }),
+      );
     } catch (error) {
       if (error.errcode === 5) writeBusy++;
       else throw error;

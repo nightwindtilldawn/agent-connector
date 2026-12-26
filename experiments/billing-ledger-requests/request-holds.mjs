@@ -10,12 +10,33 @@ const month = () => new Date().toISOString().slice(0, 7);
 const amount = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 999999999999;
 
 /** A disposable ledger with the real schema. Refuses any path outside the temp folder. */
-export function open(file, { busyMs = 0 } = {}) {
+export function open(file, { busyMs = 0, relaxedSync = false } = {}) {
   if (!resolve(file).startsWith(resolve(tmpdir()) + sep)) throw Error("Disposable ledgers only.");
   const db = openDb(file);
   // The only connection-level change the candidate needs: wait for another process's short write instead of failing.
   if (busyMs) db.exec(`PRAGMA busy_timeout = ${Number(busyMs)}`);
+  // close-budget.md: a commit is written to the journal and not synced one by one. See `synced` below.
+  if (relaxedSync) db.exec("PRAGMA synchronous = NORMAL");
   return db;
+}
+
+/**
+ * The rules of close-budget.md, for a budget that is followed closely and not to the cent. EXACT is every rule of
+ * the README. CLOSE keeps every record and every count, and stops pausing the provider for what a count already covers.
+ */
+export const EXACT = Object.freeze({ close: false });
+export const CLOSE = Object.freeze({ close: true });
+
+/** Runs `fn` with this connection's commits synced to disk, whatever the connection's own setting. Not inside a transaction. */
+export function synced(db, fn) {
+  const before = Number(db.prepare("PRAGMA synchronous").get().synchronous);
+  if (before === 2) return fn();
+  db.exec("PRAGMA synchronous = FULL");
+  try {
+    return fn();
+  } finally {
+    db.exec(`PRAGMA synchronous = ${before}`);
+  }
 }
 
 /** What a migration would add. One row per forwarded attempt; the task row stays the only monthly reservation. */
@@ -124,7 +145,7 @@ export function admit(db, { task, attempt, fingerprint, ceiling, owner = "?" }, 
 }
 
 /** One immutable receipt per attempt. Missing usage is never zero. A late receipt still lands on its own hold. */
-export function settle(db, { task, attempt, receipt, cents }, now = Date.now()) {
+export function settle(db, { task, attempt, receipt, cents }, now = Date.now(), policy = EXACT) {
   if (!receipt || !amount(cents)) return { ok: false, reason: "invalid" };
   return tx(db, () => {
     const r = db.prepare("SELECT ceiling, state, receipt, charged FROM billing_requests WHERE task=? AND attempt=?").get(task, attempt);
@@ -143,10 +164,13 @@ export function settle(db, { task, attempt, receipt, cents }, now = Date.now()) 
     const counted = exposure(db, task).counted;
     const open = db.prepare("UPDATE billing_tasks SET estimate=MAX(estimate,?), observed=MAX(observed,?) WHERE id=? AND charged IS NULL").run(counted, now, task);
     const over = cents > Number(r.ceiling);
-    if (over) pause(db, task);
+    // CLOSE: a charge above its ceiling is in the count already. The provider pauses only when the task's own
+    // reservation is really exceeded.
+    const overrun = policy.close && counted > Number(db.prepare("SELECT reserved FROM billing_tasks WHERE id=?").get(task).reserved);
+    if (policy.close ? overrun : over) pause(db, task);
     // A receipt for a task already closed changes no total here. It is recorded and must go to reconciliation.
     audit(db, !open.changes ? "late-after-close" : over ? "overspent" : "settled", task, attempt + " cents=" + cents, now);
-    return { ok: true, over, afterTaskClosed: !open.changes };
+    return policy.close ? { ok: true, over, overrun, afterTaskClosed: !open.changes } : { ok: true, over, afterTaskClosed: !open.changes };
   });
 }
 
@@ -169,15 +193,60 @@ export function seal(db, task, now = Date.now()) {
 }
 
 /** A timeout or disconnect without usage: the hold stays at its ceiling and the scope pauses. */
-export function missing(db, task, attempt, now = Date.now()) {
+export function missing(db, task, attempt, now = Date.now(), policy = EXACT) {
   return tx(db, () => {
     const changed = db.prepare("UPDATE billing_requests SET state='unresolved' WHERE task=? AND attempt=? AND state='held'").run(task, attempt).changes;
     if (changed) {
-      pause(db, task);
+      // CLOSE: the hold goes on counting at its ceiling, which is what the task has left. Nothing pauses.
+      if (!policy.close) pause(db, task);
       audit(db, "unresolved", task, attempt, now);
     }
     return !!changed;
   });
+}
+
+/**
+ * Report-after (close-budget.md): nothing is asked before a request and nothing is held. One row per receipt, written
+ * settled. `go` says whether the task may start another request: false from the task's existing stop threshold on, so
+ * the room between that threshold and the reservation is what requests already in flight may still use.
+ */
+export function report(db, { task, attempt, receipt, cents, owner = "?" }, now = Date.now()) {
+  if (!task || !attempt || !receipt || !amount(cents)) return { ok: false, reason: "invalid" };
+  return tx(db, () => {
+    const used = db.prepare("SELECT task, attempt, charged FROM billing_requests WHERE receipt=?1 OR (task=?2 AND attempt=?3)").all(receipt, task, attempt);
+    if (used.length) {
+      const same = used.length === 1 && used[0].task === task && used[0].attempt === attempt && Number(used[0].charged) === cents;
+      if (!same) {
+        pause(db, task);
+        audit(db, "conflict", task, attempt + " receipt", now);
+      }
+      return same ? { ok: true, replayed: true, go: mayStart(db, task) } : { ok: false, reason: "conflict" };
+    }
+    const t = db.prepare("SELECT reserved FROM billing_tasks WHERE id=?").get(task);
+    if (!t) return { ok: false, reason: "no task" };
+    db.prepare("INSERT INTO billing_requests(task,attempt,fingerprint,ceiling,owner,opened,state,receipt,charged) VALUES(?,?,'reported',?,?,?,'settled',?,?)").run(
+      task,
+      attempt,
+      Math.max(cents, 1),
+      owner,
+      now,
+      receipt,
+      cents,
+    );
+    const counted = exposure(db, task).counted;
+    const open = db.prepare("UPDATE billing_tasks SET estimate=MAX(estimate,?), observed=MAX(observed,?) WHERE id=? AND charged IS NULL").run(counted, now, task);
+    const overrun = counted > Number(t.reserved);
+    if (overrun) pause(db, task);
+    audit(db, !open.changes ? "late-after-close" : overrun ? "overspent" : "reported", task, attempt + " cents=" + cents, now);
+    return { ok: true, overrun, go: mayStart(db, task), afterTaskClosed: !open.changes };
+  });
+}
+
+/** Whether a task may start another request under report-after. A read: it writes nothing and holds nothing. */
+export function mayStart(db, task) {
+  const t = db.prepare("SELECT provider, stop_at, charged FROM billing_tasks WHERE id=?").get(task);
+  if (!t || t.charged !== null) return false;
+  return !scopePaused(db, t.provider) && exposure(db, task).counted < Number(t.stop_at);
 }
 
 /** Targeted: no new request for this task. Requests already forwarded stay outstanding. */
@@ -194,12 +263,12 @@ export function liveness(db, task, limitMs, now = Date.now()) {
 }
 
 /** One owner's restart: every hold it left becomes unresolved. Used when the single writer owns all holds. */
-export function recoverAll(db, now = Date.now()) {
+export function recoverAll(db, now = Date.now(), policy = EXACT) {
   return tx(db, () => {
     const rows = db.prepare("SELECT task, attempt FROM billing_requests WHERE state='held'").all();
     for (const r of rows) {
       db.prepare("UPDATE billing_requests SET state='unresolved' WHERE task=? AND attempt=?").run(r.task, r.attempt);
-      pause(db, r.task);
+      if (!policy.close) pause(db, r.task);
       audit(db, "unresolved", r.task, r.attempt + " after restart", now);
     }
     return rows.length;

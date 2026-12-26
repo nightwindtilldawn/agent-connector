@@ -1,6 +1,6 @@
 # Who writes the Billing Ledger: three architectures measured
 
-Status: **recommendation from offline experiments**, revision 3 (2026-12-21), after two rounds of independent review. Nothing here is approved or built. No production billing code changed. Every ledger was disposable, every amount synthetic, every connection loopback. No provider, key, account or paid request was involved.
+Status: **recommendation from offline experiments**, revision 3 (2026-12-21), after two rounds of independent review. Checked again on 26 December 2026 after merging `main` at `7a52d42d` (ledger schema 45): all tests pass and a short run of the benchmark agrees with the tables. The 88 runs below are those of 21 December at `eb1398f` and were not repeated. Nothing here is approved or built. No production billing code changed. Every ledger was disposable, every amount synthetic, every connection loopback. No provider, key, account or paid request was involved.
 
 Follows [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228) (single-process probe) and feeds the billing decision in [#202](https://github.com/nightwindtilldawn/agent-connector/pull/202). The request-hold table and its rules are in the [README](README.md).
 
@@ -17,6 +17,8 @@ What this evidence does not do:
 
 - **It does not establish production capacity.** The Engine here is a stand-in that carries none of the real Engine's work. The figures compare three designs on one machine; they are not a capacity plan.
 - **It does not rule a worker thread out.** In these runs the worker was never ahead of the main thread with shared commits and it did not free the event loop, because the Engine's own writes wait for the worker's lock. A worker that owned every write to the ledger was not built or measured.
+
+**Since then:** on 26 December 2026 the owner said the budget is to be followed closely, not to the cent. [close-budget.md](close-budget.md) keeps this recommendation's writer, replaces the shared-commit queue with something simpler, and drops three pauses. This page is written for a budget that is never exceeded by the ledger's own count.
 
 ## The three configurations
 
@@ -184,7 +186,7 @@ For scale only: one hundred agents making one model request every two seconds wo
 
 Every one of the 88 runs ended with the ledger checked: one hold per forwarded request, no hold left unsettled, no charge above its ceiling, no task over its reservation, and every duplicate answered as a replay or given a retryable refusal and counted as such. The benchmark's tasks are inserted directly, so it does not test the monthly limit. That is enforced where tasks are opened, and tested through the real `Billing` in [processes.test.mjs](processes.test.mjs).
 
-[architectures.test.mjs](architectures.test.mjs) has 23 cases and [processes.test.mjs](processes.test.mjs) 24.
+[architectures.test.mjs](architectures.test.mjs) has 23 cases and [processes.test.mjs](processes.test.mjs) 24. [close-budget.test.mjs](close-budget.test.mjs) adds 10 for the looser rules.
 
 | Case | Result, both single-writer forms |
 |---|---|

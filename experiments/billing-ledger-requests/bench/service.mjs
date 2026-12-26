@@ -1,25 +1,29 @@
 // The single logical writer: one place where billing operations meet the ledger.
 // Used on the engine's main thread, or inside a dedicated worker thread.
 import { Worker } from "node:worker_threads";
-import { admit, cancel, missing, settle, stats, tx } from "../request-holds.mjs";
+import { admit, cancel, EXACT, mayStart, missing, report, settle, stats, tx } from "../request-holds.mjs";
 
-export function apply(db, m) {
+export function apply(db, m, policy = EXACT) {
   switch (m.op) {
     case "admit":
       return admit(db, m.request);
     case "settle":
-      return settle(db, m.receipt);
+      return settle(db, m.receipt, Date.now(), policy);
     case "cancel":
       return { ok: cancel(db, m.task) };
     case "missing":
-      return { ok: missing(db, m.task, m.attempt) };
+      return { ok: missing(db, m.task, m.attempt, Date.now(), policy) };
+    case "report":
+      return report(db, m.receipt);
+    case "mayStart":
+      return { ok: mayStart(db, m.task) };
   }
   return { ok: false, reason: "unknown operation" };
 }
 const refusal = (error) => ({ ok: false, reason: error?.errcode === 5 ? "busy" : "unavailable" });
 
 /** Runs operations on the calling thread. With `batch`, operations that arrive together share one commit. */
-export function localService(db, { batch = false, limit = Infinity, batchMax = 64 } = {}) {
+export function localService(db, { batch = false, limit = Infinity, batchMax = 64, policy = EXACT } = {}) {
   const queue = [];
   const depth = { max: 0, refused: 0 };
   let scheduled = false;
@@ -27,7 +31,7 @@ export function localService(db, { batch = false, limit = Infinity, batchMax = 6
     const items = queue.splice(0, batchMax);
     let results;
     try {
-      results = tx(db, () => items.map((i) => apply(db, i.m)));
+      results = tx(db, () => items.map((i) => apply(db, i.m, policy)));
     } catch (error) {
       results = items.map(() => refusal(error)); // the whole batch rolled back: nothing was admitted
     }
@@ -41,7 +45,7 @@ export function localService(db, { batch = false, limit = Infinity, batchMax = 6
     submit(m) {
       if (!batch) {
         try {
-          return Promise.resolve(apply(db, m));
+          return Promise.resolve(apply(db, m, policy));
         } catch (error) {
           return Promise.resolve(refusal(error));
         }

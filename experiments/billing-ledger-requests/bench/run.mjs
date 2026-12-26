@@ -34,7 +34,7 @@ export const WORKLOADS = {
   overload: { providerMs: 0, events: false },
 };
 
-export async function run({ arch, agents, workload, seconds = 4, batch = false, slowMs = 0, limit = 128, busyMs = 2000 }) {
+export async function run({ arch, agents, workload, seconds = 4, batch = false, slowMs = 0, limit = 128, busyMs = 2000, relaxedSync = false }) {
   const dir = mkdtempSync(join(tmpdir(), "billing-bench-"));
   const file = join(dir, "ledger.db");
   const db = open(file, { busyMs });
@@ -53,7 +53,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     return child;
   };
   try {
-    const engine = spawn("engine.mjs", [file, arch, JSON.stringify({ batch, slowMs, limit, busyMs })]);
+    const engine = spawn("engine.mjs", [file, arch, JSON.stringify({ batch, slowMs, limit, busyMs, relaxedSync })]);
     const { port } = await new Promise((resolve) => engine.once("message", resolve));
     const procs = await Promise.all(
       Array.from({ length: agents }, (_, i) => {
@@ -124,7 +124,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     const target = WORKLOADS[workload].perAgentPerSecond;
     const lat = (a) => ({ p50: round(pct(a, 50), 2), p95: round(pct(a, 95), 2), p99: round(pct(a, 99), 2), max: round(a.at(-1) ?? 0) });
     return {
-      arch: arch + (batch ? "+batch" : ""),
+      arch: arch + (batch ? "+batch" : "") + (relaxedSync ? "+relaxed" : ""),
       agents,
       workload,
       slowMs,

@@ -1,10 +1,12 @@
 # Request-level reservations in the existing Billing Ledger
 
-Offline follow-up to [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228), which left multi-process coordination open. Run `node --test experiments/billing-ledger-requests/processes.test.mjs`. All 24 cases pass on Windows with Node 24.19.0, at `eb1398f`. Revision 2, after an independent review.
+Offline follow-up to [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228), which left multi-process coordination open. Run `node --test experiments/billing-ledger-requests/processes.test.mjs`. All 24 cases pass on Windows with Node 24.19.0, at `eb1398f`. Revision 2, after an independent review. Run again on 26 December 2026 after merging `main` at `7a52d42d` (ledger schema 45): all 24 pass, and the three issues under [What has to change](#what-has-to-change) are still observed.
 
 Everything is synthetic. Each test builds a disposable ledger in the temp folder with the real schema (`openDb`) and drives the real `Billing.guard`, `reserve` and monitor. Workers are separate Node processes with their own connections. Nothing here touches a provider, gateway, key, account or the production ledger, and `src/` is unchanged. The directory is outside the default test glob.
 
 **Continued in [architecture.md](architecture.md):** direct writers compared with a single writer on the Engine's main thread and on a worker thread, under identical workloads. The recommendation there is a single writer on the main thread, not the direct-writer form this page first tested.
+
+**Then in [close-budget.md](close-budget.md):** on 26 December 2026 the owner said the budget is to be followed closely, not to the cent. That page says which of the rules below can go, and how far over each looser form ran. The rules on this page are the exact ones.
 
 ## Answer
 

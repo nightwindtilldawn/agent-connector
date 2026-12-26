@@ -20,8 +20,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - An offline study of [request-level reservations in the Billing Ledger](experiments/billing-ledger-requests/README.md),
   with a [measured comparison of three ways to write it](experiments/billing-ledger-requests/architecture.md): agents
-  writing SQLite directly, the Engine's main thread, and a worker thread. Experiments and a recommendation only. No
-  production billing code, provider, key or paid request is involved.
+  writing SQLite directly, the Engine's main thread, and a worker thread. It also says
+  [what changes when the budget is followed closely and not to the cent](experiments/billing-ledger-requests/close-budget.md):
+  three pauses that are no longer needed, a simpler way to keep up with many requests, and how far over the budget
+  each form ran. Experiments and a recommendation only. No production billing code, provider, key or paid request is
+  involved.
 
 - **The Team room keeps the conversation in sight in short and zoomed windows.** At 200% zoom in a 1280 by 720 window, the strip over the composer left 8 pixels of the conversation, and its words ran into the strip's. In a smaller window the composer ran off the page. Now at least 120 pixels of the conversation are always there with nothing over them, also with the strip opened, a notice, "Jump to latest" or a draft that grows, and an owner who reads back keeps the line they are at. In a short room the header and the strip take one line each, and the strip opens with a press and folds again for an owner who writes. Where even that is too much the whole column scrolls. `capture.mjs --only room --room short` and `--room writing` measure what can really be seen, at 640 by 360, 480 by 320 and other sizes.
 - **Team conversations by workstream.** Each workstream has its own messages, replies, task updates, drafts and read position, even before a run starts. Select an agent to open its chat history in the Workbench. **All workstreams** shows the combined feed, including older messages without a thread. Workstreams share the same leader session. Messages sent from a workstream carry a visible thread code in the leader’s own conversation. The code does not include the workstream name or purpose.
