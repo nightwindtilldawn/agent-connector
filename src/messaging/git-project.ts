@@ -68,6 +68,33 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
   return null;
 }
 
+/**
+ * Whether a folder is the root of a checkout of its own, by what git itself goes by, whatever the folder is called.
+ * Its .git is a Git folder with what git needs of one (HEAD, objects and refs), or a file whose one line starts with
+ * "gitdir: " and names a folder with a HEAD: the record of a linked worktree, the Git folder of a submodule, or one
+ * that is kept elsewhere. A .git that is a link is what it leads to.
+ *
+ * False for a folder with no .git, for one whose .git is neither, names nothing that is there, or can't be read:
+ * git wouldn't work there either, and whoever walks the checkout around it then reads the folder as a part of that,
+ * which leaves nothing out. So a file that only says "gitdir:" hides nothing.
+ */
+export function checkoutRoot(dir: string): boolean {
+  const git = join(dir, ".git");
+  return (
+    attempt(() => {
+      const here = entry(git);
+      if (here === null) return false;
+      if (here) return ["HEAD", "objects", "refs"].every((part) => existsSync(join(git, part)));
+      const lines = readFileSync(git, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.trim());
+      if (lines.length !== 1 || !lines[0].startsWith("gitdir: ")) return false;
+      const named = resolve(dir, lines[0].slice("gitdir: ".length).trim());
+      return entry(named) === true && entry(join(named, "HEAD")) === false;
+    }) === true
+  );
+}
+
 /** Whether a folder is itself a repository, by what git needs of one: a bare one, or a Git folder kept elsewhere. */
 export const isRepository = (dir: string, reads: GitReads) => attempt(() => new Reading(reads).repository(dir)) === true;
 

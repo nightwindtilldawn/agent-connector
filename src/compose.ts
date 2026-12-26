@@ -25,7 +25,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
-import { TeamBaselines } from "./team-baselines.ts";
+import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -187,6 +187,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     settings: (project) => workClaims.settings(project),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
+    workFolder: async (session) => {
+      const blocker = await teamBaselines.suitability(session);
+      return blocker && `Team couldn't look at its folder, so no task would be offered to it there: ${blockerSaid(blocker)} ${blockerRecovery(blocker)}`;
+    },
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),

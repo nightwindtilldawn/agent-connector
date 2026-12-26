@@ -33,6 +33,7 @@ import {
   type TaskEvidence,
   type TaskRecord,
   type TeamFinding,
+  type TeamFolderBlocker,
   type TeamTaskView,
   type WakeCause,
   type WakeReason,
@@ -182,6 +183,11 @@ export interface TeamFolders {
    */
   beforeOffer(folders: readonly string[], patient?: boolean): Promise<ReadonlySet<string>>;
   /**
+   * What stopped the last look at a folder's checkout, for the owner to be shown: null when nothing did, undefined
+   * when none was made yet. Nothing is decided on it: an offer goes by the look made for it.
+   */
+  blockerOf?(folder: string): TeamFolderBlocker | null | undefined;
+  /**
    * What a session at work in one folder may have changed of what a turn in another shows. The answer is asked for a
    * file, by its path from the repository's root, or with none for whatever that turn's checkout shows.
    */
@@ -270,6 +276,8 @@ export interface TeamWorkHost {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
   foldersOf?: (session: string) => string[];
+  /** Why the last look at a folder failed (`TeamBaselines.blockerOf`): null when it didn't, undefined when none was made. Only shown, never decided on. */
+  folderBlocker?: (folder: string) => TeamFolderBlocker | null | undefined;
   /** `TeamFolders.reaches`. Without it only a session in the very same folder is beside a turn. */
   reaches?: TeamFolders["reaches"];
   /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file. */
@@ -950,6 +958,16 @@ export class TeamWork {
   }
 
   /** The folders a session that a task waits for may be at work in: what is known of it now, and where it was just listed. */
+  /** What stopped the last look at one of a session's folders, for the owner to be shown: the first there is. Null with none. */
+  private folderBlock(session: string | null): TeamFolderBlocker | null {
+    if (!session || !this.host.folderBlocker) return null;
+    for (const folder of this.whereabouts(session)) {
+      const blocker = this.host.folderBlocker(folder);
+      if (blocker) return blocker;
+    }
+    return null;
+  }
+
   whereabouts(session: string): string[] {
     const listed = this.seen.get(session)?.now;
     const workspace = listed && "workspace" in listed ? listed.workspace : null;
@@ -2130,7 +2148,9 @@ export class TeamWork {
         const lack = this.lacks.get(t.task) ?? "session-unread";
         // Listed already, and by now for the other of the two: the owner is shown which, and nobody is told again.
         if (lacking && w.listed !== lack) this.keep({ ...w, listed: lack }, at);
-        if (lacking || at - since < UNREAD_LISTED_MS) continue;
+        // A folder with more in it than a look may read stays so until somebody changes that: waiting says nothing new.
+        const certain = lack === "folder-unread" && this.folderBlock(t.agent)?.code === "too-many-entries";
+        if (lacking || (at - since < UNREAD_LISTED_MS && !certain)) continue;
         this.keep({ ...w, listed: lack, listed_at: at }, at);
         this.tell(t, "task-stalled", this.held(t.task, lack, at), at);
         continue;
@@ -2510,6 +2530,8 @@ export class TeamWork {
         const place = w.phase === "waiting" && row.agent ? this.place(t, task) : null;
         return place === "room" ? "room" : place === "offer" ? (this.lacks.get(row.task) ?? "session-unread") : null;
       };
+      const waited = waits();
+      const shown = withUntold(listed());
       const can: string[] = [];
       // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
       if (running && (!t || (task.status !== "open" && task.status !== "done"))) can.push("edit-task", "stop-run");
@@ -2544,8 +2566,9 @@ export class TeamWork {
           found: this.foundAs(row),
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live && !adrift,
-          waits: waits(),
-          listed: withUntold(listed()),
+          waits: waited,
+          folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
+          listed: shown,
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal

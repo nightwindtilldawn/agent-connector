@@ -444,6 +444,12 @@ export interface TeamPlansDeps {
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionListing>;
   /**
+   * Whether a look at the folders a session is at work in could be made now (`TeamBaselines.suitability`), in words
+   * for the card: what stops it and what to do, null when nothing does, undefined when that can't be told. Team offers
+   * a task only to a session whose folders it could look at first. Without it the card says nothing of folders.
+   */
+  workFolder?: (session: string) => Promise<string | null | undefined>;
+  /**
    * The claim's and the review's own rules and the ledger's reading of a session's trust (WorkClaims.planReview).
    * Asked once for each card, and once in the approving transaction: what it returns reads each folder once.
    */
@@ -863,8 +869,23 @@ export class TeamPlans {
     return { run, needsPlan: this.needsPlan(run), plans: this.list(run), card: waiting ? this.cardNow(waiting.id, listings) : null };
   }
 
-  /** Asks each session's integration for it as it is now, outside any transaction. */
+  /**
+   * Asks each session's integration for it as it is now, outside any transaction, and of the folders it is at work
+   * in whether a look at them could be made, which an offer to it waits for. Those are asked for together: each can
+   * take as long as an offer waits.
+   */
   private async listSessions(sessions: readonly string[], listings: Map<string, SessionListing>) {
+    const folders = Promise.all(
+      sessions.map(async (session) => {
+        try {
+          const said = await this.deps.workFolder?.(session);
+          if (said === undefined) this.workFolders.delete(session);
+          else this.workFolders.set(session, said);
+        } catch {
+          this.workFolders.delete(session);
+        }
+      }),
+    );
     for (const session of sessions) {
       const principal = principalOf(session);
       let listing: SessionListing = { unavailable: true };
@@ -873,7 +894,11 @@ export class TeamPlans {
       } catch {}
       listings.set(session, listing);
     }
+    await folders;
   }
+
+  /** What stops a look at each session's folders, as last asked for a card (`workFolder`). None for one that couldn't be told. */
+  private readonly workFolders = new Map<string, string | null>();
 
   /** The card of one revision as the ledger stands, with each named session's listing as it was read before. */
   private cardNow(plan: string, listings: ReadonlyMap<string, SessionListing>): PlanCard {
@@ -1042,6 +1067,9 @@ export class TeamPlans {
             "It is designated to review here, but couldn't use that now: Agent Connector can't verify the folder it is in as the one it was designated for.",
           );
       }
+      // Only of a session the plan names to do a task: no folder is looked at for a review.
+      const folder = does.length ? this.workFolders.get(session) : null;
+      if (folder) cannotActYet.push(folder);
       cannotActYet.push(...(unable.get(session) ?? []));
       return {
         session,

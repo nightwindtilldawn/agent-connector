@@ -1813,6 +1813,11 @@ export interface TeamTaskView {
    */
   waits: string | null;
   /**
+   * While it waits for a look at its session's folders, or is listed for that (`folder-unread`): what stopped the last
+   * look at one of them, with the folder. Null while that isn't so, or no look there has failed yet.
+   */
+  folder: TeamFolderBlocker | null;
+  /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
@@ -2292,3 +2297,26 @@ export interface OrganizationResult {
   /** What the owner should know of what was done. */
   notes: string[];
 }
+
+/**
+ * Why a folder a session works in couldn't be looked at before a task is offered to it or completed there, with the
+ * folder that was looked at (its checkout's root):
+ * - `too-many-entries`: it holds more files and folders than a look may read (`limit`), outside what a look passes by:
+ *   dependency folders, build output, caches, and checkouts of their own inside it. `most`: of what it had read when
+ *   it stopped, the folder right inside it that held the most, with how many (null when none held any). `nested`: the
+ *   checkouts inside it that it had passed by until then.
+ * - `too-slow`: a step took longer than it may (`ms`): reading the folder (`files`), the snapshot's own git command
+ *   (`snapshot`), git's list of tracked files (`git`), or the whole look, for longer than an offer waits (`wait`).
+ * - `unreadable`: a folder inside it couldn't be read (`path`, from the folder; `error`: the system's code).
+ * - `snapshot-failed`: git couldn't take the snapshot, for another reason than time (`error`: what git said).
+ * - `failed`: the look failed for another reason (`error`: its first line, or what git said).
+ * - `unplaced`: which project the folder is in couldn't be read.
+ */
+export type TeamFolderBlocker = { folder: string } & (
+  | { code: "too-many-entries"; limit: number; nested: number; most: { path: string; entries: number } | null }
+  | { code: "too-slow"; step: "files" | "snapshot" | "git" | "wait"; ms: number }
+  | { code: "unreadable"; path: string; error: string }
+  | { code: "snapshot-failed"; error: string }
+  | { code: "failed"; error: string }
+  | { code: "unplaced" }
+);

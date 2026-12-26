@@ -6,6 +6,7 @@ import type {
   ProjectWorkSettings,
   ProposalView,
   TeamFinding,
+  TeamFolderBlocker,
   TeamPlan,
   TeamPlanState,
   TeamTaskView,
@@ -672,11 +673,66 @@ const STARTS: Record<string, string> = {
   "folder-unread": "It is offered once its session's folders have been looked at.",
 };
 
+/**
+ * What stopped the look at a session's folder that an offer waits for, by the engine's code for it (`folder`, a
+ * TeamFolderBlocker): the state in short, what was found, and what the owner can do. The folder is named, since a
+ * session can be at work in more than one.
+ */
+export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: string; recovery: string } {
+  const seconds = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
+  const elsewhere = "open a session for this task in a checkout of its own, such as a new Git worktree, and name that session here";
+  if (b.code === "too-many-entries")
+    return {
+      label: "Its folder holds too much to look through",
+      found: `${b.folder} holds more than ${b.limit.toLocaleString("en-US")} files and folders, not counting dependency folders, build output and other checkouts inside it.${b.most ? ` Of what was read, most is under ${b.most.path} (${b.most.entries.toLocaleString("en-US")}).` : ""}`,
+      recovery: `Move what fills the folder out of it, or ${elsewhere}.`,
+    };
+  if (b.code === "too-slow") {
+    const step = { files: "Reading", git: "Git's list of the files in", snapshot: "The snapshot of", wait: "" }[b.step];
+    return {
+      label: "Its folder takes too long to look at",
+      found:
+        b.step === "wait"
+          ? `A look at ${b.folder} took ${seconds(b.ms)}, longer than an offer waits for one.`
+          : `${step} ${b.folder} took longer than ${seconds(b.ms)}.`,
+      recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+    };
+  }
+  if (b.code === "unreadable")
+    return {
+      label: "A folder of its session can't be read",
+      found: `${b.path ? `${b.path} in ${b.folder}` : b.folder} couldn't be read (${b.error}).`,
+      recovery: "Check that it is there and that Agent Connector may read it. Team tries again by itself.",
+    };
+  if (b.code === "unplaced")
+    return {
+      label: "Its folder isn't in a project",
+      found: `Which project ${b.folder} is in couldn't be read.`,
+      recovery: "Check that the folder is in one of your projects, or name another session.",
+    };
+  if (b.code === "failed")
+    return {
+      label: "The look at its folder failed",
+      found: `The look at ${b.folder} failed: ${b.error}`,
+      recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+    };
+  return {
+    label: "Its folder's snapshot failed",
+    found: `Git couldn't take a snapshot of ${b.folder}: ${b.error}`,
+    recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+  };
+}
+
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */
 export function waitsAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.waits || work.listed || !runOpen(data)) return null;
   if (work.waits === "completion") return "It completes by itself in a moment.";
+  // Said with what was found: the owner needn't wait ten minutes to learn that the folder is the wrong one.
+  if (work.waits === "folder-unread" && work.folder) {
+    const block = folderBlockAs(work.folder);
+    return `${STARTS["folder-unread"]} The last look couldn't be made: ${block.found} ${block.recovery}`;
+  }
   const [starts, completes] = [STARTS[work.waits], COMPLETES[work.waits]];
   // Some codes can be said of both. One that is held has begun.
   if (starts && !(completes && work.claim?.state === "active")) return starts;
@@ -841,6 +897,16 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
     return { label: "Can't hand in its work", says: cannotReport(sessionName(data, task.holder), listed.last), settles: ["end-claim"], talk: null };
   if (listed.reason === "worker-cannot-claim")
     return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
+  const block = listed.reason === "folder-unread" ? workOf(data, task)?.folder : null;
+  if (block) {
+    const { label, found, recovery } = folderBlockAs(block);
+    return {
+      label,
+      says: `Team looks at a session's folder before it offers a task there, so that what changed earlier isn't taken for the task's work. It couldn't: ${found} ${recovery} The task is offered by itself once the folder can be looked at.`,
+      settles: [],
+      talk: null,
+    };
+  }
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) {

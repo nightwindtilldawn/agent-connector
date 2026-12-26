@@ -16,9 +16,13 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, parse, resolve } from "node:path";
+import { isAbsolute, join, parse, relative, resolve } from "node:path";
 
 const MAX_FILES = 20_000;
+/** How long one git command of a snapshot may take. */
+export const SNAPSHOT_MS = 30_000;
+/** How long git may take to say which worktrees a repository has. Past that a snapshot is taken as before, with none left out. */
+const WORKTREES_MS = 5_000;
 /** Per file and in all, how much diff text a turn keeps for the page. */
 const PATCH_FILE_LIMIT = 30_000;
 const PATCH_TOTAL_LIMIT = 300_000;
@@ -127,14 +131,42 @@ export function untrackable(cwd: string | null | undefined): string | undefined 
   return undefined;
 }
 
-function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024): Promise<string> {
-  return new Promise((ok, fail) =>
-    execFile(
+function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024, input?: string): Promise<string> {
+  return new Promise((ok, fail) => {
+    const child = execFile(
       "git",
       ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=off", ...args],
-      { env: { ...process.env, ...env }, maxBuffer, timeout: 30_000, windowsHide: true },
+      { env: { ...process.env, ...env }, maxBuffer, timeout: SNAPSHOT_MS, windowsHide: true },
       (error, stdout) => (error ? fail(error) : ok(stdout)),
-    ),
+    );
+    if (input !== undefined) {
+      // Git may be gone before it has read it all: the command's own failure says so.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
+  });
+}
+
+/**
+ * The linked worktrees of a folder's own repository that lie inside the folder, each by its path from it. Git's own
+ * list says which they are (`git worktree list`), whatever they are called and wherever in the folder they stand. Their
+ * files are those of another checkout, which has snapshots of its own. None where the folder is in no repository, git
+ * can't say (one from before 2.36 has no way to name a path as it is), or that takes too long: the snapshot is then
+ * taken as it always was.
+ */
+export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[]> {
+  const root = resolve(cwd);
+  // The folder's own repository, never the store a snapshot is taken into.
+  const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined };
+  return new Promise((done) =>
+    execFile("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root, env, timeout: ms, windowsHide: true }, (error, out) => {
+      if (error) return done([]);
+      const inside = out
+        .split("\0")
+        .flatMap((line) => (line.startsWith("worktree ") ? [relative(root, resolve(line.slice(9)))] : []))
+        .filter((path) => path && !path.startsWith("..") && !isAbsolute(path));
+      done([...new Set(inside.map((path) => path.replaceAll("\\", "/")))].sort());
+    }),
   );
 }
 
@@ -205,7 +237,19 @@ export class WorkspaceSnapshots {
         mkdirSync(join(gitDir, "info"), { recursive: true });
         writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
       }
-      await run(["add", "-A", "--ignore-errors"], env).catch((error) => {
+      // Another checkout inside this one is left out: git would take it in as one entry that changes whenever
+      // somebody commits there, and has to open each of them to do so. Named from the top (":(top)" alone is all of
+      // the folder), since git reads a path from wherever it was started, and that is not the folder. What an earlier snapshot took in of them stays as it is, and so never differs.
+      const nested = await nestedWorktrees(cwd);
+      const added = nested.length
+        ? run(
+            ["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            env,
+            undefined,
+            [":(top)", ...nested.map((path) => `:(top,exclude,literal)${path}`)].join("\0") + "\0",
+          )
+        : run(["add", "-A", "--ignore-errors"], env);
+      await added.catch((error) => {
         if (whole) throw error;
       });
       const files = Number((await run(["ls-files", "--cached", "-z"], env)).split("\0").filter(Boolean).length);

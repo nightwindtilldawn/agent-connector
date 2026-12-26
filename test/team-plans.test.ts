@@ -1976,6 +1976,37 @@ test("a refused plan is told where it is wrong and never what it said, and the s
 
 // ---- the card ----
 
+test("the card says of a session named to do a task that its folder can't be looked at, and of a reviewer nothing", async () => {
+  const { s, run } = await lane();
+  const asked: string[] = [];
+  const said: Record<string, string | null | undefined> = { "alpha:a4": null, "beta:b2": "Its folder is full." };
+  (s.plans as unknown as { deps: { workFolder?: (session: string) => Promise<string | null | undefined> } }).deps.workFolder = async (session) => {
+    asked.push(session);
+    return said[session];
+  };
+  const facts = async () => (await s.plans.card(s.waiting(run.id).id)).sessions;
+  const of = (all: Awaited<ReturnType<typeof facts>>, session: string) => all.find((f) => f.session === session)!.cannotActYet;
+  let all = await facts();
+  assert.deepEqual(
+    [asked.sort(), of(all, "alpha:a4"), of(all, "beta:b2")],
+    [["alpha:a4", "beta:b2"], [], []],
+    "the worker's can be, and no review waits for a look",
+  );
+  // The worker's folder holds too much: the owner reads that before approving, with what to do.
+  said["alpha:a4"] = "Team couldn't look at its folder, so no task would be offered to it there: it holds too much. Open a session in a worktree.";
+  all = await facts();
+  assert.deepEqual(of(all, "alpha:a4"), [said["alpha:a4"]]);
+  // It doesn't stand in the way of approving: the owner can name another session afterwards, and the task waits.
+  assert.equal((await s.plans.card(s.waiting(run.id).id)).approvable, true);
+  // Where it can't be told, or the check itself fails, nothing is said of the folder.
+  said["alpha:a4"] = undefined;
+  assert.deepEqual(of(await facts(), "alpha:a4"), []);
+  (s.plans as unknown as { deps: { workFolder?: unknown } }).deps.workFolder = async () => {
+    throw new Error("no look");
+  };
+  assert.deepEqual(of(await facts(), "alpha:a4"), []);
+});
+
 test("the card asks the review's own check whether a named reviewer's designation can be used from where the session is", async () => {
   const { s, id, reviewer, run } = await lane();
   const fact = async () => (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "beta:b2")!;

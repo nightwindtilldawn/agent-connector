@@ -41,16 +41,17 @@ import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import type { TeamFinding } from "./api-types.ts";
+import type { TeamFinding, TeamFolderBlocker } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
 import { isArchive } from "./files.ts";
+import { checkoutRoot } from "./messaging/git-project.ts";
 import { canonicalPath, type FolderPlace } from "./messaging/projects.ts";
 import { changedFile, sensitiveConcern } from "./team-sensitive.ts";
 import { judgedBeside, workedBeside } from "./team-beside.ts";
 import { type FoldersLooked, loggedFolder, noteFolders, type TeamFolders } from "./team-work.ts";
 import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
-import { SKIPPED_FOLDERS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
+import { SKIPPED_FOLDERS, SNAPSHOT_MS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
 
 type File = TeamFinding["files"][number];
 /**
@@ -196,35 +197,145 @@ export function trackedFiles(folder: string, repository: string, ms = SCAN_LIMIT
 }
 
 /**
- * Every file under a folder whose path always needs the owner (src/team-sensitive.ts), with its size and the time it
- * was modified. Dependency folders, build output, caches and .git are passed by, and links aren't followed. Null when
- * it couldn't look through all the rest: too much of it, too slow, or a folder that can't be read. `place`: the
- * folder's own path from the repository's root, which its files' paths are judged from. `tracked`: files that are
- * looked for wherever they are, also in what is otherwise passed by. One whose path isn't sensitive is only THERE.
+ * Why a folder couldn't be looked at, so that the owner can be told which it is and what to do about it:
+ * - `too-many-entries`: the walk met more files and folders than it may read (`limit`), outside what it passes by.
+ *   `most`: the folder right inside it that held the most of what was read until then, which is where to look first.
+ *   `nested`: the checkouts of their own inside the folder that were passed by until then, which is not what filled it.
+ * - `too-slow`: a step took longer than it may: the walk (`files`), the snapshot's own git command (`snapshot`), git's
+ *   list of tracked files (`git`), or the whole look, for longer than an offer waits (`wait`).
+ * - `unreadable`: a folder inside it couldn't be read (`path`, from the folder; `error`: the system's code).
+ * - `snapshot-failed`: git couldn't take the snapshot, for another reason than time (`error`: what git said).
+ * - `failed`: anything else that kept the look from being made (`error`: its first line, or what git said).
+ * - `unplaced`: which project the folder is in couldn't be read.
  */
-export async function watchedFiles(
+export type LookBlocker = TeamFolderBlocker;
+
+/** What the owner can do about a blocker, in one or two sentences, after `blockerSaid`. */
+export function blockerRecovery(b: LookBlocker): string {
+  const elsewhere = "open a session for it in a checkout of its own, such as a new Git worktree, and name that session";
+  if (b.code === "too-many-entries") return `Move what fills the folder out of it, or ${elsewhere}.`;
+  if (b.code === "too-slow") return `Team tries again by itself. If it stays so, ${elsewhere}.`;
+  if (b.code === "unreadable") return "Check that the folder is there and that Agent Connector may read it. Team tries again by itself.";
+  if (b.code === "unplaced") return "Check that the folder is in one of your projects.";
+  return `Team tries again by itself. If it stays so, ${elsewhere}.`;
+}
+
+/** How long a plan's card goes by the last look at a folder before it looks again. */
+const SUITABILITY_MS = 60_000;
+/** How long a plan's card waits for a look it began. */
+const SUITABILITY_WAIT_MS = 1_500;
+
+/** A blocker in one sentence, for a card that is written here (the plan's). The page words a task's own from the codes. */
+export function blockerSaid(b: LookBlocker): string {
+  const seconds = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
+  if (b.code === "too-many-entries")
+    return `${b.folder} holds more than ${b.limit.toLocaleString("en-US")} files and folders outside dependency folders, build output and other checkouts inside it${b.most ? `, most of those read under ${b.most.path}` : ""}.`;
+  if (b.code === "too-slow")
+    return b.step === "wait"
+      ? `a look at ${b.folder} took ${seconds(b.ms)}, longer than an offer waits for one.`
+      : `${b.step === "files" ? "reading" : b.step === "git" ? "git's list of the files in" : "the snapshot of"} ${b.folder} took longer than ${seconds(b.ms)}.`;
+  if (b.code === "unreadable") return `${b.path ? `${b.path} in ` : ""}${b.folder} couldn't be read (${b.error}).`;
+  if (b.code === "unplaced") return `which project ${b.folder} is in couldn't be read.`;
+  if (b.code === "failed") return `the look at ${b.folder} failed (${b.error}).`;
+  return `git couldn't take a snapshot of ${b.folder} (${b.error}).`;
+}
+/** A `LookBlocker` without its folder: what the walk itself can say. */
+export type ScanStop =
+  | { code: "too-many-entries"; limit: number; nested: number; most: { path: string; entries: number } | null }
+  | { code: "too-slow"; step: "files"; ms: number }
+  | { code: "unreadable"; path: string; error: string };
+/** What a walk found: the watched files, how many entries it read, and the checkouts of their own it passed by. */
+export interface Scan {
+  found: Map<string, string>;
+  entries: number;
+  nested: string[];
+}
+
+/** How a walk reads what is on the disk. A test of a folder too large to make gives its own. */
+export interface ScanReads {
+  list(folder: string): Promise<ReadonlyArray<{ name: string; isDirectory(): boolean }>>;
+  stat(file: string): Promise<{ size: number; mtimeMs: number }>;
+  /** Whether a folder with a .git in it is a checkout of its own (`checkoutRoot`). */
+  checkout(folder: string): boolean;
+}
+const DISK: ScanReads = { list: (folder) => readdir(folder, { withFileTypes: true }), stat: (file) => lstat(file), checkout: checkoutRoot };
+
+/** A look that failed, with why in a form that can be shown (`blocker`). */
+export class LookFailure extends Error {
+  readonly blocker: LookBlocker;
+  constructor(blocker: LookBlocker, said: string) {
+    super(said);
+    this.name = "LookFailure";
+    this.blocker = blocker;
+  }
+}
+
+/** Whether a child process was ended because it ran out of its time (execFile's `timeout`). */
+const ranOut = (error: unknown) => (error as { killed?: boolean }).killed === true || (error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+/**
+ * An error in one line, for the owner. Of a git command that failed, that is what git said of it ("fatal: ..."), not
+ * the command that was run: Node puts the command first and what it wrote after.
+ */
+export function firstLine(error: unknown): string {
+  const lines = String((error as Error).message ?? error)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[0] ?? "").slice(0, 200);
+}
+
+/**
+ * Every file under a folder whose path always needs the owner (src/team-sensitive.ts), with its size and the time it
+ * was modified. Dependency folders, build output, caches and .git are passed by, and links aren't followed. `place`:
+ * the folder's own path from the repository's root, which its files' paths are judged from. `tracked`: files that are
+ * looked for wherever they are, also in what is otherwise passed by. One whose path isn't sensitive is only THERE.
+ *
+ * A checkout of its own inside the folder is passed by, with everything in it: a linked worktree of this repository
+ * or of another, or a repository cloned there. Git says which folders are (`checkoutRoot`), not their names. Its files
+ * aren't this checkout's: a look at that checkout shows them, and it is looked at for the sessions that work there. A
+ * submodule is no such thing: git tracks its files for this checkout (`tracked` holds them), so it is walked as ever.
+ *
+ * Where it couldn't look through all the rest, it says which of three stopped it (`ScanStop`).
+ */
+export async function scanWatched(
   root: string,
   limits: ScanLimits = SCAN_LIMITS,
   place = "",
   tracked: readonly string[] = [],
-): Promise<Map<string, string> | null> {
+  reads: ScanReads = DISK,
+): Promise<Scan | ScanStop> {
   const found = new Map<string, string>();
   // By lower case, as Windows finds them: git keeps a name as it was added.
   const known = new Set(tracked.map((path) => path.toLowerCase()));
   const around = new Set<string>();
   for (const path of known)
     for (let end = path.lastIndexOf("/"); end > 0 && !around.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) around.add(path.slice(0, end));
-  const until = performance.now() + limits.ms;
+  const began = performance.now();
+  const until = began + limits.ms;
   let left = limits.entries;
+  const nested: string[] = [];
+  const under = new Map<string, number>();
   const gone = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
   // `passed`: it is passed by, but for the tracked files in it.
   const folders = [{ at: "", passed: false }];
   for (let next = folders.pop(); next; next = folders.pop()) {
     const { at, passed } = next;
     try {
-      const entries = await readdir(join(root, at), { withFileTypes: true });
+      const entries = await reads.list(join(root, at));
+      // Another checkout's root, with no file in it that git tracks for this one: none of it is counted or read.
+      if (at && !around.has(at.toLowerCase()) && entries.some((entry) => entry.name.toLowerCase() === ".git") && reads.checkout(join(root, at))) {
+        nested.push(at);
+        continue;
+      }
       left -= entries.length;
-      if (left < 0 || performance.now() > until) return null;
+      // Counted for the folder right inside the root that it is in, to say where most of it is.
+      const top = at.split("/", 1)[0];
+      if (top) under.set(top, (under.get(top) ?? 0) + entries.length);
+      if (left < 0) {
+        const [path, most] = [...under].reduce((a, b) => (b[1] > a[1] ? b : a), ["", 0]);
+        return { code: "too-many-entries", limit: limits.entries, nested: nested.length, most: most ? { path, entries: most } : null };
+      }
+      if (performance.now() > until) return { code: "too-slow", step: "files", ms: Math.round(performance.now() - began) };
       for (const entry of entries) {
         const path = at ? `${at}/${entry.name}` : entry.name;
         const name = path.toLowerCase();
@@ -235,7 +346,7 @@ export async function watchedFiles(
         }
         if (passed && !known.has(name)) continue;
         if (sensitiveConcern(place ? `${place}/${path}` : path)) {
-          const file = await lstat(join(root, path)).catch((error) => {
+          const file = await reads.stat(join(root, path)).catch((error) => {
             if (gone(error)) return null;
             throw error;
           });
@@ -244,10 +355,21 @@ export async function watchedFiles(
       }
     } catch (error) {
       // Removed while it was being looked through: what was in it is gone. Anything else can't be known.
-      if (!at || !gone(error)) return null;
+      if (!at || !gone(error)) return { code: "unreadable", path: at, error: String((error as NodeJS.ErrnoException).code ?? "unknown") };
     }
   }
-  return found;
+  return { found, entries: limits.entries - left, nested };
+}
+
+/** `scanWatched`, for whoever only asks whether it could: the watched files, or null where it couldn't look through all of it. */
+export async function watchedFiles(
+  root: string,
+  limits: ScanLimits = SCAN_LIMITS,
+  place = "",
+  tracked: readonly string[] = [],
+): Promise<Map<string, string> | null> {
+  const scan = await scanWatched(root, limits, place, tracked);
+  return "found" in scan ? scan.found : null;
 }
 
 export class TeamBaselines implements TurnMeasurer, TeamFolders {
@@ -269,6 +391,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   private readonly real = new Map<string, string | null>();
   /** Looks begun so far. */
   private begun = 0;
+  /** How the last look at each checkout went, by its key: when (on the steady clock), how long it took, and what stopped it if anything did. */
+  private readonly outcomes = new Map<string, { at: number; ms: number; blocker: LookBlocker | null }>();
   /** Per folder: how many had been begun when a turn there last ended. */
   private readonly lastEnded = new Map<string, number>();
   /** Per folder: one look at a time, so each is of a later state than the one before it. `next` hasn't begun yet. */
@@ -356,7 +480,10 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * Team is off there), so nothing is compared either. It throws where that can't be told now, or the look fails.
    */
   private async lookNow(folder: string): Promise<"seen" | "never"> {
-    if (this.deps.placeNow(folder) === undefined) throw new Error("which project it is in couldn't be read");
+    if (this.deps.placeNow(folder) === undefined) {
+      this.outcomes.set(this.keyOf(folder), { at: this.steady(), ms: 0, blocker: { code: "unplaced", folder } });
+      throw new LookFailure({ code: "unplaced", folder }, "which project it is in couldn't be read");
+    }
     // Asked first: that places the folder, so its checkout is known.
     const on = this.teamOn(folder);
     const root = this.rootOf(folder);
@@ -862,7 +989,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     if (line.next) return line.next;
     const mine = line.tail.then(() => {
       line.next = null;
-      return this.take(folder, key);
+      return this.timed(folder, key);
     });
     line.next = mine;
     line.tail = mine.then(
@@ -872,12 +999,82 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     return mine;
   }
 
+  /**
+   * Whether a task could be offered to a session where it is now, as far as its folders go, for a plan's card: what
+   * stops a look at one of them, null when nothing does, undefined when that can't be told: it has no folder that is
+   * known, or the first look at one is still going. A folder that wasn't looked at in the last minute is looked at
+   * now. The card waits a moment for that, not as long as an offer would: the owner's page waits for the card. A look
+   * that is over later tells the page, which then reads the card again. Only told: an offer goes by its own look.
+   */
+  async suitability(session: string): Promise<LookBlocker | null | undefined> {
+    const folders = this.foldersOf(session);
+    if (!folders.length) return undefined;
+    let unknown = false;
+    for (const folder of folders) {
+      const last = this.outcomes.get(this.keyOf(folder));
+      if (!last || this.steady() - last.at > SUITABILITY_MS) {
+        const look = this.lookNow(folder).then(
+          () => {},
+          () => {},
+        );
+        let late: NodeJS.Timeout | undefined;
+        const over = await Promise.race([
+          look.then(() => true),
+          new Promise<boolean>((done) => {
+            late = setTimeout(() => done(false), SUITABILITY_WAIT_MS);
+          }),
+        ]);
+        clearTimeout(late);
+        if (!over) void look.then(() => this.deps.onChange?.());
+        if (!over && !last) {
+          unknown = true;
+          continue;
+        }
+      }
+      const blocker = this.blockerOf(folder);
+      if (blocker) return blocker;
+    }
+    return unknown ? undefined : null;
+  }
+
+  /** A look, with how it went kept for whoever asks why a folder can't be looked at (`blockerOf`). */
+  private async timed(folder: string, key: string): Promise<Look> {
+    const began = performance.now();
+    try {
+      const look = await this.take(folder, key);
+      this.outcomes.set(key, { at: this.steady(), ms: Math.round(performance.now() - began), blocker: null });
+      return look;
+    } catch (error) {
+      const blocker: LookBlocker = error instanceof LookFailure ? error.blocker : { code: "failed", folder, error: firstLine(error) };
+      this.outcomes.set(key, { at: this.steady(), ms: Math.round(performance.now() - began), blocker });
+      throw error;
+    }
+  }
+
+  /**
+   * Why the last look at a folder's checkout failed, for the owner to be told: null when it didn't, undefined when
+   * none was made yet. A look that was made, but took longer than an offer waits for one, is too slow for an offer.
+   */
+  blockerOf(folder: string): LookBlocker | null | undefined {
+    const key = this.keyOf(folder);
+    const last = this.outcomes.get(key);
+    if (!last) return undefined;
+    if (last.blocker) return last.blocker;
+    return last.ms > (this.deps.waitMs ?? HANDOFF_WAIT_MS) ? { code: "too-slow", step: "wait", ms: last.ms, folder: this.rootOf(folder) } : null;
+  }
+
   private async take(folder: string, key: string): Promise<Look> {
     const n = ++this.begun;
     // What had ended by now changed nothing after this look.
     const ended = this.holds().filter((h) => h.key === key && h.ended);
     const finished = [...this.closing].filter((t) => t.at.has(key));
-    const tree = await this.deps.snapshots.snapshot(folder, { whole: true });
+    const tree = await this.deps.snapshots.snapshot(folder, { whole: true }).catch((error) => {
+      const said = firstLine(error);
+      throw new LookFailure(
+        ranOut(error) ? { code: "too-slow", step: "snapshot", ms: SNAPSHOT_MS, folder } : { code: "snapshot-failed", folder, error: said },
+        said,
+      );
+    });
     // Held from here on: the store may be tidied while the rest of the folder is looked through.
     const taking = {};
     this.taking.set(taking, { key, tree });
@@ -910,11 +1107,24 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const held = new Set(repository ? (await this.deps.snapshots.paths(folder, tree)).map((path) => path.toLowerCase()) : []);
     const { entries, ms } = this.deps.limits ?? SCAN_LIMITS;
     const until = performance.now() + ms;
-    const tracked = repository ? await trackedFiles(folder, repository, ms) : [];
+    const tracked = repository
+      ? await trackedFiles(folder, repository, ms).catch((error) => {
+          if (!ranOut(error)) throw error;
+          throw new LookFailure({ code: "too-slow", step: "git", ms, folder }, "git took too long to list the files it tracks there");
+        })
+      : [];
     const rest = tracked.filter((path) => !held.has(path.toLowerCase()));
-    const left = await watchedFiles(folder, { entries, ms: until - performance.now() }, this.placeIn(key), rest);
-    if (!left) throw new Error("the folder couldn't be looked through for the files its snapshots leave out");
-    return left;
+    const scan = await scanWatched(folder, { entries, ms: until - performance.now() }, this.placeIn(key), rest);
+    if (!("found" in scan))
+      throw new LookFailure(
+        { ...scan, folder },
+        scan.code === "too-many-entries"
+          ? `the folder holds more than ${scan.limit} files and folders outside what is passed by`
+          : scan.code === "too-slow"
+            ? `the folder took longer than ${Math.round(ms)} ms to look through`
+            : `a folder in it couldn't be read (${scan.path || "."}: ${scan.error})`,
+      );
+    return scan.found;
   }
 
   /**
@@ -1049,6 +1259,10 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       const file = changedFile(f, place);
       if (file.concern) files.push(file);
     }
+    // A checkout of its own inside the folder is passed by, so a look holds no file of it, and none is compared. Where
+    // a folder became one between two looks, the files seen in it before read as gone, which asks the owner: making
+    // a repository of a folder hides nothing that was seen there. The same holds once for a look made by an engine
+    // from before checkouts were passed by.
     const differ = [...new Set([...from.left.keys(), ...to.left.keys()])].filter((path) => from.left.get(path) !== to.left.get(path));
     if (!differ.length) return files;
     // A file the snapshots hold is compared by what it says, above: one written again with the same text didn't change.

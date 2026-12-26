@@ -823,6 +823,7 @@ export class WorkClaims {
       offered: deps.teamWork?.offered,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
+      folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
       reaches: deps.teamWork?.folders?.reaches && ((from, folder) => deps.teamWork!.folders!.reaches!(from, folder)),
       ownCalls: deps.teamWork?.ownCalls,
       causes: deps.teamWork?.causes,

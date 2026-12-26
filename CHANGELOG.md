@@ -16,6 +16,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - The Legacy Planning Board and its Settings link have retired. Both `?view=board` and
   `?view=board-legacy` now open the Task workspace, preserving saved session links and browser history.
 
+### Fixed
+
+- **Team can look at a main checkout that holds many worktrees.** A task named for a session in the project's main checkout was never offered: the folder held 285 worktrees and 217,000 files and folders, over the 100,000 a look may read, and the card said only "Its folder can't be looked at". A look now passes by the checkouts inside a folder, by what Git says they are and not by a folder name, and a snapshot leaves the linked worktrees inside it out. The limits are unchanged. The folder's own tracked files, deletions, files that always need you and submodules are looked at as before, and each worktree is still measured by itself. See [Checkouts inside a folder](docs/team.md#checkouts-inside-a-folder).
+- **A task that waits for its folder says why.** The card names the folder and what stopped the look: too many files, with the subfolder that holds most of them, a step that took too long, a folder that can't be read, or a snapshot Git couldn't take. It says what to do. A folder that holds too much is listed at the next pass, not after 10 minutes. A plan's card says the same of each session it names to do a task, before you approve.
+
 ### Added
 
 - **Claude Agent API billing, offline.** Try a sample prompt, a one-time edit decision, parallel requests and a missing usage report in Usage & Billing. Agents lists the requirements for live use. The [offline route](docs/api-funded-routes.md) checks Monitored Budget and gateway accounting on synthetic data. No live requests or credentials are enabled.
