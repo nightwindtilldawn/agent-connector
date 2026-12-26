@@ -381,6 +381,25 @@ test("benchmark window (review of #232): a wait that oversleeps a whole period m
   assert.deepEqual([out.started, out.missed], [2, 1]);
 });
 
+test("benchmark window (review of #232): a wait that wakes a millisecond early starts nothing before its slot", async () => {
+  // Slots at 0, 200 and 400, cutoff at 600. Every wait wakes one millisecond before it was asked to.
+  let time = 1000;
+  const starts = [];
+  const wait = async (ms) => void (time += Math.max(1, ms - 1));
+  const call = async (m) => (m.op === "admit" && starts.push(time - 1000), { ok: true });
+  const m = { startAt: 1000, endAt: 1600, seed: 9, own: "t", shared: "t", workload: { periodMs: 200, providerMs: 100 } };
+  const out = await agentLoop({ call, post: async () => ({}), wait, m, name: "a", now: () => time });
+  assert.deepEqual(starts.slice(0, 3), [0, 200, 400]);
+  assert.deepEqual([out.started, out.missed], [3, 0]);
+  assert.deepEqual(out.okMs, [0, 0, 0]);
+  // The same with five requests in a burst once a second: all five start at the slot, none before it.
+  time = 1000;
+  starts.length = 0;
+  const burst = await agentLoop({ call, post: async () => ({}), wait, m: { ...m, endAt: 3000, workload: { periodMs: 1000, burst: 5 } }, name: "b", now: () => time });
+  assert.deepEqual([...new Set(starts)], [0, 1000]);
+  assert.ok(burst.okMs.every((ms) => ms >= 0));
+});
+
 test("benchmark window (review of #232): the Engine resets and reads its figures by its own clock and reports the span", async (t) => {
   const l = ledger(t);
   l.task("t", 1e9);

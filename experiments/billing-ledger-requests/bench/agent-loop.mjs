@@ -16,7 +16,9 @@ const retryable = (r) => !r.ok && (r.reason === "busy" || r.reason === "unavaila
  * - the cutoff is checked before every request, so nothing starts at or after `endAt`;
  * - latency runs from the slot's scheduled time (from the call, when there is no schedule) to the answer;
  * - an answer at or after the cutoff is counted as late, apart from answers inside the window;
- * - every hold is settled whatever the time, and settlements begun after the cutoff are drain.
+ * - every hold is settled whatever the time, and settlements begun after the cutoff are drain;
+ * - a timer can wake a moment before its deadline, so every wait is a wait until the clock shows the deadline. No
+ *   request starts before its slot, and no latency is negative.
  */
 export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
   const w = m.workload;
@@ -40,7 +42,10 @@ export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
     mix: { shared: 0, duplicateAdmits: 0, duplicateReceipts: 0, duplicateRetryable: 0 },
     drainMs: 0,
   };
-  await wait(Math.max(0, m.startAt - now()));
+  const until = async (deadline) => {
+    while (now() < deadline) await wait(Math.max(1, deadline - now()));
+  };
+  await until(m.startAt);
   for (let slot = 0; ; slot++) {
     let scheduled;
     if (w.periodMs) {
@@ -50,7 +55,7 @@ export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
         out.missed += size;
         continue;
       }
-      await wait(Math.max(0, scheduled - now()));
+      await until(scheduled);
       // The wait itself can oversleep by a whole period. Then this slot is missed too, and the next one is looked at.
       if (now() >= scheduled + w.periodMs) {
         out.missed += size;
@@ -95,14 +100,14 @@ export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
         }
       }),
     );
-    await Promise.all([w.providerMs ? wait(w.providerMs) : null, w.events ? post("/event", {}) : null]);
+    await Promise.all([w.providerMs ? until(now() + w.providerMs) : null, w.events ? post("/event", {}) : null]);
     for (const { i, request: h } of held) {
       const receipt = { task: h.task, attempt: h.attempt, receipt: "r-" + h.attempt, cents: draw(m.seed, i, 4, h.ceiling + 1) };
       const began = now();
       let r = await call({ op: "settle", receipt });
       // A refused settlement is retried with the same receipt: the charge is real whatever the queue says.
       for (let tries = 0; retryable(r) && tries < 500; tries++) {
-        await wait(20);
+        await until(now() + 20);
         r = await call({ op: "settle", receipt });
       }
       if (began >= m.endAt) out.drainMs += now() - began;

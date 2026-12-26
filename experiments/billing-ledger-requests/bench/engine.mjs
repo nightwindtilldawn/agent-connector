@@ -38,6 +38,13 @@ let jitter = [],
 // The measured interval is kept by this process's own clock: figures are reset at `startAt` and read at `endAt` by
 // timers here, not when a request from the runner happens to be handled. A timer fires late while the event loop is
 // blocked, so what the figures really cover is reported with them: the span, and how late each end was.
+// A timer can fire a moment before its wall-clock deadline. Nothing is reset or read until the clock shows it.
+// `fn` is told how late it runs, which is then never negative.
+function at(deadline, fn) {
+  const left = deadline - Date.now();
+  if (left > 0) setTimeout(at, left, deadline, fn);
+  else fn(-left);
+}
 function reset() {
   jitter = [];
   writes = [];
@@ -105,18 +112,14 @@ const server = createServer((req, res) => {
     if (req.url === "/window") {
       const { startAt, endAt } = JSON.parse(body);
       taken = null;
-      setTimeout(() => {
-        const lateMs = Date.now() - startAt;
+      at(startAt, (resetLateMs) => {
         reset();
-        setTimeout(
-          async () => {
-            const figures = { ...read(), window: { resetLateMs: lateMs, readLateMs: Date.now() - endAt } };
-            figures.writer = service ? await service.stats() : null;
-            taken = figures;
-          },
-          Math.max(0, endAt - Date.now()),
-        );
-      }, Math.max(0, startAt - Date.now()));
+        at(endAt, async (readLateMs) => {
+          const figures = { ...read(), window: { resetLateMs, readLateMs } };
+          figures.writer = service ? await service.stats() : null;
+          taken = figures;
+        });
+      });
       return send({});
     }
     if (req.url === "/stats") {

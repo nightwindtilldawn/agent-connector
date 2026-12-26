@@ -80,7 +80,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     // span they really cover (engineWindowMs). The runs of 21 December in results.json were made before this: there
     // the runner asked for the reset and the read over HTTP, and the Engine answered when it got to them.
     await get(port, "/window", "POST", JSON.stringify({ startAt, endAt }));
-    await wait(Math.max(0, startAt - Date.now()));
+    while (Date.now() < startAt) await wait(Math.max(1, startAt - Date.now())); // a timer can wake a moment early
     for (let i = 0; Date.now() < endAt; i++) {
       let started = performance.now();
       await get(port, "/ping");

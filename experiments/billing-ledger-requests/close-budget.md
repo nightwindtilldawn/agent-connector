@@ -154,7 +154,7 @@ The six items of [architecture.md](architecture.md), as this direction changes t
 ## Limits of this evidence
 
 - The overshoot figures come from one fixed order of requests in one process, not from separate processes or real time. Request sizes and the 5,000-cent task are arbitrary. The bounds above are what generalizes.
-- The sync benchmark is 18 runs at 1 and 20 agents, one run per cell, which cannot establish how much a cell varies. Larger sizes were not run, because the machine had about 9 GB free that day and each agent process uses about 130 MB. Other work was running on the machine, and the runner was corrected after review, so these rows compare with each other and not with the tables of 21 December.
+- The sync benchmark is 18 runs at 1 and 20 agents, one run per cell, which cannot establish how much a cell varies. Larger sizes were not run, because the machine had about 9 GB free that day and each agent process uses about 130 MB. Other work was running on the machine, and the runner was corrected after review, so these rows compare with each other and not with the tables of 21 December. One later correction came after these 18 runs: every wait is now a wait until the clock shows its deadline, because a timer can wake about a millisecond early. No recorded row has a reset or a read before its deadline.
 - The simulated slow disk of the main benchmark was not used. It is a sleep inside every commit, which is exactly what an unsynced commit would not pay, so the result would have been assumed and not measured.
 - The close rules and unsynced commits were built for the main thread only.
 - The Engine stand-in is not the Engine, as in architecture.md.
