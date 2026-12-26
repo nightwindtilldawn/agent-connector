@@ -122,7 +122,7 @@ export function teamEffects(next: TeamMode, mode: AgentWriteMode, run: OpenRun =
   if (next === "off")
     return [runEnds(run) ?? "No team run is open here, so none ends.", "The Team page is no longer shown for this project. What it recorded is kept."];
   return [
-    "This project's page gets a Team view beside Workstreams, where you choose a leader and start a run.",
+    "Team opens for this project: you choose a leader there, and start a run when you want one.",
     "It starts nothing by itself, and gives no session a role.",
     ...(mode === "off" ? ["Agent claims are Off here. A run also needs them on Ask or Allow."] : []),
     ...(mode === "ask" ? [CLAIMS_IN_A_RUN] : []),

@@ -23,6 +23,10 @@
   color: var(--color-fg-primary);
 }
 .team--plain { display: flex; flex-direction: column; gap: var(--gap-stack); height: auto; padding: var(--space-6); overflow: visible; }
+/* Setting Team up (web/src/TeamSetup.tsx): one readable column, the project first. */
+.team-setup-body, .team-setup-steps { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; max-width: 44rem; }
+.team-setup-project { max-width: 24rem; }
+.team-setup-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team :is(h1, h2, h3, p, ol, ul, figure, blockquote) { margin: 0; }
 .team .ui-disclosure > summary { padding: 0; border-radius: var(--radius-sm); gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
 .team .ui-disclosure--section > summary { font-size: var(--font-size-md); color: var(--color-fg-primary); }

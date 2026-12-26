@@ -30,7 +30,8 @@ export function TeamRail({
   place: RoomPlace;
   onPlace: (next: Pick<RoomPlace, "stream" | "session">) => void;
   project: { id: string; name: string };
-  projects: ReadonlyArray<{ id: string; name: string }>;
+  /** The projects to choose among. One with Team off (`on: false`) is listed so that it can be set up, and says so. */
+  projects: ReadonlyArray<{ id: string; name: string; on?: boolean }>;
   onProject: (id: string) => void;
   /** Opens a session's own, complete conversation. Left out where there is none to open. */
   openSession?: (session: string) => void;
@@ -57,7 +58,7 @@ export function TeamRail({
           <Select label="Project" value={project.id} onChange={(e) => onProject(e.target.value)}>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {p.on === false ? `${p.name} · Team off` : p.name}
               </option>
             ))}
           </Select>

@@ -70,36 +70,41 @@ test("the Team view exists only where the owner turned Team on", () => {
   assert.equal(teamShown({} as ProjectWorkSettings), false);
 });
 
-test("the Team room, and each control that opens it, is drawn only under that check", () => {
+test("a room is drawn only for a project with Team on, and Team itself can always be opened", () => {
   const workbench = read("web/src/Workbench.tsx");
-  // The workbench hosts the room once, as the app's Team view, and gives it only the projects that have Team on.
+  // The workbench hosts the room once, as the app's Team view. It lists every project, each with whether Team is on
+  // by the page's one check (teamProjects in web/src/team-setup.ts), so a project with Team off can be found and set up.
   assert.equal(workbench.match(/<TeamRoom\b/g)?.length, 1);
   assert.doesNotMatch(workbench, /<TeamPage\b/);
-  assert.match(
-    workbench,
-    /if \(teamView\)\s+return \(\s*<TeamRoom\s+projects=\{projects\.filter\(\(p\) => teamShown\(board\.projects\.find\(\(b\) => b\.project === p\.id\)\)\)/,
-  );
-  // The room draws a page for one of those projects, and says so where there is none.
+  assert.match(workbench, /<TeamRoom\s+\/\/[^\n]*\n\s+projects=\{teamProjects\(projects, board\)\}/);
+  assert.match(read("web/src/team-setup.ts"), /on: teamShown\(board\.projects\.find\(\(b\) => b\.project === p\.id\)\)/);
+  // The room draws a page only for a project that has Team on. Any other gets its setup, and no project gets a way to add one.
   const room = read("web/src/TeamRoom.tsx");
   assert.equal(room.match(/<TeamPage\b/g)?.length, 1);
-  assert.ok(room.indexOf("if (!project)") > 0 && room.indexOf("if (!project)") < room.indexOf("<TeamPage"), "no project with Team on, no page");
-  assert.match(room, /No project has Team turned on\./);
+  assert.equal(room.match(/<TeamSetup\b/g)?.length, 1);
+  assert.ok(room.indexOf("if (!project?.on)") > 0 && room.indexOf("if (!project?.on)") < room.indexOf("<TeamPage"), "Team off, no page");
+  assert.ok(room.indexOf("if (!project?.on)") < room.indexOf("<TeamSetup") && room.indexOf("<TeamSetup") < room.indexOf("<TeamPage"));
+  // The setup draws nothing of the room and reads none of Team's answers: only the board the workbench already holds.
+  const setup = read("web/src/TeamSetup.tsx") + read("web/src/team-setup.ts");
+  assert.doesNotMatch(setup, /TeamPage|loadTeam|team-source|team-room|team-window|teamRuns|readRoom|localStorage/);
   // The project's page leads there only where that project's own setting is on.
   const check = workbench.indexOf("const teamOn = teamShown(board.projects.find((p) => p.project === project.id));");
   assert.ok(check > 0, "the project page reads the project's own setting");
   assert.ok(workbench.indexOf("{teamOn && onTeam && (") > check);
   assert.equal(workbench.match(/Open Team/g)?.length, 1);
-  // The app's navigation offers Team only while some project has it on, and the top bar draws nothing without that.
+  // The app's navigation offers Team from the first launch, whatever any project's setting, between the task
+  // workspace and the statistics, and the app reads nothing to do so.
   const app = read("web/src/App.tsx");
-  assert.match(app, /onOpenTeam=\{teamAnywhere \|\| view === "team" \? \(\) => openView\("team"\) : undefined\}/);
-  // Whether some project has it on is the workbench's to say, from the board it reads anyway. The app reads nothing
-  // for it: with Team off everywhere it asks the engine what it asked before Team, and nothing more.
+  assert.match(app, /onOpenTeam=\{\(\) => openView\("team"\)\}/);
+  assert.doesNotMatch(app, /teamAnywhere|onTeamProjects/);
+  assert.doesNotMatch(workbench, /teamAnywhere|onTeamProjects/);
   assert.doesNotMatch(app, /api\s*\.\s*workspace\(/);
-  assert.match(app, /onTeamProjects=\{setTeamAnywhere\}/);
-  assert.match(workbench, /const teamAnywhere = board \? board\.projects\.some\(teamShown\) : undefined;/);
-  assert.match(
-    read("web/src/TopBar.tsx"),
-    /\{onOpenTeam && \(\s*<button type="button" className=\{`icon-button\$\{teamOpen \? " on" : ""\}`\} aria-label="Team"/,
+  const bar = read("web/src/TopBar.tsx");
+  assert.match(bar, /\{onOpenTeam && \(\s*<button type="button" className=\{`icon-button\$\{teamOpen \? " on" : ""\}`\} aria-label="Team"/);
+  const at = (label: string) => bar.indexOf(`aria-label="${label}"`);
+  assert.ok(
+    at("Task workspace") > 0 && at("Task workspace") < at("Team") && at("Team") < at("Statistics"),
+    "Team stands between the workspace and the statistics",
   );
   // A visit never starts on it: only an address that names the Team view opens it, and the workbench's own addresses never do.
   assert.match(app, /url\.searchParams\.get\("view"\) === "team" && !url\.searchParams\.get\("session"\) \? "team" : viewAt\(url\)/);

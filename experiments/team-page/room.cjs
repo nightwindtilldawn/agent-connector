@@ -1,6 +1,6 @@
 // The preview window for `capture.mjs --only room`: the Team room (docs/team.md, "The Team room") in a hidden window
 // on a private engine. It takes the room's pictures at the sizes and in the themes its review asks for, presses what
-// the owner would press, and checks what the room promises: nothing of Team while Team is off, a composer that is
+// the owner would press, and checks what the room promises: no room while Team is off, a composer that is
 // always there, a leader chosen from the header, filters over the one conversation, a feed that keeps its place while
 // lines arrive, and columns that never push the page wider than its window.
 const { app, BrowserWindow, session } = require("electron");
@@ -134,11 +134,12 @@ app
       await wait(`document.querySelector(".team[data-state]")`, "the Team room");
     };
 
-    // ---- Team off: nothing of it, and nothing kept ----
+    // ---- Team off: the top bar offers it, its address shows the project's setup, and nothing of the room is drawn or
+    // kept (setup.cjs walks through the setup itself) ----
     await open({ web: "this", replies: true });
-    check(!(await run(`Boolean(document.querySelector('.topbar [aria-label="Team"]'))`)), "Team off: the top bar offers Team");
+    await wait(`document.querySelector('.topbar [aria-label="Team"]')`, "Team in the top bar with Team off");
     await load("?view=team");
-    await wait(says("No project has Team turned on."), "the room's empty state with Team off");
+    await wait(says("Set up Team for this project"), "the project's setup with Team off");
     check(!(await run(`Boolean(document.querySelector(".team-main, .team-rail, .team-compose"))`)), "Team off: a part of the room is drawn");
     check((await run(`Object.keys(localStorage).filter((k) => k.includes("team")).join(",")`)) === "", "Team off: the browser kept something of Team");
     await shot("room-team-off-light-1440x900");

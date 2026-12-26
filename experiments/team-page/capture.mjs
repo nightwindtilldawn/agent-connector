@@ -21,6 +21,9 @@
 // The modes above drive the page as it was before the Team room (window.cjs: the project page's "Project view" control
 // and the sections' old places). They have not been moved over to the room, and stop where they open the Team view.
 //
+// setup   Setting Team up from the Team destination (setup.cjs, by itself): Team in the top bar with Team off
+//         everywhere, the setup of a project, each step confirmed or kept, two projects with one of them off, and Team
+//         turned off again. setup-<what>-<theme>-<width>x<height>.png. With --against, before-….png of that build first.
 // room    The Team room as the app's own destination (room.cjs, in a window of its own, so it is asked for by itself):
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
@@ -57,6 +60,7 @@ process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
 process.env.AC_TEST_HOMES = dir;
 
 const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
+const { Projects } = await import("../../src/messaging/projects.ts");
 const { appBearer } = await import("../../app/engine.mjs");
 const { freePort } = await import("../../test/workbench-client.ts");
 const electron = args.electron ?? (await import("electron")).default;
@@ -65,7 +69,7 @@ const worlds = [];
 let world;
 
 /** A new private engine in a folder of the same name as every other's, with Team off and agents on, and the one task that puts its project on the board. */
-async function openWorld({ web = "this", team = true, replies = false } = {}) {
+async function openWorld({ web = "this", team = true, replies = false, bare = false } = {}) {
   const instance = randomBytes(16).toString("hex");
   const workbenchKey = randomBytes(32).toString("hex");
   const port = await freePort();
@@ -74,8 +78,11 @@ async function openWorld({ web = "this", team = true, replies = false } = {}) {
   await world.ready();
   // Its sessions do in seconds what takes agents hours. At the usual 10 task writes a minute, a fast walk would see
   // wake-ups held for that and a slow one wouldn't.
-  world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
-  world.task("help-pages", "Move the help pages");
+  // `bare`: as on a first launch. No project's settings were ever saved, and there is no task.
+  if (!bare) {
+    world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
+    world.task("help-pages", "Move the help pages");
+  }
   const origin = `http://127.0.0.1:${port}`;
   const bearer = appBearer(workbenchKey, { pid: process.pid, instance });
   const paired = await fetch(`${origin}/api/v1/workbench/pair-codes`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, origin } });
@@ -85,6 +92,10 @@ async function openWorld({ web = "this", team = true, replies = false } = {}) {
 
 // ---- the sessions' part ----
 
+/** The second project of the setup walk: a folder beside the first. */
+const second = () => join(world.project, "..", "Second shop");
+/** The third: registered, and never given a setting. */
+const fresh = () => join(world.project, "..", "Fresh shop");
 const runId = () => world.runs.list(world.project)[0].id;
 const taskId = (key) => world.runs.tasks(runId()).find((t) => t.key === key).task;
 const revision = (key) => world.state.task(taskId(key)).revision;
@@ -117,6 +128,53 @@ const proposeDone = (player, key, claim, summary) =>
 let more = 0;
 const steps = {
   "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
+  // ---- setting Team up from the Team destination (setup.cjs) ----
+  /** A second project, with agent claims on Ask, no session and Team off. */
+  "second-project": () => {
+    world.claims.setSettings(second(), { mode: "ask" });
+    world.changed();
+  },
+  "claims-off": () => {
+    world.claims.setSettings(world.project, { mode: "off" });
+    world.changed();
+  },
+  /**
+   * Another window sets the first project's agent claims to Allow and a corroborated session claims a task under it,
+   * and the page isn't told: it goes on showing what it read before. Answers with the claim.
+   */
+  "allow-and-claim-unseen": async () => {
+    world.claims.setSettings(world.project, { mode: "allow" });
+    world.task("stale-room", "Check the stale room");
+    return { claim: await world.claim("lead", "stale-room") };
+  },
+  /** How a claim stands in the ledger. */
+  claim: ({ claim }) => ({ ...world.db.prepare("SELECT state, basis FROM work_claims WHERE id = ?").get(claim) }),
+  /** A third project as a first launch has it: a registered folder whose settings were never saved, so the board has no row for it. */
+  "fresh-project": () => {
+    mkdirSync(fresh(), { recursive: true });
+    new Projects(world.db).register(fresh());
+    world.changed();
+  },
+  /** Team off in every project, as from Project details in another window. */
+  "team-off-everywhere": () => {
+    for (const project of [world.project, second(), fresh()]) world.claims.setSettings(project, { team: "off" });
+    world.changed();
+  },
+  /** What the engine has saved for the two projects: the page's own words are never the proof of it. */
+  saved: () => ({
+    // How many projects have settings saved at all: none on a first launch.
+    rows: world.claims.board().projects.length,
+    ...Object.fromEntries(
+      [
+        ["first", world.project],
+        ["second", second()],
+        ["fresh", fresh()],
+      ].map(([name, project]) => {
+        const { mode, team, organize, offers, acceptance } = world.claims.settings(project);
+        return [name, { project, mode, team, organize, offers, acceptance }];
+      }),
+    ),
+  }),
   /** The leader's own conversation since the run began. */
   talk: () => {
     world.say("lead", "owner", "Please start with the reset bug: it is what people write to us about.");
@@ -499,7 +557,7 @@ const steps = {
 
 let code = 0;
 try {
-  const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : "window.cjs")], {
+  const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : args.only === "setup" ? "setup.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     windowsHide: true,
     env: {
@@ -514,10 +572,11 @@ try {
       TEAM_PREVIEW_ROOM: args.room,
     },
   });
-  child.on("message", async ({ id, world: open, step }) => {
+  child.on("message", async ({ id, world: open, step, ...more }) => {
     try {
-      const answer = open ? await openWorld(open) : await steps[step]();
-      child.send({ id, answer: open ? answer : null });
+      // A step is given whatever else was sent with its name (the claim to look up, say).
+      const answer = open ? await openWorld(open) : await steps[step](more);
+      child.send({ id, answer: answer ?? null });
     } catch (error) {
       child.send({ id, error: String(error?.stack ?? error) });
     }
