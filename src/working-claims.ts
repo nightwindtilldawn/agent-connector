@@ -3181,16 +3181,18 @@ export class WorkClaims {
     let owner = target
       ? { project: target.project, run: target.run }
       : this.row<{ project: string; run: string | null }>(
-          `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run WHERE m.session=?
-       UNION ALL SELECT d.project,NULL FROM work_designations d JOIN team_parallel p ON p.project=d.project
-       JOIN work_project_settings s ON s.project=p.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
+          `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run
+        JOIN work_project_settings active ON active.project=r.project WHERE m.session=? AND active.team<>'off' AND active.mode<>'off'
+       UNION ALL SELECT d.project,NULL FROM work_designations d
+       JOIN work_project_settings s ON s.project=d.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
           session,
           session,
         );
-    if (!owner && this.row("SELECT 1 FROM team_parallel LIMIT 1")) {
+    if (!owner && this.row("SELECT 1 FROM work_project_settings WHERE mode<>'off' AND team<>'off' LIMIT 1")) {
       const cwd = this.row<{ cwd: string | null }>("SELECT cwd FROM sessions WHERE key=?", session)?.cwd;
       const project = cwd ? this.deps.projectOf(cwd) : null;
-      if (!project || executionMode(this.db, project) === "workstreams") owner = { project: project ?? "", run: null };
+      if (!project || this.row("SELECT 1 FROM work_project_settings WHERE project=? AND mode<>'off' AND team<>'off'", project))
+        owner = { project: project ?? "", run: null };
     }
     const blocked = reportedBlocked(this.db, session);
     if (!blocked && !owner) return undefined;
@@ -3206,7 +3208,7 @@ export class WorkClaims {
     this.handing.add(ref);
     return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
-      if (owner) {
+      if (owner && this.row("SELECT 1 FROM team_active_handoffs WHERE id=?", ref)) {
         if (uncertain) this.db.prepare("UPDATE team_prompt_handoffs SET uncertain=1 WHERE id=?").run(ref);
         else if (id === undefined) this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(ref);
         else {
@@ -3279,7 +3281,7 @@ export class WorkClaims {
   }
   /** What became of the owner's replies that are on their way, at each pass. */
   private followHandoffs() {
-    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_prompt_handoffs WHERE started=0")) {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>("SELECT * FROM team_active_handoffs WHERE started=0")) {
       if (this.handing.has(h.id)) continue;
       const split = h.session.indexOf(":");
       let state: string | undefined;

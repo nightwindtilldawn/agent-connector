@@ -94,7 +94,7 @@ export async function promptActivity(integrations: Integrations, session: string
 // can close the gap to a possibly delayed turn log. Never release a later handoff
 // that appeared while the client was being read. Open records still hold separately.
 export async function settleStarted(db: Db, integrations: Integrations): Promise<boolean> {
-  const rows = db.prepare("SELECT id,session,sent_at FROM team_prompt_handoffs WHERE started=1").all() as { id: string; session: string; sent_at: number }[];
+  const rows = db.prepare("SELECT id,session,sent_at FROM team_active_handoffs WHERE started=1").all() as { id: string; session: string; sent_at: number }[];
   const snapshot = Map.groupBy(rows, (r) => r.session);
   let changed = false;
   await Promise.all(
@@ -103,6 +103,7 @@ export async function settleStarted(db: Db, integrations: Integrations): Promise
       const idle = activity === "idle",
         known = activity !== "unknown";
       for (const h of held) {
+        if (!db.prepare("SELECT 1 FROM team_active_handoffs WHERE id=?").get(h.id)) continue;
         const result = idle
           ? db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND started=1").run(h.id)
           : db.prepare("UPDATE team_prompt_handoffs SET uncertain=? WHERE id=? AND started=1 AND uncertain<>?").run(Number(!known), h.id, Number(!known));

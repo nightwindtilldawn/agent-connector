@@ -860,7 +860,7 @@ export class TeamWakes {
    * else. Run from the engine's housekeeping. A recipient an earlier pass is still deciding for is left to that pass.
    */
   async tick(now = this.clock()): Promise<void> {
-    if (this.db.prepare("SELECT 1 FROM team_prompt_handoffs WHERE started=1 LIMIT 1").get() && (await settleStarted(this.db, this.deps.integrations)))
+    if (this.db.prepare("SELECT 1 FROM team_active_handoffs WHERE started=1 LIMIT 1").get() && (await settleStarted(this.db, this.deps.integrations)))
       this.deps.onChange?.();
     if (!this.active()) return;
     this.turned(now);

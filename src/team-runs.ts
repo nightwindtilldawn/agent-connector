@@ -387,9 +387,9 @@ export class TeamRuns {
 
   private unresolved(project: string) {
     return this.db
-      .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_prompt_handoffs h WHERE uncertain=1 AND
+      .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_active_handoffs h WHERE uncertain=1 AND
         (project=? OR (project='' AND (EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')
-          OR ((id LIKE 'retained:%' OR id LIKE 'journal:%') AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)))))
+          OR EXISTS(SELECT 1 FROM team_parallel WHERE project=?))))
         UNION ALL SELECT id,session,run,sent_at,project='' FROM team_unresolved_deliveries
           WHERE project=? OR (project='' AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)) ORDER BY sentAt`)
       .all(project, project, project, project, project);

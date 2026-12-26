@@ -62,6 +62,10 @@ export function teamExecutionSchema(db: Db) {
       uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT
     ) WITHOUT ROWID;
     CREATE INDEX team_prompt_handoffs_session ON team_prompt_handoffs(session);
+    -- An owner may turn Team off with a native call still in flight. Freeze its
+    -- Team records until the project is on again, including during recovery.
+    CREATE VIEW team_active_handoffs AS SELECT h.* FROM team_prompt_handoffs h
+      WHERE h.project='' OR EXISTS(SELECT 1 FROM work_project_settings s WHERE s.project=h.project AND s.team<>'off' AND s.mode<>'off');
     -- The journal's observation ends queueing but a turn may not have reached the log.
     -- Protect the session and its checkout until the client affirms it is idle.
     CREATE TRIGGER team_prompt_observed AFTER UPDATE OF state ON agent_messages
@@ -77,7 +81,9 @@ export function teamExecutionSchema(db: Db) {
           LEFT JOIN team_unbound_places l ON l.message=NEW.id
           LEFT JOIN team_runs r ON r.id=coalesce(b.run,b.single_run,m.run,m.previous)
           LEFT JOIN team_turns t ON t.run=r.id AND t.message=NEW.id
-          WHERE coalesce(l.project,r.project) IS NOT NULL;
+          WHERE (l.project='' OR EXISTS(SELECT 1 FROM work_project_settings s
+            WHERE s.project=coalesce(l.project,r.project) AND s.team<>'off' AND s.mode<>'off'))
+            AND NOT EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||NEW.id);
       END;
     -- The previous membership locates the owner who can reconcile a hold and
     -- tells us which project must wait to downgrade. It is never attribution.
@@ -101,7 +107,9 @@ export function teamExecutionSchema(db: Db) {
         INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain,folder)
           SELECT 'retained:'||OLD.id,d.project,d.session,NULL,d.sent_at,1,l.folder
           FROM team_unresolved_deliveries d LEFT JOIN team_unbound_places l ON l.message=d.message
-          WHERE d.message=OLD.id AND d.run IS NULL;
+          WHERE d.message=OLD.id AND d.run IS NULL
+            AND NOT EXISTS(SELECT 1 FROM team_prompt_handoffs WHERE id='retained:'||OLD.id)
+            AND (d.project='' OR EXISTS(SELECT 1 FROM work_project_settings s WHERE s.project=d.project AND s.team<>'off' AND s.mode<>'off'));
       END;
   `);
   for (const [suffix, action] of [
@@ -146,9 +154,23 @@ export function teamExecutionSchema(db: Db) {
   }
   db.exec(`
     CREATE TRIGGER team_target_policy AFTER UPDATE OF mode,team ON work_project_settings
-      WHEN NEW.project IN (SELECT project FROM team_parallel) AND (NEW.team <> OLD.team OR NEW.mode <> OLD.mode)
-        AND (NEW.team <> 'off' OR OLD.team <> 'off')
-      BEGIN INSERT INTO team_target_events(project,scope,cause) VALUES(NEW.project,NULL,'policy'); END;
+      WHEN (NEW.team <> OLD.team OR NEW.mode <> OLD.mode) AND (NEW.team <> 'off' OR OLD.team <> 'off')
+      BEGIN
+        INSERT INTO team_target_events(project,scope,cause)
+          SELECT NEW.project,NULL,'policy' WHERE NEW.project IN (SELECT project FROM team_parallel);
+        -- Finish record keeping at switch-off. Later observations, callbacks
+        -- and retention must not write Team records for a disabled project.
+        UPDATE team_prompt_handoffs SET uncertain=1 WHERE project=NEW.project AND receipt IS NULL AND started=0
+          AND (NEW.team='off' OR NEW.mode='off');
+        INSERT OR IGNORE INTO team_prompt_handoffs(id,project,session,run,sent_at,uncertain,folder)
+          SELECT 'retained:'||m.id,l.project,m.to_agent||':'||m.to_session,NULL,coalesce(m.accepted_at,m.created_at),1,l.folder
+          FROM team_unbound_places l JOIN agent_messages m ON m.id=l.message
+          WHERE l.project=NEW.project AND (NEW.team='off' OR NEW.mode='off')
+            AND m.state IN ('accepted','queued','uncertain')
+            AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=m.id)
+            AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions x WHERE x.message=m.id);
+        DELETE FROM team_unbound_places WHERE project=NEW.project AND (NEW.team='off' OR NEW.mode='off');
+      END;
     CREATE TRIGGER team_run_single BEFORE INSERT ON team_runs
       WHEN NEW.project NOT IN (SELECT project FROM team_parallel)
            AND EXISTS(SELECT 1 FROM team_runs WHERE project=NEW.project AND state <> 'ended')

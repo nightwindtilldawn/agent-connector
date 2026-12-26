@@ -43,7 +43,7 @@ import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { approvedRunTaskOf, freeMemoryMb, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
+import { approvedRunTaskOf, freeMemoryMb, leadingRefusal, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
@@ -162,6 +162,7 @@ function setup(
     betaProof?: () => BillingProof | Promise<BillingProof>;
     /** With betaProof: the meter beta's paid deliveries are followed by. */
     betaMeter?: Meter;
+    betaReplies?: AgentIntegration["replies"];
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -179,6 +180,7 @@ function setup(
   const access = new AgentAccess(db);
   const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a3: P2 });
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
+  if (opts.betaReplies) beta.integration.replies = opts.betaReplies;
   if (opts.betaProof) beta.integration.billing = { verify: opts.betaProof, ...(opts.betaMeter ? { meter: opts.betaMeter } : {}) };
   const billing = new Billing(db);
   const integrations = (opts.betaProof ? new Integrations({ billing }) : new Integrations()).register(alpha.integration).register(beta.integration);
@@ -194,8 +196,12 @@ function setup(
       return listed && "ok" in listed && listed.ok ? { workspace: listed.session.workspace } : null;
     },
     team: runs,
+    ...(opts.betaReplies && {
+      teamWork: { reply: (agent: string, session: string, id: string) => integrations.get(agent)?.replies?.status(session, id)?.state },
+    }),
     clock: () => ++now,
   });
+  if (opts.betaReplies) integrations.replying = (agent, session) => claims.replying(agent + ":" + session);
   const policy: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true, firstContactApproval: false, sendsPerMinute: 30, ...opts.policy };
   const messenger = new Messenger(db, integrations, {
     projects,
@@ -1150,6 +1156,66 @@ test("workstream delivery keeps the checkout reserved if evidence of a queued pr
   assert.equal(restarted.execution(project).mode, "single");
   s.db.close();
 });
+
+for (const route of ["plain", "legacy", "unplaced", "unknown before opt-in", "off"] as const)
+  test("workstream delivery tracks the desktop owner reply channel through " + route, async () => {
+    const unplaced = route === "unplaced" || route === "unknown before opt-in";
+    let state: "waiting" | "started" | "refused" = "waiting";
+    const s = setup({
+      betaProof: () => ({ source: "subscription", paidFallback: false }),
+      betaReplies: {
+        status: (_session, id) => ({ id, state }),
+        send: () => (unplaced ? { error: "after handoff", uncertain: true } : { id: "pending" }),
+      },
+    });
+    const p = s.ids.P1,
+      key = "beta:b2";
+    s.claims.setSettings(p, { team: "ask", mode: "ask" });
+    const enable = () => s.runs.setExecution(p, "workstreams", 0);
+    if (!unplaced) s.db.prepare("INSERT INTO sessions(key,agent,session_id,cwd,updated_at) VALUES(?,'beta','b2',?,1)").run(key, P1);
+    if (route === "unplaced") enable();
+    if (route === "legacy") await s.claims.designate(p, key, "leader-2");
+    const check = route === "legacy" ? () => leadingRefusal(s.runs, { project: p, run: null }, key)?.error : undefined;
+    assert.equal(check?.(), undefined);
+    const sent = await s.integrations.get("beta")!.replies!.send("b2", "desktop reply", undefined, undefined, check);
+    assert.equal(s.count("SELECT count(*) n FROM team_draining WHERE session='beta:b2'"), 1);
+    if (unplaced) {
+      if (route === "unknown before opt-in") enable();
+      assert.ok("error" in sent);
+      const [held] = s.runs.execution(p).unresolved!;
+      assert.equal(held.unplaced, 1);
+      assert.throws(() => deliveryRun(s.db, p, key), /Team session unavailable/);
+      s.beta.state.turn.b2 = true;
+      await assert.rejects(s.runs.resolveHandoff(p, held.id), { code: "stale" });
+      s.beta.state.turn.b2 = false;
+      await s.runs.resolveHandoff(p, held.id);
+      assert.equal(s.count("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff'"), 1);
+      assert.ok(deliveryRun(s.db, p, key));
+    } else {
+      assert.ok("id" in sent);
+      assert.throws(enable, { code: "run-open" });
+      if (route === "off") {
+        s.claims.setSettings(p, { team: "off", mode: "ask" });
+        const before = s.db.prepare("SELECT * FROM team_prompt_handoffs").all();
+        state = "refused";
+        s.claims.sweep();
+        assert.deepEqual(s.db.prepare("SELECT * FROM team_prompt_handoffs").all(), before);
+        s.claims.setSettings(p, { team: "ask", mode: "ask" });
+      }
+      state = route === "plain" ? "started" : "refused";
+      s.claims.sweep();
+      if (state === "started") {
+        s.beta.state.turn.b2 = true;
+        await settleStarted(s.db, s.integrations);
+        assert.throws(enable, { code: "run-open" });
+        s.beta.state.turn.b2 = false;
+        await settleStarted(s.db, s.integrations);
+      }
+      assert.equal(enable().mode, "workstreams");
+    }
+    assert.equal(s.count("SELECT count(*) n FROM team_turns"), 0);
+    s.db.close();
+  });
 
 test("workstream delivery carries a pending legacy or owner prompt across opt-in through client idle or explicit reconciliation", async () => {
   for (const source of ["owner", "ordinary", "upgrade"]) {
