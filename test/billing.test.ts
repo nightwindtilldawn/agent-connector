@@ -311,6 +311,26 @@ test("real queues cannot prove a spending ceiling, even with an owner limit", as
   db.close();
 });
 
+test("DeepSeek plugin presence never offers replies or a Provider Managed override", async (t) => {
+  const { db, policy } = fixture(t);
+  const registry = workbenchIntegrations(db, { deepseek: new ClaudeChannel("unused") });
+  const all = registry.all();
+  const dsh = registry.get("deepseek")!;
+  for (const reachable of [false, true]) {
+    for (const state of ["idle", "running", "closed"]) {
+      const footer = dsh.workbench!.footer!({ reachable, state } as any);
+      assert.equal(footer?.kind, "readonly");
+      assert.match(footer.title, /Continue in DeepSeek Harness/);
+    }
+  }
+  const before = policy.view(all);
+  assert.equal(before.providers.find((p) => p.id === "deepseek")?.providerManaged, false);
+  assert.ok(policy.change(owner, { provider: "deepseek", revision: before.revision, rule: delegatedRule, acceptProviderBilling: true }, all));
+  assert.equal(policy.view(all).revision, before.revision);
+  assert.ok("error" in (await dsh.replies!.send("s", "hidden")));
+  assert.equal((await dsh.delivery!.dispatch("s", { id: "1", text: "hidden" }, { mayWake: false })).state, "refused");
+});
+
 test("account signals inform the owner but never grant native execution or leak wallet and identity data", async (t) => {
   const f = fixture(t);
   const all = workbenchIntegrations(f.db, { claude: new ClaudeChannel("unused") }).all();
