@@ -204,14 +204,14 @@ app
         // An update opens to its details, in place.
         await run(`for (const d of document.querySelectorAll(".team-talk details")) d.open = true; void 0`);
         await shot(`room-details-${theme}-1440x900`);
-        // A workstream, then a session, filters the one conversation.
+        // A workstream has a conversation of its own, and a session its part of the team's.
         await click(row("Mobile app"), "the Mobile app workstream");
-        await wait(says("Only updates about Mobile app", ".team-filter"), "the workstream's filter");
-        check(!(await run(says("Reset email bug fixed", ".team-talk"))), "A workstream's filter shows another workstream's update");
-        check(await run(says("Get login stable by Friday", ".team-talk")), "A workstream's filter hides what the owner said");
+        await wait(says("Messages and updates for Mobile app.", ".team-filter"), "the workstream's conversation");
+        check(!(await run(says("Reset email bug fixed", ".team-talk"))), "A workstream's conversation shows another workstream's update");
+        check(!(await run(says("Get login stable by Friday", ".team-talk"))), "A workstream's conversation shows the run's goal, which is the project's");
         await shot(`room-workstream-${theme}-1440x900`);
         await click(row("Codex · Auth"), "the Codex · Auth session");
-        await wait(says("Only what Codex · Auth said", ".team-filter"), "the session's filter");
+        await wait(says("Team activity for Codex · Auth.", ".team-filter"), "the session's filter");
         check(await run(`document.querySelectorAll(".team-talk .team-msg").length === 1`), "A session's filter shows other sessions' updates");
         await shot(`room-agent-${theme}-1440x900`);
         await click(button("Show everything", ".team-filter"), "Show everything");
