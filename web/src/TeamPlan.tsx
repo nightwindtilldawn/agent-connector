@@ -1,7 +1,8 @@
 // The Team page's plan view: the revision that waits for the owner with everything the engine says about it, the
 // owner's edit of it, and the revisions before it. Approving names exactly the revision shown (docs/team.md, "Plans").
-import { useEffect, useId } from "react";
+import { Fragment, useEffect, useId } from "react";
 import { type PlanProposal, TEAM_LIMITS } from "../../src/api-types.ts";
+import { Markdown } from "./markdown.tsx";
 import type { PlanCard, TeamAction, TeamPageData } from "./team-contract.ts";
 import { LOST } from "./team-pick.ts";
 import {
@@ -108,7 +109,7 @@ function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: Pla
             {t.reviewer ? <Who data={data} session={t.reviewer} /> : "nobody named"}
             {t.dependencies.length > 0 && ` · After: ${quoted(t.dependencies.map(titleOf))}`}
           </span>
-          <span className="team-agent-text">{t.objective}</span>
+          <Markdown text={t.objective} />
           <ul className="team-reasons" aria-label="Done when">
             {t.acceptance.map((c, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: a criterion is its position, and two may read the same
@@ -119,6 +120,29 @@ function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: Pla
         </li>
       ))}
     </ol>
+  );
+}
+
+/** Approving makes the plan's text the terms of the work. It is drawn above for reading; this is what is approved, to the letter. */
+function ExactText({ card }: { card: PlanCard }) {
+  const purpose = card.workstream.kind === "create" && card.workstream.purpose;
+  return (
+    <Disclosure summary="Exactly as written">
+      <dl className="team-exact">
+        {purpose && (
+          <>
+            <dt>What the workstream is for</dt>
+            <dd>{purpose}</dd>
+          </>
+        )}
+        {card.plan.proposal.tasks.map((t) => (
+          <Fragment key={t.key}>
+            <dt>{t.title}</dt>
+            <dd>{t.objective}</dd>
+          </Fragment>
+        ))}
+      </dl>
+    </Disclosure>
   );
 }
 
@@ -142,6 +166,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
         <Said by={plan.author === "owner" ? "You" : "The leader"}>{card.workstream.purpose}</Said>
       )}
       <PlanTasks data={data} proposal={plan.proposal} card={card} />
+      <ExactText card={card} />
       {card.sessions.length > 0 && (
         <CardSection>
           <h3>Who it names</h3>
