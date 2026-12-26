@@ -39,10 +39,11 @@ export function deepseekIntegration(channel?: ClaudeChannel, log: SessionLog = (
     ...(channel && { turnEvidence: deepseekTurnEvidence(channel, log) }),
     workbench: {
       state: (_id, file, at) => (file ? (deepseekTurnOpen(file) && Date.now() - at < 30 * 60_000 ? "running" : "closed") : undefined),
+      // Presence supports requests and turn tracking, but the plugin cannot verify billing.
       footer: (s) =>
         s.reachable
-          ? { kind: "composer", queuesWhileWorking: true }
-          : { kind: "offline", title: "Not open in DeepSeek Harness · open it there to reply from here" },
+          ? { kind: "readonly", title: "Continue in DeepSeek Harness. Billing cannot be verified." }
+          : { kind: "offline", title: "Not open in DeepSeek Harness. Replies stay disabled even when connected." },
     },
   };
 }

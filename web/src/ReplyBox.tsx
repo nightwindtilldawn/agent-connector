@@ -1,10 +1,8 @@
 // The bottom of a conversation, by what the session can do now:
-// - active: a composer (Claude Code through its plugin, DeepSeek Harness
-//   through its plugin, Codex through its queue);
+// - active: a composer for a session that currently allows replies;
 // - ended: one line, "Session ended", with the command to resume it;
-// - not connected: one line saying what's missing (Claude Code's plugin not
-//   loaded in a running session; a DeepSeek session not open in the Harness);
-// - read-only: one line naming the agent (Grok CLI, Grok Bot; Codex when its
+// - not connected: one line saying what is missing, such as a plugin;
+// - read-only: one line naming the agent (DeepSeek Harness, Grok CLI, Grok Bot; Codex when its
 //   program can't be found).
 // Which state applies is decided exactly as before; only how it looks changed.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
