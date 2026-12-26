@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
-import { Actions, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
+import { Actions, Button, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
 type Preview = Awaited<ReturnType<typeof api.nativeOptions>>;
@@ -73,6 +73,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.reviewNative>>>();
   const [checking, setChecking] = useState(false);
   const asked = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the choice isn't read here; any change to it drops the last check
   useEffect(() => {
     asked.current++;
     setReview(undefined);
@@ -151,16 +152,14 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       <div className="orgForm">
         <p role="status">{error || "Waiting for the native conversation. Complete any setup prompts in the provider window."}</p>
         {error && (
-          <button
-            type="button"
-            className="wb-btn outline"
+          <Button
             onClick={() => {
               fail("");
               setCreated({ ...created });
             }}
           >
             Check again
-          </button>
+          </Button>
         )}
       </div>
     );
@@ -253,9 +252,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       {error && <p role="alert">{error}</p>}
       <Actions>
         {error && !submitted.current && (
-          <button
-            type="button"
-            className="wb-btn outline"
+          <Button
             onClick={() => {
               setPreview(undefined);
               fail("");
@@ -263,11 +260,11 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
             }}
           >
             Refresh options
-          </button>
+          </Button>
         )}
-        <button type="submit" className="wb-btn primary" disabled={!ready || checking}>
+        <Button type="submit" variant="primary" disabled={!ready || checking}>
           {busy ? "Opening session…" : checking ? "Checking settings…" : unseen ? "Check settings" : "Create session"}
-        </button>
+        </Button>
       </Actions>
       {project && !preview && !error && <small role="status">Checking project and providers…</small>}
       {unseen && !error && (

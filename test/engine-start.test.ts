@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
 import { engineEnvironment } from "./fixtures/engine-environment.ts";
+import { freePort } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
 const children = new Set<ChildProcess>();
@@ -58,14 +59,6 @@ test("a file naming a process that ended is no running engine", () => {
   assert.equal(runningEngine(dir)?.pid, process.ppid);
 });
 
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  const { port } = s.address() as AddressInfo;
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
 const homes = join(root, "homes");
 const isolated = engineEnvironment(homes);
 
@@ -85,7 +78,12 @@ function engine(dataDir: string, port: number, script = join("src", "main.ts"), 
   let output = "";
   child.stdout!.on("data", (c) => (output += c));
   child.stderr!.on("data", (c) => (output += c));
-  const exited = new Promise<number | null>((r) => child.on("exit", (code) => (children.delete(child), r(code))));
+  const exited = new Promise<number | null>((r) =>
+    child.on("exit", (code) => {
+      children.delete(child);
+      r(code);
+    }),
+  );
   return { child, exited, output: () => output };
 }
 
@@ -260,6 +258,18 @@ test("a clean exit removes server.json only while this engine still owns it", as
   writeFileSync(join(dataDir, "exit-b"), "");
   assert.equal(await second.exited, 0);
   assert.ok(!existsSync(serverFilePath(dataDir)));
+});
+
+test("many servers in one process share one exit hook, and each one's server.json is removed on the way out", async () => {
+  const dataDir = join(root, "many");
+  const child = engine(dataDir, 0, join("test", "engine-start-many-child.ts"), { AC_TEST_HOMES: root });
+  assert.equal(await child.exited, 0, child.output());
+  assert.match(child.output(), /^hooks: 1$/m);
+  assert.doesNotMatch(child.output(), /MaxListenersExceededWarning/);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(existsSync(join(dataDir, String(i), "ledger.db")), `server ${i} started`);
+    assert.ok(!existsSync(serverFilePath(join(dataDir, String(i)))), `server ${i} left its file`);
+  }
 });
 
 test("the hook sends only the hook key: an old engine's server.json without one gets no request", async () => {

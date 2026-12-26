@@ -10,6 +10,12 @@ import { config } from "../config.ts";
 import { findExecutable, startJsonProcess } from "../quotas.ts";
 import { codexAppLocation, nativeCodexPath, onPath, packagedCodex, packageShell } from "./native-locations.ts";
 
+/**
+ * How Agent Connector names itself to Codex's app-server when it acts on threads or reads the account. Codex writes
+ * the name into a new thread's log as its originator, and that is how a thread opened here is known again.
+ */
+export const CODEX_CLIENT = Object.freeze({ name: "agent_connector", title: "Agent Connector", version: "0.1.0" });
+
 export type HookTrust = "trusted" | "untrusted" | "modified" | "unknown";
 
 // The old package may still exist. Only availability hints can reuse it.

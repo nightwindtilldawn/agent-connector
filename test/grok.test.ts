@@ -333,3 +333,66 @@ test("Grok Bot: bots, their conversations and the weekly quota, from the app's c
   put(`${acct}weekly-usage.cache`, 3, reading({ isTeamSeat: true }));
   assert.match((await grokBotQuota(dir).read())!.notice!, /no personal weekly limit/);
 });
+
+test("Grok Bot: a cache entry in a format not known is refused, and logged once without the account", async () => {
+  const { cachePath, component, grokBotAccount, grokBotSessions, grokBotConversation, grokBotQuota } = await import("../src/agents/grok-bot.ts");
+  const dir = join(root, "grok-bot-formats");
+  mkdirSync(dir, { recursive: true });
+  const slot = "auth0|user_private";
+  const acct = `sand.client.slice.account.${component(slot)}.`;
+  const keys = {
+    account: "sand.client.slice.client-meta.account-slot",
+    list: `${acct}roster.last-roster`,
+    talk: `${acct}transcript.replicas.bot-1`,
+    usage: `${acct}weekly-usage.cache`,
+  };
+  const put = (key: string, entry: object) => writeFileSync(cachePath(dir, key), `${JSON.stringify(key)}\n${JSON.stringify(entry)}`);
+  const roster = { rows: [{ id: "bot-1", name: "Helper" }] };
+  const talk = { entries: [{ kind: "message", id: "u1", role: "user", content: "hello", timestampMs: 1 }] };
+  const usage = {
+    kind: "present",
+    selectedTeamId: null,
+    reading: { readAtMs: Date.now(), usage: { percentUsed: 5, isSandTrial: false, hasNonZeroIncludedLimit: true } },
+  };
+  const good = () => {
+    put(keys.account, { schemaVersion: 1, value: slot });
+    put(keys.list, { schemaVersion: 4, value: roster });
+    put(keys.talk, { schemaVersion: 1, value: talk });
+    put(keys.usage, { schemaVersion: 2, value: usage }); // as Grok Bot before 1.1.0 wrote it
+  };
+  const logged: string[] = [];
+  const { error } = console;
+  console.error = (...a: unknown[]) => void logged.push(a.join(" "));
+  try {
+    good();
+    assert.equal(grokBotSessions(dir).length, 1);
+    assert.equal(grokBotConversation("bot-1", dir)?.length, 1);
+    assert.deepEqual(
+      (await grokBotQuota(dir).read())!.windows.map((w) => w.usedPercent),
+      [5],
+    );
+    // An entry that isn't there is no fault.
+    rmSync(cachePath(dir, keys.talk));
+    grokBotConversation("bot-1", dir);
+    assert.equal(logged.length, 0);
+
+    for (const schemaVersion of [9, 0, undefined]) {
+      good();
+      put(keys.usage, { schemaVersion, value: usage });
+      assert.deepEqual((await grokBotQuota(dir).read())!.windows, []);
+      put(keys.talk, { schemaVersion, value: talk });
+      assert.equal(grokBotConversation("bot-1", dir)?.length ?? 0, 0);
+      put(keys.list, { schemaVersion, value: roster });
+      assert.deepEqual(grokBotSessions(dir), []);
+      put(keys.account, { schemaVersion, value: slot });
+      assert.equal(grokBotAccount(dir), undefined);
+      assert.equal(await grokBotQuota(dir).read(), null);
+    }
+  } finally {
+    console.error = error;
+  }
+  assert.equal(logged.length, 12); // four entries, three formats each, however often they were read
+  assert.ok(logged.includes("[grok-bot] the cached weekly usage has a format this version can't read: schema 9"));
+  assert.ok(logged.includes("[grok-bot] the cached bot list has a format this version can't read: no schema number"));
+  assert.ok(logged.every((l) => !l.includes("user_private") && !l.includes("sand.client")));
+});

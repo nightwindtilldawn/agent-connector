@@ -1,6 +1,6 @@
 # Pull replies: ending the in-turn reply deadlock
 
-Status: **approved in principle by the user (2026-12-04)**; implemented on `claude/pull-replies`, revised after an
+Status: **approved in principle by the user (2026-12-04)**; merged the same day (PR #50, `9448b46`) after revisions from an
 independent code review (crash window, stale copies after waits, per-reply isolation, Codex quiet turns) and an
 independent Codex review (re-checks on every native path, one transaction per answer, unknown replier place,
 partial registry reads, long Codex turns, paging, rate accounting). Scope is

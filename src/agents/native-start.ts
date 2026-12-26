@@ -7,7 +7,7 @@ import { readJsonFile, writeJsonFile } from "../json-file.ts";
 import { config } from "../config.ts";
 import { canonicalPath, within } from "../messaging/projects.ts";
 import { startJsonProcess, type JsonProcess } from "../quotas.ts";
-import { codexExecutable, codexAvailable } from "./codex-hook-review.ts";
+import { CODEX_CLIENT, codexExecutable, codexAvailable } from "./codex-hook-review.ts";
 import { interactiveClaude } from "./native-locations.ts";
 import { pinInstallation } from "../windows-installation.ts";
 import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
@@ -48,7 +48,7 @@ export async function reviewCodexThread(server: JsonProcess, root: string, model
     return answer.result;
   };
   try {
-    await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+    await request("initialize", { clientInfo: CODEX_CLIENT });
     server.send({ method: "initialized" });
     // Each start opens the project in Codex, so each needs permission of its own.
     const start = async (params: { model?: string }) => {
@@ -91,7 +91,7 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
   };
   try {
     await request("initialize", {
-      clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" },
+      clientInfo: CODEX_CLIENT,
       // thread/settings/update is one of Codex's experimental methods.
       ...(model && { capabilities: { experimentalApi: true } }),
     });
@@ -157,7 +157,7 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
 function blankThread(path: string, id: string) {
   const [header, ...extra] = readFileSync(path, "utf8").trim().split("\n");
   const record = JSON.parse(header);
-  if (record.type !== "session_meta" || record.payload?.id !== id || record.payload.originator !== "agent_connector") return null;
+  if (record.type !== "session_meta" || record.payload?.id !== id || record.payload.originator !== CODEX_CLIENT.name) return null;
   let settings: any;
   for (const line of extra) {
     const event = JSON.parse(line);

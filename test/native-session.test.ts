@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";

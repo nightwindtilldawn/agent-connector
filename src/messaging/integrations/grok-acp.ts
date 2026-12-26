@@ -744,8 +744,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     // discoverable, but never skips the fresh preflight inside dispatch.
     return statusUntil === 0 ? checking : refusal(premiumReason, request);
   }
+  /** Whether the session is taken, except for this message: while its usage is checked, that is no turn yet. */
+  const taken = (message?: string) => active !== undefined && (message === undefined || active.messageId !== message);
   const availability: Delivery["availability"] = (id, request) => {
-    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness(request);
+    const reason = !matches(id) ? CLOSED : taken(request?.message) ? BUSY : readiness(request);
     return reason ? { ok: false, reason } : { ok: true, needsWake: false };
   };
 
@@ -760,7 +762,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       // Retain the reply until the check settles. One-shot grants never qualify.
       return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
     },
-    async dispatch(id, message) {
+    async dispatch(id, message, opts) {
       if (offline) return { state: "refused", reason: HOSTED_BLOCK };
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
@@ -778,6 +780,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           }),
         ]);
         abortCheck = undefined;
+        // What the engine's last look goes by, and has to be waited for.
+        if (opts.beforeLook) await opts.beforeLook();
         if (expired()) expire();
         let reason: string | undefined;
         if (typeof check === "object") {
@@ -791,13 +795,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             accepted.text === check.text
               ? refusal(check, accepted)
               : PREPAID_REASON;
-          if (!reason && live()) {
-            usedConfirmation = true;
-            active.ownerWaitUntil = check.expiresAt;
-            active.until = Math.min(active.until, check.expiresAt);
-            armWindow(active.until);
-          }
         } else reason = check;
+        // The engine's last look, after this delivery's waits and before the owner's one-time confirmation is
+        // spent: a pause set during the usage check stops the message. Nothing is awaited from here to the prompt.
+        if (!reason && live()) reason = opts.lastLook?.();
+        // The look takes time too: a confirmation that ran out during it releases nothing.
+        if (!reason && typeof check === "object" && Date.now() >= check.expiresAt) reason = PREPAID_REASON;
+        if (typeof check === "object" && !reason && live()) {
+          usedConfirmation = true;
+          active.ownerWaitUntil = check.expiresAt;
+          active.until = Math.min(active.until, check.expiresAt);
+          armWindow(active.until);
+        }
         if (reason || !live()) {
           clearTimeout(windowTimer);
           active = undefined;
@@ -872,12 +881,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     },
     // A different routing identity will never become active on this pipe. Settle its pending replies
     // through Messenger's eligibility check instead of waiting for the unknown-turn timeout.
-    turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
+    turnActive: (id, message) => (id !== info.sessionId ? false : live() ? taken(message) : "unknown"),
   };
 
   const integration: AgentIntegration = {
     id: AGENT,
     name: "Managed Grok",
+    teamOverview: true,
     ...(relay ? { identity: relay.identity, tools: peers ? peerTools : GROK_MANAGED_TOOLS } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),

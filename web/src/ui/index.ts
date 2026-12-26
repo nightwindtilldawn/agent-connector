@@ -1,11 +1,35 @@
 // Agent Connector's shared interface components. New pages, providers and features compose these first;
 // docs/ui-components.md says which to use when, and how to add one.
-export { Actions, Button, IconButton, Spinner, type ButtonProps, type ButtonVariant } from "./Button.tsx";
+export { Actions, Button, IconButton, Spinner, type ButtonProps, type ButtonVariant, type IconButtonProps } from "./Button.tsx";
 export { ChoiceList, Segmented, Switch } from "./choice.tsx";
+export { Composer } from "./Composer.tsx";
 export { Confirm } from "./Confirm.tsx";
 export { CopyField } from "./CopyField.tsx";
 export { Checkbox, Field, FieldMessage, FolderField, NumberField, Select, TextArea, TextField } from "./fields.tsx";
-export { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, ErrorIcon, FolderIcon, InfoIcon, RefreshIcon, WarningIcon } from "./icons.tsx";
+export {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  ErrorIcon,
+  FolderIcon,
+  InfoIcon,
+  LeaderIcon,
+  ListIcon,
+  OpenIcon,
+  PanelIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  SendIcon,
+  TeamIcon,
+  WarningIcon,
+} from "./icons.tsx";
 export { Card, CardHelp, CardSection, Disclosure, EmptyState, Footnote, NavRow, SettingRow, SettingsGroup } from "./layout.tsx";
+export { Avatar, ListRow, ProgressBar, ProgressRing } from "./list.tsx";
+export { Dialog, Menu, type MenuItem } from "./overlay.tsx";
 export { Badge, Identity, Notice, StatusDot, StatusItem, StatusList, type DotTone, type Tone } from "./status.tsx";
 export { tooltipOpen, useTooltip } from "./Tooltip.tsx";

@@ -1,5 +1,5 @@
 import type { GroupDraft } from "../../src/api-types.ts";
-const counted = (n: number, what: string) => n + " " + what + (n === 1 ? "" : "s");
+import { counted } from "./words.ts";
 /** Compute only over this preview. Unreviewed rows never count as accepted. */
 export function previewSummary(
   rows: readonly Pick<GroupDraft["rows"][number], "session" | "reason" | "target">[],

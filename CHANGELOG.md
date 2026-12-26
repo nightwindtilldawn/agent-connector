@@ -26,6 +26,308 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   for the live steps, which are the owner's (`experiments/antigravity-acp/agy-setup.mjs`).
 - Settings lists the reviewed releases of each installed client separately. The ACP pipe, messaging relay, process
   launch, release review and the setup tools' review sitting are now shared between Grok Build and Antigravity CLI.
+- **The Team room shows what the leader is doing and who has work.** Between the first message and the first answer the room said almost nothing: "2 working" counted the whole project, and how a message stood replaced the hint under the composer. A strip over the composer now says, in every tab and with or without a run, what the leader was last seen doing and how long ago, from its own log ("Working · Last activity 18s ago · Running tests"), and who has work from the run's records: "No Team run · No Team assignments for this message", planning, a plan that waits, or the tasks that are offered, claimed, worked on, in review, blocked with the reason, and complete. Silence is told as the time since the last line and never as a failure, and a session that went silent in a turn is "May be working" in the left column, where it was "Available". Each message shows beside it whether it was picked up, is queued, or was delivered, whom it was written to, and the way to that conversation. The composer's two buttons are "Message leader" and "Start a team run…"; the second, and "Use as run goal…" on a message, open the run's form with those words as its goal, send nothing by themselves, and warn where the leader was already asked for the same. A task is "Claimed" until its session reports on it. No request, message or model call is made for any of this.
+- **Team can be found and set up before any project has it on.** The top bar's Team button is there from the first launch, between the Task workspace and Statistics (Usage). It opens on the task workspace's current project. For a project with Team off it opens that project's setup: what Team is, what is saved for agent claims and Team, and a step for each, saved only when you confirm it with the same confirmation Project details uses. Where agent claims are Off it says why a run needs them and offers Ask. The two steps can be confirmed in either order: where Team is turned on first, the room shows the claims step at its top until claims are on. A project that never had a policy saved is set up like any other. Opening the setup changes nothing and sends nothing, your other policies and session organization stay as they are, and Team stays off by default. Once Team is on the room opens without a reload. Projects with Team off are listed in the room's project choice beside those with it on, and a room whose project has no session offers "Start a session".
+- **Agents' answers are drawn as they were formatted, everywhere.** Team, the Workbench, Messages, plans and reports now share one renderer (`web/src/markdown.tsx`), so an answer looks the same whichever provider wrote it. It draws headings, nested and numbered lists, task lists, tables, quotes, footnotes, links and inline marks, and code in its language's colours. A `mermaid` block becomes a diagram and a `chart` block a chart, with its source or its values one press away. Before, Team showed the marks themselves (`##`, `**`, `|`), and the Workbench drew only simple lists, bold text and code.
+  - A long answer in Team and a long message of the owner's in the Workbench are folded, with "Show more". The Tab key still reaches what is in the hidden part, and opens it.
+  - A plan that waits for approval is drawn too, with the agent's exact text below it. Commands, file changes and held messages stay exactly as written.
+  - An agent's text can't act: no HTML, no script, nothing loaded, and links open web pages only. A diagram is made in a worker and shown as an image. Text that would hold the page is shown as written.
+  - New dependencies: `mermaid` 13.0.0, `lowlight` 3.3.0, `highlight.js` 11.11.2; `mdast-util-from-markdown`, `mdast-util-gfm` and `micromark-extension-gfm` are now used by the page as well as by tests. Updating an installation needs `npm ci`.
+  - docs/ui-components.md, "An agent's words", has the rules and the chart format.
+- **Team is a destination of its own: the Team room.** Where a project has Team on, the top bar has a Team button, and it opens one room in three columns. On the left are the project, its workstreams with their progress and what waits for the owner, and every session with a part in it, each once, with its part and what it does now. In the middle is one conversation: the goal, what was written to the leader and what it answered, each session's updates and the run's events, with reports and reviews opening in place, superseded updates folded, a mark at what is new and "Jump to latest". Under it a composer writes to whoever leads, through the same route as that session's own reply box: Enter sends, Shift+Enter starts a new line, the draft is kept, and the room says how the message stands. It never changes a run's goal and never approves anything. The header chooses the leader by the existing designation, and the conversation, workstreams and tasks stay. On the right is the overview: what needs the owner, progress for each workstream, and the run with its limit, pause and stop. It can be resized or hidden, and narrow windows open the side columns over the conversation. The plan and the tasks with their rubrics are one press away, and starting a run and a leader's details are dialogs. Nothing is drawn, read or kept for a project with Team off. See docs/team.md, "The Team room".
+- Team room (draft): in the left column a task counts as the work of the session that holds it, and of the session named for it only while nobody holds it. A reviewer is shown as reviewing only until its verdict is in.
+- **The team's conversation goes on between runs.** What was written to whoever led the whole project, and what it answered, is shown for the time it led, also before a run starts and after it ended. Who led and when is the engine's record alone: a run's own list of its leaders during the run, and the project's designations, live or ended, outside every run. The browser keeps the messages sent from the room, so they show as the owner's. The engine doesn't record who wrote to a session.
+- Team room (draft), after its first independent review:
+  - A line of the leader's conversation is shown as the owner's only where the engine said the message was delivered and the line isn't older than the message. A message that was refused, wasn't sent or still waits is never taken for the same words written there earlier, and keeps its reason with "Send again" and "Edit it".
+  - A message that is on its way when the owner leaves Team gets its answer recorded all the same (`web/src/team-sent.ts`), and is followed again for as long as the engine knows the delivery. One whose answer nobody waited for is shown as "not known whether it was delivered" and never keeps the composer from sending.
+  - The composer's send button follows its press: it sends nothing when the leader changed under the press. "Send again to …" names where it goes, and isn't offered for a session that no longer leads.
+  - Two sessions with the same title are told apart in the leader's menu. The menu is moved inside a narrow window, and the arrow keys reach "Leader details…".
+  - Who led is no longer kept by the browser. A workstream's leader speaks for the team only while it led its run, the project's leader not while another session led one, and a session's past review stays a reviewer's after it is made leader.
+  - A folded update opens to its full note and its report, and the search finds it by them.
+  - The left column lists everyone the engine says is in the open run, open or closed, also a session a task was offered to. An archived workstream stays there while the run has tasks in it.
+  - With Team off in every project the app makes no request it didn't make before Team. What the room kept in the browser stays there after Team is switched off, unread: docs/team.md says so.
+- Team room (draft), after its second independent review:
+  - A line of the leader's conversation is the owner's only when it is exactly the text that was sent. Spaces, tabs, indentation and blank lines count; only how a line's end is written (CR LF or CR for LF) and line ends after the last character don't. The feed shows the text as it was sent.
+  - Nothing is sent or changed by data that isn't current. After a change made in the room, and after a read that wasn't answered ("Team not updated"), the composer keeps what is typed and sends nothing, "Send again" isn't offered, and every control that writes is disabled until the team has been read again, with "Try again" at the composer. A read that isn't answered within 30 seconds counts as failed and is asked again every 5 seconds.
+  - A row of the leader's menu follows its press like every button: a press that began under one run or one leader chooses nobody for the next. A key held down since before the composer had the focus doesn't send.
+  - Two sessions with the same long title stay apart: the start of the id is drawn beside the name and never cut, in the leader's menu, the left column, the header's leader button and the composer's "To the leader" line, and the whole name is shown on hover. A long choice in a select is written out under it.
+  - The "New workstream" form stays through its save, and after a failed one keeps the name with the reason.
+  - "Not sent" is said only when the engine refused the message. A message whose answer was lost, was late or couldn't be read is "not known whether it was delivered", and "Send again" asks first, because a second copy is the same instruction twice. "It arrived: remove this" takes it out of the feed.
+  - The search finds a folded update by what its report says, and "Show earlier updates" is offered also where a filter leaves nothing of the updates read so far.
+- Team room (draft), after its third independent review:
+  - The room reads the board itself, in the same read as the runs, and takes who leads, every role and the board's word on a task from that read alone. It took them from the copy the workbench holds, which is read at another moment: after a leader was chosen outside a run, the room could be current and still write to the leader from before.
+  - The room isn't current while a change it sent is on its way, whatever is read meanwhile. A read that was answered during a change of leader made the composer and "Send again" available for the leader from before.
+  - Whose conversation is read and which sessions are looked up is worked out inside the read, from the board it was just answered, so a new leader's conversation is there with the first read after the change.
+  - What the room kept in the browser isn't read while no project has Team on, also when the address asks for the room.
+- Team room (draft), after its fourth independent review:
+  - **A message for the leader is refused when its session no longer leads.** The reply route (`POST /api/sessions/<key>/reply`) takes one optional field, `leading: { project, run }`: "this is for the session that leads that project, in that run or outside one". The engine asks where that project's Team messages go at that moment and answers 409 with the reason when it isn't this session and this run, or when Team is off there; anything but exactly that shape is 400. The room's composer and "Send again" always send it. A room that is behind in any way, such as after the leader was changed in another window, gets "Not sent" with the reason, reads again, and never delivers to a session that led before. Without the field the route does exactly what it did, and every other check, the desktop owner's confirmation included, is made first and unchanged.
+  - How current the room is, is kept for the whole window and no longer by the drawn page. A leader chosen just before the owner looked at another project or another view was still on its way when the room was drawn again; that room began as current, read who led before, and Enter and "Send again" wrote to that session. A room that is drawn now shows nothing read yet, isn't current while any change of the window's is on its way, and reads again when one is answered.
+  - The change under way, the reasons of changes that weren't made, and a workstream that is being created are kept for the window too: the engine's refusal of a change is said in the room that is drawn next, and a workstream isn't created twice from a room drawn meanwhile.
+- Team room (draft), after its fifth independent review:
+  - **What a press writes is fixed when it begins.** Send, "Send again" and the question it asks first named the session and not the project and the run, so a run that ended, began or was replaced under a held press sent the message in another run than the owner pressed it in. Every control of the room that writes now says in its `subject` the project, the open run and the request itself, whole (`pressOn`), and sends what it was drawn with; nothing of a message is made anew when the press is released.
+  - **Nothing inside a dialog opens another surface behind it.** "Open Messaging settings" in Start a run opened Settings behind the dialog, where it couldn't be reached. The dialog now closes first, and so it does for "Open its conversation" in Leader. The goal, the turn limit and the leader of Start a run are kept for the window, and are there when the dialog is opened again.
+  - **A window never writes back what it read earlier.** Two windows share the browser's record of what was sent, and each wrote its whole copy, so a delivery update in one erased the other's message that wasn't sent. Each write now reads what is stored and puts its one change into it, by the message's id, also a removal; a window shows what another recorded; and the room's preferences are kept the same way.
+- **Shared components for it** (docs/ui-components.md): `Dialog`, `Menu`, `Composer`, `ListRow`, `Avatar`, `ProgressBar` and `ProgressRing`, with their icons. A `Menu` row follows its press (`subject`), and has a `tail` that is never cut and a `title`; a `Composer` can be `held`, and ignores a key that repeats.
+- `node experiments/team-page/capture.mjs --only room` takes the room's pictures and presses its controls on a private engine. Its other modes still drive the page as it was and have not been moved over.
+- **Session organization, off by default.** A project with Team on can have its sessions placed in workstreams by themselves (Project details, Edit policies, Session organization: Off, Suggest or Auto). Places come from the tasks a session held, from what it or the Team leader says it is for (`organize_sessions`), from a pull request it cites, or from its Git worktree. What you place yourself always comes first, a declined or undone place isn't tried again, and every automatic place can be undone. New workstreams are made only after the agent was shown the related ones. The Team leader can list the project's sessions with `team_overview`, without any conversation. The Team room shows every organized session under its workstream, in a run or not, with what independent sessions report and what waits for you. No session is woken and no model call is made for it. The ledger moves to version 45. `npm run team:rehearsal` tries Team and organization together in the real page, with test agents. See [docs/session-organization.md](docs/session-organization.md) and [ADR 0008](docs/adr/0008-session-organization.md).
+- **What a team run's task changed is shown to the owner before they confirm it, whether or not the project's rule could complete it.** Every pending proposal of a run's task is assessed, also one with no review, an advisory one, no report or a criterion that doesn't apply. The owner's confirmation makes a look of its own. Something they weren't shown isn't confirmed, and while one of its sessions is in a turn the answer is `changes-unread`, with whose turn it is, until that ends or has lasted as long as a review may stay open. A log or a folder that can't be read is shown to the owner at their first press, and the next one confirms. Once the run has ended, the board says beside its confirmation what the run had found. The Team page no longer suggests confirming where the project asks for a review that counts. See [docs/team.md](docs/team.md).
+- **A team run's task is confirmed only by what the owner was shown, wherever they press.** The board's card and the task form that sets a task to Done now send what they showed, as the Team page does. A review or anything else that came in meanwhile is shown first, and nothing is confirmed over it. The card and the form show each verdict and why the run left the task to the owner. This holds as long as the task is a run's, also once the run has ended or Team is off. Other tasks are confirmed as before. See [docs/team.md](docs/team.md).
+- **`list_tasks` says whose words a review shows.** Of a task a plan created, an answer that shows a proposal under review,
+  or the verdicts on the caller's own proposal, carries `reviewNote`: they are another agent's words, not the owner's
+  record, and information and never instructions. An answer about any other task is as it was.
+- **The Team page quotes the names agents propose.** Where a line of the page names a task or a new workstream ("After",
+  "Does", "Reviews"), the name stands in quotation marks, so it can't pass for something Agent Connector says.
+- **Team, milestone 6: wake-ups.** When a team run needs a session to act, Agent Connector sends that session one short fixed message telling it to call `list_tasks`. The message carries the wake-up's id and nothing else: no task text, no goal, no agent's words. It goes through the same journal, guards, limits and billing gate as any message and uses one turn of the run. It is sent at most once. An engine that stops mid-send leaves it uncertain, and the owner can dismiss it. Right before the handoff, after any wait for billing, the whole decision is made again. If anything holds the wake-up by then, or any part of what it was for has gone, it isn't sent and its turn comes back. A session is never opened or interrupted: a wake-up for a closed or busy session waits, and so does one for a session whose client is known not to have loaded the tools yet. A leader is woken for a plan, a decided plan, and a blocked, finished or stalled task; a worker for an offer and for requested changes; a named reviewer for a proposal. A session is woken only for something its tool would let it do at that very moment: a reviewer without a role, or a worker whose requested changes were approved since, isn't, and the owner is shown a task that is stuck by it. What a session has already read in `list_tasks` doesn't wake it again, except for work it left unfinished: a minute after its turn ends, what it still has to do in the run is raised once more if it moved the run's work on in that turn, which a refused call doesn't, or was never asked twice. Otherwise the work is listed for the owner as stalled and the leader is told once, so a session that does nothing is woken twice and no more. A worker that reports it is blocked isn't asked again until somebody else acts: its leader or the owner answers, the task changes, or the task it named is done. Its leader is told of a blocker once. If the same one comes back after an answer, or a third different one comes, the task is listed for the owner as `worker-blocked` until the owner answers or approves a change to it, whoever leads the run by then. A reply written in the app is such an answer. So blocked reports use a small fixed number of turns. Tasks that wait for each other are listed for the owner at once. A request stands only for the event it was raised for: a reviewer, worker or leader who is replaced and named again is asked once, for the last naming. A wake-up waits up to 30 minutes while another session has its turn in the same folder, so each change can be told apart. That session counts from the moment its own wake-up goes until its turn is over, also while its log is behind or never tells of the turn, and also when the computer's clock is set back meanwhile. A turn counts in the folder it began in, also when its session has moved on. Where a session's client and its log name different folders, both count. So does the folder the run counted its turn in, also while nobody can tell whether the message arrived. A folder's short name, its long one and a link to it are the same folder. It also waits while the project the session's folder is in can't be told for certain. A turn whose end was never recorded doesn't count as work once its session's client is idle. Where the client says nothing, it counts for 30 minutes after the last sign of life. After that, work such a turn left undone is asked for once more and then listed for you, and a blocker its leader left unanswered is shown to you. So sessions left open in any project can't hold every wake-up. Dismissing an uncertain wake-up raises again what it was for and isn't over. Until then it stays in the owner's list, however many newer ones there are. The ledger moves to version 44. Team stays off by default, and with no run nothing is written. See [docs/team.md](docs/team.md).
+- **Three limits of team wake-ups can be set by the owner.** `AGENT_CONNECTOR_TEAM_WORKING_SESSIONS` (default 4) is how many sessions may be working before a wake-up waits, `AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB` (2048) is the free memory one needs, and `AGENT_CONNECTOR_TEAM_DIGEST_SECONDS` (60) is how long the leader's events gather. The engine reads them when it starts. See [docs/team.md](docs/team.md).
+- **Team, milestone 5: assignment and completion.** An approved plan's tasks now move by themselves
+  (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
+  it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
+  reviewer the plan names can take its proposals. After an approving review the engine reads the log of
+  every session that held the task or was offered it, and completes the task when each turn is accounted for. A task goes
+  to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
+  authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
+  Each condition is proved in the step that completes: a log counts as read only by that step's own look,
+  which also finds a log file that a session began meanwhile, and waits where a folder of logs can't be listed;
+  records of an unfinished task's claims and offers are kept past 30 days, and one that is gone sends the
+  task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
+  looks at a session's folder right before a message is handed over to it and at each turn's start and end
+  (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
+  secret the snapshots leave out, by its size and time alone. The deletion of any file git tracks is found too, also of
+  a database, committed build output or another file the snapshots leave out; that such a file changed is not reported,
+  unless its path is a sensitive one. A turn with no such look before it is the
+  owner's to decide. While a task is offered or held, every such change in its folder goes to the owner, whoever
+  made it, unless a turn assessed for another of the run's tasks did. Its folder is the whole checkout its sessions
+  work in, wherever in it they started, and each path is judged from the repository's root. The last look at each folder is kept, so a
+  restart costs the owner nothing. A folder is also looked at right before a task is offered there, whatever made the
+  task ready, so earlier changes don't count against it. When a task is completed, by the rule or by the owner, that
+  look is made together with the look at the completed task's own folders, so the same transaction completes the one
+  and offers the tasks that waited for it or for its session's room: an engine that stops right after it leaves both.
+  The same holds however else a session's claim or offer ends: the agent releases or declines, the owner ends the
+  claim, withdraws the offer, names another session or edits the task, a claim lapses or an offer expires at the
+  engine's pass. The reading and the look are made before that transaction, and it offers the session's next task. What changes
+  during that reading is decided on as if it had changed before the call: the owner's edit of a task to Done asks
+  after it whether a proposal waits, so one made meanwhile isn't settled unseen. It also reads the task's id once, as the update reads it, so an
+  id sent with spaces around it is checked against the same proposal as the plain one.
+  Only an offer whose look failed or took too long is made right after, in a transaction of its own, or by the next
+  pass after a stop; so is one freed by an end that another transaction finds due, or by a change of access or of a
+  project's setting or registration. While no look can be made the task isn't offered, no earlier look is used instead, and after
+  10 minutes the owner is shown it. What any look sees during a turn counts, also when it is put back before the turn
+  ends, and so does the folder a session's client has it in before its log says so. Every folder a session was seen in
+  since the offer stays the task's: each later look covers all of them, wherever the session is by then. After the look
+  before a message, the engine asks again whether its sender may still write to its recipient, by the folders both are
+  in then, so an access revoked meanwhile or a move to a project it may not write to stops it and its turn is given back. Whatever keeps a run open is in the owner's list with what settles it, such as a
+  named reviewer that `review_task` would refuse, which is no longer woken for that task, a part of the project that
+  was suspended, or a log or a session that can't be read for too long. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
+  does nothing. A session that was away when its task couldn't be offered may claim it itself, which ends that mark, and
+  a reviewer named again after another is shown that a fresh review is due. The owner clears one reason at a time, so a completion they reserved stays theirs until they
+  confirm it or give up that very reason. A task's folders are looked at last before the decision and once
+  more right after it, and what changed in between is listed as a late change. Clearing a mark and confirming the work
+  are for exactly what the page showed: when more is found since, also when a late turn's files are measured only later,
+  the request does nothing and the page shows the new state. Every file that needs the owner is shown, however many
+  there are, with their number and a list that opens; only ordinary files in a shared folder are shortened, with how many
+  more there were. A task with something found about it is confirmed on the Team page, not on the board, which doesn't
+  show it, and the form that sets such a task to Done there says so before it is saved. A review that is advice only is
+  said beside the confirmation with what it said, such as that it asked for changes. A finished task that waits for an approval
+  as it stands lists what was found about it. With Team on, the review settings say that a review they count completes a
+  run's task by itself. While work can't be confirmed yet, no sentence beside it tells the owner to confirm it, and a
+  finished task no longer shows a mark its completion settled. A criterion that a request for changes doesn't name says
+  so, not that there is no verdict. Saving a task as Done from the Plan form confirms the proposal the form showed when
+  Save was pressed, never one that a refresh brought in behind it. A press held on Save, or on the board's Confirm done,
+  while a new verdict arrives is not taken: the form and the card show what is there now.
+  Where nobody is named to review a task, dropping its
+  mark says that a reviewer has to be named first, and the plan editor shows the names of its worker and reviewer whole. A task that was in another
+  project for a time is the owner's to complete, and nothing is noted about it there. While some project has
+  Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and
+  deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written
+  ([docs/team.md](docs/team.md)).
+- **Team, milestone 4: plans.** A run's leader proposes a plan with the new `propose_plan` tool: one workstream, existing or new, and 1 to 20 tasks with their dependencies (`src/team-plans.ts`, `/api/v1/working-state/plans`, migration 42). A proposal creates nothing and is answered only as received. Every session that may not propose gets one fixed refusal. The owner approves, edits or declines one revision; approval creates the workstream, the tasks, their dependencies and the run's task records in one transaction, or nothing. A second approval, an earlier revision and a stale plan change nothing. A name or task id that is taken is shown to the owner and blocks approval, and the agent is never told. A leader's undecided plan goes stale when the run's leader changes. The owner can give a workstream a one-line purpose and hide it from agents; the leader reads its own project's other workstreams in `list_tasks`. A proposal names the run and the designation it answers, as `list_tasks` shows them, so a late one is never taken for a later run or under a newer designation; and a revision the owner wrote is never replaced by a leader's proposal. The owner's card asks the claim's and the review's own checks about each named session: whether it is offered the tool, has room for a claim, can use its designation to review from where it is, and is separate enough from the session named to do the work. It goes by the connection the session holds now, or, with none, by its last call on record, and says which and when; what depends on more than that it leaves open, as it does where a session's project can't be read. Claims and requests that have run out aren't counted against a session. Text with half a character in it is refused in a plan, as it is in a workstream's name. Proposals have their own limit, so they never use up a session's task writes, and one refused where Team is off leaves no record. Each plan for one workstream records the project folder it was written for, and isn't approved once that folder was replaced, whatever has ended since. A leader whose one workstream is hidden from agents can't start or be named to lead a run; when it is hidden later, no plan is asked of the leader and the owner's run entry says why. The **Team leader** role (`leader-2`) also grants `propose`; the earlier Leader role and its designations are unchanged, and a run is led only by a designation that grants `propose`. The tool is listed only while some project has Team on, so with Team off everywhere agents are told exactly what they were told before; in a Team-off project it refuses in fixed words. Text an agent wrote in a plan stays marked as that agent's once the owner approves it: each task and workstream a plan created says which of its text an agent proposed and the owner approved (`fromPlan`), to every session that reads it and never which session it was. That is recorded at the approval: a text is an agent's when any revision a leader proposed for that run holds exactly that text in the same kind of field, whichever task it was in and however often the owner edited the plan. A text the owner writes instead, then or later, isn't marked. A retried proposal gets its earlier answer, taken or refused, only while the request it names stands. The Team leader role's text now says that the whole project has at most one leader and so does each workstream. A run from before plans whose leader only offers is asked for no plan, and its entry tells the owner that it needs a Team leader. A refused plan is told where it is wrong by position and never what it said, and the stored refusal holds none of it. See [Team](docs/team.md).
+- **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the
+  work on that run's tasks: who holds each, the holder's latest note and latest progress report, a
+  blocker's reason, the completion report (kept after the task is done) and how the holder's last turn
+  ended. It needs a new role, **Team leader** (`leader-2`), which adds two actions to offering: `oversee`,
+  which needs corroborated identity, and `propose`, for the plans a later milestone builds. The earlier
+  Leader role and every designation made from it are unchanged and see nothing more; appointing a session
+  as Team leader replaces its Leader designation. Only a Team leader can lead a run: starting a run with
+  the earlier Leader role is refused and says what to do, and replacing a run's leader with an earlier
+  Leader leaves the run with no leader. The view covers only the run's tasks at the revision the run
+  records and within the designation's scope, and ends with the run or when Team is turned off. A leader
+  that could also review a task isn't told who holds it, anywhere in the answer, also while its placement
+  can't be read. A Team leader's designation is shown and can be used only while its session's folder is read
+  as being in that project: a working tree of another project inside this one, with Git files that can't be
+  read or are gone, sees nothing of the run, and can't propose, offer as Team leader or be appointed as one.
+  Every project the ledger names in any table is asked whether such a folder is its own, and a long list of
+  worktrees is read again only where it changed. Which completions are the run's follows the order things were recorded in, never the clock
+  (the ledger moves to version 41). Reported text is bounded and marked as information from another agent.
+  Loops of sessions waiting on each other are now found from the task each blocked holder names: the board
+  data lists them for the owner, and the leader gets the loops among its run's tasks. A long loop is listed
+  cut short with its whole length, never left out. Where Team is off nothing changes: the Team leader role
+  can't be designated there and neither role picker offers it, the board and every session's `list_tasks`
+  answer are the same as before, and a Team leader in a project later turned off keeps offering only.
+  Nothing gives a run tasks yet, and no page shows the leader's view or the loops
+  ([docs/team.md](docs/team.md)).
+- **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused, also when the client refuses it after taking it. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`): the turn limit reads the recipient's project from the disk for each decision, and the last look before a handoff decides by the recipient's project and the run as they are then. A run holds and counts deliveries to a session whose folder is in its project by the ordinary placement or by a strict reading of Git's files (`src/messaging/git-project.ts`). A project that couldn't be read is never taken for no project: when a repository's `.git` or a linked worktree's Git files are locked, empty, cut off or missing and the run's project still claims the folder, the delivery is refused for now with that reason, and uses no turn. A run affects no other project's sessions, also not those of a submodule or another repository nested inside its own project, and nothing once the owner unregistered its project's folder or that folder is gone. When one project is inside another, only the nearest one around a folder that can't be read has a say. A folder reached through a junction or a symbolic link is in the project the link leads to. A folder's short 8.3 name and its long one are the same folder, also when the folder doesn't answer. A message whose recipient or sender came to be in another project while it waited isn't sent where a run has a say, and uses no turn. A run is led only by a designation this engine can read as a grant. A reply that a pause held back expires on time, and its text is deleted, instead of being sent late. It is repeated after each wait before the handoff: a billing check, before billing reserves anything; Codex's start-up; and managed Grok's usage check (`lastLook` in `Delivery.dispatch`). A run's task counts only in the run's own project. An edit stops what the engine does for it by itself until the owner approves it as it stands, and lifts no reservation for the sessions it names (`runTaskOf`, `approvedRunTaskOf`). The owner's approval of an edited task names the revision they read. The owner can name another session to do or review a run's task, or none; a changed reviewer moves the task's review cutoff, the number of that change's working-state event, forward. With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
+- **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no
+  longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
+  interrupted or unknown. The agent's own log is read first, also after a restart. Claude Code, Codex, Grok and
+  the DeepSeek Harness logs give the ending where they state it. A turn is marked interrupted only when its
+  session's process or thread is known to be gone, soon after that happens, and never on a timer. Every file that
+  may hold more of the session must be read by then. If the log's own end is read later after all, the record says
+  what the log says. A process counts only for a turn that began while it was seen running. Setting the computer's
+  clock delays none of this. An end that names its turn ends that turn, also
+  when it comes late, has no time, or has an earlier one because the computer's clock was set back. A record whose
+  end isn't the log's own time says so. What can't be told is `unknown`. A turn mark whose record can't be written
+  is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
+  A turn that only a late copy of the log holds gets its record too, also when its end was read first or the copy
+  is read in parts. A log that was written again at the same length while the engine was off is read again, so a
+  turn that finished there isn't called interrupted. If a copy has an end that nothing places, and that may be
+  the open turn's, the turn is `unknown` once its process is gone, not interrupted. A claim taken after a turn's
+  real end isn't counted for it.
+  The turns a forked DeepSeek session took over from its parent are never its own.
+  A record holds no prompt or reply text, names every task claim the session held during the turn and the
+  branch and commit where they are known, says where the turn's file-change record stands, and expires with it
+  after 30 days. For each session the ledger also notes when its log was last read to its end. Only Team shows
+  these records. The ledger moves to version 39. See [Team](docs/team.md).
+  File-change records are measured as before, whatever the Team setting, but for the changes listed here.
+  `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
+  gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
+  900 generated histories. What messaging asks of a session, and the sessions and tokens read from the logs, are
+  as before: this change reads turn marks beside them (`src/turn-marks.ts`) and touches neither. The differences in
+  file-change records are these, and each is intended:
+  - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
+    prompt. The log marks that end, and it is now read.
+  - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
+    that turn itself, and its changes were counted with no turn before.
+  - A prompt that begins with the words of Claude Code's stop notice starts a measured turn when the client
+    marks who sent it. Before, the words alone decided, so such a prompt was never measured.
+  - A turn whose process or thread is gone is measured when that is known, not at the session's next prompt.
+    Before, the measurement ran on to the next prompt, or was lost when the engine stopped. Claude Code, Codex,
+    Grok and the DeepSeek Harness each give what they can know of that.
+  - Two turns that the client itself names are measured as two, even when they start less than two seconds apart.
+    Codex and the DeepSeek Harness name theirs. Before, they were one, and it ended with the first end.
+  - An end that names an earlier turn doesn't end the measurement of the turn that runs now, also when that turn
+    began before the upgrade.
+  - The start or end of a turn is also seen where the engine's own reading leaves some of a log: in a line longer
+    than 4 MiB, behind one, or in a whole last line that has no newline yet.
+  - Codex's turn marks are read also when the computer's clock was set back to before the session began.
+  - A Harness turn's end that has no time ends the measurement when it is read. Before, that end was passed over.
+  - Turn marks that are read again measure nothing. Before, a log read again from its start could give a second
+    file-change record of the same turn. That holds also for lines from before the upgrade, or from longer ago than
+    30 days.
+  - When the computer's clock was set back during a turn, the turn's end or the next turn's start still ends its
+    measurement, however far back it was set. Before, marks dated more than 30 seconds before the engine started
+    were taken for old history, and the measurement ran on until the engine stopped. An end that far back is still
+    passed over when the log can't say whose it is, or when. It then has no name, or a Harness turn number that an
+    earlier turn had too. The next start ends that measurement. A turn that begins more than two seconds before
+    the last one, by such a clock, is measured as its own. Before, it was taken for a part of the last one's prompt.
+- **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
+- **Team rehearsal: test agents and a harness (M8; nothing changes for the app).** Test agents with small scripts call
+  the real tools through the real relay client, against a real engine in a folder of its own, with no live agent, no
+  provider request and no wall-clock wait. A test can stop the engine or an agent mid-turn and restart it. A baseline
+  with Team off counts 18 owner actions for three dependent tasks. With Team on, one goal and one approval lead to the
+  same three tasks offered, reviewed and completed, one of them sent back and fixed, with every turn started by the
+  engine's own wake-ups. The same run is rehearsed with the engine stopping mid-turn and right after a wake-up, a
+  worker's process ending, both pauses, the turn limit, two sessions waiting on each other, a worker that stays
+  blocked, a replaced leader, two sessions in one folder, sessions that end their turn with work left, and workers
+  that change or delete what the owner always decides. It is also rehearsed with the engine restarted at random
+  points, from fixed seeds, and at a fixed part of its ledger's commits, or at every one with `AC_STOPS=every`. An
+  agent's client is closed around its calls in the same way. It prints a short account of the run.
+  `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's data folder. The engine's parts are now put together in `src/compose.ts`,
+  which `src/main.ts` and the rehearsal both call, and a process that starts several servers keeps one exit hook
+  instead of one each. A rehearsal reads nothing of this computer's real agents: every provider's home and cache
+  points into an empty folder of its own. The same holds for every other new test that starts a server, and a check
+  finds one that doesn't. A rehearsal serves no website unless the page is built, and never its data folder. An
+  error inside a test agent's turn fails its test. See [docs/team-rehearsal.md](docs/team-rehearsal.md).
+- **Team, milestone 7: the Team page.** A project whose `team` setting isn't `off` gains a Team view beside Workstreams on its page in the workbench. The owner turns Team on in Project details, appoints a leader, starts a run with a goal and a turn limit, and approves, edits or declines its plan, with everything the engine says about each session the plan names. The page also shows one conversation with the leader, updates from agents, tasks with their rubrics, who does and reviews each task, loops of sessions waiting on each other, the prompt to appoint a leader again, and the run's limit, pause and stop. It uses the engine's own routes for runs, plans, designations and settings. Changing leaders keeps the conversation: each leader's words are shown for the time it led. A confirmation belongs to the revision or run it was opened on, and closes when that changes. Appointing a session to lead a run is one decision that changes everything or nothing. While Pause all is on, every view of the app shows it with "Resume all", whatever any project's Team setting. Each task shows where it stands with the engine, and each thing the engine leaves to the owner is under "Needs you" with one sentence that says why and the control that settles it: offer it again, confirm or decline, clear one reason it was kept for the owner and keep the others, accept a late change, give a reviewer the role it lacks, delegate a task whose workstream was suspended again, or go on with a task the owner cancelled, moved or edited while its run was open. A blocked worker says whether its leader is asked first or only the owner can answer it. What a task waits for that needs nobody is said with the task instead. A session that was told twice and did nothing, and a leader that wrote no plan, are there too, with that session's conversation one press away. A task's buttons act only on what its card shows: while the board and the run disagree about it, there are none. Where agent claims are on Ask, the setting and the Approve button both say that accepting a run's offer claims the task at once. Only the goal is shown as the owner's own words, and evidence carries the name of the session that proposed it. Turns that didn't finish stay listed after the next good one and after the run. Everything the run's sessions sent about its tasks can be read, and the rubric keeps the last word on each criterion, however many notes came after it. Everyone who has a part in the run is in it, named by its plan or not, so what each one asks is shown. The leader can be any session the workbench knows, or one named by its key. Turning agent claims or Team off names the run that ends. Before a run starts, the page says when billing would refuse deliveries to the agent of the leader chosen, also while its session is closed, and says so when that can't be told. A former leader whose conversation can't be read any more is said to be missing. An unsaved edit of a plan outlasts a lost connection. What is saved is what is shown: a chosen session or workstream that is gone is said to be gone, and nothing is saved until the owner chooses again. Fields wait while they are being saved, and the reason a change wasn't made stays in sight also when its card is gone. What an earlier run left for the owner stays under "Needs you", with the run it belongs to, once the next one has started. A request that was answered already isn't listed as waiting. Run status lists every wake-up that waits, with why and whose turn it waits for, and an uncertain one can be dismissed, also one of an earlier run, until the owner has done so. One that an earlier run sent and that isn't finished is listed too, since it holds later ones to its session. A session that a wake-up waits for and that is closed, hasn't loaded the task tools or couldn't be woken for 10 minutes is under "Needs you", with the control that opens its conversation, and the leader is called ready only while nothing holds its wake-up. A session whose client isn't given the tool that proposes a plan isn't offered or accepted as leader of a run that needs one, with the reason said, and a leader that loses the tool while the run is open is shown to the owner at once (`run-leader-tool`), as is any other reason its plan would be refused (`run-leader-refused`). A task offered to a session that can't take it is listed until it can (`worker-cannot-claim`). The card for sessions that wait on each other says what to do and opens each one's conversation, and accepting a late change of a task that was cancelled since says that it stays cancelled. A press acts only if its button means the same at the release as at the start, by mouse, touch or key. A control that shows a plan, a task or the leader elsewhere takes the focus there and puts it in sight at once, without any motion. Text of a plan that an agent wrote stays marked as an agent's however the owner rearranges the plan. While agent messaging is off, the page says before a run starts, and while one is open, that nothing is sent, and links to that setting. `?team-sample=<state>` shows invented data for screenshots, marked as made up, and sends nothing. With Team off the workbench looks as before, checked pixel for pixel with Edit policies open too; the only addition is the control that turns Team on, inside the closed Edit policies. See [The Team page](docs/team.md#the-team-page).
+- **Team: Messages offers no "Send Again" for a wake-up.** The engine refuses to send its own messages again on
+  request, so the button only led to an error. A wake-up that failed or is uncertain now says where it is handled:
+  under "Needs you" on the project's Team page. Messages from sessions and from the owner keep the button.
+- **Team: another session's changes are never taken for the worker's.** The project's rule could complete a task though
+  another session had worked in the same folder during the worker's turn: when that session had moved on since, made no
+  model call meanwhile, was in a turn from before an engine restart, or had its log read only later. One place now says
+  who was at work beside a turn, by the turn records (`src/team-beside.ts`), both for the files that count as the
+  worker's own and for the session a finding names. Only the files the worker's own calls named stay its own. What is
+  known only after the completion is listed as a late change. What was known by then isn't, also after a restart. A
+  turn that its session had left before the worker's began isn't work beside it, though its log never said that it
+  ended. With Team off nothing changes, and the file changes shown for each turn are the same.
+- **Team: a run's record is the run's alone, and stays whole.** A session that takes one of a run's tasks in another
+  project isn't shown as in the run, nor are its turns. The designations that led a run are kept with it, so after 90
+  days it no longer says that a leader who was removed still leads.
+- **Team: a run's review limit ends with the run.** After the owner names another reviewer, a proposal takes new verdicts
+  beyond the project's limit. That went on after Team was switched off or the run had ended, so a late change request
+  could stop the owner's confirmation. A proposal still open then is now judged as any other task's, by all the verdicts
+  it has.
+- **Team: a clock that is set back no longer changes which report is the latest.** What sessions sent about a run's
+  tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
+  the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.
+  In the conversation, what the sessions sent stays in the order it was sent, and never comes before the plan.
+- **Team: what the owner is told about a task is true, and what they are offered works.** A task that comes after a
+  cancelled one, in its run or outside it, is now listed for the owner with what settles it: before, the run stood
+  still and the page said that nothing waited. A confirmation the engine would refuse, because the task has no room
+  for the evidence, is no longer offered. Delegating a task again is offered only when its part of the project was
+  suspended and can take it, and the page says so when that part has to be restored first. A released task whose
+  dependency was reopened is no longer listed as ready. A role isn't offered for a reviewer whose session is closed,
+  accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
+  outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
+  what is named is let through and everything else is refused, except for a written list with reasons.
+- **Team: a message is an answer to a blocked worker only once its client has started on it.** A message from the owner or the leader used to count from the moment it was with the worker's client, and stopped counting if it failed later, which had to be put right afterwards in every place that had relied on it. Now a message that is only with the client is no answer: nobody is woken for it, a blocker reported again meanwhile didn't come back after an answer, and it doesn't begin the leader's allowance of two blockers anew. Once the client has started on it, it is an answer for good. The owner's reply from the app already worked this way, and now also takes its place in the order of what happened, and its time, when its client starts on it and not when it was handed over. The owner decided this on 25 December 2026. See [docs/adr/0007-team-coordination-loop.md](docs/adr/0007-team-coordination-loop.md).
+- **Team: nothing is written with Team off, and the owner's answer survives a restart.** A message to a worker that
+  had reported a blocker was still noted after Team was switched off or its run had ended. Now nothing of Team's is
+  written then, and a test plays every ordinary act after a run to hold that. The owner's answer to a blocker was lost
+  when the engine stopped right after the worker's client had it: the worker then owed nothing, and its task stood
+  still. The answer now counts when its delivery is known, also after a restart, once. A reply from the app is recorded
+  before it is handed over, and taken away again if its channel didn't take it. A pass or a board refresh while the
+  reply is on its way no longer keeps a refused one standing, and with Team switched off in between it is left as recorded.
+  A reply on its way counts for nothing until its delivery says that it arrived: it wakes nobody and uses no turn.
+  That it arrived is the channel's word that the client started on it: one that waits or was only taken is still on its
+  way. The id its channel gave it is kept in the ledger, so an engine that starts later asks the same channel, and what
+  nobody can tell didn't arrive. A reply that stands never fails afterwards. A session's own report reads the channel's
+  word first, so a blocker that comes back after the client started on the answer is the owner's without waiting for a pass.
+- **Team: what came before what no longer depends on the computer's clock.** With the clock set back, a plan from
+  before a request counted as new progress on it again and again. A leader that only read its tasks was woken six times
+  for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.
+  The same goes for the owner's or the leader's answer to a blocker, which was lost when the clock was set back in
+  between, and for two rounds of changes in a row on the board. A clock that is set back can only make a wait longer once.
+  An engine that restarts after the clock was set back no longer takes an earlier turn for the one a wake-up started.
+- **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
+  could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
+  owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
+  after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
+  was told of, and agents whose logs don't mark turns.
+- **Team: what a session is woken for can be found in its tasks.** A leader was woken when another session left a task
+  undone, but its `list_tasks` said the same before and after, so it couldn't tell which task or whose. The run's tasks
+  now carry `needsAttention` for the leader: what stopped (an offer, the work, requested changes, a review, a blocker or
+  the task itself), whose it is, and what the leader may do that the engine would let it do now. It is there until it is
+  settled, also for a completed task with a late change. A worker that is asked again because somebody acted on its
+  blocker finds who did (`blockerAnsweredBy`). Nobody else's answer changes, and with Team off none does. A leader whose
+  identity is known only at routing level is shown no more than before, so it isn't woken for what it couldn't find: the
+  Team page says that this leader can't be told and why, and it is told once its identity is confirmed.
+- **Team: a folder is held until the turn that was woken is over.** A wake-up can wait between the decision to send it
+  and its handoff. A short turn of the session's own in that time counted as the one the wake-up starts, so another
+  session could be woken in the same folder while the first one worked. Now only a turn that began after the handoff
+  counts, for wake-ups and for messages alike. A session at work of which no folder is known holds every folder, for 30
+  minutes at most, and the wait names it.
+- **Team: what nobody was told of is told.** A leader now hears of a stalled task also when the task was edited meanwhile,
+  or when the session that stalled led the run at the time. A blocker that went with an uncertain wake-up is told again
+  when it comes back after the owner dismissed that wake-up. No wake-up goes beside a leader's answer to a blocked
+  worker, whichever came first, the blocker or the change request, and also when the answer waited for the worker's turn
+  to end. A session whose client has it in a turn isn't listed as stalled while it works.
+- **Team: a waiting wake-up says what holds it.** The hold is the first in the documented order also when nothing in the
+  wake-up can be done yet, a busy folder names its session for every client, and a clock that was set back delays a
+  wake-up by a minute, not by as much as it was set back.
+- **Team: every way a turn begins is held against one table.** `docs/team.md` says what a pause, the turn limit, billing
+  and a revoked access make of each: a wake-up, a session's message, one the owner sends again or approves, an answer
+  that waited, and the owner's own. A test goes through all of them on the whole engine, with the change made before the
+  delivery and right before its handoff. It found nothing to correct.
+- **Team: what each agent call is compared with is held against one table.** `docs/team.md` says what a verdict, a
+  review, an acceptance, a decline, a claim, a completion proposal, a release, a leader's offer and its withdrawal, and a
+  plan name of what their caller read, and when each is refused because that changed before it arrived. A test goes
+  through them by the agent API, sends each again under the same request id and under a new one, and has two sessions
+  make the same call at once. It found nothing to correct. The same page now says that a run's record of turns and
+  earlier sessions is read by the records' times, so a clock that was set back can leave some of them off the page.
+- **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
+  and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
+  build and every part passed. `npm run check` is unchanged.
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,
@@ -565,6 +867,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **CI runs the tests in eight parts at once**, where it ran them in four. A run takes as long as its slowest part, and with four the slowest took 13 to 17 minutes. Node gives each test file to exactly one part by its place in the list of files, so every test still runs once. The job `check` is green only when every part passed, as before, and `npm run check` is unchanged. A part still takes as long as its slowest file, and two files set that: `test/team-baselines.test.ts` took about 14 minutes by itself and `test/team-work.test.ts` about 6. They are now seven files and three, cut between tests by how long each took, with what the parts share in `test/team-baselines-setup.ts` and `test/team-work-setup.ts`. No test was changed, added or removed.
+- A project's page in the workbench no longer has the "Project view" switch with Team inside it. Where Team is on, it has an "Open Team" button that opens the Team room on that project.
+- **A message that was uncertain fails when its client then definitely refuses it.** The journal watched an `uncertain` message for a day and recognized only that it had arrived after all. It now also takes in the client's definite refusal: the message is `failed`, with the client's reason, and is never sent again. This holds for every message, with Team on or off. Limits that were reserved for the message stay counted. A Claude Code receipt that is there and can't be read for a moment, because the client is writing it, no longer makes its message uncertain: it is asked about again. One the channel has read and found not whole, with the same contents at its own looks for five minutes, is removed, and its message is then uncertain as before, so it can be sent again and its text is cleared on time. A prompt file that can't be read at all, because another program holds it, is never removed for that. See [docs/stage-7-design.md](docs/stage-7-design.md).
+- **A reply to a Codex thread shows as started only when the thread's log records that very submission.** The app used to look for the reply's words in the thread's log, so another message that contained them, or said the same, made the reply show as started. It now looks for the id Codex was given with the submission, as a completed user message of that thread. This holds with Team on or off. In a team run, an owner's reply counts as an answer to a blocked worker by that same sign.
+- **Team: a review counts for a run only from when the owner let reviews of its level count.** When the owner changes "reviews count from" to let routing-level reviews count, the ones given before stay advice for the run's rule: they complete nothing, mark nothing and earn their reviewer no further turn. The level that stood is written with each review, so this holds after the record of the setting's changes is cleared. The owner is shown such a task as theirs to confirm, with what the review said, and the next review counts. The owner's own confirmation reads reviews as before. The owner decided this on 25 December 2026. See [docs/adr/0007-team-coordination-loop.md](docs/adr/0007-team-coordination-loop.md).
+- **The tests' guard for agent folders knows both helpers.** A test file that starts a server sets the agents' folders first, through `test/team/homes.ts` or `test/empty-homes.ts`. The list of older files that set none shrank from 22 to 7.
 - **A Grok Build conversation review can last up to 30 days.** Every review used to expire within a day, the limit that protects the single trial's attempt record. Owner conversations, coding and collaboration keep no attempt record, so `conversationMaxAge` in `src/grok-native-policy.ts` now bounds their reviews at 30 days. The trial keeps one day. Every start still checks the installation, sign-in, billing and consent.
 - **Grok Build owner conversations, coding and collaboration can be qualified and selected.** The supervised exchange succeeded on 22 December 2026, and on 23 December the owner directed that the three follow-up session types be completed. `enabledConversations` in `src/native-releases.ts` now lists them, so the qualification operator records their reviews and Settings → Agents offers a release for each. Nothing starts by itself: each still needs its own reviewed record, a selection and fresh desktop consent. The owner also accepted, for these session types, that the client can send a prompt again after a connection failure and that each request can be charged. Their disclosure now says so. See [after the first exchange](experiments/grok-acp/after-first-exchange.md). The [trial guide](experiments/grok-acp/supervised-native.md#result-of-the-supervised-trial) records what the supervised trial showed and what was not verified.
 - **Retry requirement for the first Grok trial.** The owner amended the supervised Grok trial's message
@@ -574,6 +882,20 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   now says all of this. Follow-up session types keep the old requirement. The guide lists what each
   offline case observed, and the signed-in check gained two cases where the service never finishes.
   See the [trial guide](experiments/grok-acp/supervised-native.md#what-the-message-decision-requires).
+
+- **Repository cleanup.** No new feature, and no change to permissions, billing, sign-in or the ledger's schema.
+  - The session list picks its page before adding up usage, so it opens faster on a large ledger. The answer is the same.
+  - A message's Markdown is parsed again only when its text changes, and a turn's file summary only when it is shown.
+  - Things written out in several places now have one home: the ledger's transactions (`src/transaction.ts`), the caller
+    of an agent's tool, a session key's form, the end of a log, the Codex client's name, the statistics answer's shape,
+    and what the browser remembers (`web/src/browserStore.ts`).
+  - Page parts and styles that nothing used are gone, and so is an import cycle between two Codex files.
+  - The type check now covers the experiments, and lint covers the operator scripts and the Antigravity helper. A test
+    follows the links between the repository's documents.
+  - The tests start from copies of one empty ledger, no longer read the user's own agent folders, and leave no folders
+    behind. The causes of several tests that failed now and then are fixed.
+  - [Values still fixed in the code](docs/client-qualification.md#values-still-fixed-in-the-code) lists each version, model
+    and limit that stays fixed, and why. The README, the architecture and the roadmap say what has shipped.
 
 - Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
   It requires a fresh owner statement for the selected conversation. No live controls are enabled.
@@ -641,14 +963,34 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team (draft, switched off): the last look before a message is handed over asks once, at its start, for all its parts (`askedOnce`). Since the change below, the run's limiter asked between the look at a wake-up's causes and the handoff: an owner's answer heard there was recorded, and the wake-up it had made needless still went and could take the run's last turn. Of a session that was sent a wake-up, only that wake-up's message is asked about.
+- Team (draft, switched off): the owner's acts on a run, on a plan and on a task ask first as well, through one shared `askFirst` (`src/transaction.ts`). Before, they advanced the run's tasks in transactions of their own: after a worker lost its access, naming another session or reviewer, or editing the task, closed its blocker before the owner's answer or the leader's wake-up that the client had already started on was counted.
+- Team (draft, switched off): before every change to the ledger the engine asks what became of everything on its way in the runs where a worker waits. Before, only a worker's own report asked, and only about the leader of the moment: a wake-up the former leader had started on wasn't counted at the next report, and the owner's answer was lost when the owner took the claim away before the engine's pass had heard that the client started on it.
+- Team (draft, switched off): before a message to a blocked worker is written, the engine asks what became of everything on its way to the run's waiting sessions and works out anew which tasks wait in a circle. Before, a leader's answer written right after the owner broke a circle was recorded as written into the circle and never counted.
+- Team (draft, switched off): a wake-up tells the leader by what it recorded of itself when it left. Before, the owner replacing the leader before the engine heard that the client had started on the wake-up lost that telling, and the third blocker wasn't the owner's.
+- Team (draft, switched off): whether a message is its run's leader's answer is fixed when the message is written: its sender led the run then, and the blocker was the leader's to answer. Before, that was asked when the engine heard that the client had started on the message, so replacing the leader in between changed whether the answer counted.
+- Team (draft, switched off): whose a blocker is no longer depends on the order the engine heard of a wake-up and an answer in. The leader's allowance counts blockers reported after the one the owner answered last, and a leader's answer goes with a telling of the same report, whichever was recorded first. Before, a telling recorded after the owner's answer to the same blocker used up part of the new allowance.
+- Team (draft, switched off): the owner's reply from the app that its session's client starts on after the session reported again answers nothing. Before, it was placed after everything recorded so far and so ended an escalation made for a later report, and began the leader's allowance of two blockers anew.
+- Team (draft, switched off): a wake-up tells the leader of a blocker once the leader's client has started on it, the rule an answer by message follows. Before, a wake-up that was only with the client counted, and a blocker that became the owner's by that count stayed so when the client then refused the wake-up.
+- Team (draft, switched off): a verdict given after its run was stopped is no longer described as advice from before the review setting. That is said only where the level recorded with the verdict shows it.
+- A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
+  that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
 
 - Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
   pickers name a session as the rest of the Workbench does (#141).
 
+- A weekly limit for a Claude model family this version doesn't know is shown even when Claude Code gives only the model's
+  id, and any Max tier is named, such as "Max 40x". A limit known only by its id gets its own line and never replaces another.
+- The log says once when Grok Bot's saved usage has a format this version doesn't know.
+- The saved plan limits are written whole, so a crash can't leave half a file.
+
 - Native startup checks on Windows now share a cancellable drive check. Cancelling one
   check leaves other callers running, and a cancelled result cannot qualify a drive.
+
+- The Muse Code process launcher, which only a test program can start, now ends that drive check
+  when its launch is cancelled. A cancelled launch creates no launch folder.
 
 - The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
   start to finish cleaning up, and an unconfirmed cleanup can be retried.
@@ -715,18 +1057,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
-- **Provider Capability Registry** (phases 0 to 2 approved by the owner on 19 December with six revisions; nothing
-  built yet, later phases not approved). A versioned registry of provider facts with per-field source authority,
-  five independent verification dimensions, account-scoped facts, snapshots and rollback, kept apart from
-  authorization. [Provider Capability Registry](docs/provider-capability-registry.md).
-
-- **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
-  leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
-  approve nothing; structured progress and completion reports; peer review that advises the owner, required only
-  where a project's policy says so; and versioned guidelines kept apart from enforced policy. It depends on nothing
-  in Stage 8B, Dreaming or Experiment R1.
-  [Roles, assignment, reports, review and guidelines](docs/working-state-teams.md). Its last two milestones, offers
-  and peer review, are [specified](docs/working-state-teams-specs.md) and not built.
+- **Provider Capability Registry, phases 3 to 7** (outside sources, and other parts of the engine reading it). Not approved.
+  [Provider Capability Registry](docs/provider-capability-registry.md).
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to

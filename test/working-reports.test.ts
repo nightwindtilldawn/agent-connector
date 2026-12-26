@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CompletionReport, NoteView, ProgressReport, ProposalView } from "../src/api-types.ts";
-import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
@@ -30,6 +29,7 @@ import {
 } from "../src/working-reports.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
 import { completionReportView, progressReportView } from "../web/src/report-view.ts";
+import { freshLedger } from "./ledger.ts";
 
 // ---- the checks on their own ----
 
@@ -262,7 +262,7 @@ const OTHER = "C:\\work\\other";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "ac-reports-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
   const access = new AgentAccess(db);

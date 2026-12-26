@@ -520,7 +520,6 @@
   color: var(--color-danger-fg);
   background: var(--color-danger-bg);
 }
-.wb-tag.attentionTag,
 .notice {
   background: var(--color-warning-bg);
   color: var(--color-warning-fg);
@@ -536,7 +535,6 @@
   margin: 6px 0 12px;
 }
 .listing,
-.worktree,
 .content > .reviewLine {
   width: 100%;
   padding: 14px 8px;
@@ -550,9 +548,6 @@
 .listing small,
 .listing .wbMeter {
   margin-top: 5px;
-}
-.worktree > small {
-  padding-left: 34px;
 }
 .sessionTitle {
   padding: 8px 28px 16px;
@@ -1575,6 +1570,15 @@
 }
 main.workspaceRoot{overflow:auto}
 .app.workspace-open{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"top" "err" "main"}
+/* Session organization: the same panel in Project details and in Team. */
+.organized { display: grid; gap: var(--gap-stack); margin-top: var(--space-2); font-size: var(--font-size-md); overflow-wrap: anywhere; }
+.organized p { margin: 0; }
+.organized ul { list-style: none; margin: var(--space-1) 0; padding: 0; display: grid; gap: var(--space-2); }
+.organized li { display: grid; justify-items: start; gap: var(--space-0-5); min-width: 0; }
+.organized small { color: var(--color-fg-muted); }
+/* A session's name starts where the words under it do, and keeps its room for the pointer. */
+.organized li > .ui-button--quiet { margin-inline-start: calc(-1 * var(--space-1-5) - var(--border-width)); }
+.wb .organized .ui-disclosure > summary::after { content: none; }
 .wb-dialog .suggestions{border:0;padding:0;min-width:0}.wb-dialog .suggestRow{border-top:1px solid var(--line-wb);padding:12px 0;overflow-wrap:anywhere}.wb-dialog .suggestRow details{margin:5px 0;color:var(--muted)}
 .wb .navScroll [data-drop-target] {
   outline: 2px solid var(--color-focus-ring);

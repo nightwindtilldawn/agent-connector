@@ -14,7 +14,7 @@ import {
   type ExecutionProfileChange,
   type ExecutionProfileView,
 } from "./execution-profile-types.ts";
-export type { ExecutionCapability, ExecutionOptions, ExecutionProfileChange, ExecutionProfileView } from "./execution-profile-types.ts";
+export type { ExecutionCapability, ExecutionOptions, ExecutionProfileView } from "./execution-profile-types.ts";
 
 const bindings = [
   "id",

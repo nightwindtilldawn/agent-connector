@@ -76,6 +76,16 @@ test("a snapshot pair gives the real net change: added, edited, deleted, renamed
   assert.equal(await shots.diff(ws, after, after).then((f) => f.length), 0);
 });
 
+test("waiting for every folder's git work ends, also when one folder is given more meanwhile", async () => {
+  const [one, two] = [workspace("ws-one"), workspace("ws-two")];
+  const shots = new WorkspaceSnapshots(join(root, "data"));
+  let later: Promise<string> | undefined;
+  void shots.snapshot(one).then(() => (later = shots.snapshot(one)));
+  void shots.snapshot(two);
+  await shots.settled();
+  assert.equal(await Promise.race([later, sleep(0).then(() => "under way")]), await later, "what was asked for meanwhile is over too");
+});
+
 test("home-level folders and drives aren't tracked", () => {
   assert.match(untrackable(join(process.env.USERPROFILE ?? process.env.HOME ?? "C:\\Users\\x"))!, /home/);
   assert.equal(untrackable(join(root, "nowhere")), "folder not found");

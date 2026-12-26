@@ -863,8 +863,8 @@ export class Workstreams {
         AND (SELECT count(*) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)=
             (SELECT max(revision) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)
       ), changes AS (
-        SELECT printf('d%020d',h.n) id,h.at,'Tasks' kind,'owner' actor,
-          CASE WHEN p.id IS NOT NULL THEN 'Confirmed completion'
+        SELECT printf('d%020d',h.n) id,h.at,'Tasks' kind,CASE WHEN ruled.seq IS NOT NULL THEN 'engine' ELSE 'owner' END actor,
+          CASE WHEN ruled.seq IS NOT NULL THEN 'Completed by the project''s rule' WHEN p.id IS NOT NULL THEN 'Confirmed completion'
             WHEN h.revision=1 THEN 'Created task · '||replace(h.status,'_',' ')
             WHEN h.priorRevision IS NULL OR h.priorProject IS NULL THEN 'Recorded task · '||replace(h.status,'_',' ')
             WHEN h.priorProject IS NOT h.project THEN 'Entered project · '||replace(h.status,'_',' ')
@@ -874,6 +874,9 @@ export class Workstreams {
             WHEN h.old='blocked' THEN 'Unblocked task' ELSE 'Changed status · '||replace(h.status,'_',' ') END text,
           h.task,h.createdAt,h.title,h.revision,p.id proposal,NULL review,NULL session,0 isEvent
         FROM history h LEFT JOIN work_proposals p ON p.task=h.task AND p.accepted_revision=h.revision AND p.state='confirmed'
+        -- Confirmed by the project's Team rule: its own event says so. Never told as the owner's act.
+        LEFT JOIN work_events ruled ON ruled.task=p.task AND ruled.proposal=p.id AND ruled.action='proposal-close'
+          AND ruled.outcome='confirmed' AND json_extract(ruled.actor,'$.kind')='engine'
         UNION ALL
         SELECT printf('e%020d',e.seq),e.at,
           CASE WHEN e.action LIKE 'review-%' THEN 'Reviews' WHEN e.action LIKE 'offer%' THEN 'Coordination' ELSE 'Tasks' END,
@@ -1111,6 +1114,111 @@ export class Workstreams {
     }
     if (result.changed || more) this.deps.onChange?.();
     return result;
+  }
+
+  /**
+   * The owner's create path and task placement for a write another module holds (a plan's approval,
+   * src/team-plans.ts): the same checks and records as the `create` and `place-tasks` actions, inside the caller's
+   * write transaction, so the workstream, the tasks' places and everything else that approval writes commit together
+   * or not at all. Every step takes the organization's next revision, read inside that transaction: the caller's
+   * own conditions are what the owner was looking at. `finish` records the revision if anything changed. It tells
+   * nobody: the caller announces the one change that all of it is, once its transaction has committed.
+   */
+  ownerWithin(at: number): {
+    create(project: string, name: string): string;
+    place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
+    finish(): void;
+  } {
+    if (!this.db.isTransaction) throw new Error("ownerWithin is called inside the caller's write transaction.");
+    const revision = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+    const next = revision + 1;
+    let changed = false;
+    const unconfirmed: Confirm = () => "";
+    const act = (action: "create" | "place-tasks", fields: Record<string, unknown>) => {
+      const done = this.plan(action, fields)(next, at, unconfirmed);
+      if (!done) return null;
+      changed = true;
+      this.audit.record({ kind: "user" }, `workstream-${action}`, done.subject, `revision ${next}`, done.note ?? null, at);
+      return done;
+    };
+    return {
+      create: (project, name) => act("create", { project, name })!.workstream as string,
+      place: (workstream, tasks) => {
+        act("place-tasks", { workstream, tasks });
+      },
+      finish: () => {
+        if (changed) this.run("UPDATE workstream_revision SET revision = ?", next);
+      },
+    };
+  }
+
+  /** The snapshot, inside a caller's transaction or in one of its own. */
+  now(): WorkstreamsSnapshot {
+    return this.db.isTransaction ? this.view() : this.snapshot();
+  }
+
+  /**
+   * The same for session organization (src/organize.ts): a workstream made for a session, cleared away once it is empty,
+   * or brought back, by the paths and checks of the owner's own actions and never recorded as the owner's: `actor` is
+   * the session or the engine that did it. Whether a workstream may be cleared is the caller's to have checked.
+   */
+  organizeWithin(
+    at: number,
+    actor: Parameters<AuditLog["record"]>[0],
+  ): { create(project: string, name: string): string; archive(workstream: string): void; restore(workstream: string): void } {
+    if (!this.db.isTransaction) throw new Error("organizeWithin is called inside the caller's write transaction.");
+    const act = (action: "create" | "archive" | "restore", fields: Record<string, unknown>) => {
+      const next = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision + 1;
+      const done = this.plan(action, fields)(next, at, () => "");
+      this.audit.record(actor, `workstream-${action}`, done?.subject ?? null, `revision ${next}`, "Session organization", at);
+      this.run("UPDATE workstream_revision SET revision = ?", next);
+      return done;
+    };
+    return {
+      create: (project, name) => act("create", { project, name })!.workstream as string,
+      archive: (workstream) => void act("archive", { workstream }),
+      restore: (workstream) => void act("restore", { workstream }),
+    };
+  }
+
+  /** Goes up with every change of the organization: a cheap way to know that nothing changed. */
+  revision(): number {
+    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+  }
+
+  /** Whether the owner ever placed a task or a session in a workstream, or bound a checkout to it. */
+  ownerUsed(workstream: string): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_task_placements WHERE workstream = ?1 UNION ALL SELECT 1 FROM workstream_session_choices WHERE workstream = ?1
+        UNION ALL SELECT 1 FROM workstream_bindings WHERE workstream = ?1 LIMIT 1`,
+      workstream,
+    );
+  }
+
+  /** Whether any workstream of a project, other than `except`, has this name's key, or had it: hidden, archived and renamed ones too. */
+  nameUsed(project: string, key: string, except = ""): boolean {
+    return !!this.one(
+      `SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id = m.stream WHERE w.project = ? AND m.normalized = ? AND w.id <> ? LIMIT 1`,
+      project,
+      key,
+      except,
+    );
+  }
+
+  /**
+   * Why the owner's create would refuse this name in this project now, or null: the create's own checks, read
+   * without writing anything. For the card of a plan that proposes a new workstream (src/team-plans.ts).
+   */
+  createRefusal(project: string, name: string): { code: string; message: string } | null {
+    try {
+      const written = label(name, "name", WORKSTREAM_LIMITS.name);
+      if (!this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
+      this.admit(project, written);
+      return null;
+    } catch (error) {
+      if (error instanceof WorkstreamError) return { code: error.code, message: error.message };
+      throw error;
+    }
   }
 
   /**
@@ -2055,12 +2163,17 @@ export class Workstreams {
 
   /** Makes a workstream after the project's last active one. An archived one's saved position is not held for it. */
   private add(project: string, name: string, revision: number, at: number): string {
-    this.roomFor(project);
-    this.nameFree(project, name);
+    this.admit(project, name);
     const id = randomUUID();
     this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
     reserveName(this.db, project, id, name);
     return id;
+  }
+
+  /** What a new active workstream needs of its project: room, and a name no active one has. */
+  private admit(project: string, name: string) {
+    this.roomFor(project);
+    this.nameFree(project, name);
   }
 
   /** The positions the project's active workstreams hold. */

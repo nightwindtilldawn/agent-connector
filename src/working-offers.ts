@@ -16,7 +16,7 @@ import type { OfferState, OfferView, ProjectWorkSettings, TaskRecord } from "./a
 import type { Db } from "./db.ts";
 import type { ContactQuestion, ContactVerdict, Listed } from "./messaging/contact.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { sessionKey } from "./messaging/principal.ts";
+import { SESSION_KEY, sessionKey } from "./messaging/principal.ts";
 import type { Actor, AgentCaller, AgentOutcome, DesignationGrant, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 import { actionTrust } from "./working-roles.ts";
@@ -29,7 +29,8 @@ export interface OfferRow {
   /** The session it was made to, and the integration that lists it. */
   session: string;
   integration: string;
-  maker: "owner" | "designated";
+  /** Who made it: the owner, a leader, or the engine for an approved plan's task (Team, src/team-work.ts). */
+  maker: "owner" | "designated" | "plan";
   maker_session: string | null;
   maker_integration: string | null;
   /** JSON: the leader's identity as its call was made with. */
@@ -72,6 +73,10 @@ export interface OfferHost {
   task(id: string): TaskRecord | null;
   /** The project a folder is placed in now, read uncached. */
   projectOf(workspace: string | null): string | null;
+  /** The same for an offer made for a plan (ClaimDeps.projectNow): undefined when that can't be told. */
+  projectNow(workspace: string | null): string | null | undefined;
+  /** Whether this designation can be used by a session in this folder now: one that is part of Team needs the folder's project told for certain. */
+  usableFrom(designation: string, workspace: string | null): boolean;
   /** Whether a session's access to Agent Connector holds now. */
   access(principal: AgentSessionPrincipal, integration: string): boolean;
   /** Ready (rule 4 of increment 2): open, every dependency done, no active claim. Refuses otherwise. */
@@ -88,14 +93,18 @@ export interface OfferHost {
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   contact?: OfferContact;
+  /**
+   * Team (src/team-work.ts): the session one of a run's tasks is reserved for while Team is on and the run hasn't
+   * ended, or null. Such a task's only offer is the one the engine makes for its plan: no other is made or let
+   * through, to that session or any other.
+   */
+  reservedByPlan?: (task: string) => string | null;
 }
 
 const ENGINE: Actor = { kind: "engine", component: "working-claims" };
 const OWNER: Actor = { kind: "owner" };
 const ENDED_SHOWN = 3;
 const OFFER_ACTION = "offer";
-/** A session as the owner and agents name it: "<agent>:<session id>". */
-const SESSION_KEY = /^([\w-]{1,40}):([\w-]{1,128})$/;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
@@ -111,7 +120,7 @@ const notNow = () => new ClaimError("unavailable", "That session couldn't be che
 export const reserved = () => new ClaimError("reserved", "This task is reserved for another session now.");
 
 /** Names a session, for its integration's listing and the access record: no trust is claimed or used. */
-function named(session: unknown): { key: string; principal: AgentSessionPrincipal; integration: string } | null {
+export function named(session: unknown): { key: string; principal: AgentSessionPrincipal; integration: string } | null {
   const match = typeof session === "string" ? SESSION_KEY.exec(session) : null;
   if (!match) return null;
   const principal: AgentSessionPrincipal = { kind: "agent-session", agent: match[1], sessionId: match[2], workspace: null, evidence: [], trust: "routing" };
@@ -211,12 +220,21 @@ export class WorkOffers {
 
   // ---- inside a transaction: what is due ----
 
+  private expired(o: OfferRow, at: number): boolean {
+    return at >= (o.state === "pending" ? (o.expires_at as number) : (o.held_until as number));
+  }
+
+  /** Whether an offer that is still open has run out by now, so that the next write ends it. A plain read. */
+  isDue(offer: string, at: number): boolean {
+    const o = this.get(offer);
+    return !!o && (o.state === "pending" || o.state === "held") && this.expired(o, at);
+  }
+
   /** What is due now: an offer past its fixed expiry, a held offer the owner didn't answer, an offer whose session's access is revoked. */
   settleDue(at: number) {
     for (const o of this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY created_at, id")) {
       const to = named(o.session);
-      const due = o.state === "pending" ? (o.expires_at as number) : (o.held_until as number);
-      if (at >= due) this.end(o, "expired", "expired", ENGINE, at);
+      if (this.expired(o, at)) this.end(o, "expired", "expired", ENGINE, at);
       else if (!to || !this.host.access(to.principal, o.integration)) this.end(o, "ended", "revoked", ENGINE, at);
     }
   }
@@ -225,7 +243,8 @@ export class WorkOffers {
    * Applies a reading made before this transaction. Only to the offer that was read, and only while it is still
    * pending: if another offer is pending now, the reservation was replaced meanwhile and stands. A session that
    * isn't eligible, or whose folder is now outside the task's project, loses the offer. One whose eligibility
-   * couldn't be told keeps it: the offer still ends at its fixed expiry.
+   * couldn't be told keeps it: the offer still ends at its fixed expiry. So does one made for a plan while its
+   * session's folder couldn't be placed: the engine makes that offer once, and ending it would ask the owner.
    */
   settle(reading: ReservationReading | null | undefined, at: number) {
     if (!reading) return;
@@ -233,7 +252,8 @@ export class WorkOffers {
     if (o?.state !== "pending") return;
     const now = reading.now;
     if (unknownNow(now)) return;
-    if (now === null || this.host.projectOf(now.workspace) !== o.project) this.end(o, "ended", "ineligible", ENGINE, at);
+    const project = now === null ? null : o.maker === "plan" ? this.host.projectNow(now.workspace) : this.host.projectOf(now.workspace);
+    if (project !== undefined && project !== o.project) this.end(o, "ended", "ineligible", ENGINE, at);
   }
 
   // ---- inside a transaction: ending ----
@@ -348,7 +368,7 @@ export class WorkOffers {
       return { ok: true, offer: existing.id, state: existing.state, existing: true, ...this.timesOf(existing) };
     }
     h.ready(task);
-    if (this.pending(task.id)) throw reserved();
+    if (this.pending(task.id) || h.reservedByPlan?.(task.id)) throw reserved();
     // Contact: messaging's own rules, read from records now, then what an offer needs whatever messaging allows.
     if (!to || !h.contact || to.key === sessionKey(caller.principal)) throw noSuchSession();
     if (unknownNow(toNow)) throw notNow();
@@ -459,6 +479,11 @@ export class WorkOffers {
       throw new ClaimError(error.code, "Only a Ready task can be offered.");
     }
     if (this.pending(task.id)) throw new ClaimError("reserved", "This task already has a pending offer. Withdraw it before you make another.");
+    if (h.reservedByPlan?.(task.id))
+      throw new ClaimError(
+        "reserved",
+        "This task is reserved for the session its plan names, and is offered to it for the plan. Name another session for it, or release it, on the Team page.",
+      );
     if (unknownNow(now)) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
     if (now === null) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be offered a task.");
     if (!h.access(to.principal, to.integration))
@@ -557,7 +582,7 @@ export class WorkOffers {
       if (!(error instanceof ClaimError)) throw error;
       return error.code;
     }
-    if (this.pending(o.task)) return "reserved";
+    if (this.pending(o.task) || h.reservedByPlan?.(o.task)) return "reserved";
     if (
       this.count("SELECT count(*) AS n FROM work_offers WHERE designation = ? AND state = 'pending'", o.designation as string) >=
       settings.limits.pendingOffersPerLeader
@@ -568,6 +593,7 @@ export class WorkOffers {
       !leaderNow ||
       !h.access(leader.principal, o.maker_integration as string) ||
       h.projectOf(leaderNow.workspace) !== o.project ||
+      !h.usableFrom(o.designation as string, leaderNow.workspace) ||
       (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
     )
       return "maker-ineligible";
@@ -612,7 +638,7 @@ export class WorkOffers {
       task: o.task,
       revision: o.revision,
       to: o.session,
-      from: o.maker === "owner" ? "owner" : { session: o.maker_session as string, designation: o.designation as string },
+      from: o.maker === "designated" ? { session: o.maker_session as string, designation: o.designation as string } : o.maker,
       state: o.state,
       reason: o.reason,
       createdAt: o.created_at,

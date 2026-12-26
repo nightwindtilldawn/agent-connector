@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import type { Agent } from "../src/agents/types.ts";
 import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
@@ -18,6 +18,9 @@ import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { type Checkout, type Checkouts, checkouts } from "../src/workstream-checkouts.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-bindings-")));
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));

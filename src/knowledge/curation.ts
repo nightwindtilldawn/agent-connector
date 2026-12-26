@@ -3,6 +3,7 @@ import type { CandidatePage, EvidencePage, KnowledgeCandidate, KnowledgeRevision
 import type { Db } from "../db.ts";
 import { evidenceTerms, MAX_EVIDENCE_TERMS } from "../evidence-terms.ts";
 import { AuditLog } from "../messaging/audit.ts";
+import { readTransaction, writeTransaction } from "../transaction.ts";
 import { EnrollmentError, type KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 
@@ -70,8 +71,7 @@ export class OwnerCuration {
     const visible = `FROM knowledge_revisions r WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
       AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
       ${filters.join(" ")}`;
-    this.db.exec("BEGIN");
-    try {
+    return readTransaction(this.db, () => {
       let position: number | null = null;
       if (before) {
         const anchor = this.db.prepare(`SELECT r.rowid AS position ${visible} AND r.id=?`).get(...args, before);
@@ -84,19 +84,14 @@ export class OwnerCuration {
         .map((row) => ({ ...row, sharedWithSessions: !!row.sharedWithSessions })) as unknown as KnowledgeRevision[];
       const more = rows.length > 50;
       if (more) rows.pop();
-      this.db.exec("COMMIT");
       return { rows, next: more ? rows[rows.length - 1].id : null };
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
   }
 
   /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
   candidates(enrollment: string, before?: string | null): CandidatePage {
     if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
-    this.db.exec("BEGIN");
-    try {
+    return readTransaction(this.db, () => {
       // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
       if (!this.enrollment.permits(enrollment)) throw unavailable();
       let position: number | null = null;
@@ -135,12 +130,8 @@ export class OwnerCuration {
           current: excerpt !== null && !c.superseded,
         };
       });
-      this.db.exec("COMMIT");
       return { rows, next: more ? rows[rows.length - 1].id : null };
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
   }
 
   /** The owner sets an observation aside. It stays listed as dismissed; no verification state changes. */
@@ -148,8 +139,7 @@ export class OwnerCuration {
     if (!request || typeof request !== "object") throw unavailable();
     const { enrollment, id } = request as Record<string, unknown>;
     if (!uuid(enrollment) || !uuid(id)) throw unavailable();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    writeTransaction(this.db, () => {
       if (!this.enrollment.permits(enrollment)) throw unavailable();
       const found = this.db.prepare("SELECT status FROM knowledge_candidates WHERE id=? AND enrollment=?").get(id, enrollment);
       if (!found) throw unavailable();
@@ -157,11 +147,7 @@ export class OwnerCuration {
         this.db.prepare("UPDATE knowledge_candidates SET status='dismissed' WHERE id=?").run(id);
         this.audit.record({ kind: "user" }, "knowledge-dismiss", id, "dismissed");
       }
-      this.db.exec("COMMIT");
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
   }
 
   change(request: unknown): { sharedSourceChanged: boolean } {
@@ -169,8 +155,7 @@ export class OwnerCuration {
     const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection, expectedCollection } = request as Record<string, unknown>;
     if (!uuid(enrollment) || !uuid(item) || !uuid(id)) throw unavailable();
     if (intakeCollection != null && (action !== "submit" || !uuid(intakeCollection))) throw unavailable();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return writeTransaction(this.db, () => {
       if (!this.enrollment.permits(enrollment)) throw unavailable();
       let sharedSourceChanged = false;
       const current = this.db
@@ -231,11 +216,7 @@ export class OwnerCuration {
           this.audit.record({ kind: "user" }, action === "correct" ? "knowledge-correct" : "knowledge-submit", id, "recorded");
         }
       } else throw unavailable();
-      this.db.exec("COMMIT");
       return { sharedSourceChanged };
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
+    });
   }
 }

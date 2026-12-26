@@ -4,7 +4,8 @@
 // assistant's tool_use is written just before the request is made, and its
 // tool_result (the tool's output, or the user's rejection) once the request
 // is settled, by either side.
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
+import { readTail } from "../files.ts";
 
 /** How far back in the transcript to look: the tool call is near the end. */
 const TAIL_BYTES = 1024 * 1024;
@@ -14,20 +15,12 @@ const AFTER_MS = 5_000;
 /** Clocks and writes may be a little apart: a result this much before the request still counts as after. */
 const SKEW_MS = 250;
 
+/** The transcript's end; nothing when it can't be read (it was just removed, or is held): not answered as far as known. */
 function tail(path: string): string {
-  const size = statSync(path).size;
-  const fd = openSync(path, "r");
   try {
-    const length = Math.min(size, TAIL_BYTES);
-    const buf = Buffer.alloc(length);
-    readSync(fd, buf, 0, length, size - length);
-    const text = buf.toString("utf8");
-    // A cut first line is not JSON: drop it.
-    return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+    return readTail(path, TAIL_BYTES);
   } catch {
     return "";
-  } finally {
-    closeSync(fd);
   }
 }
 

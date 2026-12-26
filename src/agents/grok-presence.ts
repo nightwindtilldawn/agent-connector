@@ -7,6 +7,7 @@ interface GrokRow {
   workspace: string;
   opened: number;
 }
+/** The open sessions Grok lists, each with its process. One listed twice, or not understood, is left out. */
 export function grokRows(home: string): Map<string, GrokRow> {
   const result = new Map<string, GrokRow>();
   const seen = new Set<string>();

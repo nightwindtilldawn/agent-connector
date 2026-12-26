@@ -1,6 +1,6 @@
 # Provider billing and compatibility qualification
 
-December 12, 2026 · four-mode billing candidate on merged PR #133 (`ca8de81`). See the [upgrade and owner decisions](subscription-only.md) superseding #130. **Hold deployment and merge.** The implementation below does not authorize a paid provider trial, change an account setting or grant any experiment permission.
+December 12, 2026 · four-mode billing, built on PR #133 (`ca8de81`) and merged the same day as PR #142 (`df74f55`). See the [upgrade and owner decisions](subscription-only.md) superseding #130. The implementation below does not authorize a paid provider trial, change an account setting or grant any experiment permission.
 
 Billing migration 23 follows designations, guidelines and reports. The earlier private billing prototype used schema number 20 for a different table set. Keep its disposable ledgers separate from working-state ledgers. No production migration was run.
 

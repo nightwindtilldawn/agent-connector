@@ -3,16 +3,19 @@ import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 // automated acceptance cases (§12): guards, limiters with all-or-nothing
 // reservation, the dispatch transaction, held messages, genuine replies,
 // idempotency, restart recovery, retention and purge, and the policy file.
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { contentProblem } from "../src/messaging/guards.ts";
 import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation, type Unavailable } from "../src/messaging/integration.ts";
-import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
+import { ENGINE_SENDERS, type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
 import { applyChange, DEFAULT_POLICY, type MessagingPolicy, normalizePolicy, PolicyStore, policyPath } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
@@ -20,8 +23,12 @@ import { SessionView } from "../src/messaging/session-view.ts";
 import type { AgentTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { listSessionsTool, sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import type { WorkbenchMessage } from "../src/messaging/workbench-types.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const root = mkdtempSync(join(tmpdir(), "ac-core-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -264,6 +271,31 @@ test("messenger: restart recovery looks for evidence and never redispatches; unc
   // An id collision fails rather than overwrites.
   assert.throws(() => t.messenger.journal.insert({ ...base, id: lost.id, exchangeId: lost.id, idempotencyKey: "other" }));
   assert.equal(t.messenger.journal.get(lost.id)!.idempotencyKey, "x");
+});
+
+test("messenger: an uncertain message whose client then definitely refuses it has failed, with the client's reason", async () => {
+  const t = setup();
+  t.beta.state.next = "queued";
+  const sent = await t.send(A1, toB2, "t");
+  const id = sent.id!;
+  assert.equal(sent.state, "queued");
+  // Its evidence can't be found for a moment, and is back: the client hasn't decided yet.
+  t.beta.evidence.set(id, "unknown");
+  assert.equal(t.messenger.follow(), 1);
+  assert.equal(t.messenger.journal.get(id)!.state, "uncertain");
+  t.beta.evidence.set(id, "pending");
+  assert.equal(t.messenger.follow(), 0);
+  assert.equal(t.messenger.journal.get(id)!.state, "uncertain");
+  // Then the client says that it did not run it. That is taken in, also by an engine that starts later.
+  t.beta.evidence.set(id, { failed: "The prompt expired." });
+  const second = new Messenger(t.db, t.integrations, { projects: t.projects, access: t.access });
+  assert.equal(second.follow(), 1);
+  assert.deepEqual([second.journal.get(id)!.state, second.journal.get(id)!.reason], ["failed", "The prompt expired."]);
+  // What failed stays so, whatever is found afterwards, and nothing was sent again.
+  t.beta.evidence.set(id, "observed");
+  assert.equal(second.follow(), 0);
+  assert.equal(second.journal.get(id)!.state, "failed");
+  assert.equal(t.beta.dispatched.length, 1);
 });
 
 test("messenger: a refused dispatch fails, an unclear or crashed one is uncertain", async () => {
@@ -1305,4 +1337,44 @@ test("contact: a selection never bypasses disabled messaging or a denied directi
   t.projects.allow(t.ids.P1, t.ids.P2);
   assert.equal((await t.send(A2, toB1, "not selected")).state, "held");
   assert.equal(calls, 1);
+});
+
+test("Messages offers Send Again only where the engine takes it: for a wake-up it says where that is handled instead", async () => {
+  // Were there another sender of the engine's own, the page's sentence about team runs might not be true of it.
+  assert.deepEqual(ENGINE_SENDERS, ["team-wakes"]);
+  const t = setup();
+  t.alpha.integration.tools = ["send_message"];
+  const wake = t.messenger.engineSender("team-wakes");
+  const senders = {
+    session: (key: string) => t.send(A1, toB2, "Please review it.", { key }),
+    user: (key: string) => t.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: key, to: toB2, text: "Please review it." }),
+    engine: (key: string) => wake({ key, to: toB2, text: "There is work waiting for this session." }),
+  };
+  const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
+  try {
+    const { MessageDetails } = await vite.ssrLoadModule("/src/Messages.tsx");
+    for (const [answer, state] of [
+      ["uncertain", "uncertain"],
+      ["refused", "failed"],
+    ] as const)
+      for (const [sender, send] of Object.entries(senders)) {
+        const about = `${sender}, ${state}`;
+        t.beta.state.next = answer;
+        const sent = (await send(about)) as { id: string; state: string };
+        assert.equal(sent.state, state, about);
+        let rows: WorkbenchMessage[] = [];
+        await handleMessagingWorkbench({} as any, {} as any, "/api/v1/messaging/messages", "GET", {
+          ...t,
+          json: (_: unknown, _status: number, value: WorkbenchMessage[]) => (rows = value),
+        } as any);
+        const m = rows.find((r) => r.id === sent.id)!;
+        const html = renderToStaticMarkup(createElement(MessageDetails, { m, rows, name: () => "Someone", mobileFeedback: null }));
+        const taken = (await t.messenger.sendAgain(sent.id, about)).state !== "denied";
+        assert.equal(/>Send Again</.test(html), taken, `${about}: the button is there exactly if the engine takes it`);
+        assert.equal(taken, sender !== "engine", about);
+        assert.equal(/for a team run\. .*Needs you.* on the project(&#x27;|')s Team page\./.test(html), sender === "engine", about);
+      }
+  } finally {
+    await vite.close();
+  }
 });

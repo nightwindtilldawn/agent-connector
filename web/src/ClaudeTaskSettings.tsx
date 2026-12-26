@@ -27,6 +27,7 @@ export function ClaudeTaskSettings({
   const [version, setVersion] = useState(0);
   const task = useRef<AbortController | null>(null);
   useEffect(() => () => task.current?.abort(), []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     const stop = watchQuery(
       changes,

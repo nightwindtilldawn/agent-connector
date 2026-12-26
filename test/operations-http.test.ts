@@ -1,5 +1,5 @@
 // Who may call what (docs/operation-authorization.md), over a real server with each credential the engine gives out.
-import { APP_BEARER, freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench } from "./workbench-client.ts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,10 +12,7 @@ const home = mkdtempSync(join(tmpdir(), "ac-operations-home-"));
 for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "GROK_BOT_DIR", "DSH_HOME", "AGENT_CONNECTOR_DATA"]) process.env[name] = join(home, name);
 process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1"; // never start the real Codex
 const { openDb } = await import("../src/db.ts");
-const { Engine } = await import("../src/engine.ts");
-const { Requests } = await import("../src/requests.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { startServer } = await import("../src/server.ts");
 const { readServerFile } = await import("../src/server-file.ts");
 
 const hex = (n: number) => randomBytes(n).toString("hex");
@@ -26,13 +23,7 @@ const STEPS = ["task.B.preparer", "task.B.receiver"];
 test("operations: over HTTP, only the desktop app approves, a browser can only take away, and agents reach nothing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-operations-http-"));
   const db = openDb(":memory:");
-  const port = await freePort();
-  const server = startServer({
-    ...{ db, port, dataDir: dir, integrations: workbenchIntegrations(db), engine: new Engine(db, []), requests: new Requests() },
-    ...{ webDir: dir, workbenchKey: WORKBENCH_KEY, instance: WORKBENCH_INSTANCE },
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, dataDir: dir, webDir: dir, integrations: workbenchIntegrations(db) });
   const post = async (path: string, body: unknown, headers: Record<string, string>) => {
     const res = await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as any };

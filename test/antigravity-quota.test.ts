@@ -34,6 +34,25 @@ test("each limit is a window: what's used, its reset, named with its group only 
       ["Other Models · Daily limit", "Day", 100, null],
     ],
   );
+  // A window not known here keeps its own name, or is just a limit; its length isn't guessed.
+  assert.deepEqual(
+    antigravityWindows({
+      groups: [
+        {
+          buckets: [
+            { id: "f", name: "Fortnightly Limit Remaining", window: "fortnightly", remainingFraction: 0.5 },
+            { id: "g", window: "lunar", remainingFraction: 1 },
+            { remainingFraction: 1 },
+          ],
+        },
+      ],
+    }).map((w) => [w.id, w.name, w.short, w.usedPercent, w.windowSeconds]),
+    [
+      ["models:f", "Fortnightly limit", "Limit", 50, null],
+      ["models:g", "Limit", "Limit", 0, null],
+      ["models:2", "Limit", "Limit", 0, null],
+    ],
+  );
   // A bucket without a share is left out; nothing at all is no windows.
   assert.deepEqual(antigravityWindows({ groups: [{ buckets: [{ id: "x" }] }] }), []);
   assert.deepEqual(antigravityWindows({}), []);

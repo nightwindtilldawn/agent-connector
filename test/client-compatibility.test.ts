@@ -211,12 +211,13 @@ test("concurrent refresh cannot revoke the winner or publish late staging after 
 });
 
 test("missing layout or staging and mismatched or malformed release output never approve execution", async (t) => {
-  for (const fail of ["layout", "stage", "version", "extra", "code"]) {
+  for (const fail of ["layout", "stage", "version", "extra", "none", "code"]) {
     const f = sample(t);
     if (fail === "layout") f.checks.layout = async () => false;
     if (fail === "stage") f.machine.stage = false;
     if (fail === "version") f.machine.version = "1.2.4.0";
     if (fail === "extra") f.machine.output += "\nother";
+    if (fail === "none") f.machine.output = "";
     if (fail === "code") f.checks.probe = async () => ({ code: 1, output: f.machine.output });
     await assert.rejects(f.scan(f.machine.sha));
     if (fail === "layout" || fail === "stage") assert.equal(f.counts.runs, 0);

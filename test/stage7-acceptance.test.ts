@@ -1,6 +1,7 @@
 // Stage 7 milestone 7: automated acceptance cases (docs/stage-7-design.md §12) that no milestone's own tests
 // covered. These go through the real messenger and a real
 // file-backed channel (the delivery Claude Code, DeepSeek and Antigravity share), not a stub.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

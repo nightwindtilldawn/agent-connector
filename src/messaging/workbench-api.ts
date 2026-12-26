@@ -21,6 +21,7 @@ import type { Projects } from "./projects.ts";
 import type { WorkbenchMessage } from "./workbench-types.ts";
 import type { Messenger } from "./messenger.ts";
 import { POLICY_BOUNDS, type PolicyStore } from "./policy.ts";
+import { SESSION_KEY } from "./principal.ts";
 
 export interface MessagingWorkbenchDeps {
   messenger?: Messenger;
@@ -39,7 +40,7 @@ export interface MessagingWorkbenchDeps {
 
 function subjectOf(body: any): AccessSubject | null {
   if (typeof body?.session === "string") {
-    const m = /^([\w-]{1,40}):([\w-]{1,128})$/.exec(body.session);
+    const m = SESSION_KEY.exec(body.session);
     return m ? { kind: "session", agent: m[1], sessionId: m[2] } : null;
   }
   if (typeof body?.integration === "string" && /^[\w-]{1,40}$/.test(body.integration)) return { kind: "integration", integration: body.integration };
@@ -63,6 +64,7 @@ export async function handleMessagingWorkbench(
   };
 
   const { messenger, policy } = deps;
+  const policyChanged = () => messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
   if (path === "/api/v1/messaging/messages" && method === "GET" && messenger) {
     const exchanges = new Map<string, WorkbenchMessage["exchange"]>();
     const details = (id: string) => {
@@ -89,7 +91,7 @@ export async function handleMessagingWorkbench(
       const result = policy.update(await deps.readBody(req));
       if (!result.ok) return reply(400, { error: result.problems.join(" ") });
       messenger?.audit.record({ kind: "user" }, "change-policy", null, "updated", null);
-      messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+      policyChanged();
       return reply(200, result.policy);
     }
   }
@@ -162,7 +164,7 @@ export async function handleMessagingWorkbench(
       body?.action === "remove" && typeof body.revision === "string"
         ? projects.consents.remove(body.revision)
         : enabled && body?.action === "add" && body.confirmed === true && typeof body.confirmation === "string" && projects.consents.add(body.confirmation);
-    if (changed) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+    if (changed) policyChanged();
     return changed ? reply(200, { ok: true }) : reply(409, { error: "The selection is stale or unavailable. Check first-contact settings and confirm again." });
   }
 
@@ -197,12 +199,12 @@ export async function handleMessagingWorkbench(
     const b = typeof body?.b === "string" ? body.b : "";
     if (body?.action === "approve") {
       const ok = projects.approvePair(a, b);
-      if (ok) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+      if (ok) policyChanged();
       return reply(ok ? 200 : 400, ok ? { approved: true } : { error: 'Name two different sessions as "<agent>:<id>".' });
     }
     if (body?.action === "revoke") {
       const ok = projects.revokePair(a, b);
-      if (ok) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+      if (ok) policyChanged();
       return reply(ok ? 200 : 400, ok ? { revoked: true } : { error: "Choose two different sessions." });
     }
     return reply(400, { error: 'action: "approve" or "revoke"' });
