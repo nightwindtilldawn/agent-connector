@@ -12,6 +12,7 @@ import { organizationSaid } from "./session-places.ts";
 import { projectLeaders, rolesHeld } from "./team-compose.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
+import { claimsStepRefused } from "./team-setup.ts";
 
 export type TeamLoad =
   /** `stale`: a later read failed, so this is what the engine last answered. */
@@ -184,7 +185,16 @@ async function send(a: TeamAction): Promise<TeamResult> {
       return { ok: false, message: "Not done: it would also end the role another session has there. Do it in the workstream's details, which show each." };
     await api.applyScope(would.token);
   } else if (a.to === "organize") await api.setProjectOrganize(a.project, a.organize);
-  else if (a.to === "organization") {
+  else if (a.to === "claims") {
+    // Read first, as the project's setup does before it saves (saveIfStill). The owner confirmed "Off to Ask": where
+    // claims aren't Off any more, or Team was turned off, nothing is written and the room says what is saved now.
+    // Where it can't be read, nothing is written either, and that is said: the outcome isn't unknown.
+    const board = await api.workspace().catch(() => null);
+    if (!board) return { ok: false, message: "Not changed: what is saved for this project couldn't be read just now." };
+    const why = claimsStepRefused(board, a.project);
+    if (why) return { ok: false, message: why };
+    await api.setProjectMode(a.project, a.mode);
+  } else if (a.to === "organization") {
     // What couldn't be done any more is left out, and the engine says which and why.
     const { result } = await api.organize(a.request);
     const said = organizationSaid(result);

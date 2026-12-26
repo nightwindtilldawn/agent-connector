@@ -6,7 +6,7 @@
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { type Board, type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
@@ -177,6 +177,8 @@ import {
   TextField,
 } from "./ui/index.ts";
 import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
+import { ClaimsChange } from "./TeamSetting.tsx";
+import { CLAIMS_OFF_IN_ROOM } from "./team-setup.ts";
 import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
 import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
@@ -193,8 +195,13 @@ type Props = {
   openSession: (session: string) => void;
   /** Opens Settings at Messaging. The page never changes that setting itself. */
   openMessaging: () => void;
-  /** The projects that have Team on, for the selector: this one alone where nothing else is given. */
-  projects?: ReadonlyArray<{ id: string; name: string }>;
+  /**
+   * The projects of the selector: this one alone where nothing else is given. One with Team off is listed too, and
+   * choosing it leaves this page for that project's setup.
+   */
+  projects?: ReadonlyArray<{ id: string; name: string; on?: boolean }>;
+  /** Opens the app's own way to start a session, in a project. Left out where there is none here. */
+  startSession?: (project: string) => void;
   onProject?: (id: string) => void;
   /** Creates a workstream in this project. It rejects with why it couldn't. Left out where one can't be created now. */
   createWorkstream?: (name: string) => Promise<void>;
@@ -306,6 +313,7 @@ export function TeamPage({
   openMessaging,
   projects = [project],
   onProject = () => {},
+  startSession,
   createWorkstream,
 }: Props) {
   const [load, show] = useState<TeamLoad>();
@@ -531,6 +539,14 @@ export function TeamPage({
   const organize = async (id: string, action: TeamAction) => {
     await room.press(here, id, action);
     changes.dispatchEvent(new Event("change"));
+  };
+  // Agent claims from Off to Ask goes the same way, on the owner's confirmation. The keyboard goes to the room's
+  // heading once it is made: the note that held it is gone.
+  const claimsToAsk: TeamAction = { to: "claims", project: project.id, mode: "ask" };
+  const setClaims = async () => {
+    const made = await room.press(here, "claims", claimsToAsk);
+    changes.dispatchEvent(new Event("change"));
+    if (made) arriveAt(heading.current);
   };
   const deciding = (id: string) => ({
     ...shared.control(id),
@@ -767,6 +783,17 @@ export function TeamPage({
         </header>
         <div className="team-top">
           {sheet !== "who-leads" && shared.outcome("choose-leader")}
+          {/* Team on, agent claims Off: the step the project's setup has is here too, so nothing sends the owner elsewhere. */}
+          {load.state === "ready" && data.mode === "off" && (
+            <ClaimsOff
+              project={project.id}
+              board={load.answers.board}
+              on={pressOn(data, claimsToAsk)}
+              control={shared.control("claims")}
+              outcome={shared.outcome("claims")}
+              change={() => void setClaims()}
+            />
+          )}
           {unplaced.map((r) => {
             const task = aboutTask(data, r.action);
             return (
@@ -984,7 +1011,20 @@ export function TeamPage({
         <StartRun {...shared} openMessaging={leaving(openMessaging)} done={() => setSheet(null)} />
       </Dialog>
       <Dialog open={sheet === "who-leads"} title="Leader" onClose={() => setSheet(null)}>
-        <Leader {...shared} section={leading} openSession={sample ? undefined : leaving(openSession)} />
+        <Leader
+          {...shared}
+          section={leading}
+          openSession={sample ? undefined : leaving(openSession)}
+          startSession={
+            sample || !startSession
+              ? undefined
+              : () => {
+                  // One dialog at a time: the leader's closes for the one that starts a session.
+                  setSheet(null);
+                  startSession(project.id);
+                }
+          }
+        />
       </Dialog>
       <Dialog open={sheet === "organize"} title="Session organization" onClose={() => setSheet(null)}>
         <div className="ui-stack">
@@ -1118,6 +1158,75 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
   );
 }
 
+// ---- agent claims ----
+
+/**
+ * Agent claims are Off in a project that has Team on: why that stops the team, and the step that sets them to Ask,
+ * confirmed as in the project's setup. Nothing is changed by its being shown, and never to anything but Ask.
+ */
+export function ClaimsOff({
+  project,
+  board,
+  on,
+  control,
+  outcome,
+  change,
+}: {
+  project: string;
+  board: Board;
+  /** What a press here is a press on: the project, its open run and the request that sets claims to Ask (`pressOn`). */
+  on: string;
+  control: { busy: boolean; disabled: boolean };
+  outcome: ReactNode;
+  change: () => void;
+}) {
+  const [asked, ask] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const back = useRef(false);
+  // "Keep Off" takes the keyboard back to the step it came from: its own button is gone.
+  useEffect(() => {
+    if (asked || !back.current) return;
+    back.current = false;
+    arriveAt(opener.current);
+  }, [asked]);
+  if (asked)
+    return (
+      <>
+        <ClaimsChange
+          project={project}
+          board={board}
+          team
+          on={{ change: on, keep: `${on}:keep` }}
+          busy={control.busy}
+          disabled={control.disabled && !control.busy}
+          change={change}
+          keep={() => {
+            back.current = true;
+            ask(false);
+          }}
+        />
+        {outcome}
+      </>
+    );
+  return (
+    <>
+      <Notice
+        tone="warning"
+        title="Agent claims are Off for this project"
+        live={false}
+        actions={
+          <PressButton ref={opener} size="sm" variant="primary" subject={on} onPress={() => ask(true)}>
+            Set agent claims to Ask
+          </PressButton>
+        }
+      >
+        {CLAIMS_OFF_IN_ROOM}
+      </Notice>
+      {outcome}
+    </>
+  );
+}
+
 // ---- the leader ----
 
 export function Leader({
@@ -1126,8 +1235,9 @@ export function Leader({
   control,
   outcome,
   openSession,
+  startSession,
   section,
-}: Shared & { openSession?: (session: string) => void; section: RefObject<HTMLElement | null> }) {
+}: Shared & { openSession?: (session: string) => void; startSession?: () => void; section: RefObject<HTMLElement | null> }) {
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
   const choices = leaderChoices(data);
@@ -1165,6 +1275,14 @@ export function Leader({
       </StatusList>
       {lane !== null && (
         <p className="team-meta">{data.leader ? `Leads ${partName(data, lane)} only.` : `This run is led for ${partName(data, lane)} only.`}</p>
+      )}
+      {/* The project has no session to choose, as the line above says. The app's own dialog starts one: nothing is sent to it. */}
+      {startSession && data.candidates?.length === 0 && !data.leaders.length && !data.leader && (
+        <Actions>
+          <PressButton variant="primary" subject="start-session" onPress={startSession}>
+            Start a session
+          </PressButton>
+        </Actions>
       )}
       {choices.length + others.length > 0 && (
         <div className="ui-form-row">

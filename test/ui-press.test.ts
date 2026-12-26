@@ -143,10 +143,12 @@ test("the composer's send button follows its press: a message goes to the recipi
   assert.equal(sendOn(to("claude:lead", "run-1"), "Go on "), lead);
 });
 
-test("the app asks the engine nothing for Team that it didn't ask before: whether Team is on anywhere comes from the workbench's own board", () => {
+test("the app asks the engine nothing for Team that it didn't ask before: the top bar offers Team without knowing any project's setting", () => {
   const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
   const app = read("App.tsx");
   assert.doesNotMatch(app, /api\s*\.\s*workspace\(/, "no read of the board of its own");
   assert.doesNotMatch(app, /teamShown/);
-  assert.match(app, /onTeamProjects=\{setTeamAnywhere\}/);
+  // Team is offered from the first launch, so nothing has to tell the app whether a project has it on.
+  assert.match(app, /onOpenTeam=\{\(\) => openView\("team"\)\}/);
+  assert.doesNotMatch(app, /onTeamProjects|teamAnywhere/);
 });
