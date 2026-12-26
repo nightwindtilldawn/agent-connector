@@ -4,6 +4,7 @@
 // ages change by themselves, by the page's one clock, and no change here is announced: a line that ticks would never
 // let a screen reader finish. What waits for the owner has its card in the overview, and a button here that goes to it.
 import { Fragment, type ReactNode } from "react";
+import { MarkdownLine } from "./markdown.tsx";
 import type { TeamPageData } from "./team-contract.ts";
 import { activityLine, assignments } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
@@ -139,7 +140,10 @@ export function TeamNow({
                 </PressButton>
                 {a.said && a.session && (
                   <span className="team-meta">
-                    Its reason, in its own words: <q className="team-now-said">{a.said}</q>
+                    Its reason, in its own words:{" "}
+                    <q className="team-now-said">
+                      <MarkdownLine text={a.said} />
+                    </q>
                   </span>
                 )}
                 {a.why && <span className="team-meta">{a.why}</span>}

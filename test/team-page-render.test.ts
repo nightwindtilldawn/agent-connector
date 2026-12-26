@@ -1037,3 +1037,30 @@ test("the strip over the composer is there once somebody leads or a run is open,
   // Nobody leads an open run: that is the owner's to settle, and is said.
   assert.match(strip(teamSample("no-leader")), /Needs you: /);
 });
+
+test("a blocked session's reason in the strip is drawn as its writer formatted it, by the page's one renderer", async () => {
+  const { TeamNow } = await vite.ssrLoadModule("/src/TeamNow.tsx");
+  const base = teamSample("run");
+  const data = {
+    ...base,
+    tasks: base.tasks.map((t) => (t.column === "blocked" ? { ...t, blocker: "I need **one key** for `mail.ts`. <b>Not a tag</b>" } : t)),
+  };
+  const html = renderToStaticMarkup(
+    createElement(TeamNow, {
+      data,
+      sent: [],
+      current: true,
+      fixed: data.at,
+      list: "open",
+      narrow: false,
+      seePlan() {},
+      seeNeed() {},
+      seeTask() {},
+      seeTasks() {},
+    }),
+  );
+  const said = /<q class="team-now-said">(.*?)<\/q>/.exec(html)?.[1] ?? "";
+  assert.match(said, /<strong>one key<\/strong>/);
+  assert.match(said, /<code[^>]*>mail\.ts<\/code>/);
+  assert.match(said, /&lt;b&gt;Not a tag&lt;\/b&gt;/);
+});
