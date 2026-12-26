@@ -84,6 +84,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
   const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
   const teamRuns = new TeamRuns(db, {
+    integrations,
     checkout: verified.verify,
     scopeIdentity: (project) => nativeRoot(projects, project),
     settings: (project) => workClaims.settings(project),

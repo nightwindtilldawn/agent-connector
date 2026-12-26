@@ -184,7 +184,7 @@ function setup(
   const integrations = (opts.betaProof ? new Integrations({ billing }) : new Integrations()).register(alpha.integration).register(beta.integration);
   const ws = new WorkingState(db);
   let now = 1_700_000_000_000;
-  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock: () => ++now });
+  const runs: TeamRuns = new TeamRuns(db, { integrations, settings: (project) => claims.settings(project), clock: () => ++now });
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
@@ -1123,6 +1123,29 @@ test("workstream delivery keeps the checkout reserved if evidence of a queued pr
   assert.equal(s.messenger.journal.get(sent.id!), undefined);
   assert.equal(deliveryDraining(s.db, "beta:b2"), true);
   assert.throws(() => s.b.start(), /Team session unavailable/);
+  s.runs.stop(s.a.id);
+  s.runs.stop(s.c.id);
+  const project = s.ids.P1;
+  const restarted = new TeamRuns(s.db, { integrations: s.integrations, settings: (p) => s.claims.settings(p) });
+  const [held] = restarted.execution(project).unresolved!;
+  assert.equal(held.id, "delivery:" + sent.id);
+  assert.equal(held.run, s.b.id);
+  assert.throws(() => restarted.setExecution(project, "single", 1), { code: "run-open" });
+  await assert.rejects(restarted.resolveHandoff("elsewhere", held.id), { code: "stale" });
+  s.beta.state.turn.b2 = true;
+  await assert.rejects(restarted.resolveHandoff(project, held.id), { code: "stale" });
+  s.beta.state.turn.b2 = false;
+  s.db.prepare("INSERT INTO turn_records(session,started_at) VALUES('beta:b2',1)").run();
+  await assert.rejects(restarted.resolveHandoff(project, held.id), { code: "stale" });
+  s.db.prepare("UPDATE turn_records SET ended_at=2,ended='finished',closed_by='log' WHERE session='beta:b2'").run();
+  await restarted.resolveHandoff(project, held.id);
+  await assert.rejects(restarted.resolveHandoff(project, held.id), { code: "stale" });
+  assert.equal(deliveryDraining(s.db, "beta:b2"), false);
+  assert.equal(s.turns()[sent.id!], "used");
+  assert.equal(s.db.prepare("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff' AND subject=?").get(String(held.id))?.n, 1);
+  restarted.setExecution(project, "single", 1);
+  assert.equal(restarted.execution(project).mode, "single");
+  s.db.close();
 });
 
 test("workstream delivery blocks in-flight pre-opt-in reuse, and a legacy hold or exchange cannot follow a new membership", async () => {

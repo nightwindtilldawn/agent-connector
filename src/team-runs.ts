@@ -30,6 +30,7 @@ import {
 import type { Db } from "./db.ts";
 import {
   checkoutHeld,
+  promptActivity,
   executionMode,
   executionPolicy,
   executionError,
@@ -85,6 +86,7 @@ export const TEAM_REFUSALS = {
 } as const;
 
 export interface TeamRunsDeps {
+  integrations?: import("./messaging/integration.ts").Integrations;
   checkout?: import("./team-execution.ts").CheckoutReader;
   /** The same fresh project instance check used for a workstream grant. */
   scopeIdentity?: (project: string) => string | null;
@@ -379,22 +381,40 @@ export class TeamRuns {
       const scopes = this.db.prepare("SELECT id FROM workstreams WHERE project=? AND state='active' ORDER BY position,id").all(project);
       for (const scope of ["", ...scopes.map((s) => String(s.id))]) targets.push(this.target(project, scope));
     }
-    const unresolved = this.db
-      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_prompt_handoffs h WHERE uncertain=1 AND
-        (project=? OR (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live'))) ORDER BY sent_at`)
-      .all(project, project);
+    const unresolved = this.unresolved(project);
     return { ...policy, targets, ...(unresolved.length && { unresolved }) };
   }
 
-  resolveHandoff(project: unknown, id: unknown) {
+  private unresolved(project: string) {
+    return this.db
+      .prepare(`SELECT id,session,run,sent_at AS sentAt FROM team_prompt_handoffs h WHERE uncertain=1 AND
+        (project=? OR (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')))
+        UNION ALL SELECT id,session,run,sent_at FROM team_unresolved_deliveries WHERE project=? ORDER BY sentAt`)
+      .all(project, project, project);
+  }
+
+  async resolveHandoff(project: unknown, id: unknown) {
     if (typeof project !== "string" || typeof id !== "string") throw new ClaimError("invalid", "Choose the unresolved handoff.");
+    const held = this.unresolved(project).find((h) => h.id === id);
+    const stale = () => new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
+    if (!held) throw stale();
+    const session = String(held.session);
+    if (this.deps.integrations && (await promptActivity(this.deps.integrations, session, Number(held.sentAt))) === "busy") throw stale();
     return this.tx(() => {
-      const resolved = this.db
-        .prepare(`DELETE FROM team_prompt_handoffs WHERE id=? AND (project=? OR
-          (project='' AND EXISTS(SELECT 1 FROM work_designations d WHERE d.session=team_prompt_handoffs.session AND d.project=? AND d.state='live'))) AND uncertain=1
-        AND NOT EXISTS (SELECT 1 FROM turn_records WHERE session=team_prompt_handoffs.session AND ended IS NULL AND idle_at IS NULL)`)
-        .run(id, project, project);
-      if (!resolved.changes) throw new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
+      // Recheck after the client read. A late receipt, open turn or racing
+      // resolution must not apply an owner's confirmation to a new prompt.
+      if (
+        !this.unresolved(project).some((h) => h.id === id && h.session === session) ||
+        this.db.prepare("SELECT 1 FROM turn_records WHERE session=? AND ended_at IS NULL AND idle_at IS NULL").get(session)
+      )
+        throw stale();
+      const resolved = id.startsWith("delivery:")
+        ? this.db
+            .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
+          SELECT message,run,session,? FROM team_unresolved_deliveries WHERE id=? AND project=?`)
+            .run(this.clock(), id, project)
+        : this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND uncertain=1").run(id);
+      if (!resolved.changes) throw stale();
       this.audit.record({ kind: "user" }, "work-resolve-handoff", id, "resolved", null, this.clock());
       this.changed = true;
       return { id };
@@ -415,12 +435,23 @@ export class TeamRuns {
     const participant = d && this.db.prepare("SELECT run FROM team_membership WHERE session=?").get(d.session)?.run;
     const valid =
       d && (!participant || participant === run?.id) && (!scope || !this.deps.scopeIdentity || d.scope_identity === this.deps.scopeIdentity(project));
+    // A dormant designation may share a session. Only a conditional handoff to
+    // that exact dormant scope can pass its own last look. Ordinary prompts,
+    // other scopes and the previous run must finish before the session is reused.
+    const draining =
+      valid &&
+      !run &&
+      this.db
+        .prepare(`SELECT 1 FROM team_draining d
+        LEFT JOIN team_prompt_handoffs h ON h.id=d.handoff
+        WHERE d.session=? AND (h.project IS NOT ? OR h.run IS NOT NULL OR h.scope IS NOT ?) LIMIT 1`)
+        .get(d.session, project, scope);
     return {
       project,
       scope: scope || null,
       run: run ? String(run.id) : null,
       designation: valid ? d.id : null,
-      session: valid ? d.session : null,
+      session: valid && !draining ? d.session : null,
       epoch: targetEpoch(this.db, project, scope),
     };
   }

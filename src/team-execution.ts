@@ -71,6 +71,25 @@ export function assertParticipant(db: Db, run: string, session: string) {
     throw participantRefusal();
 }
 
+export async function promptActivity(integrations: Integrations, session: string, sentAt: number): Promise<"busy" | "idle" | "unknown"> {
+  const split = session.indexOf(":");
+  const integration = integrations.get(session.slice(0, split)),
+    id = session.slice(split + 1);
+  try {
+    if (integration?.turnEvidence) {
+      const evidence = await integration.turnEvidence(id, sentAt);
+      if (evidence === "idle" || evidence === "gone") return "idle";
+      if (evidence === "busy") return "busy";
+    } else {
+      const busy = await integration?.delivery?.turnActive?.(id);
+      if (typeof busy === "boolean") return busy ? "busy" : "idle";
+    }
+  } catch {
+    /* An unreadable client leaves an owner decision. */
+  }
+  return "unknown";
+}
+
 // Observation proves a prompt started. Only a fresh affirmative client reading
 // can close the gap to a possibly delayed turn log. Never release a later handoff
 // that appeared while the client was being read. Open records still hold separately.
@@ -80,24 +99,9 @@ export async function settleStarted(db: Db, integrations: Integrations): Promise
   let changed = false;
   await Promise.all(
     Array.from(snapshot, async ([session, held]) => {
-      const split = session.indexOf(":");
-      const integration = integrations.get(session.slice(0, split)),
-        id = session.slice(split + 1);
-      let idle = false,
-        known = false;
-      try {
-        if (integration?.turnEvidence) {
-          const evidence = await integration.turnEvidence(id, Math.max(...held.map((r) => r.sent_at)));
-          idle = evidence === "idle" || evidence === "gone";
-          known = idle || evidence === "busy";
-        } else {
-          const busy = await integration?.delivery?.turnActive?.(id);
-          idle = busy === false;
-          known = typeof busy === "boolean";
-        }
-      } catch {
-        /* An unreadable client leaves an owner decision. */
-      }
+      const activity = await promptActivity(integrations, session, Math.max(...held.map((r) => r.sent_at)));
+      const idle = activity === "idle",
+        known = activity !== "unknown";
       for (const h of held) {
         const result = idle
           ? db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND started=1").run(h.id)

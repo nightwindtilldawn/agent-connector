@@ -58,7 +58,7 @@ export function teamExecutionSchema(db: Db) {
       UNION SELECT t.run,v.session FROM current t JOIN work_reviews v ON v.task=t.task WHERE v.state='active';
 
     CREATE TABLE team_prompt_handoffs (
-      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, run TEXT, scope TEXT, receipt TEXT, sent_at INTEGER NOT NULL,
       uncertain INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, folder TEXT
     ) WITHOUT ROWID;
     CREATE INDEX team_prompt_handoffs_session ON team_prompt_handoffs(session);
@@ -66,6 +66,7 @@ export function teamExecutionSchema(db: Db) {
     -- Protect the session and its checkout until the client affirms it is idle.
     CREATE TRIGGER team_prompt_observed AFTER UPDATE OF state ON agent_messages
       WHEN NEW.state='observed' AND OLD.state<>'observed' AND EXISTS(SELECT 1 FROM team_parallel)
+        AND NOT EXISTS(SELECT 1 FROM team_delivery_resolutions WHERE message=NEW.id)
       BEGIN
         INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,started,folder)
           SELECT 'journal:'||NEW.id, r.project,m.session,r.id,NEW.updated_at,1,t.folder
@@ -75,10 +76,10 @@ export function teamExecutionSchema(db: Db) {
           WHERE m.session=NEW.to_agent||':'||NEW.to_session AND r.project IN (SELECT project FROM team_parallel);
       END;
     CREATE VIEW team_draining AS
-      SELECT recipient AS session, message FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
-      UNION ALL SELECT session, NULL FROM team_prompt_handoffs
-      UNION ALL SELECT session, message FROM team_delivery_draining
-      UNION ALL SELECT session, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
+      SELECT recipient AS session, message, NULL AS handoff FROM team_wakes WHERE state IN ('sending','sent') OR (state='uncertain' AND dismissed_at IS NULL)
+      UNION ALL SELECT session, NULL, id FROM team_prompt_handoffs
+      UNION ALL SELECT session, message, NULL FROM team_delivery_draining
+      UNION ALL SELECT session, NULL, NULL FROM turn_records WHERE ended_at IS NULL AND idle_at IS NULL;
 
     CREATE VIEW team_unavailable AS
       SELECT DISTINCT d.session, m.previous,d.message FROM team_draining d LEFT JOIN team_membership m ON m.session=d.session WHERE m.run IS NULL;

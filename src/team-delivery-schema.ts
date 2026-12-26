@@ -33,6 +33,11 @@ export function teamDeliverySchema(db: Db): void {
         OR NOT EXISTS (SELECT 1 FROM team_turns WHERE message = OLD.id AND state <> 'returned')
       BEGIN DELETE FROM team_delivery_bindings WHERE message = OLD.id; END;
 
+    -- Keep this separate from the debit. The owner can confirm a prompt has drained
+    -- without changing the journal, crediting back the turn or retrying a delivery.
+    CREATE TABLE team_delivery_resolutions (
+      message TEXT PRIMARY KEY, run TEXT NOT NULL, session TEXT NOT NULL, resolved_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
     -- Called by the membership guard, including for legacy and owner traffic already waiting in a native queue.
     -- A read is not proof that a queued prompt was taken. A dismissed uncertain wake no longer holds a session.
     CREATE VIEW team_delivery_draining AS
@@ -40,11 +45,20 @@ export function teamDeliverySchema(db: Db): void {
       FROM agent_messages m LEFT JOIN team_delivery_bindings b ON b.message = m.id
       LEFT JOIN team_wakes w ON w.message = m.id
       WHERE m.state IN ('accepted','queued','uncertain') AND w.dismissed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=m.id)
       UNION ALL
       SELECT b.recipient, b.run, b.message FROM team_delivery_bindings b
       JOIN team_turns t ON t.message = b.message AND t.run = b.run AND t.state <> 'returned'
       LEFT JOIN team_wakes w ON w.message = b.message
-      WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL;
+      WHERE NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = b.message) AND w.dismissed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM team_delivery_resolutions x WHERE x.message=b.message);
+
+    CREATE VIEW team_unresolved_deliveries AS
+      SELECT 'delivery:'||d.message AS id,d.message,d.session,d.run,r.project,coalesce(t.handed_at,t.reserved_at) AS sent_at
+      FROM team_delivery_draining d JOIN team_turns t ON t.message=d.message AND t.run=d.run
+      JOIN team_runs r ON r.id=d.run LEFT JOIN agent_messages m ON m.id=d.message
+      WHERE (m.id IS NULL OR m.state='uncertain') AND t.state IN ('uncertain','used')
+        AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message);
   `);
 }
 

@@ -1341,12 +1341,25 @@ test("a no-run recipient cannot redirect owner replies through a different run o
   assert.ok(unconfirmed.every((h) => h.run === run.id));
   runs.stop(run.id);
   assert.ok(leadingRefusal(runs, old, key));
-  assert.equal(current(a).session, key);
+  assert.equal(current(a).session, null);
+  assert.throws(() => claims.replying(key, current(a)), /leader changed/);
   assert.equal(code(start), "participant-unavailable");
-  for (const h of unconfirmed) runs.resolveHandoff(project, h.id);
+  for (const h of unconfirmed) await runs.resolveHandoff(project, h.id);
+  assert.equal(current(a).session, key);
+  const dormantB = current(b);
   const uncertain = claims.replying(key, current(a))!;
+  assert.equal(runs.matchesTarget(current(a), key), true);
   uncertain(undefined, true);
   assert.equal(code(start), "participant-unavailable");
+  assert.equal(current(b).session, null);
+  assert.ok(leadingRefusal(runs, dormantB, key));
+  assert.throws(() => claims.replying(key, dormantB), /leader changed/);
+  await runs.resolveHandoff(project, runs.execution(project).unresolved![0].id);
+  const ready = current(b);
+  assert.equal(ready.session, key);
+  const sent = claims.replying(key, ready)!;
+  assert.equal(leadingRefusal(runs, ready, key), null);
+  sent();
   db.close();
 });
 
@@ -1475,11 +1488,8 @@ test("independent workstreams keep three goals, leaders, plan histories, reserva
   const held = () =>
     claims.applyScope(claims.previewScope({ kind: "grant", project, scope: c.scope, session: keys[1], role: TEAM_LEADER, epoch: c.target.epoch }).token);
   await assert.rejects(held, /session has work/);
-  runs.resolveHandoff(project, handoff.id);
-  assert.equal(
-    code(() => runs.resolveHandoff(project, handoff.id)),
-    "stale",
-  );
+  await runs.resolveHandoff(project, handoff.id);
+  await assert.rejects(runs.resolveHandoff(project, handoff.id), { code: "stale" });
   assert.equal(at(null).designation, first.designation);
   assert.equal(s.waiting(c.run.id).id, c.one.id);
   assert.equal(s.waiting(a.run.id).revision, 2);

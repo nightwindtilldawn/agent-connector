@@ -53,6 +53,10 @@ sequenceDiagram
 
 A scoped sender cannot start an unmetered turn in an unassigned session. A paused sender cannot spend a different run's allowance. The receiving run pays once for an admitted native delivery. Definite refusal returns the reservation once. Uncertainty retains it. An owner reply uses no Team turns. A reply waiting for its client cannot settle a blocker. A prompt already accepted by an external client cannot be recalled.
 
+A conditional owner message reserves its own project, workstream and run, including the absence of a run. Another scope cannot use that session while the handoff drains. A mixed delivery involving a single-run project remembers its original run or the absence of one before the first wait. A replacement run cannot pay for that delivery.
+
+If a non-wake delivery becomes uncertain, the owner's confirmation remains available even after the message journal expires. The connector rechecks the client and the turn log and refuses to release a known active turn. Confirm only after independently checking the native queue. The decision is audited, survives restart and leaves the original debit intact. An uncertain wake uses its existing dismissal control.
+
 The scheduler shares the machine limits. A live turn or outstanding queue in a conflicting checkout can block delivery across runs past the ordinary folder wait. Separate verified Git checkouts can proceed. Unverifiable placements serialize. This protects work admitted by the connector. It cannot lock editors, outside processes or merge conflicting changes on different branches.
 
 ## Delegating help

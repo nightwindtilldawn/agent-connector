@@ -3199,8 +3199,8 @@ export class WorkClaims {
     const ref = `reply:${session}:${randomUUID()}`;
     if (owner)
       this.db
-        .prepare("INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at) VALUES (?,?,?,?,?)")
-        .run(ref, owner.project, session, owner.run, this.clock());
+        .prepare("INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,scope) VALUES (?,?,?,?,?,?)")
+        .run(ref, owner.project, session, owner.run, this.clock(), target ? (target.scope ?? "") : null);
     const answering = blocked && (!target || !!target.run) && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
     if (!answering && !owner) return undefined;
     this.handing.add(ref);

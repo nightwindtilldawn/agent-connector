@@ -800,7 +800,7 @@ export function startServer({
             try {
               const body = await readBody(req);
               let result: unknown;
-              if (body?.action === "resolve-handoff") result = teamRuns.resolveHandoff(body.project, body.id);
+              if (body?.action === "resolve-handoff") result = await teamRuns.resolveHandoff(body.project, body.id);
               else if (body?.action === "execution") result = teamRuns.setExecution(body.project, body.mode, body.revision);
               else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch))
                 result = teamRuns.start(body.project, body);
