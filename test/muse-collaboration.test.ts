@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,7 +15,7 @@ import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
 import { Requests } from "../src/requests.ts";
-import { musePeer } from "./fixtures/muse-peer.ts";
+import { editApproval, editCall, MENU, musePeer } from "./fixtures/muse-peer.ts";
 
 const model = "muse-test-1";
 const v7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -281,7 +282,7 @@ test("collaboration grants no edit, and revoked authority closes the route and c
   writeFileSync(file, "alpha beta");
   await editing.integration.delivery!.dispatch(editing.id, { id: "m", text: "edit" }, { mayWake: false });
   editing.peer.scenario.cancelCompletes = false;
-  editing.peer.startItem("fileChange", { path: file, oldText: "alpha", newText: "gamma", status: "pending" });
+  editing.peer.startItem("toolCall", editCall({ path: file, oldText: "alpha", newText: "gamma" }));
   await setImmediate();
   assert.equal(editing.state(), "closed");
   assert.equal(editing.requests.list().length, 0);
@@ -289,7 +290,7 @@ test("collaboration grants no edit, and revoked authority closes the route and c
 
   const asking = await setup(t, "collaboration");
   await asking.integration.delivery!.dispatch(asking.id, { id: "m", text: "ask" }, { mayWake: false });
-  asking.peer.approval({ approvalId: "a", requirementId: { approvalId: "a", sourceIndex: 0 }, choices: [{ choiceId: "y", kind: "allowOnce" }] });
+  asking.peer.approval(editApproval({}, "notes.txt"));
   await setImmediate();
   assert.equal(asking.state(), "closed");
   assert.equal(asking.count("approval/decide"), 0);
@@ -376,21 +377,11 @@ async function coding(t: TestContext, options: { ownerDecisionMs?: number } = {}
   const edit = { path: file, oldText: "alpha", newText: "gamma" };
   assert.ok("id" in (await f.integration.replies!.send(f.id, "Change alpha to gamma in notes.txt")));
   f.peer.scenario.cancelCompletes = false;
-  const choices = [
-    { choiceId: "once", kind: "allowOnce" },
-    { choiceId: "always", kind: "allowAlways" },
-    { choiceId: "no", kind: "deny" },
-  ];
-  const announce = (extra: object = {}) => f.peer.startItem("fileChange", { ...edit, status: "pending", ...extra });
-  const ask = (itemId: string, extra: object = {}, subject: object = {}) =>
-    f.peer.approval({
-      approvalId: "approval-1",
-      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
-      itemId,
-      subject: { kind: "fileAccess", access: "write", ...edit, ...subject },
-      choices,
-      ...extra,
-    });
+  const announce = (extra: object = {}) => f.peer.startItem("toolCall", editCall(edit, extra));
+  const ask = (itemId: string, extra: object = {}, subject: object = {}) => {
+    const request = editApproval(edit, "notes.txt");
+    return f.peer.approval({ itemId, ...request, subject: { ...request.subject, ...subject }, ...extra });
+  };
   const closedFor = async (pattern: RegExp) => {
     await setImmediate();
     const row = f.integration.workbench!.list!(1, f.id)[0];
@@ -401,7 +392,7 @@ async function coding(t: TestContext, options: { ownerDecisionMs?: number } = {}
     assert.equal(f.requests.list().length, 0);
     assert.ok("error" in (await f.integration.replies!.send(f.id, "later")));
   };
-  return { ...f, file, edit, choices, announce, ask, closedFor };
+  return { ...f, file, edit, announce, ask, closedFor };
 }
 
 test("one supervised edit waits for the owner's card, applies only that request and reports its plan", async (t) => {
@@ -419,7 +410,8 @@ test("one supervised edit waits for the owner's card, applies only that request 
     [card.agent, card.kind, card.sessionId, card.cwd, card.toolName, card.summary],
     ["muse-managed", "permission", f.id, f.workspace, "Edit", "Edit notes.txt"],
   );
-  assert.deepEqual(JSON.parse(card.detail!), { file_path: f.file, old_string: "alpha", new_string: "gamma" });
+  // The tool's own arguments, in full. Connector reads no meaning into their names.
+  assert.equal(card.detail, f.file + "\n\nedit_file\npath: " + f.file + "\noldText: alpha\nnewText: gamma");
   assert.deepEqual(f.requests.waitingSessions(), new Set(["muse-managed:" + f.id]));
   // No standing grant, plan approval or free-form answer fits an edit card.
   for (const decision of [{ kind: "always" }, { kind: "approve_plan" }, { kind: "answer", answers: {} }] as const)
@@ -442,9 +434,9 @@ test("one supervised edit waits for the owner's card, applies only that request 
   );
   assert.equal(f.state(), "running");
   // The scripted host applies exactly the approved replacement and reports it.
-  f.peer.updateItem(item, "fileChange", { status: "inProgress" });
+  f.peer.updateItem(item, "toolCall", { status: "inProgress" });
   writeFileSync(f.file, readFileSync(f.file, "utf8").replace("alpha", "gamma"));
-  f.peer.completeItem(item, "fileChange", { ...f.edit, status: "completed" });
+  f.peer.completeItem(item, "toolCall", editCall(f.edit, { status: "completed" }));
   f.peer.say("Changed alpha to gamma.");
   f.peer.notify("session/todoListChanged", { sessionId: f.peer.sessionId(), items: [{ content: "Edit notes.txt", status: "completed" }] });
   f.peer.finish();
@@ -467,7 +459,7 @@ test("one supervised edit waits for the owner's card, applies only that request 
   assert.equal(f.count("turn/cancel"), 0);
   // The grant ended with its turn. The next turn needs its own card.
   assert.ok("id" in (await f.integration.replies!.send(f.id, "Change it back")));
-  f.peer.startItem("fileChange", { path: f.file, oldText: "gamma", newText: "alpha", status: "inProgress" });
+  f.peer.startItem("toolCall", editCall({ path: f.file, oldText: "gamma", newText: "alpha" }, { status: "completed" }));
   await f.closedFor(/without approval/);
 });
 
@@ -482,7 +474,7 @@ test("a denied edit is declined to the host, leaves the file alone and keeps the
     f.peer.decisions.map((d) => d.choiceId),
     ["no"],
   );
-  f.peer.completeItem(item, "fileChange", { status: "declined" });
+  f.peer.completeItem(item, "toolCall", { status: "rejected" });
   f.peer.say("Left unchanged.");
   f.peer.finish();
   await setImmediate();
@@ -527,23 +519,16 @@ test("an unanswered card is declined at its deadline, and Stop settles a waiting
 
 type Coding = Awaited<ReturnType<typeof coding>>;
 const unapproved: Record<string, (f: Coding) => void | Promise<void>> = {
-  "an edit announced as already running": (f) => void f.announce({ status: "inProgress" }),
+  "an edit announced as completed": (f) => void f.announce({ status: "completed" }),
+  "an edit with a status the reference does not list": (f) => void f.announce({ status: "applied" }),
   "an edit announced without a status": (f) => void f.announce({ status: undefined }),
-  "progress before any request": (f) => void f.peer.updateItem(f.announce(), "fileChange", { status: "inProgress" }),
+  "completion before any request": (f) => f.peer.completeItem(f.announce(), "toolCall", { status: "completed" }),
   "completion while the card is waiting": async (f) => {
     const item = f.announce();
     f.ask(item);
     await setImmediate();
     assert.equal(f.requests.list().length, 1);
-    f.peer.completeItem(item, "fileChange", { status: "completed" });
-  },
-  "progress after a denial": async (f) => {
-    const item = f.announce();
-    f.ask(item);
-    await setImmediate();
-    f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
-    await setImmediate();
-    f.peer.updateItem(item, "fileChange", { status: "inProgress" });
+    f.peer.completeItem(item, "toolCall", { status: "completed" });
   },
   "a completed result after a denial": async (f) => {
     const item = f.announce();
@@ -551,7 +536,7 @@ const unapproved: Record<string, (f: Coding) => void | Promise<void>> = {
     await setImmediate();
     f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
     await setImmediate();
-    f.peer.completeItem(item, "fileChange", { status: "completed" });
+    f.peer.completeItem(item, "toolCall", { status: "completed" });
   },
   "a silent write that the turn never reported": (f) => {
     f.announce();
@@ -589,38 +574,26 @@ for (const [name, act] of Object.entries(unapproved)) {
 }
 
 const changed: Record<string, (f: Coding) => void | Promise<void>> = {
-  "a request for another file": (f) => {
-    const other = join(f.workspace, "other.txt");
-    writeFileSync(other, "alpha beta\n");
-    f.ask(f.announce(), {}, { path: other });
-  },
-  "a request with another replacement": (f) => void f.ask(f.announce(), {}, { newText: "delta" }),
-  "a request matching other text": (f) => void f.ask(f.announce(), {}, { oldText: "beta" }),
-  "a request to read instead": (f) => void f.ask(f.announce(), {}, { access: "read" }),
-  "a shell request for the announced item": (f) => void f.ask(f.announce(), {}, { kind: "shell", command: "del notes.txt" }),
+  "a request with other arguments": (f) => void f.ask(f.announce(), { rawArgs: JSON.stringify({ ...f.edit, newText: "delta" }) }),
+  "a request for another tool": (f) => void f.ask(f.announce(), { toolName: "write_file" }),
+  "a request without a subject": (f) => void f.ask(f.announce(), { subject: undefined }),
   "a request for an item that was not announced": (f) => {
     f.announce();
     f.ask("unknown-item");
   },
   "a request on another turn": (f) => void f.ask(f.announce(), { turnId: "018f0000-0000-7000-8000-000000000000" }),
   "a request for another session": (f) => void f.ask(f.announce(), { sessionId: "other" }),
-  "a later stage of a multi-stage requirement": (f) => void f.ask(f.announce(), { requirementId: { approvalId: "approval-1", sourceIndex: 1 } }),
-  "a requirement for another approval": (f) => void f.ask(f.announce(), { requirementId: { approvalId: "approval-2", sourceIndex: 0 } }),
-  "a menu without a decline": (f) => void f.ask(f.announce(), { choices: [{ choiceId: "once", kind: "allowOnce" }] }),
+  "a later stage of a multi-stage requirement": (f) => void f.ask(f.announce(), { currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 } }),
+  "a requirement for another approval": (f) => void f.ask(f.announce(), { currentRequirementId: { approvalId: "approval-2", sourceIndex: 0 } }),
+  "a menu without a decline": (f) => void f.ask(f.announce(), { availableChoices: [MENU[0]] }),
   "a menu with two single-use grants": (f) =>
     void f.ask(f.announce(), {
-      choices: [
-        { choiceId: "once", kind: "allowOnce" },
-        { choiceId: "twice", kind: "allowOnce" },
-        { choiceId: "no", kind: "deny" },
-      ],
+      availableChoices: [...MENU, { ...MENU[0], choiceId: "twice" }],
     }),
+  "a menu whose only grant lasts for the session": (f) => void f.ask(f.announce(), { availableChoices: MENU.slice(1) }),
   "a menu that reuses one choice id": (f) =>
     void f.ask(f.announce(), {
-      choices: [
-        { choiceId: "same", kind: "allowOnce" },
-        { choiceId: "same", kind: "deny" },
-      ],
+      availableChoices: MENU.map((choice) => ({ ...choice, choiceId: "same" })),
     }),
   "a file edited on disk between the announcement and the request": (f) => {
     const item = f.announce();
@@ -633,26 +606,13 @@ const changed: Record<string, (f: Coding) => void | Promise<void>> = {
     await setImmediate();
     f.ask(item);
   },
-  "a second announced edit": (f) => {
-    f.announce();
-    f.announce();
-  },
-  "an edit outside the workspace": (f) => void f.announce({ path: join(tmpdir(), "notes.txt") }),
-  "an edit to a missing file": (f) => void f.announce({ path: join(f.workspace, "absent.txt") }),
-  "an edit to a credential file": (f) => {
-    const secret = join(f.workspace, "credentials.txt");
-    writeFileSync(secret, "alpha");
-    f.announce({ path: secret });
-  },
-  "an edit whose text is not in the file": (f) => void f.announce({ oldText: "missing" }),
-  "an edit that changes nothing": (f) => void f.announce({ newText: "alpha" }),
   "an announced edit whose target is rewritten in a later update": async (f) => {
     const item = f.announce();
     f.ask(item);
     await setImmediate();
     f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
     await setImmediate();
-    f.peer.updateItem(item, "fileChange", { ...f.edit, newText: "delta", status: "inProgress" });
+    f.peer.updateItem(item, "toolCall", editCall({ ...f.edit, newText: "delta" }));
   },
   "an approved edit completed against another path": async (f) => {
     const item = f.announce();
@@ -660,11 +620,11 @@ const changed: Record<string, (f: Coding) => void | Promise<void>> = {
     await setImmediate();
     f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
     await setImmediate();
-    f.peer.completeItem(item, "fileChange", { ...f.edit, path: join(f.workspace, "other.txt"), status: "completed" });
+    f.peer.completeItem(item, "toolCall", editCall({ ...f.edit, path: join(f.workspace, "other.txt") }, { status: "completed" }));
   },
   "an update for an item that was never announced": (f) => {
     f.announce();
-    f.peer.updateItem("unknown-item", "fileChange", { status: "inProgress" });
+    f.peer.updateItem("unknown-item", "toolCall", { status: "inProgress" });
   },
 };
 for (const [name, act] of Object.entries(changed)) {
@@ -676,6 +636,383 @@ for (const [name, act] of Object.entries(changed)) {
     assert.ok(f.count("turn/cancel") <= 1);
   });
 }
+
+const refusedSubjects: Record<string, (f: Coding) => object> = {
+  "a shell command": () => ({ kind: "shell", command: "del notes.txt", stages: [], access: undefined, path: undefined }),
+  "a network request": () => ({ kind: "network", host: "example.com" }),
+  "a kind the reference does not list": () => ({ kind: "somethingNew" }),
+  "a write outside the workspace": () => ({ path: join(tmpdir(), "notes.txt") }),
+  "a write to a credential file": (f) => {
+    writeFileSync(join(f.workspace, "credentials.txt"), "alpha");
+    return { path: "credentials.txt" };
+  },
+  "a read outside the workspace": () => ({ access: "read", path: "..\\notes.txt" }),
+  "an access the reference does not list": () => ({ access: "own" }),
+};
+for (const [name, subject] of Object.entries(refusedSubjects)) {
+  test("a request this session does not support is declined without a card and the turn goes on: " + name, async (t) => {
+    const f = await coding(t);
+    const item = f.announce();
+    f.ask(item, {}, subject(f));
+    await setImmediate();
+    assert.equal(f.requests.list().length, 0);
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["no"],
+    );
+    f.peer.updateItem(item, "toolCall", { status: "inProgress" });
+    f.peer.completeItem(item, "toolCall", { status: "rejected" });
+    f.peer.say("That was declined.");
+    f.peer.finish();
+    await setImmediate();
+    assert.equal(f.state(), "idle");
+    assert.equal(f.transcript().at(-1)?.text, "That was declined.");
+  });
+}
+
+test("ordinary workspace reads need no card, with or without a request, and any other tool that did not ask closes the session", async (t) => {
+  const f = await coding(t);
+  const args = JSON.stringify({ path: "notes.txt" });
+  const silent = f.peer.startItem("toolCall", { tool: "read_file", args, status: "inProgress" });
+  f.peer.completeItem(silent, "toolCall", { status: "completed" });
+  const asked = f.announce({ tool: "search_files", args });
+  f.ask(asked, { toolName: "search_files", rawArgs: args }, { access: "read" });
+  await setImmediate();
+  assert.equal(f.requests.list().length, 0);
+  assert.deepEqual(
+    f.peer.decisions.map((d) => d.choiceId),
+    ["once"],
+  );
+  f.peer.completeItem(asked, "toolCall", { status: "completed" });
+  f.peer.finish();
+  await setImmediate();
+  assert.equal(f.state(), "idle");
+  assert.deepEqual(
+    f.transcript().flatMap((i) => (i.tool ? [i.tool] : [])),
+    [
+      { name: "Read", input: "notes.txt" },
+      { name: "Read", input: "notes.txt" },
+    ],
+  );
+  for (const call of [
+    { tool: "read_file", args: JSON.stringify({ path: "..\\secret.txt" }) },
+    { tool: "read_file", args: "not json" },
+    { tool: "powershell", args: JSON.stringify({ command: "dir" }) },
+  ]) {
+    const g = await coding(t);
+    g.peer.completeItem(g.peer.startItem("toolCall", { ...call, status: "inProgress" }), "toolCall", { status: "completed" });
+    await g.closedFor(/without approval/);
+  }
+});
+
+test("two items cannot share an approval identity, even after the first decision", async (t) => {
+  for (const answered of [false, true]) {
+    const f = await coding(t);
+    f.ask(f.announce());
+    await setImmediate();
+    if (answered) f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+    f.ask(f.announce());
+    await f.closedFor(/unqualified tool/);
+    assert.equal(
+      f.peer.decisions.some((d) => d.choiceId === "once"),
+      false,
+    );
+  }
+});
+
+test("a file subject cannot authorize another path or turn an edit into a read", async (t) => {
+  for (const [tool, access, path] of [
+    ["read_file", "read", "other.txt"],
+    ["search_files", "read", "other.txt"],
+    ["edit_file", "write", "other.txt"],
+    ["edit_file", "read", "notes.txt"],
+  ]) {
+    const f = await coding(t);
+    const args = JSON.stringify({ path: "notes.txt" });
+    f.ask(f.announce({ tool, args }), { toolName: tool, rawArgs: args }, { access, path });
+    await setImmediate();
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["no"],
+    );
+    assert.equal(f.requests.list().length, 0);
+  }
+});
+
+test("a hard link made while an edit waits voids the file's eligibility", async (t) => {
+  const f = await coding(t);
+  f.ask(f.announce());
+  await setImmediate();
+  const [card] = f.requests.list();
+  linkSync(f.file, join(f.workspace, "alias.txt"));
+  assert.match(f.requests.decide(card.id, { kind: "allow" })!, /does not fit/);
+  assert.equal(f.count("approval/decide"), 0);
+  assert.equal(f.requests.decide(card.id, { kind: "deny" }), undefined);
+});
+
+test("a refused Stop resumes the remaining approval queue", async (t) => {
+  const f = await coding(t);
+  f.peer.scenario.refuse = "turn/cancel";
+  f.ask(f.announce());
+  const edit = { path: "added.txt", content: "text" };
+  const second = f.peer.startItem("toolCall", editCall(edit));
+  f.peer.approval({ itemId: second, ...editApproval(edit, "added.txt", "approval-2") });
+  await setImmediate();
+  const stop = await f.integration.interrupt!.request(f.id);
+  assert.ok("id" in stop);
+  await setImmediate();
+  assert.equal(f.integration.interrupt!.status(f.id, stop.id)?.state, "refused");
+  assert.deepEqual(
+    f.requests.list().map((c) => c.summary),
+    ["Edit added.txt"],
+  );
+  f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+  await setImmediate();
+  assert.deepEqual(
+    f.peer.decisions.map((d) => d.choiceId),
+    ["no", "no"],
+  );
+});
+
+test("requests made together get one card after another, and a new file is shown as new", async (t) => {
+  const f = await coding(t);
+  const edit = { path: "added.txt", content: "new text" };
+  const first = f.announce();
+  const second = f.peer.startItem("toolCall", editCall(edit));
+  f.ask(first);
+  f.peer.approval({ itemId: second, ...editApproval(edit, "added.txt", "approval-2") });
+  await setImmediate();
+  assert.deepEqual(
+    f.requests.list().map((card) => card.summary),
+    ["Edit notes.txt"],
+  );
+  f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+  await setImmediate();
+  const [card] = f.requests.list();
+  assert.equal(card.summary, "Edit added.txt");
+  assert.match(card.detail!, /added\.txt {2}\(new file\)[\s\S]*content: new text/);
+  writeFileSync(f.file, "gamma beta\n");
+  f.peer.completeItem(first, "toolCall", { status: "completed" });
+  await setImmediate();
+  assert.equal(f.requests.decide(card.id, { kind: "allow" }), undefined);
+  await setImmediate();
+  writeFileSync(join(f.workspace, "added.txt"), "new text");
+  f.peer.completeItem(second, "toolCall", { status: "completed" });
+  f.peer.finish();
+  await setImmediate();
+  assert.equal(f.state(), "idle");
+  assert.deepEqual(
+    f.peer.decisions.map((d) => [d.approvalId, d.choiceId]),
+    [
+      ["approval-1", "once"],
+      ["approval-2", "once"],
+    ],
+  );
+});
+
+for (const status of ["failed", "cancelled", "rejected", "timedOut"]) {
+  test("a call the host ended takes its card or its place in the queue with it: " + status, async (t) => {
+    const f = await coding(t);
+    const names = ["first.txt", "second.txt", "third.txt"];
+    const items = names.map((name, i) => {
+      const edit = { path: name, content: "new" };
+      const item = f.peer.startItem("toolCall", editCall(edit));
+      f.peer.approval({ itemId: item, ...editApproval(edit, name, "approval-" + i) });
+      return item;
+    });
+    await setImmediate();
+    const [card] = f.requests.list();
+    assert.equal(card.summary, "Edit first.txt");
+    // The second one ends while it waits behind the card, then the first one while its card is up.
+    f.peer.completeItem(items[1], "toolCall", { status });
+    f.peer.completeItem(items[0], "toolCall", { status });
+    await setImmediate();
+    assert.match(f.requests.decide(card.id, { kind: "allow" })!, /no longer waiting/);
+    assert.deepEqual(
+      f.requests.list().map((c) => c.summary),
+      ["Edit third.txt"],
+    );
+    f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+    await setImmediate();
+    f.peer.completeItem(items[2], "toolCall", { status: "rejected" });
+    f.peer.finish();
+    await setImmediate();
+    assert.equal(f.state(), "idle");
+    assert.deepEqual(
+      f.peer.decisions.map((d) => [d.approvalId, d.choiceId]),
+      [["approval-2", "no"]],
+    );
+  });
+}
+
+for (const [name, second] of [
+  ["a declined call", "deny"],
+  ["a call that never asked", "none"],
+  ["nothing at all", "absent"],
+] as const) {
+  test("an approved edit does not cover a later change to the same file by " + name, async (t) => {
+    const f = await coding(t);
+    const first = f.announce();
+    f.ask(first);
+    await setImmediate();
+    f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+    await setImmediate();
+    writeFileSync(f.file, "gamma beta\n");
+    f.peer.completeItem(first, "toolCall", { status: "completed" });
+    if (second !== "absent") {
+      const edit = { path: f.file, oldText: "beta", newText: "delta" };
+      const item = f.peer.startItem("toolCall", editCall(edit));
+      if (second === "deny") {
+        f.peer.approval({ itemId: item, ...editApproval(edit, "notes.txt", "approval-2") });
+        await setImmediate();
+        f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+      }
+      await setImmediate();
+      writeFileSync(f.file, "gamma delta and more\n");
+      f.peer.completeItem(item, "toolCall", { status: "rejected" });
+    } else {
+      await setImmediate();
+      writeFileSync(f.file, "gamma delta and more\n");
+    }
+    f.peer.finish();
+    await f.closedFor(/without approval/);
+  });
+}
+
+test("two approved edits of one file in a row leave the session usable", async (t) => {
+  const f = await coding(t);
+  for (const [i, text] of ["gamma beta\n", "gamma delta, longer\n"].entries()) {
+    const edit = { path: f.file, content: text };
+    const item = f.peer.startItem("toolCall", editCall(edit));
+    f.peer.approval({ itemId: item, ...editApproval(edit, "notes.txt", "approval-" + i) });
+    await setImmediate();
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    await setImmediate();
+    writeFileSync(f.file, text);
+    f.peer.completeItem(item, "toolCall", { status: "completed" });
+    await setImmediate();
+  }
+  f.peer.finish();
+  await setImmediate();
+  assert.equal(f.state(), "idle");
+});
+
+test("a file written in another case is the same file", { skip: process.platform !== "win32" }, async (t) => {
+  const approve = async (f: Coding, args: string, path: string, id: string, text: string) => {
+    const edit = { path: args, content: text };
+    const item = f.peer.startItem("toolCall", editCall(edit));
+    f.peer.approval({ itemId: item, ...editApproval(edit, path, id) });
+    await setImmediate();
+    const [card] = f.requests.list();
+    assert.ok(card, f.state());
+    assert.equal(f.requests.decide(card.id, { kind: "allow" }), undefined);
+    await setImmediate();
+    return item;
+  };
+  const finished = async (f: Coding, item: string, name: string, text: string) => {
+    writeFileSync(join(f.workspace, name), text);
+    f.peer.completeItem(item, "toolCall", { status: "completed" });
+    await setImmediate();
+  };
+  // Two approved edits, and one whose arguments and subject differ in case.
+  const twice = await coding(t);
+  await finished(twice, await approve(twice, "notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  await finished(twice, await approve(twice, "Notes.txt", "Notes.txt", "approval-2", "two"), "Notes.txt", "gamma delta\n");
+  twice.peer.finish();
+  await setImmediate();
+  assert.equal(twice.state(), "idle");
+  // The same for a file that the edit creates.
+  const mixed = await coding(t);
+  await finished(mixed, await approve(mixed, "Notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  await finished(mixed, await approve(mixed, "Added.txt", "added.txt", "approval-2", "new"), "added.txt", "new\n");
+  mixed.peer.finish();
+  await setImmediate();
+  assert.equal(mixed.state(), "idle");
+  // Another spelling does not hide a later change that was declined.
+  const later = await coding(t);
+  await finished(later, await approve(later, "notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  const edit = { path: "NOTES.txt", content: "two" };
+  const item = later.peer.startItem("toolCall", editCall(edit));
+  later.peer.approval({ itemId: item, ...editApproval(edit, "Notes.txt", "approval-2") });
+  await setImmediate();
+  later.requests.decide(later.requests.list()[0].id, { kind: "deny" });
+  await setImmediate();
+  writeFileSync(later.file, "changed anyway\n");
+  later.peer.completeItem(item, "toolCall", { status: "rejected" });
+  later.peer.finish();
+  await later.closedFor(/without approval/);
+});
+
+test("two files that differ only in case stay apart where the folder tells case apart", { skip: process.platform !== "win32" }, async (t) => {
+  const f = await coding(t);
+  const folder = join(f.workspace, "exact");
+  mkdirSync(folder);
+  const set = spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", folder, "enable"], { windowsHide: true });
+  writeFileSync(join(folder, "a.txt"), "one");
+  if (set.status !== 0 || existsSync(join(folder, "A.txt"))) return t.skip("this system does not offer it");
+  writeFileSync(join(folder, "A.txt"), "two");
+  const edit = { path: "exact/a.txt", content: "new" };
+  const other = f.peer.startItem("toolCall", editCall({ path: "exact/A.txt", content: "new" }));
+  const item = f.peer.startItem("toolCall", editCall(edit));
+  f.peer.approval({ itemId: item, ...editApproval(edit, "exact/a.txt") });
+  await setImmediate();
+  f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+  await setImmediate();
+  // The approval of one file explains no change to the other.
+  writeFileSync(join(folder, "A.txt"), "changed anyway");
+  f.peer.completeItem(item, "toolCall", { status: "completed" });
+  f.peer.completeItem(other, "toolCall", { status: "failed" });
+  f.peer.finish();
+  await f.closedFor(/without approval/);
+});
+
+for (const exact of [true, false])
+  test("two new files in an empty folder that " + (exact ? "tells case apart stay apart" : "ignores case are one"), {
+    skip: process.platform !== "win32",
+  }, async (t) => {
+    const outcome = async (between: (folder: string) => void) => {
+      const f = await coding(t);
+      const folder = join(f.workspace, "fresh");
+      mkdirSync(folder);
+      if (exact && spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", folder, "enable"], { windowsHide: true }).status !== 0) return "unsupported";
+      // Both are announced while the folder is empty and says nothing about case.
+      const [first, second] = ["fresh/a.txt", "fresh/A.txt"].map((path, i) => {
+        const edit = { path, content: "new" };
+        const item = f.peer.startItem("toolCall", editCall(edit));
+        f.peer.approval({ itemId: item, ...editApproval(edit, path, "approval-" + i) });
+        return item;
+      });
+      await setImmediate();
+      f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+      await setImmediate();
+      writeFileSync(join(folder, "a.txt"), "new");
+      f.peer.completeItem(first, "toolCall", { status: "completed" });
+      await setImmediate();
+      f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+      await setImmediate();
+      between(folder);
+      f.peer.completeItem(second, "toolCall", { status: "rejected" });
+      f.peer.finish();
+      await setImmediate();
+      return f.state();
+    };
+    // The denied file, or the denied change, appears anyway. Then the control: it does not.
+    const changed = await outcome((folder) => writeFileSync(join(folder, "A.txt"), "changed anyway"));
+    if (changed === "unsupported") return t.skip("this system does not offer it");
+    assert.equal(changed, "closed");
+    assert.equal(await outcome(() => {}), "idle");
+  });
+
+test("a session names an approval mode in which unknown tool use is never allowed by itself", async (t) => {
+  for (const [mode, expected] of [
+    ["owner", "denyUnmatched"],
+    ["collaboration", "denyUnmatched"],
+    ["coding", "promptUnmatched"],
+  ] as const) {
+    const f = await setup(t, mode);
+    assert.equal(f.peer.calls.find((call) => call.method === "session/start")!.params.approvalMode, expected);
+  }
+});
 
 test("a card cannot be allowed once the file it showed has changed, and an unconfirmed decision closes the session", async (t) => {
   const f = await coding(t);
@@ -692,7 +1029,7 @@ test("a card cannot be allowed once the file it showed has changed, and an uncon
     ["no"],
   );
 
-  for (const ack of [{ status: "rejected" }, { approvalId: "other" }]) {
+  for (const ack of [{ status: "rejected" }, { approvalId: "other" }, { terminal: false }]) {
     const unconfirmed = await coding(t);
     unconfirmed.peer.scenario.decideAck = ack;
     unconfirmed.ask(unconfirmed.announce());
@@ -755,17 +1092,11 @@ for (const confirmed of [true, false]) {
     writeFileSync(file, "alpha beta\n");
     const edit = { path: file, oldText: "alpha", newText: "gamma" };
     f.started();
-    const itemId = f.peer.startItem("fileChange", { ...edit, status: "pending" }, f.turnId);
+    const itemId = f.peer.startItem("toolCall", editCall(edit), f.turnId);
     f.peer.approval({
       turnId: f.turnId,
-      approvalId: "approval-1",
-      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      ...editApproval(edit, "notes.txt"),
       itemId,
-      subject: { kind: "fileAccess", access: "write", ...edit },
-      choices: [
-        { choiceId: "once", kind: "allowOnce" },
-        { choiceId: "no", kind: "deny" },
-      ],
     });
     await setImmediate();
     // The early notices are kept, but nothing the owner could act on exists yet.
@@ -1013,8 +1344,8 @@ test("an item or delta that arrives before the host named the turn is bound to n
 });
 
 const afterEdit: Record<string, (f: Coding, item: string, status: string) => unknown> = {
-  "further progress": (f, item) => f.peer.updateItem(item, "fileChange", { status: "inProgress" }),
-  "a second completion": (f, item, status) => f.peer.completeItem(item, "fileChange", { status }),
+  "further progress": (f, item) => f.peer.updateItem(item, "toolCall", { status: "inProgress" }),
+  "a second completion": (f, item, status) => f.peer.completeItem(item, "toolCall", { status }),
   "the same id reopened as an agent message": (f, item) => {
     f.peer.notify("item/started", { sessionId: f.peer.sessionId(), turnId: f.peer.turnId(), item: { itemId: item, kind: "agentMessage" } });
     f.peer.delta(item, "text under an edit id");
@@ -1027,7 +1358,7 @@ const afterEdit: Record<string, (f: Coding, item: string, status: string) => unk
     f.peer.notify("item/started", {
       sessionId: f.peer.sessionId(),
       turnId: f.peer.turnId(),
-      item: { itemId: item, kind: "fileChange", path: f.file, oldText: "beta", newText: "delta", status: "pending" },
+      item: { itemId: item, kind: "toolCall", ...editCall({ path: f.file, oldText: "beta", newText: "delta" }) },
     });
   },
 };
@@ -1040,9 +1371,9 @@ for (const [name, act] of Object.entries(afterEdit)) {
       await setImmediate();
       assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: decision }), undefined);
       await setImmediate();
-      const status = decision === "allow" ? "completed" : "declined";
+      const status = decision === "allow" ? "completed" : "rejected";
       if (decision === "allow") writeFileSync(f.file, "gamma beta\n");
-      f.peer.completeItem(item, "fileChange", { ...f.edit, status });
+      f.peer.completeItem(item, "toolCall", editCall(f.edit, { status }));
       await setImmediate();
       assert.equal(f.state(), "running");
       await act(f, item, status);
@@ -1061,14 +1392,8 @@ for (const mode of ["owner", "collaboration", "coding"] as const) {
     // The edit was never announced as an item.
     f.peer.approval({
       turnId: f.turnId,
-      approvalId: "approval-1",
-      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      ...editApproval({ path: file, oldText: "alpha", newText: "gamma" }, "notes.txt"),
       itemId: "never-announced",
-      subject: { kind: "fileAccess", access: "write", path: file, oldText: "alpha", newText: "gamma" },
-      choices: [
-        { choiceId: "once", kind: "allowOnce" },
-        { choiceId: "no", kind: "deny" },
-      ],
     });
     await setImmediate();
     assert.equal(f.state(), "closed");
@@ -1090,27 +1415,22 @@ test("a held approval request is checked when it arrives and again at the acknow
     writeFileSync(file, "alpha beta\n");
     const edit = { path: file, oldText: "alpha", newText: "gamma" };
     f.started();
-    const itemId = f.peer.startItem("fileChange", { ...edit, status: "pending" }, f.turnId);
+    const itemId = f.peer.startItem("toolCall", editCall(edit), f.turnId);
     const ask = (extra: object = {}, subject: object = {}) =>
       f.peer.approval({
         turnId: f.turnId,
-        approvalId: "approval-1",
-        requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+        ...editApproval(edit, "notes.txt"),
         itemId,
-        subject: { kind: "fileAccess", access: "write", ...edit, ...subject },
-        choices: [
-          { choiceId: "once", kind: "allowOnce" },
-          { choiceId: "no", kind: "deny" },
-        ],
+        subject: { ...editApproval(edit, "notes.txt").subject, ...subject },
         ...extra,
       });
     return { ...f, file, ask };
   };
   // A request whose shape does not fit is refused at once, not at the acknowledgement.
   for (const [extra, subject] of [
-    [{}, { newText: "delta" }],
-    [{ choices: [{ choiceId: "once", kind: "allowOnce" }] }, {}],
-    [{ requirementId: { approvalId: "approval-1", sourceIndex: 1 } }, {}],
+    [{ rawArgs: "{}" }, {}],
+    [{ availableChoices: [MENU[0]] }, {}],
+    [{ currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 } }, {}],
     [{ turnId: "018f0000-0000-7000-8000-000000000001" }, {}],
     [{ sessionId: "other" }, {}],
   ]) {
@@ -1149,10 +1469,6 @@ async function emit(f: Awaited<ReturnType<typeof setup>>, packed: boolean, frame
     }
   await setImmediate();
 }
-const menu = [
-  { choiceId: "once", kind: "allowOnce" },
-  { choiceId: "no", kind: "deny" },
-];
 // A coding turn whose acknowledgement is still outstanding, with the host's own started notice already in.
 async function unconfirmed(t: TestContext, notice = true) {
   const f = await stalled(t, "coding", (s) => s.integration.replies!.send(s.id, "Change alpha to gamma in notes.txt"));
@@ -1162,15 +1478,12 @@ async function unconfirmed(t: TestContext, notice = true) {
   if (notice) f.started();
   await setImmediate();
   const announce = (itemId: string) =>
-    f.peer.notify("item/started", { sessionId: f.sessionId, turnId: f.turnId, item: { itemId, kind: "fileChange", ...edit, status: "pending" } });
+    f.peer.notify("item/started", { sessionId: f.sessionId, turnId: f.turnId, item: { itemId, kind: "toolCall", ...editCall(edit) } });
   const ask = (itemId: string) =>
     f.peer.approval({
       turnId: f.turnId,
-      approvalId: "approval-1",
-      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      ...editApproval(edit, "notes.txt"),
       itemId,
-      subject: { kind: "fileAccess", access: "write", ...edit },
-      choices: menu,
     });
   return { ...f, file, announce, ask };
 }
@@ -1195,7 +1508,7 @@ for (const packed of [true, false]) {
         f.peer.notify("item/started", {
           sessionId: f.peer.sessionId(),
           turnId: f.peer.turnId(),
-          item: { itemId: "edit-1", kind: "fileChange", ...f.edit, status: "pending" },
+          item: { itemId: "edit-1", kind: "toolCall", ...editCall(f.edit) },
         }),
     ]);
     await f.closedFor(/unqualified tool request/);
@@ -1313,7 +1626,7 @@ for (const reuse of ["as an agent message", "as a new pending edit"]) {
     await setImmediate();
     assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "deny" }), undefined);
     await setImmediate();
-    f.peer.completeItem(item, "fileChange", { status: "declined" });
+    f.peer.completeItem(item, "toolCall", { status: "rejected" });
     f.peer.finish();
     await setImmediate();
     await manyItems(f);
@@ -1322,8 +1635,8 @@ for (const reuse of ["as an agent message", "as a new pending edit"]) {
       f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: item, kind: "agentMessage" } });
       f.peer.notify("item/delta", { sessionId, itemId: item, delta: "text under a declined edit id" });
     } else {
-      f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: item, kind: "fileChange", ...f.edit, status: "pending" } });
-      f.ask(item, { approvalId: "approval-2", requirementId: { approvalId: "approval-2", sourceIndex: 0 } });
+      f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: item, kind: "toolCall", ...editCall(f.edit) } });
+      f.ask(item, { approvalId: "approval-2", currentRequirementId: { approvalId: "approval-2", sourceIndex: 0 } });
     }
     await f.closedFor(/native/i);
     assert.doesNotMatch(JSON.stringify(f.transcript()), /declined edit id/);
@@ -1410,7 +1723,7 @@ for (const packed of [true, false]) {
     assert.equal(decide.method, "approval/decide");
     await emit(f, packed, [
       () => f.peer.send({ id: decide.id, result: { commandId: decide.params.commandId, status: "rejected", approvalId: "approval-1" } }),
-      () => f.peer.completeItem(item, "fileChange", { ...f.edit, status: "completed" }),
+      () => f.peer.completeItem(item, "toolCall", editCall(f.edit, { status: "completed" })),
       () => f.peer.say("Changed alpha to gamma."),
       () => f.peer.finish(),
     ]);

@@ -296,8 +296,9 @@ export function BillingSettings() {
       )}
       <Notice tone="warning" live={false}>
         Native messages, replies and queued Codex answers currently require Provider Managed for each eligible recipient. To enable a queue, expand its
-        provider, turn off Use global defaults and Subscription Only, then select Provider Managed, acknowledge the risk and save. DeepSeek and Antigravity
-        sends, Claude memory tasks and hosted Grok remain blocked in every mode. Reading sessions and collecting pull replies stay available.
+        provider, turn off Use global defaults and Subscription Only, then select Provider Managed, acknowledge the risk and save. For Grok Build and
+        Antigravity CLI, select a reviewed release in Agents first. Each session also requires your trust. DeepSeek Harness and Antigravity Desktop replies,
+        Claude memory tasks and hosted Grok turns through AppContainer stay blocked. You can still read sessions and collect pull replies.
       </Notice>
       <Group
         id="billing-default"

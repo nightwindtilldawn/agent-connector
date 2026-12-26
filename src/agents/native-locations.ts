@@ -17,6 +17,11 @@ export const antigravityConfigDir = () => process.env.ANTIGRAVITY_CONFIG_DIR ?? 
 export const antigravityHelper = () => join(antigravityConfigDir(), "sidecars", "agent-connector-replies", "replies.mjs");
 export const antigravityDesktopServer = () =>
   join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe");
+// The installer's own folder, or a drive-path PATH entry. The Desktop app ships a different program.
+export const antigravityCli = () => {
+  const own = join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "agy", "bin", "agy.exe");
+  return /^[a-z]:\\/i.test(own) && existsSync(own) ? own : onPath("agy.exe");
+};
 // Match the ordinary launcher's drive-path precedence. A rooted or
 // namespaced entry can shadow a later hit. Refuse ambiguity (null) without
 // probing a network path. Missing (undefined) is a different result.

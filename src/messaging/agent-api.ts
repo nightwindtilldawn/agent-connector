@@ -508,6 +508,12 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           return true;
         }
       }
+      const refusal = lookup(grant.principal.agent)?.refuseCall?.(grant.principal.sessionId, { tool: tool.name, args, idempotencyKey });
+      if (refusal !== undefined) {
+        tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
+        json(res, 403, { error: refusal });
+        return true;
+      }
       const afterResponse: Array<(outcome: "handed" | "unknown") => void> = [];
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>

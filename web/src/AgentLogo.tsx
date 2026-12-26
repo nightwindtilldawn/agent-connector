@@ -19,6 +19,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   "grok-acp": { src: grok, tint: "var(--text)" },
   "grok-bot": { src: grokBot },
   antigravity: { src: antigravity },
+  "antigravity-acp": { src: antigravity },
 };
 
 const STATUS_NAME: Record<Session["state"], string> = { running: "Running", waiting: "Waiting for you", idle: "Idle", closed: "Closed" };

@@ -1,0 +1,90 @@
+// One owned client process for one launch: a private launch folder, a copy of the measured image
+// and a kill-on-close job. Provider modules supply the arguments, the environment and the checks.
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { constants } from "node:fs";
+import { copyFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { prepareLoopbackJob } from "./grok-loopback.ts";
+import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+import { fileSha256 } from "./knowledge/qualified-builds.ts";
+import type { NativeAdapter } from "./native-session.ts";
+import { installationFileIdentity, temporaryDirectory } from "./windows-installation.ts";
+
+export interface StagedClient {
+  executable: string;
+  build: string;
+  /** The staged copy's file name. */
+  image: string;
+  workspace: string;
+  /** Throws when this launch may not continue. Called before every step. */
+  check(): void;
+  environment(scratch: string): NodeJS.ProcessEnv;
+  arguments(scratch: string): string[];
+}
+
+export function stagedPipes(client: StagedClient) {
+  let child: ChildProcessWithoutNullStreams | undefined;
+  let scratch: { path: string; current(): boolean } | undefined;
+  let copy: { path: string; file: string } | undefined;
+  let opening: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
+  return {
+    /** Whether the running copy is still the file that was checked. */
+    unchanged: () => !!copy && installationFileIdentity(copy.path) === copy.file,
+    async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
+      // Claim the pipes before creating anything. Keep partial launches owned
+      // until Stop confirms cleanup, even when the original open rejected.
+      if (opening || stopping || child || scratch) throw Error("Native launch already started.");
+      const ready = Promise.withResolvers<void>();
+      opening = ready.promise;
+      function check() {
+        if (stopping) throw Error("Native startup cancelled.");
+        signal.throwIfAborted();
+        client.check();
+        if (!current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
+      }
+      try {
+        check();
+        scratch = await temporaryDirectory("ac-native-job-", signal);
+        const { path } = scratch;
+        check();
+        const env = client.environment(path);
+        const helper = await prepareLoopbackJob(path, env);
+        check();
+        const staged = join(path, client.image);
+        await copyFile(client.executable, staged, constants.COPYFILE_EXCL);
+        const file = installationFileIdentity(staged);
+        if (!file || (await fileSha256(staged)) !== client.build) throw Error("Native build changed.");
+        copy = { path: staged, file };
+        const args = client.arguments(path);
+        check();
+        // An authority check can itself withdraw the session.
+        signal.throwIfAborted();
+        if (stopping) throw Error("Native startup cancelled.");
+        child = spawnGrokClient(helper, staged, args, { cwd: client.workspace, env });
+        child.once("error", disconnected);
+        child.once("exit", disconnected);
+        return { input: child.stdin, output: child.stdout, child };
+      } finally {
+        opening = undefined;
+        ready.resolve();
+      }
+    },
+    stop() {
+      // The shared promise also cancels a pending start at its next check.
+      stopping ??= (async () => {
+        await opening;
+        if (child) await stopManagedGrokChild(child);
+        child = undefined;
+        if (scratch) {
+          if (!scratch.current()) throw Error("Native launch directory changed.");
+          await rm(scratch.path, { recursive: true, maxRetries: 5, retryDelay: 100 });
+          scratch = undefined;
+        }
+      })().finally(() => {
+        stopping = undefined;
+      });
+      return stopping;
+    },
+  };
+}

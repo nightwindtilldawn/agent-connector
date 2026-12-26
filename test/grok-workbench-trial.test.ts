@@ -147,7 +147,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     port,
     dataDir,
     webDir: join(root, "empty-web"),
-    nativeReleases: { ...releases, active: () => settingsPreview ?? releases.active() },
+    nativeReleases: [{ ...releases, active: () => settingsPreview ?? releases.active() }],
     launchers: [isolated, local],
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
@@ -185,8 +185,9 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
           .split("\n")
       : [];
   const initial = await request(launch);
-  assert.equal(initial.releases.selected, null);
-  await request(launch + "/release", { revision: initial.releases.revision, id: candidate.id });
+  assert.deepEqual(initial.releases, initial.releaseLists[0]);
+  assert.equal(initial.releaseLists[0].selected, null);
+  await request(launch + "/release", { revision: initial.releaseLists[0].revision, id: candidate.id });
   const id = releases.active()!.info.id;
   const view = async () => (await request(launch)).launchers.find((l: { id: string }) => l.id === id);
   const start = async (status = 200) =>
@@ -213,15 +214,15 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     assert.equal((await view()).profile.consented, false);
     assert.equal(integrations.get("grok-acp"), undefined);
     await start(409);
-    const { releases } = await request(launch);
+    const [releases] = (await request(launch)).releaseLists;
     await request(launch + "/release", { id: null, revision: releases.revision });
-    assert.equal((await request(launch)).releases.choices[0].qualified, false);
+    assert.equal((await request(launch)).releaseLists[0].choices[0].qualified, false);
   }
   // Only this fixture supplies a follow-up binding. The production release
   // catalog, startup parameters and desktop selector stay trial-only.
   async function next(kind: NativeConversation, duration = { sessionMs: 90_000, windowMs: 45_000 }, beforeOpen?: () => void) {
-    await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: null });
-    await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: candidate.id, conversation: kind }, 409);
+    await request(launch + "/release", { revision: (await request(launch)).releaseLists[0].revision, id: null });
+    await request(launch + "/release", { revision: (await request(launch)).releaseLists[0].revision, id: candidate.id, conversation: kind }, 409);
     const release = candidate.release;
     const context = { mode: kind, requests, dataDir };
     const prepare = () =>
@@ -419,7 +420,7 @@ test("duration changes require a desktop owner", windows, async (t) => {
 
 test("desktop switches from trial to independently reviewed owner messaging without inheriting consent", windows, async (t) => {
   const f = await setup(t, "owner", true);
-  const view = async () => (await f.request(launch)).releases;
+  const view = async () => (await f.request(launch)).releaseLists[0];
   const select = async (id: string | null) => f.request(launch + "/release", { id, revision: (await view()).revision });
   const browser = await f.pairedBrowser();
   assert.equal((await (await browser(launch)).json()).releases, undefined);

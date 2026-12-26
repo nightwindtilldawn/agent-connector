@@ -48,6 +48,8 @@ export interface SubscriptionEvidence extends NativeEvidence {
 }
 export interface NativeAdapter {
   transport: "scripted" | "windows-fixture" | "installed";
+  /** The session keeps messages that arrive during a turn and starts each as a turn of its own. */
+  queues?: boolean;
   // Whether the selection is current and its sign-in is one this adapter
   // supports. It must not start anything, and it never grants admission.
   ready?(): boolean;
@@ -286,13 +288,23 @@ export function nativeSessionLauncher(options: NativeOptions) {
       )
         throw Error(denied);
       sessionId = rows[0].sessionId;
-      const maySend = (id: string) => id === sessionId && !sent && eligible() && (!managed || workbench.list!(1, id)[0]?.state === "idle");
+      const maySend = (id: string) => {
+        if (id !== sessionId || sent || !eligible()) return false;
+        const state = workbench.list!(1, id)[0]?.state;
+        return !managed || state === "idle" || (adapter.queues === true && (state === "running" || state === "waiting"));
+      };
       // Only a separately qualified, explicitly consented session can expose
       // the existing managed delivery route. Keep billing and hierarchy guards.
       if (collaborate && (!source.identity || !source.sessions || !source.delivery || !source.tools?.length)) throw Error(denied);
       unregister = integrations.enroll({
         id: integration,
-        ...(collaborate && { identity: source.identity, sessions: source.sessions, delivery: source.delivery, tools: source.tools }),
+        ...(collaborate && {
+          identity: source.identity,
+          sessions: source.sessions,
+          delivery: source.delivery,
+          tools: source.tools,
+          refuseCall: source.refuseCall,
+        }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
         // Startup keeps ownerLaunch. A qualified peer endpoint uses the
         // ordinary Provider Managed delivery/reply checks on the same provider.
@@ -328,6 +340,11 @@ export function nativeSessionLauncher(options: NativeOptions) {
                 // The ACP session owns the in-flight turn. Only a new owner
                 // message after it becomes idle can start a subsequent turn.
                 if (managed && !trial) sent = false;
+                return result;
+              }
+              // A full queue refuses one message. It says nothing about the session.
+              if (managed && !trial && adapter.queues && eligible()) {
+                sent = false;
                 return result;
               }
             } catch {

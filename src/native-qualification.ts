@@ -7,37 +7,41 @@ import { z } from "zod";
 import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
-import { measureGrokRelease } from "./grok-installed.ts";
-import { operations, releaseCatalog, releaseSubject, releaseProfile, releaseSchema, reviewMaxAge, trialProtocol } from "./grok-native-policy.ts";
+import { grokPolicy } from "./grok-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
-import { catalogAt, catalogPath, enabledConversations, selectionId } from "./native-releases.ts";
+import { operations, selectionFor, type NativePolicy } from "./native-policy.ts";
+import { nativePolicies } from "./native-policies.ts";
+import { catalogAt, catalogFormat, catalogPath } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
 
 const reference = z.string().trim().min(1).max(200);
 const modeSchema = z.enum(["owner", "collaboration", "coding"]);
 const collaborationOps = [...operations, "collaboration"] as const;
 const decision = z.strictObject({ passed: z.boolean(), evidence: reference });
-const trialReport = z.strictObject({
-  protocol: z.literal(trialProtocol),
-  release: releaseSchema,
-  id: z.string().regex(/^[0-9a-f]{64}$/),
-  reviewedAt: z.number().int().positive(),
-  reviewer: reference,
-  results: z.record(z.enum(operations), decision),
-});
-const report = z.union([
-  trialReport,
-  trialReport.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference }),
-  trialReport.extend({ mode: z.literal("collaboration"), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
-]);
+function reportFor(policy: NativePolicy) {
+  const trial = z.strictObject({
+    protocol: z.literal(policy.protocol),
+    release: policy.release,
+    id: z.string().regex(/^[0-9a-f]{64}$/),
+    reviewedAt: z.number().int().positive(),
+    reviewer: reference,
+    results: z.record(z.enum(operations), decision),
+  });
+  const conversations = [
+    trial.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference }),
+    trial.extend({ mode: z.literal("collaboration"), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
+  ] as const;
+  return z.union(policy.trialPrompt ? [trial, ...conversations] : conversations);
+}
 
-export async function prepareRelease(input: unknown, requested?: unknown) {
+export async function prepareRelease(input: unknown, requested?: unknown, policy = grokPolicy) {
   const mode = modeSchema.optional().parse(requested);
-  const { selection } = await measureGrokRelease(input, undefined, reviewMaxAge(mode));
+  if (!mode && !policy.trialPrompt) throw Error("Choose a session type.");
+  const { selection } = await policy.measure(input, undefined, policy.maxAge(mode));
   return {
-    protocol: trialProtocol,
+    protocol: policy.protocol,
     release: selection,
-    id: selectionId(selection, mode),
+    id: selectionFor(policy, selection, mode),
     ...(mode && { mode, firstExchange: "" }),
     reviewedAt: null,
     reviewer: "",
@@ -45,27 +49,32 @@ export async function prepareRelease(input: unknown, requested?: unknown) {
   };
 }
 
-export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabled = enabledConversations) {
-  const parsed = report.parse(raw);
+export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabled?: readonly z.infer<typeof modeSchema>[], policy = grokPolicy) {
+  const parsed = reportFor(policy).parse(raw);
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;
-  if (mode && !enabled.includes(mode)) throw Error("Recording this session type is disabled.");
-  if (selectionId(release, mode) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= reviewMaxAge(mode))
+  if (mode && !(enabled ?? policy.conversations).includes(mode)) throw Error("Recording this session type is disabled.");
+  if (
+    selectionFor(policy, release, mode) !== id ||
+    reviewedAt > Date.now() ||
+    release.expires <= Date.now() ||
+    release.expires - reviewedAt >= policy.maxAge(mode)
+  )
     throw Error("Stale or mismatched evidence.");
   const { file, signIn, directories, ...input } = release;
-  const { selection, valid } = await measureGrokRelease(input, dataDir, reviewMaxAge(mode));
-  if (!valid() || selectionId(selection, mode) !== id) throw Error("Re-measure the changed installation.");
-  const path = catalogPath(dataDir);
-  const subject = releaseSubject(release);
-  const existing = catalogAt(path).filter((r) => r.expires > Date.now());
+  const { selection, valid } = await policy.measure(input, dataDir, policy.maxAge(mode));
+  if (!valid() || selectionFor(policy, selection, mode) !== id) throw Error("Re-measure the changed installation.");
+  const path = catalogPath(dataDir, policy);
+  const subject = policy.subject(release);
+  const existing = catalogAt(path, policy).filter((r) => r.expires > Date.now());
   // A follow-up review must not swap the expiry on an existing trial or
   // revive stale evidence for another mode in the same catalog.
-  const keepCatalog = mode && existing.some((r) => releaseSubject(r) === subject && r.expires !== release.expires);
+  const keepCatalog = mode && existing.some((r) => policy.subject(r) === subject && r.expires !== release.expires);
   if (keepCatalog && Object.values(results).every((result) => result.passed)) throw Error("Use the existing release expiration while the review is current.");
-  const entries = existing.filter((r) => releaseSubject(r) !== subject);
-  const catalog = releaseCatalog.parse({ schema: "native-releases/1", releases: [...entries, release] });
+  const entries = existing.filter((r) => policy.subject(r) !== subject);
+  const catalog = catalogFormat(policy).parse({ schema: policy.catalogSchema, releases: [...entries, release] });
   const registry = new Registry(db);
-  const { descriptor } = releaseProfile(release, mode);
+  const { descriptor } = policy.profile(release, mode);
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const [op, result] of Object.entries(results)) {
@@ -91,10 +100,16 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabl
 
 if (import.meta.main) {
   try {
-    const [action, file, mode, ...extra] = process.argv.slice(2);
+    const args = process.argv.slice(2);
+    // Grok Build unless named. A reviewed report names its own client through its protocol.
+    const named = args.indexOf("--provider");
+    const provider = named < 0 ? grokPolicy.provider : args.splice(named, 2)[1];
+    const [action, file, mode, ...extra] = args;
     if (!file || extra.length || !["prepare", "record"].includes(action) || (action === "record" && mode !== undefined)) throw Error();
     const input = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    if (action === "prepare") console.log(JSON.stringify(await prepareRelease(input, mode), null, 2));
+    const policy = nativePolicies.find((p) => (action === "record" && named < 0 ? p.protocol === input?.protocol : p.provider === provider));
+    if (!policy) throw Error();
+    if (action === "prepare") console.log(JSON.stringify(await prepareRelease(input, mode, policy), null, 2));
     else {
       const ledger = join(config.dataDir, "ledger.db");
       if (!existsSync(ledger)) throw Error();
@@ -103,7 +118,7 @@ if (import.meta.main) {
         lock.exec("BEGIN EXCLUSIVE");
         const db = new DatabaseSync(ledger);
         try {
-          await recordRelease(db, config.dataDir, input);
+          await recordRelease(db, config.dataDir, input, undefined, policy);
         } finally {
           db.close();
         }

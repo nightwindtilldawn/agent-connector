@@ -123,6 +123,8 @@ export interface LauncherInfo {
 export type NativeConversationMode = "owner" | "collaboration" | "coding";
 export interface NativeReleaseView {
   provider: string;
+  /** The reviewed release list in the data folder. */
+  catalog?: string;
   revision: string;
   selected: string | null;
   choices: Array<{

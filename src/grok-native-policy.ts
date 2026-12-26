@@ -1,12 +1,12 @@
 // Configuration lists candidates only. The Registry qualifies individual
 // operations. A desktop selection is a separate, revocable engine-local lease.
-import { createHash } from "node:crypto";
 import { z } from "zod";
-import { profileQuery } from "./execution-profile.ts";
-import { coreCapabilities } from "./execution-profile-types.ts";
 import { nativeDescriptor, type NativeConversation } from "./native-session.ts";
+import { conversationMaxAge, fingerprint, hash, localPath, qualified } from "./native-policy.ts";
 import { POLICY_BOUNDS } from "./messaging/policy.ts";
 import type { Registry } from "./registry/registry.ts";
+
+export { conversationMaxAge, fingerprint, operations } from "./native-policy.ts";
 
 export const installedDestination = "Grok Build · native account";
 export const trialReply = "AC_GROK_OK_01";
@@ -42,16 +42,7 @@ const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
 export const trialMaxAge = POLICY_BOUNDS.metadataRetentionDays.min * 86_400_000;
-// A conversation is not a single attempt and keeps no attempt record, so its review is not bound to
-// the audit purge. It still expires, and every start still checks the installation, sign-in and billing.
-export const conversationMaxAge = 30 * 86_400_000;
 export const reviewMaxAge = (conversation?: NativeConversation) => (conversation ? conversationMaxAge : trialMaxAge);
-export const operations = [...coreCapabilities, "billing"] as const;
-const hash = z.string().regex(/^[0-9a-f]{64}$/);
-const localPath = z
-  .string()
-  .max(512)
-  .regex(/^[A-Za-z]:\\[^:*?"<>|\r\n]+$/);
 const principal = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 // A Cursor login names its identity provider before the user.
 const account = z
@@ -79,9 +70,6 @@ export const releaseInput = z.strictObject({
 export const releaseSchema = releaseInput.extend({ file: hash, signIn: hash, directories: hash });
 export type InstalledGrokSelection = Readonly<z.infer<typeof releaseSchema>>;
 export const releaseCatalog = z.strictObject({ schema: z.literal("native-releases/1"), releases: z.array(releaseSchema).max(50) });
-export function fingerprint(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
 export function releaseId(release: InstalledGrokSelection) {
   return fingerprint(["unified-grok-acp/trial-1", trialPrompt, attemptConfig, releaseSchema.parse(release)]);
 }
@@ -134,28 +122,5 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };
 }
 
-export function releaseQualified(registry: Registry, r: InstalledGrokSelection, conversation?: NativeConversation) {
-  if (r.expires <= Date.now()) return false;
-  const { descriptor } = releaseProfile(r, conversation);
-  try {
-    const required = conversation === "collaboration" ? [...operations, "collaboration" as const] : operations;
-    return required.every((op) => {
-      const query = profileQuery(descriptor, op);
-      const e = registry.resolve(query);
-      return (
-        e.status === "resolved" &&
-        e.value === true &&
-        e.basis === "authoritative" &&
-        !e.stale &&
-        !!e.at &&
-        e.at <= Date.now() &&
-        r.expires - e.at < reviewMaxAge(conversation) &&
-        registry
-          .history(query)
-          .some((row) => e.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "native-review/1" && row.validUntil === r.expires)
-      );
-    });
-  } catch {
-    return false;
-  }
-}
+export const releaseQualified = (registry: Registry, r: InstalledGrokSelection, conversation?: NativeConversation) =>
+  qualified({ profile: releaseProfile, maxAge: reviewMaxAge }, registry, r, conversation);

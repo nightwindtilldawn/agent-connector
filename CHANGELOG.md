@@ -18,6 +18,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Antigravity CLI sessions over ACP.** Conversations, coding and collaboration through `agy acp`, each reviewed on its
+  own and opened from **Settings → Agents → Antigravity CLI**. Every edit and command is a card for one action. A message that
+  arrives during a turn waits in Connector and starts the next turn, so it never steers the running one. A message to
+  another agent goes out only when it matches the call the owner approved. Antigravity
+  Desktop stays connected for its history. Checked offline only: see [Antigravity CLI sessions](docs/antigravity-cli.md)
+  for the live steps, which are the owner's (`experiments/antigravity-acp/agy-setup.mjs`).
+- Muse Code's coding mode follows the published 1.5 protocol: tool calls with their arguments as written, the host's own
+  choice menu and a named approval mode. Unsupported requests are declined and no longer end the session. Several changes
+  in one turn each get a card. Still scripted and offline: no Muse client is started. See [docs/muse.md](docs/muse.md).
+- Settings lists the reviewed releases of each installed client separately. The ACP pipe, messaging relay, process
+  launch, release review and the setup tools' review sitting are now shared between Grok Build and Antigravity CLI.
 - **The Team room shows what the leader is doing and who has work.** Between the first message and the first answer the room said almost nothing: "2 working" counted the whole project, and how a message stood replaced the hint under the composer. A strip over the composer now says, in every tab and with or without a run, what the leader was last seen doing and how long ago, from its own log ("Working · Last activity 18s ago · Running tests"), and who has work from the run's records: "No Team run · No Team assignments for this message", planning, a plan that waits, or the tasks that are offered, claimed, worked on, in review, blocked with the reason, and complete. Silence is told as the time since the last line and never as a failure, and a session that went silent in a turn is "May be working" in the left column, where it was "Available". Each message shows beside it whether it was picked up, is queued, or was delivered, whom it was written to, and the way to that conversation. The composer's two buttons are "Message leader" and "Start a team run…"; the second, and "Use as run goal…" on a message, open the run's form with those words as its goal, send nothing by themselves, and warn where the leader was already asked for the same. A task is "Claimed" until its session reports on it. No request, message or model call is made for any of this.
 - **Team can be found and set up before any project has it on.** The top bar's Team button is there from the first launch, between the Task workspace and Statistics (Usage). It opens on the task workspace's current project. For a project with Team off it opens that project's setup: what Team is, what is saved for agent claims and Team, and a step for each, saved only when you confirm it with the same confirmation Project details uses. Where agent claims are Off it says why a run needs them and offers Ask. The two steps can be confirmed in either order: where Team is turned on first, the room shows the claims step at its top until claims are on. A project that never had a policy saved is set up like any other. Opening the setup changes nothing and sends nothing, your other policies and session organization stay as they are, and Team stays off by default. Once Team is on the room opens without a reload. Projects with Team off are listed in the room's project choice beside those with it on, and a room whose project has no session offers "Start a session".
 - **Agents' answers are drawn as they were formatted, everywhere.** Team, the Workbench, Messages, plans and reports now share one renderer (`web/src/markdown.tsx`), so an answer looks the same whichever provider wrote it. It draws headings, nested and numbered lists, task lists, tables, quotes, footnotes, links and inline marks, and code in its language's colours. A `mermaid` block becomes a diagram and a `chart` block a chart, with its source or its values one press away. Before, Team showed the marks themselves (`##`, `**`, `|`), and the Workbench drew only simple lists, bold text and code.
@@ -980,6 +991,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Native startup checks on Windows now share a cancellable drive check. Cancelling one
   check leaves other callers running, and a cancelled result cannot qualify a drive.
+
+- The Muse Code process launcher, which only a test program can start, now ends that drive check
+  when its launch is cancelled. A cancelled launch creates no launch folder.
 
 - The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
   start to finish cleaning up, and an unconfirmed cleanup can be retried.

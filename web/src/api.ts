@@ -460,9 +460,11 @@ export const api = {
   createNative: (token: string, id: string, name: string, model?: string, review?: string) =>
     post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name, model, review }),
   launchers: () =>
-    get<{ launchers: import("../../src/api-types.ts").LauncherView[]; releases?: import("../../src/api-types.ts").NativeReleaseView }>(
-      "/api/v1/workbench/launchers",
-    ),
+    get<{
+      launchers: import("../../src/api-types.ts").LauncherView[];
+      releases?: import("../../src/api-types.ts").NativeReleaseView;
+      releaseLists?: import("../../src/api-types.ts").NativeReleaseView[];
+    }>("/api/v1/workbench/launchers"),
   selectRelease: (revision: string, id: string | null) => post<{ ok: true }>("/api/v1/workbench/launchers/release", { revision, id }),
   changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
@@ -589,6 +591,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
   "grok-acp": { name: "Grok Build", short: "Grok", color: "#9ca3af", tokens: false },
+  "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
 

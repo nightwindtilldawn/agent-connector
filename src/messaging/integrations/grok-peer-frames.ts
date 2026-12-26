@@ -8,7 +8,7 @@ export type CallState = "announced" | "requested" | "granted" | "denied" | "done
 const record = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
 /** The client reorders fields between messages, so compare content, not order. */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return "[" + value.map(canonical).join() + "]";
   const fields = record(value);
   if (!fields) return JSON.stringify(value) ?? "null";

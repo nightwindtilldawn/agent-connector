@@ -2,8 +2,8 @@
 // (docs/muse.md). The caller owns the streams and proves its authority on every
 // step. Every message shape here is an assumption until a real host confirms it.
 import { randomBytes, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { ConversationItem } from "../../agents/types.ts";
 import type { Db } from "../../db.ts";
@@ -12,11 +12,12 @@ import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts
 import type { Requests } from "../../requests.ts";
 import type { AgentIntegration, Delivery, DispatchResult, Eligibility, SessionInfo, StopStatus } from "../integration.ts";
 import { canonicalPath } from "../projects.ts";
-import { readIdentity } from "./grok-read.ts";
+import { described, fileKeys, fileStamp, visible } from "./acp-tools.ts";
+import { workspaceRead } from "./grok-read.ts";
 import { MUSE_PROVIDER, museHandshake, record } from "./muse.ts";
 
 export const MUSE_MANAGED = "muse-managed";
-/** owner: desktop owner text only. collaboration: peers can start turns. coding: one reviewed edit to an existing file. */
+/** owner: desktop owner text only. collaboration: peers can start turns. coding: each change to a workspace file is reviewed. */
 export type MuseMode = "owner" | "collaboration" | "coding";
 const CLOSED = "The Muse Code session is closed.";
 const BUSY = "The Muse Code session is in a turn.";
@@ -85,21 +86,29 @@ export function uuidv7(now = Date.now()) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-// The announced item, the approval request and the owner's decision must name
-// the same file, the same bytes on disk and the same replacement.
-function editShape(workspace: string, source: { path?: unknown; oldText?: unknown; newText?: unknown }) {
-  const { path, oldText, newText } = source;
-  if (typeof path !== "string" || typeof oldText !== "string" || !oldText || typeof newText !== "string" || newText === oldText) return;
-  if (oldText.length + newText.length > 6000) return;
-  const file = readIdentity(workspace, path);
-  if (!file) return;
+// The host's own read tool. It may finish without asking when it read an ordinary workspace file.
+const READ_TOOL = "read_file";
+const MAX_CALLS = 64;
+const MAX_WAITING = 8;
+const LONGEST_ARGS = 32_000;
+/** A mode the host already defines. Neither lets a tool the policy does not know run without a decision. */
+const approvalMode = (mode: MuseMode) => (mode === "coding" ? "promptUnmatched" : "denyUnmatched");
+
+/** The arguments the model wrote, as fields. They are usually JSON, and always shown as they are. */
+function fields(args: string) {
   try {
-    const stat = lstatSync(path, { bigint: true });
-    if (stat.size > 1_000_000n || !readFileSync(path, "utf8").includes(oldText)) return;
-    return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), oldText, newText]);
+    return record(JSON.parse(args));
   } catch {
-    return;
+    return undefined;
   }
+}
+/** An ordinary file in the workspace, or a new one there. Links, hidden files and secret-looking names are not. */
+const ordinary = (workspace: string, path: unknown): path is string => typeof path === "string" && workspaceRead(workspace, path);
+/** Ordinary workspace files the arguments name. The host's own words, used only to notice a change on disk. */
+function filesIn(workspace: string, args: string) {
+  return Object.entries(fields(args) ?? {}).flatMap(([key, value]) =>
+    /path|file/i.test(key) && ordinary(workspace, value) ? [resolve(workspace, value)] : [],
+  );
 }
 
 export interface MuseSessionOptions {
@@ -133,8 +142,12 @@ interface Turn {
   evidence?: true;
   /** The host reported a terminal state, possibly before acknowledging the command. */
   done?: true;
-  /** An approval request that arrived before the acknowledgement. It is presented only once the turn is confirmed. */
-  approval?: MspObject;
+  /** Approval requests that wait for the acknowledgement or for the card before them. */
+  approvals: MspObject[];
+  /** Each file the turn's calls name: its last explained state, and the approved calls that may be changing it now. */
+  files: Tracked[];
+  /** The name of a file, however the host writes it. Two spellings can turn out to be one file later. */
+  key: (path: string) => string;
   cancelling?: true;
   /** The host refused the one cancellation this turn gets. */
   cancelRefused?: true;
@@ -145,12 +158,24 @@ interface Turn {
   /** Items the host committed. Nothing more is accepted for them. */
   completed: Set<string>;
 }
-interface Edit {
-  shape: string;
+interface Tracked {
+  /** As first written. Every check looks here, so another spelling is never taken for a change. */
   path: string;
-  oldText: string;
-  newText: string;
+  stamp: string;
+  /** When the state was last explained, in order. */
+  at: number;
+  writers: Set<Call>;
+}
+/** One tool call as the host announced it. */
+interface Call {
+  tool: string;
+  /** Verbatim. The approval request must carry the same text. */
+  args: string;
+  /** The files the arguments name. */
+  files: string[];
   state: "announced" | "requested" | "granted" | "denied";
+  /** What the owner or the read rule let it do. */
+  name?: "Edit" | "Read";
 }
 
 /** Offline qualification only. Never register this in the engine. */
@@ -174,6 +199,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   let active: Turn | undefined;
   let stop: { id: string; status: StopStatus } | undefined;
   let permission: string | undefined;
+  /** The call the waiting card is about. */
+  let carded: Call | undefined;
   let decisionTimer: ReturnType<typeof setTimeout> | undefined;
   let plans = 0;
   const receipts = new Set<string>();
@@ -196,7 +223,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     transcript.push(row);
     if (transcript.length > 100) transcript.shift();
   }
-  const announced = new Map<string, Edit>();
+  const calls = new Map<string, Call>();
+  // Decisions identify a requirement by approval id and source index, without its item or turn.
+  // There can be at most one accepted request per opened item, so ITEM_LIMIT bounds both sets.
+  const approvalIds = new Set<string>();
   const grant = Object.freeze({ decision: "allow" });
   const refuse = Object.freeze({ decision: "deny" });
   const changed = () => {
@@ -260,6 +290,48 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     decisionTimer = undefined;
     if (permission) options.requests?.withdraw(permission);
     permission = undefined;
+    carded = undefined;
+  }
+  /** Whether a file changed that no approved call can explain. */
+  const unexplained = (turn: Turn) => reconciled(turn).some(({ path, stamp, writers }) => !writers.size && fileStamp([path]) !== stamp);
+  let explained = 0;
+  /**
+   * The turn's files, with the spellings joined that by now are known to be one file. Until then its folder held no
+   * name to tell by, so neither was there. The state explained last is the file's.
+   */
+  function reconciled(turn: Turn) {
+    const files = new Map<string, Tracked>();
+    for (const file of turn.files) {
+      const key = turn.key(file.path);
+      const other = files.get(key);
+      const [kept, joined] = other && other.at > file.at ? [other, file] : [file, other];
+      for (const writer of joined?.writers ?? []) kept.writers.add(writer);
+      files.set(key, kept);
+    }
+    turn.files = [...files.values()];
+    return turn.files;
+  }
+  function track(turn: Turn, path: string): Tracked {
+    const key = turn.key(path);
+    const known = reconciled(turn).find((file) => turn.key(file.path) === key);
+    if (known) return known;
+    const file = { path, stamp: fileStamp([path]), at: ++explained, writers: new Set<Call>() };
+    turn.files.push(file);
+    return file;
+  }
+  /** The host ended a call. It asks for nothing more, and later changes are not its own. */
+  function ended(turn: Turn, id: string, call: Call) {
+    for (const file of turn.files)
+      if (file.writers.delete(call)) {
+        file.stamp = fileStamp([file.path]);
+        file.at = ++explained;
+      }
+    if (call.state !== "requested") return;
+    call.state = "denied";
+    turn.approvals = turn.approvals.filter((params) => params.itemId !== id);
+    if (carded === call) withdraw();
+    changed();
+    present();
   }
   function unapprovedTool() {
     // A local client can act before asking. Never keep a claimed success or
@@ -274,8 +346,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   function endTurn(release = active?.acknowledged) {
     if (!active) return;
     active.done = true;
-    active.approval = undefined;
-    announced.clear();
+    active.approvals = [];
+    calls.clear();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
     if (release) {
@@ -317,32 +389,36 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       else if (item.text) show({ id: key, role: "assistant", at: Date.now(), text: item.text.slice(0, TEXT_LIMIT) });
       return changed();
     }
-    // Everything else is tool activity. Only one announced edit in coding mode qualifies.
-    if (mode !== "coding" || item.kind !== "fileChange") return expire("The supervised session attempted tool use.");
+    // Everything else is tool activity. Only announced calls in coding mode qualify.
+    if (mode !== "coding" || item.kind !== "toolCall") return expire("The supervised session attempted tool use.");
+    const known = calls.get(id);
     if (method === "item/started") {
-      const shape = editShape(workspace as string, item);
-      if (!shape || announced.size >= 1 || opened.has(id)) return expire("Unqualified native tool.");
-      if (item.status !== "pending") return unapprovedTool();
-      // An edit id is an item id like any other. It is never reopened, as an edit or as text.
+      const { tool, args } = item;
+      if (typeof tool !== "string" || !tool || tool.length > 128 || typeof args !== "string" || args.length > LONGEST_ARGS)
+        return expire("Unqualified native tool.");
+      if (calls.size >= MAX_CALLS || opened.has(id)) return expire("Unqualified native tool.");
+      // A call's id is an item id like any other. It is never reopened, as a call or as text.
       if (!open(id)) return;
-      announced.set(id, { shape, path: item.path as string, oldText: item.oldText as string, newText: item.newText as string, state: "announced" });
-      return;
-    }
-    const edit = announced.get(id);
-    if (!edit) return expire("Unknown native tool.");
-    // A committed edit takes no further progress and no second result.
+      const files = filesIn(workspace as string, args);
+      for (const file of files) track(active, file);
+      calls.set(id, { tool, args, files, state: "announced" });
+    } else if (!known) return expire("Unknown native tool.");
+    const call = calls.get(id)!;
+    // A committed call takes no further progress and no second result.
     if (active.completed.has(id)) return expire("Changed native tool.");
-    if (method === "item/completed") active.completed.add(id);
-    // After approval the file itself changes, so compare the announced request and not the disk.
-    const fields = ["path", "oldText", "newText"] as const;
-    if (fields.some((key) => item[key] !== undefined) && fields.some((key) => item[key] !== edit[key])) return expire("Changed native tool.");
-    if (edit.state === "denied" && method === "item/completed" && item.status === "declined") return;
-    if (edit.state !== "granted") return unapprovedTool();
-    const key = rowId("tool", active, id);
-    if (method === "item/completed" && item.status === "completed" && !transcript.some((row) => row.id === key)) {
-      show({ id: key, role: "tool", at: Date.now(), tool: { name: "Edit", input: edit.path.slice((workspace as string).length + 1) } });
-      changed();
-    }
+    if ((item.tool !== undefined && item.tool !== call.tool) || (item.args !== undefined && item.args !== call.args)) return expire("Changed native tool.");
+    // An open call has not run yet, or is running with its approval. Any other status is final.
+    if (item.status === "inProgress" && method !== "item/completed") return;
+    active.completed.add(id);
+    // These say that the tool did not do its work. The files are still checked when the turn ends.
+    if (["failed", "cancelled", "rejected", "timedOut"].includes(String(item.status))) return ended(active, id, call);
+    if (call.state === "announced" && call.tool === READ_TOOL && ordinary(workspace as string, fields(call.args)?.path)) call.name = "Read";
+    else if (call.state !== "granted") return unapprovedTool();
+    if (item.status !== "completed" || !call.name) return unapprovedTool();
+    ended(active, id, call);
+    const files = call.files.map((file) => relative(workspace as string, file));
+    show({ id: rowId("tool", active, id), role: "tool", at: Date.now(), tool: { name: call.name, input: files.join(", ") || call.tool } });
+    changed();
   }
 
   client.onNotification = (method, params) => {
@@ -404,12 +480,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     }
     if (method === "turn/completed") {
       if (!active?.turnId || active.done || params.turnId !== active.turnId) return expire("Unexpected native turn.");
-      // A client can change a target without reporting progress. Recheck every edit that was not granted.
-      for (const [id, edit] of announced) {
-        if (edit.state === "granted") continue;
-        if (editShape(workspace as string, edit) !== edit.shape) return unapprovedTool();
-        announced.delete(id);
-      }
+      // A client can change a file without reporting it.
+      if (unexplained(active)) return unapprovedTool();
       if (params.terminal === "completed") {
         active.evidence = true;
         if (active.acknowledged) remember(active.messageId);
@@ -434,102 +506,161 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     condemn("The supervised session attempted an unsupported request.");
     return undefined;
   };
-  // Everything a request must satisfy, against the session as it is right now.
+  // What ties a request to this session, turn and call, against the session as it is right now.
   function qualify(params: MspObject, state: "announced" | "requested") {
     const requests = options.requests;
     const subject = record(params.subject);
-    const requirement = record(params.requirementId);
-    const edit = typeof params.itemId === "string" ? announced.get(params.itemId) : undefined;
-    const choices = Array.isArray(params.choices) ? params.choices.map(record) : [];
-    const pick = (kind: string) => {
-      const found = choices.filter((c) => c?.kind === kind);
+    const requirement = record(params.currentRequirementId);
+    const call = typeof params.itemId === "string" ? calls.get(params.itemId) : undefined;
+    const choices = Array.isArray(params.availableChoices) ? params.availableChoices.map(record) : [];
+    // Only a choice for this one request. The labels are the host's, the decision and scope are the protocol's.
+    const pick = (decision: string) => {
+      const found = choices.filter((c) => c?.decision === decision && c.scope === "once");
       const id = found.length === 1 ? found[0]?.choiceId : undefined;
       return typeof id === "string" && id.trim() && choices.filter((c) => c?.choiceId === id).length === 1 ? id : undefined;
     };
-    const allow = pick("allowOnce"),
-      deny = pick("deny");
+    const allow = pick("approved"),
+      deny = pick("denied");
     const approvalId = params.approvalId;
     if (
       mode !== "coding" ||
       !requests ||
       !active?.turnId ||
       active.done ||
-      permission ||
       stop?.status.state === "waiting" ||
       params.sessionId !== nativeId ||
       params.turnId !== active.turnId ||
       typeof approvalId !== "string" ||
-      !approvalId ||
+      !approvalId.trim() ||
+      approvalId.length > 256 ||
       requirement?.approvalId !== approvalId ||
       requirement.sourceIndex !== 0 ||
       !allow ||
       !deny ||
-      subject?.kind !== "fileAccess" ||
-      subject.access !== "write" ||
-      edit?.state !== state ||
-      editShape(workspace as string, subject) !== edit.shape
+      typeof subject?.kind !== "string" ||
+      call?.state !== state ||
+      active.completed.has(params.itemId as string) ||
+      params.toolName !== call.tool ||
+      params.rawArgs !== call.args
     )
       return;
-    return { requests, turn: active, subject, edit, allow, deny, approvalId };
+    return { requests, turn: active, subject, call, allow, deny, approvalId };
   }
+  type Request = NonNullable<ReturnType<typeof qualify>>;
   const UNQUALIFIED = "The supervised session attempted an unqualified tool request.";
-  // Runs as the request arrives, in order with every other frame. A request that fits reserves its edit at once.
+  // Runs as the request arrives, in order with every other frame. A request that fits reserves its call at once.
   function onApproval(params: MspObject) {
     if (!live()) return;
     const request = qualify(params, "announced");
-    if (!request) return condemn(UNQUALIFIED);
-    request.edit.state = "requested";
-    // Before the host confirms this exact command and turn only the card and the decision
-    // wait. The whole request is checked again at the acknowledgement.
-    if (request.turn.acknowledged) present(request);
-    else request.turn.approval = params;
+    if (!request || approvalIds.has(request.approvalId) || request.turn.approvals.length >= MAX_WAITING) return condemn(UNQUALIFIED);
+    approvalIds.add(request.approvalId);
+    request.call.state = "requested";
+    request.turn.approvals.push(params);
+    present();
   }
-  function present({ requests, turn, subject, edit, allow, deny, approvalId }: NonNullable<ReturnType<typeof qualify>>) {
+  // One request at a time, and none before the host confirms this exact command and turn.
+  // The whole request is checked again when its turn comes.
+  function present() {
+    while (active?.acknowledged && !active.done && !permission && stop?.status.state !== "waiting" && active.approvals.length) {
+      const request = qualify(active.approvals.shift()!, "requested");
+      if (!request) return condemn(UNQUALIFIED);
+      judge(request);
+    }
+  }
+  // Both the tool arguments and the host's permission subject must identify the same eligible file.
+  function matchesFile({ call, subject, turn }: Request) {
+    const root = workspace as string;
+    const args = fields(call.args);
+    if (!ordinary(root, subject.path) || !ordinary(root, args?.path)) return false;
+    const key = turn.key(subject.path);
+    return Object.entries(args!).every(([field, value]) => !/path|file/i.test(field) || (ordinary(root, value) && turn.key(value) === key));
+  }
+  /** Reads of ordinary workspace files go ahead. A change to one needs the owner. Everything else is declined. */
+  function judge(request: Request) {
+    const { subject, call, turn } = request;
+    const { path } = subject;
+    if (subject.kind !== "fileAccess" || typeof path !== "string" || !matchesFile(request)) return decide(request, false);
+    const file = resolve(workspace as string, path);
+    if (subject.access === "read") {
+      if (call.tool !== READ_TOOL && call.tool !== "search_files") return decide(request, false);
+      call.name = "Read";
+      return decide(request, true);
+    }
+    if (subject.access !== "write" || call.tool === READ_TOOL || call.tool === "search_files") return decide(request, false);
+    const seen = track(turn, file);
+    const stamp = fileStamp([seen.path]);
+    if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
+    card(request, file, seen.path, stamp);
+  }
+  function decide({ turn, call, allow, deny, approvalId }: Request, granted: boolean) {
+    // Record the decision before the host can report progress on it.
+    call.state = granted ? "granted" : "denied";
+    client
+      .request(
+        "approval/decide",
+        { sessionId: nativeId, commandId: uuidv7(), approvalId, requirementId: { approvalId, sourceIndex: 0 }, choiceId: granted ? allow : deny },
+        15_000,
+        // Judged where the answer stands, before any progress the host reports after it.
+        (ack) => {
+          if (ack?.status !== "accepted" || ack.approvalId !== approvalId || (granted && ack.terminal !== true))
+            expire("The approval decision was not confirmed.");
+        },
+      )
+      .catch(() => expire("The approval decision was not confirmed."));
+    if (active === turn) changed();
+  }
+  function card(request: Request, file: string, checked: string, stamp: string) {
+    const { requests, turn, call } = request;
+    const unchanged = () => matchesFile(request) && ordinary(workspace as string, checked) && fileStamp([checked]) === stamp;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
-    const card = requests.add(
+    const name = relative(workspace as string, file);
+    const id = requests.add(
       MUSE_MANAGED,
       {
         kind: "permission",
         sessionId: info.sessionId,
         cwd: workspace as string,
         toolName: "Edit",
-        summary: "Edit " + String(subject.path).slice((workspace as string).length + 1),
-        detail: JSON.stringify({ file_path: subject.path, old_string: subject.oldText, new_string: subject.newText }),
+        summary: "Edit " + visible(name),
+        // The host sends no separate before and after. The owner sees the tool's whole arguments.
+        detail: visible(file + (existsSync(file) ? "" : "  (new file)") + "\n\n" + call.tool + "\n" + described(fields(call.args) ?? call.args)),
         input: {},
         suggestions: [],
         questions: [],
       },
       (response) => {
         permission = undefined;
+        carded = undefined;
         clearTimeout(decisionTimer);
-        if (!live() || active !== turn) return;
-        const granted = response === grant && Date.now() < decisionUntil && editShape(workspace as string, subject) === edit.shape;
-        // Record the decision before the host can report progress on it.
-        edit.state = granted ? "granted" : "denied";
-        client
-          .request(
-            "approval/decide",
-            { sessionId: nativeId, commandId: uuidv7(), approvalId, requirementId: { approvalId, sourceIndex: 0 }, choiceId: granted ? allow : deny },
-            15_000,
-            // Judged where the answer stands, before any progress the host reports after it.
-            (ack) => {
-              if (ack?.status !== "accepted" || ack.approvalId !== approvalId) expire("The approval decision was not confirmed.");
-            },
-          )
-          .catch(() => expire("The approval decision was not confirmed."));
-        changed();
+        if (!live() || active !== turn || call.state !== "requested") return;
+        const granted = response === grant && Date.now() < decisionUntil && unchanged();
+        if (granted) {
+          call.name = "Edit";
+          track(turn, file).writers.add(call);
+        }
+        decide(request, granted);
+        present();
       },
       (_request, decision) => {
         if (decision.kind === "deny") return refuse;
-        if (decision.kind !== "allow" || !live() || active !== turn || Date.now() >= decisionUntil || stop?.status.state === "waiting") return;
+        if (
+          decision.kind !== "allow" ||
+          !live() ||
+          active !== turn ||
+          call.state !== "requested" ||
+          Date.now() >= decisionUntil ||
+          stop?.status.state === "waiting"
+        )
+          return;
         // The file must still be the one the owner was shown.
-        return editShape(workspace as string, subject) === edit.shape ? grant : undefined;
+        return unchanged() ? grant : undefined;
       },
     );
-    permission = card;
+    permission = id;
+    carded = call;
     decisionTimer = setTimeout(
       () => {
-        if (permission === card) requests.settle(card);
+        if (permission === id) requests.settle(id);
       },
       Math.max(0, decisionUntil - Date.now()),
     );
@@ -544,7 +675,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     clearInterval(poll);
     options.signal.removeEventListener("abort", aborted);
     if (active) clearTimeout(active.timer);
-    announced.clear();
+    calls.clear();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
     changed();
@@ -567,6 +698,9 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       timer: setTimeout(() => expire("Muse Code reached its time limit."), until - Date.now()),
       items: new Map(),
       completed: new Set(),
+      approvals: [],
+      files: [],
+      key: fileKeys(workspace as string),
     };
     active = turn;
     show({ id: commandId, role: "user", at: Date.now(), text });
@@ -578,7 +712,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       if (outcome || active !== turn || !live()) return;
       if (!ack) {
         // An error for a turn the host already reported as started contradicts it.
-        if (turn.turnId !== undefined || turn.evidence || turn.done || turn.approval || turn.items.size || announced.size)
+        if (turn.turnId !== undefined || turn.evidence || turn.done || turn.approvals.length || turn.items.size || calls.size)
           return expire("The Muse Code host did not start exactly this turn.");
         // A typed refusal started nothing.
         const at = transcript.findIndex((row) => row.id === commandId);
@@ -600,14 +734,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       turn.turnId = ack.turnId;
       turn.acknowledged = true;
       if (turn.evidence) remember(message.id);
-      const held = turn.approval;
-      turn.approval = undefined;
       if (turn.done) endTurn();
-      else if (held) {
-        const request = qualify(held, "requested");
-        if (!request) return expire(UNQUALIFIED);
-        present(request);
-      }
+      else present();
       outcome = { state: "queued", receipt: message.id };
     };
     try {
@@ -697,7 +825,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
           if (permission) options.requests?.settle(permission);
           // A refusal is final for this request. A closed pipe already settled it.
           cancel(() => {
-            if (request.status.state === "waiting") request.status = { state: "refused", reason: "Muse Code refused the cancellation." };
+            if (request.status.state !== "waiting") return;
+            request.status = { state: "refused", reason: "Muse Code refused the cancellation." };
+            // Stop settled the displayed card while presentation was suspended. The turn is still live.
+            if (stop === request && live()) present();
           });
         }
         return { id: stop.id };
@@ -728,7 +859,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     let confirmed = false;
     await client.request(
       "session/start",
-      { commandId: uuidv7(), sessionId: nativeId, workspaceRoot: workspace, modelId: options.expectedModel },
+      { commandId: uuidv7(), sessionId: nativeId, workspaceRoot: workspace, modelId: options.expectedModel, approvalMode: approvalMode(mode) },
       15_000,
       (opened) => {
         const session = record(opened?.session);

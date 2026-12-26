@@ -661,7 +661,7 @@ function Agents({
 }) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
-  const [releases, setReleases] = useState<NativeReleaseView>();
+  const [releases, setReleases] = useState<NativeReleaseView[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
@@ -680,7 +680,7 @@ function Agents({
       if (version > launcherShown.current) {
         launcherShown.current = version;
         setLaunchers(result.launchers);
-        setReleases(result.releases);
+        setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
       if (strict && launcherShown.current < version) throw e;
@@ -835,7 +835,9 @@ function Agents({
         }
       />
 
-      {releases && <NativeReleasePicker releases={releases} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />}
+      {releases.map((list) => (
+        <NativeReleasePicker key={list.provider} releases={list} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />
+      ))}
       {launchers.map((launcher) => (
         <LauncherCard key={launcher.id} launcher={launcher} selecting={selecting} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
       ))}
@@ -919,7 +921,7 @@ function NativeReleasePicker({
         {selected === null && !available && (
           <CardHelp>
             Awaiting independent qualification. An independent operator must verify the installation, model, sign-in and workspace together and record the
-            result in <code>native-releases.json</code>. Restart the engine to load qualified releases.
+            result in <code>{releases.catalog ?? "native-releases.json"}</code>. Restart the engine to load qualified releases.
           </CardHelp>
         )}
         {selected === null && choices.length > 0 && (

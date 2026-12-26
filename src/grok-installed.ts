@@ -7,7 +7,7 @@ import { grokExecutable, grokSessionId } from "./agents/grok-presence.ts";
 import { grokNativePrincipal } from "./agents/grok-quota.ts";
 import type { IncludedOperation } from "./billing.ts";
 import { config } from "./config.ts";
-import { within } from "./messaging/projects.ts";
+import { ledgerPin, overlapping as overlaps } from "./native-installation.ts";
 import { conflictsWithStandalone } from "./agents/native-locations.ts";
 import {
   fingerprint,
@@ -52,7 +52,6 @@ export async function discoverInstalledGrok(candidate: string, digest?: string) 
 // The ordinary CLI transcript scanner is a different route. It must never
 // ingest desktop-only messages from the dedicated login or workspace.
 export function separateGrokFolders(profile: string, workspace: string, monitored = config.grokHome) {
-  const overlaps = (a: string, b: string) => within(a.toLowerCase(), b.toLowerCase()) || within(b.toLowerCase(), a.toLowerCase());
   if (overlaps(profile, workspace)) return false;
   for (const path of [monitored, join(monitored, "sessions"), join(profile, "sessions")]) {
     try {
@@ -166,27 +165,18 @@ export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir,
   const build = await discoverInstalledGrok(installation, candidate.build);
   if (!build || build.executable !== installation || candidate.expires <= Date.now()) throw Error("Unqualified Grok executable or expired release.");
   const pins = [home, profile, workspace, dataDir].map(directoryPin);
-  const ledger = join(dataDir, "ledger.db");
-  // Database writes change mtime. Pin the actual NTFS file and generation
-  // so a copy or replacement cannot replay a report into an empty ledger.
-  function ledgerId() {
-    const s = lstatSync(ledger, { bigint: true });
-    if (!s.isFile() || !s.ino || s.nlink !== 1n || s.birthtimeNs <= 0n || realpathSync.native(ledger) !== ledger)
-      throw Error("An initialized local ledger is required.");
-    return fingerprint([String(s.dev), String(s.ino), String(s.birthtimeNs)]);
-  }
-  const boundLedger = ledgerId();
+  const ledger = ledgerPin(dataDir);
   if (!separateGrokFolders(profile, workspace)) throw Error("A separate Grok home and workspace are required.");
   const signIn = grokFileIdentity(login);
   if (!signIn) throw Error("A dedicated login is required.");
-  const selection = Object.freeze({ ...candidate, signIn, file: build.file, directories: fingerprint([boundLedger, ...pins.map((p) => p.id)]) });
+  const selection = Object.freeze({ ...candidate, signIn, file: build.file, directories: fingerprint([ledger.id, ...pins.map((p) => p.id)]) });
   const valid = () => {
     try {
       return (
         selection.expires > Date.now() &&
         build.current() &&
         pins.every((p) => p.current()) &&
-        ledgerId() === boundLedger &&
+        ledger.current() &&
         separateGrokFolders(profile, workspace) &&
         plainGrokProfile(profile, workspace) &&
         grokFileIdentity(login) === signIn &&

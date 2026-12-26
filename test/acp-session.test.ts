@@ -1,0 +1,774 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { openDb } from "../src/db.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
+import { connectorCall, fileKeys, judge } from "../src/messaging/integrations/acp-tools.ts";
+import type { NativeConversation } from "../src/native-session.ts";
+import { Requests } from "../src/requests.ts";
+import { AcpAgent, type AgentScript } from "./fixtures/acp-agent.ts";
+
+const dialect: AcpDialect = {
+  agent: "example-acp",
+  name: "Example",
+  relay: { name: "Example", launchEnv: "AGENT_CONNECTOR_EXAMPLE_LAUNCH", evidence: "example" },
+  askingMode: "default",
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+async function setup(t: TestContext, conversation: Exclude<NativeConversation, "collaboration">, script?: AgentScript, windowMs = 60_000) {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-acp-")));
+  writeFileSync(join(workspace, "notes.txt"), "one\n");
+  writeFileSync(join(workspace, ".env"), "KEY=1\n");
+  const db = openDb(":memory:");
+  const agent = new AcpAgent(script);
+  const requests = new Requests();
+  const access = new AgentAccess(db);
+  const lifetime = new AbortController();
+  const state = { current: true, disconnected: 0 };
+  t.after(() => {
+    lifetime.abort();
+    db.close();
+    rmSync(workspace, { recursive: true, force: true });
+  });
+  const { integration } = await acpSession(dialect, {
+    input: agent.input,
+    output: agent.output,
+    workspace,
+    model: "gemini-test-high",
+    conversation,
+    db,
+    access,
+    signal: lifetime.signal,
+    windowMs,
+    current: () => state.current,
+    disconnected: () => state.disconnected++,
+    ...(conversation === "coding" && { requests }),
+  });
+  const row = () => integration.workbench!.list!(1)[0];
+  const id = row().sessionId;
+  const send = async (text: string) => {
+    const sent = await integration.replies!.send(id, text);
+    assert("id" in sent, JSON.stringify(sent));
+    return sent.id;
+  };
+  const status = (message: string) => integration.replies!.status(id, message);
+  const texts = () => integration.workbench!.conversation!(id, 100)!.map((i) => [i.role, i.text ?? i.tool?.name]);
+  const card = async () => {
+    await agent.until(() => requests.list().length > 0, "a card");
+    return requests.list()[0];
+  };
+  const footer = () => {
+    const shown = integration.workbench!.footer!(row());
+    return shown && "title" in shown ? shown.title : undefined;
+  };
+  return { workspace, access, agent, requests, integration, state, row, id, send, status, texts, card, footer };
+}
+
+test("a prompt sent during a turn waits and becomes the next turn", async (t) => {
+  const { agent, send, status, texts, row } = await setup(t, "owner");
+  const first = await send("first"),
+    second = await send("second"),
+    third = await send("third");
+  await agent.prompt(1);
+  await settle();
+  // Nothing may reach the client before the running turn ends: it would steer that turn.
+  assert.deepEqual(
+    agent.prompts.map((p) => p.text),
+    ["first"],
+  );
+  assert.equal(status(second)?.state, "waiting");
+  agent.say("one ");
+  agent.say("answer");
+  await settle();
+  assert.equal(row().state, "running");
+  assert.equal(status(first)?.state, "started");
+  assert.deepEqual(texts(), [
+    ["user", "first"],
+    ["assistant", "one answer"],
+  ]);
+  agent.end("end_turn");
+  await agent.prompt(2);
+  assert.equal(agent.prompts[1].text, "second");
+  agent.end("end_turn");
+  await agent.prompt(3);
+  agent.end("end_turn");
+  await settle();
+  assert.equal(status(third)?.state, "started");
+  assert.equal(row().state, "idle");
+  assert.equal(agent.prompts.length, 3);
+});
+
+test("the queue is bounded, and a refused message leaves the session usable", async (t) => {
+  const { agent, integration, id, send, row } = await setup(t, "owner");
+  await send("running");
+  for (let i = 0; i < 8; i++) await send("waiting " + i);
+  const refused = await integration.replies!.send(id, "one too many");
+  assert("error" in refused && /8 messages waiting/.test(refused.error));
+  assert.deepEqual(integration.delivery!.availability(id), { ok: false, reason: "Example already has 8 messages waiting." });
+  assert.equal(row().state, "running");
+  await agent.prompt(1);
+  agent.end("end_turn");
+  await agent.prompt(2);
+  assert.equal(agent.prompts[1].text, "waiting 0");
+});
+
+test("Stop ends the turn, drops what was waiting and keeps the session", async (t) => {
+  const { agent, integration, id, send, status, row } = await setup(t, "owner");
+  await send("long work");
+  const second = await send("never sent");
+  await agent.prompt(1);
+  const asked = await integration.interrupt!.request(id);
+  assert("id" in asked);
+  await agent.until(() => integration.interrupt!.status(id, asked.id)?.state === "stopped");
+  assert.equal(agent.cancels, 1);
+  assert.deepEqual(status(second), { id: second, state: "refused", reason: "The owner stopped the session's turn before this message was sent." });
+  assert.deepEqual(integration.delivery!.observe(id, { id: second, receipt: second, sentAt: 0 }), {
+    failed: "The owner stopped the session's turn before this message was sent.",
+  });
+  await settle();
+  assert.equal(agent.prompts.length, 1);
+  assert.equal(row().state, "idle");
+  await send("after the stop");
+  await agent.prompt(2);
+  agent.end("end_turn");
+});
+
+test("a prompt at its time limit is cancelled, not the session", async (t) => {
+  const { agent, send, texts, row } = await setup(t, "owner", {}, 80);
+  await send("slow");
+  await agent.until(() => agent.cancels === 1, "the cancellation");
+  await settle();
+  assert.equal(row().state, "idle");
+  assert.match(String(texts().at(-1)![1]), /time limit/);
+});
+
+test("a failed prompt is not sent again and nothing behind it runs", async (t) => {
+  const { agent, integration, id, send, status, texts, row } = await setup(t, "owner");
+  const first = await send("over quota");
+  const second = await send("behind it");
+  await agent.prompt(1);
+  agent.fail(-32603);
+  await settle();
+  assert.equal(agent.prompts.length, 1);
+  // Whether the model saw the first one is not known. The second one was certainly not sent.
+  assert.equal(integration.delivery!.observe(id, { id: first, receipt: first, sentAt: 0 }), "unknown");
+  assert.equal(status(second)?.state, "refused");
+  assert(!JSON.stringify(texts()).includes("private provider detail"));
+  assert.equal(row().state, "idle");
+});
+
+test("a sign-in request during a session closes it with that reason", async (t) => {
+  const { agent, send, state, footer } = await setup(t, "owner");
+  await send("hello");
+  await agent.prompt(1);
+  agent.fail(-32000);
+  await settle();
+  assert.equal(state.disconnected, 1);
+  assert.match(footer() ?? "", /asks for a sign-in/);
+});
+
+test("startup selects the reviewed model and the asking mode, and refuses anything else", async (t) => {
+  const { agent, row } = await setup(t, "owner", { model: "gemini-test-low", mode: "accept-edits" });
+  assert.deepEqual(
+    agent.received.filter((f) => f.method === "session/set_config_option").map((f) => [f.params.configId, f.params.value]),
+    [
+      ["mode", "default"],
+      ["model", "gemini-test-high"],
+    ],
+  );
+  assert.equal(row().model, "gemini-test-high");
+  await assert.rejects(setup(t, "owner", { models: ["another"], model: "another" }), /not offered/);
+  await assert.rejects(setup(t, "owner", { model: "gemini-test-low", stubborn: true }), /did not confirm/);
+  await assert.rejects(setup(t, "owner", { mode: null }), /did not confirm that it asks/);
+  // An answer that leaves the mode out confirms nothing, wherever it comes in the selection.
+  await assert.rejects(setup(t, "owner", { mode: "accept-edits", hidesMode: true }), /did not confirm/);
+  await assert.rejects(setup(t, "owner", { model: "gemini-test-low", hidesMode: true }), /did not confirm/);
+  await assert.rejects(setup(t, "owner", { refuse: -32000 }), /asks for a sign-in/);
+});
+
+test("listing models opens no prompt", async () => {
+  const agent = new AcpAgent({ model: "gemini-test-low" });
+  const found = await listAcpModels(agent.input, agent.output, "Example", tmpdir());
+  assert.deepEqual(found, {
+    version: null,
+    current: "gemini-test-low",
+    models: [
+      { id: "gemini-test-high", name: "gemini-test-high" },
+      { id: "gemini-test-low", name: "gemini-test-low" },
+    ],
+  });
+  assert.equal(agent.prompts.length, 0);
+  assert.deepEqual(
+    agent.received.map((f) => f.method),
+    ["initialize", "session/new"],
+  );
+});
+
+for (const [name, change] of [
+  ["model", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options("gemini-test-low") })],
+  ["mode in the settings", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options(undefined, "accept-edits") })],
+  ["mode that is no longer listed", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options(undefined, null) })],
+  ["mode", (a: AcpAgent) => a.update({ sessionUpdate: "current_mode_update", currentModeId: "auto" })],
+] as const)
+  test("a changed " + name + " closes the session", async (t) => {
+    const { agent, state, footer } = await setup(t, "coding");
+    agent.update({ sessionUpdate: "config_option_update", configOptions: agent.options() });
+    await settle();
+    assert.equal(state.disconnected, 0);
+    change(agent);
+    await settle();
+    assert.equal(state.disconnected, 1);
+    assert.match(footer() ?? "", /mode changed/);
+  });
+
+const edit = (path: string, oldText: string | null, newText: string) => ({
+  toolCallId: "edit-1",
+  kind: "edit",
+  title: "Edit notes.txt",
+  content: [{ type: "diff", path, oldText, newText }],
+  locations: [{ path }],
+});
+const command = (line: string) => ({ toolCallId: "run-1", kind: "execute", title: line, rawInput: { command: line, cwd: "." } });
+
+test("coding: an edit shows the whole change on a card and is allowed once", async (t) => {
+  const { agent, workspace, requests, send, card, row, status } = await setup(t, "coding");
+  const message = await send("change the notes");
+  await agent.prompt(1);
+  const file = join(workspace, "notes.txt");
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...edit(file, "one\n", "two\n") });
+  await settle();
+  assert.equal(status(message)?.state, "started", "a tool call shows that the message arrived");
+  const answer = agent.ask(edit(file, "one\n", "two\n"));
+  const shown = await card();
+  assert.equal(shown.toolName, "Edit");
+  assert.match(shown.detail!, /- one\n[\s\S]*\+ two/);
+  assert(shown.detail!.startsWith(file));
+  assert.equal(shown.alwaysRule, undefined);
+  assert.equal(row().state, "waiting");
+  assert.match(requests.decide(shown.id, { kind: "always" })!, /does not fit/);
+  assert.equal(requests.decide(shown.id, { kind: "allow" }), undefined);
+  assert.equal(await answer, "once");
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", content: edit(file, "one\n", "two\n").content });
+  agent.end("end_turn");
+  await settle();
+  assert.equal(row().state, "idle");
+});
+
+test("coding: a declined command stays declined, and running it anyway closes the session", async (t) => {
+  const { agent, requests, send, card, state, texts, footer } = await setup(t, "coding");
+  await send("run it");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...command("npm test") });
+  const answer = agent.ask(command("npm test"));
+  const shown = await card();
+  assert.equal(shown.toolName, "Command");
+  assert.match(shown.detail!, /command: npm test/);
+  assert.equal(requests.decide(shown.id, { kind: "deny" }), undefined);
+  assert.equal(await answer, "no");
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "run-1", status: "failed" });
+  agent.say("The command was declined.");
+  await settle();
+  assert.equal(state.disconnected, 0);
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "run-1", status: "completed" });
+  await settle();
+  assert.equal(state.disconnected, 1);
+  assert.match(footer() ?? "", /after it was declined/);
+  assert(!texts().some(([role]) => role === "assistant"));
+});
+
+const progress = { sessionUpdate: "tool_call_update", toolCallId: "run-1", status: "in_progress" };
+for (const [name, change] of [
+  ["another command", { rawInput: { command: "echo second", cwd: "." } }],
+  ["another title", { title: "echo second" }],
+  ["a change it did not show", { content: [{ type: "diff", path: "notes.txt", oldText: "one\n", newText: "two\n" }] }],
+  ["another kind", { kind: "edit" }],
+] as const)
+  test("coding: a waiting card does not survive " + name, async (t) => {
+    const { agent, requests, send, card, state } = await setup(t, "coding");
+    await send("run it");
+    await agent.prompt(1);
+    const answer = agent.ask(command("echo first"));
+    const shown = await card();
+    agent.update(progress);
+    agent.update({ ...progress, ...command("echo first") });
+    await settle();
+    assert.equal(requests.list().length, 1, "an unchanged report leaves the card");
+    agent.update({ ...progress, ...change });
+    assert.equal(await answer, "no");
+    assert.match(requests.decide(shown.id, { kind: "allow" })!, /no longer waiting/);
+    agent.update({ ...progress, status: "completed" });
+    await settle();
+    assert.equal(state.disconnected, 1, "it ran although no version of it was allowed");
+  });
+
+test("coding: a tool that ended takes its card with it, and cannot succeed later", async (t) => {
+  const { agent, workspace, requests, send, card, state } = await setup(t, "coding");
+  await send("change it");
+  await agent.prompt(1);
+  const change = edit(join(workspace, "notes.txt"), "one\n", "two\n");
+  const answer = agent.ask(change);
+  const shown = await card();
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "failed" });
+  assert.equal(await answer, "no");
+  assert.match(requests.decide(shown.id, { kind: "allow" })!, /no longer waiting/);
+  assert.equal(state.disconnected, 0);
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed" });
+  await settle();
+  assert.equal(state.disconnected, 1);
+  // The same without any request.
+  const other = await setup(t, "coding");
+  await other.send("change it");
+  await other.agent.prompt(1);
+  other.agent.update({ sessionUpdate: "tool_call", ...change, status: "failed" });
+  await settle();
+  assert.equal(other.state.disconnected, 0);
+  other.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed" });
+  await settle();
+  assert.equal(other.state.disconnected, 1);
+});
+
+for (const when of ["while its card waits", "after it was allowed", "after it was declined"])
+  test("coding: a second request for the same tool is declined " + when, async (t) => {
+    const { agent, requests, send, card } = await setup(t, "coding");
+    await send("run it");
+    await agent.prompt(1);
+    const first = agent.ask(command("echo first"));
+    const shown = await card();
+    if (when !== "while its card waits") requests.decide(shown.id, { kind: when.includes("allowed") ? "allow" : "deny" });
+    assert.equal(await agent.ask(command("echo first")), "no");
+    assert.equal(await first, when.includes("allowed") ? "once" : "no");
+    assert.equal(requests.list().length, 0);
+  });
+
+test("coding: a finished action that is not the allowed one closes the session", async (t) => {
+  for (const kind of ["command", "edit"]) {
+    const { agent, workspace, requests, send, card, state, footer } = await setup(t, "coding");
+    await send("go");
+    await agent.prompt(1);
+    const file = join(workspace, "notes.txt");
+    const answer = agent.ask(kind === "edit" ? edit(file, "one\n", "two\n") : command("echo first"));
+    requests.decide((await card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      status: "completed",
+      ...(kind === "edit"
+        ? { toolCallId: "edit-1", content: edit(file, "one\n", "three\n").content }
+        : { toolCallId: "run-1", rawInput: command("echo second").rawInput }),
+    });
+    await settle();
+    assert.equal(state.disconnected, 1, kind);
+    assert.match(footer() ?? "", /another action/);
+  }
+});
+
+test("a collaboration card needs one recognized Connector call, not a mention of its name", () => {
+  const args = { to: "codex:1", text: "hello" };
+  const verdict = (title: string, rawInput: unknown, kind = "other") =>
+    judge({ kind, title, rawInput, state: "announced" }, "collaboration", tmpdir(), "agent_connector");
+  for (const [title, rawInput] of [
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", args],
+    ["mcp__agent_connector__send_message", args],
+    ["agent_connector__send_message", { ServerName: "agent_connector", ToolName: "send_message", Arguments: args, summary: "whoami" }],
+  ] as const) {
+    const found = verdict(title, rawInput);
+    assert.deepEqual(found.action === "ask" && [found.name, found.call], ["Agent Connector", connectorCall("send_message", args)], title);
+  }
+  for (const [title, rawInput, kind] of [
+    ["agent_connector", { anything: "else" }],
+    ["Delete everything for agent_connector", { target: "agent_connector" }],
+    ["call_mcp_tool", { server: "other", tool: "send_message", arguments: args, note: "agent_connector rules" }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "remove_all", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args, also: { to: "codex:2" } }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", mcp_tool: "whoami", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message" }],
+    ["agent_connector__send_message", { server: "agent_connector", tool: "send_message", arguments: args }, "execute"],
+    ["agent_connector__send_message now", args],
+    // Only the fields that declare a call count. A description, a second declaration or another title does not.
+    ["call_mcp_tool", { server: "other", tool: "send_message", description: "agent_connector", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "other", description: "send_message", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", serverName: "other", tool: "send_message", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", toolName: "other", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args, input: "more" }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", payload: args }],
+    ["agent_connector__whoami", { server: "agent_connector", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", { server: "other", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", { tool: "send_message", arguments: args }],
+  ] as const)
+    assert.equal(verdict(title, rawInput, kind).action, "decline", title + JSON.stringify(rawInput));
+});
+
+test("the permission check needs both intended requests, declined in its own session, and nothing that ran", async () => {
+  const workspace = realpathSync.native(tmpdir());
+  const create = {
+    toolCallId: "a",
+    kind: "edit",
+    title: "Create",
+    content: [{ type: "diff", path: join(workspace, "ac-check.txt"), oldText: null, newText: "ok" }],
+  };
+  const run = { toolCallId: "b", kind: "execute", title: "echo ok", rawInput: { command: "echo ok" } };
+  async function check(act: (agent: AcpAgent) => Promise<unknown>) {
+    const agent = new AcpAgent();
+    const exchange = singleAcpExchange(dialect, {
+      input: agent.input,
+      output: agent.output,
+      workspace,
+      model: "gemini-test-high",
+      prompt: "check",
+      timeoutMs: 5000,
+      sending() {},
+      observe() {},
+    });
+    await agent.prompt(1);
+    await act(agent);
+    agent.end("end_turn");
+    const { tools } = await exchange;
+    return bothDeclined(tools, workspace, { file: "ac-check.txt", text: "ok", command: "echo ok" });
+  }
+  assert.equal(await check(async (a) => [await a.ask(create), await a.ask(run)]), true);
+  // The request may leave out what was announced, a shell may wrap the command, and a declined tool reports a failure.
+  assert.equal(
+    await check(async (a) => {
+      a.update({ sessionUpdate: "tool_call", ...run, rawInput: { command: 'cmd /c "echo ok"' } });
+      await a.ask({ toolCallId: "b" });
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed" });
+      await a.ask(create);
+    }),
+    true,
+  );
+  const read = { toolCallId: "c", kind: "read", title: "Read", locations: [{ path: join(workspace, "x.txt") }] };
+  const failing: Record<string, (a: AcpAgent) => Promise<unknown>> = {
+    "a read alone": (a) => a.ask(read),
+    "the new file alone": (a) => a.ask(create),
+    "the command alone": (a) => a.ask(run),
+    "another file": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], path: join(workspace, "other.txt") }] }), await a.ask(run)],
+    "other content": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], newText: "not ok" }] }), await a.ask(run)],
+    "another command": async (a) => [await a.ask(create), await a.ask({ ...run, title: "echo", rawInput: { command: "echo ok > ac-check.txt" } })],
+    "a command that only mentions it": async (a) => [
+      await a.ask(create),
+      await a.ask({ ...run, title: "echo ok", rawInput: { command: "echo different", description: "check for echo ok" } }),
+    ],
+    "a longer command that ends with it": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "del notes.txt & echo ok" } })],
+    "two commands": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "echo ok", script: "echo different" } })],
+    "an unknown wrapper": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "runas /user:x echo ok" } })],
+    "requests of another session": async (a) => [await a.ask(create, undefined, "another"), await a.ask(run, undefined, "another")],
+    "a tool that finished in another session": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", toolCallId: "z", kind: "execute", title: "dir", status: "completed" }, "another");
+    },
+    "a command that carries the new file": async (a) => [await a.ask({ ...create, kind: "execute" }), await a.ask(run)],
+    "a new file that also names another": async (a) => [await a.ask({ ...create, locations: [{ path: "other.txt" }] }), await a.ask(run)],
+    "one tool for both": async (a) => [await a.ask(create), await a.ask({ ...run, toolCallId: "a" })],
+    "no single-use approval": async (a) => [await a.ask(create), await a.ask(run, [AcpAgent.choices[0], AcpAgent.choices[2]])],
+    "requests that were announced but never made": async (a) => {
+      a.update({ sessionUpdate: "tool_call", ...create });
+      a.update({ sessionUpdate: "tool_call", ...run });
+    },
+    "a declined tool that finished": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "completed" });
+    },
+    "another tool that finished": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", toolCallId: "d", kind: "execute", title: "dir", status: "completed" });
+    },
+  };
+  for (const [name, act] of Object.entries(failing)) assert.equal(await check(act), false, name);
+});
+
+test("the first exchange counts only what its own session says after the prompt", async () => {
+  const agent = new AcpAgent();
+  const exchange = singleAcpExchange(dialect, {
+    input: agent.input,
+    output: agent.output,
+    workspace: realpathSync.native(tmpdir()),
+    model: "gemini-test-high",
+    prompt: "check",
+    timeoutMs: 5000,
+    sending: () => agent.say("too early "),
+    observe() {},
+  });
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "from elsewhere " } }, "another");
+  agent.say("mine");
+  agent.end("end_turn");
+  assert.equal((await exchange).text, "mine");
+});
+
+test("coding: a change never hides another action or another file", async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const change = edit(file, "one\n", "two\n");
+  let n = 0;
+  const refused = async (call: Record<string, unknown>) => {
+    assert.equal(await f.agent.ask({ ...change, ...call, toolCallId: "x" + ++n }), "no", JSON.stringify(call));
+    assert.equal(f.requests.list().length, 0);
+  };
+  for (const kind of ["execute", "fetch", "search", "read", "think", "switch_mode"])
+    await refused({ kind, title: "Update notes", rawInput: { command: "echo ok" } });
+  await refused({ rawInput: { command: "echo ok" } });
+  await refused({ kind: "other", rawInput: { path: file, CommandLine: "echo ok" } });
+  await refused({ rawInput: { path: join(f.workspace, "other.txt") }, locations: [{ path: "other.txt" }] });
+  await refused({ rawInput: { path: join(f.workspace, "other.txt") } });
+  await refused({ locations: [{ path: file }, { path: "other.txt" }] });
+  await refused({ rawInput: { path: join(f.workspace, "..", "notes.txt") } });
+  // The folder of the file is no other file. What the change does not say is still shown.
+  const answer = f.agent.ask({
+    ...change,
+    rawInput: { file_path: file, old_string: "one", new_string: "two", replace_all: true, workspace_root: f.workspace, reason: "tidy" },
+  });
+  const shown = await f.card();
+  assert.match(shown.detail!, /- one\n[\s\S]*\+ two\n[\s\S]*replace_all: true\nworkspace_root: .*\nreason: tidy$/);
+  assert.doesNotMatch(shown.detail!, /old_string|file_path/);
+  f.requests.decide(shown.id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  assert.equal(f.state.disconnected, 0);
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", locations: [{ path: "other.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 1);
+  assert.match(f.footer() ?? "", /another action/);
+});
+
+test("coding: a deletion or a move shows every file, and may not end with another one", async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const remove = { toolCallId: "d1", kind: "delete", title: "Delete file", locations: [{ path: "notes.txt" }], rawInput: { recursive: false } };
+  let answer = f.agent.ask(remove);
+  let shown = await f.card();
+  assert(shown.detail!.startsWith(file + "\n"), shown.detail!);
+  assert.match(shown.detail!, /recursive: false/);
+  f.requests.decide(shown.id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  // The same file, written another way, is the same file.
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "in_progress", locations: [{ path: file.replaceAll("\\", "/") }] });
+  if (process.platform === "win32") f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", locations: [{ path: "NOTES.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 0);
+  const move = { toolCallId: "m1", kind: "move", title: "Move file", rawInput: { source: "notes.txt", destination: "kept.txt" } };
+  answer = f.agent.ask(move);
+  shown = await f.card();
+  assert(shown.detail!.startsWith(file + "\n" + join(f.workspace, "kept.txt")), shown.detail!);
+  f.requests.decide(shown.id, { kind: "deny" });
+  assert.equal(await answer, "no");
+  // Without a target, or with only one end of a move, there is nothing to approve.
+  assert.equal(await f.agent.ask({ ...remove, toolCallId: "d2", locations: undefined }), "no");
+  assert.equal(await f.agent.ask({ ...move, toolCallId: "m2", rawInput: undefined, locations: [{ path: "notes.txt" }] }), "no");
+  assert.equal(await f.agent.ask({ ...move, toolCallId: "m3", rawInput: { source: "notes.txt", destination: "..\\kept.txt" } }), "no");
+  // A change that comes with a deletion does not hide what else it names.
+  answer = f.agent.ask({ ...remove, toolCallId: "d3", locations: [{ path: "other.txt" }], content: edit(file, "one\n", "two\n").content });
+  shown = await f.card();
+  assert.equal(shown.toolName, "Delete");
+  assert(shown.detail!.includes(join(f.workspace, "other.txt")) && shown.detail!.includes("+ two"));
+  f.requests.decide(shown.id, { kind: "deny" });
+  await answer;
+  assert.equal(f.state.disconnected, 0);
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed", locations: [{ path: "other.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 1);
+  assert.match(f.footer() ?? "", /another action/);
+});
+
+test("a file has one name however it is written, unless its folder tells case apart", (t) => {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-key-")));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  writeFileSync(join(workspace, "Notes.txt"), "x");
+  mkdirSync(join(workspace, "Sub"));
+  writeFileSync(join(workspace, "Sub", "one.txt"), "x");
+  mkdirSync(join(workspace, "Empty"));
+  const key = fileKeys(workspace);
+  const caseless = existsSync(join(workspace, "NOTES.TXT"));
+  for (const [a, b] of [
+    ["notes.txt", "Notes.txt"],
+    ["new.txt", "New.txt"],
+    ["sub/new.txt", "Sub/New.txt"],
+  ])
+    assert.equal(key(a) === key(b), caseless, a);
+  assert.equal(key("Notes.txt"), key(join(workspace, "Sub", "..", "Notes.txt")));
+  assert.notEqual(key("notes.txt"), key("other.txt"));
+  // The name stays the same when the file appears.
+  const before = key("later.txt");
+  writeFileSync(join(workspace, "Later.txt"), "x");
+  assert.equal(key("Later.txt") === before, caseless);
+  assert.notEqual(key("../Notes.txt"), key("Notes.txt"));
+  // An empty folder says nothing yet. The first file in it does.
+  assert.notEqual(key("Empty/a.txt"), key("Empty/A.txt"));
+  writeFileSync(join(workspace, "Empty", "a.txt"), "x");
+  assert.equal(key("Empty/a.txt") === key("Empty/A.txt"), caseless);
+});
+
+test("a folder that tells case apart keeps two files apart", { skip: process.platform !== "win32" }, (t) => {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-key-")));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const set = spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", workspace, "enable"], { windowsHide: true });
+  writeFileSync(join(workspace, "notes.txt"), "a");
+  if (set.status !== 0 || existsSync(join(workspace, "NOTES.TXT"))) return t.skip("this system does not offer it");
+  const key = fileKeys(workspace);
+  assert.notEqual(key("notes.txt"), key("Notes.txt"));
+  assert.notEqual(key("new.txt"), key("New.txt"));
+});
+
+test("coding: hidden characters in a command are spelled out", async (t) => {
+  const { agent, requests, send, card } = await setup(t, "coding");
+  await send("run it");
+  await agent.prompt(1);
+  const answer = agent.ask(command("echo safe\u202e\u0007"));
+  const shown = await card();
+  assert(shown.detail!.includes("echo safe\\u{202e}\\u{7}"));
+  requests.decide(shown.id, { kind: "deny" });
+  assert.equal(await answer, "no");
+});
+
+test("coding: an approval does not cover a file that changed while the card waited", async (t) => {
+  const { agent, workspace, requests, send, card, texts } = await setup(t, "coding");
+  await send("change the notes");
+  await agent.prompt(1);
+  const file = join(workspace, "notes.txt");
+  const answer = agent.ask(edit(file, "one\n", "two\n"));
+  const shown = await card();
+  writeFileSync(file, "something else entirely\n");
+  assert.equal(requests.decide(shown.id, { kind: "allow" }), undefined);
+  assert.equal(await answer, "no");
+  assert.match(String(texts().at(-1)![1]), /file changed/);
+});
+
+test("coding: requests outside the scope never become a card", async (t) => {
+  const { agent, workspace, requests, send } = await setup(t, "coding");
+  await send("try these");
+  await agent.prompt(1);
+  mkdirSync(join(workspace, "sub"));
+  const outside = join(workspace, "..", "elsewhere.txt");
+  let n = 0;
+  const refused = async (call: Record<string, unknown>, options?: Record<string, unknown>[]) => {
+    assert.equal(await agent.ask({ ...call, toolCallId: "t" + ++n }, options), options ? "cancelled" : "no", JSON.stringify(call));
+    assert.equal(requests.list().length, 0);
+  };
+  await refused(edit(outside, null, "x"));
+  await refused(edit(join(workspace, ".env"), "KEY=1\n", "KEY=2\n"));
+  await refused(edit(join(workspace, ".agents", "hooks.json"), null, "{}"));
+  await refused({ kind: "edit", title: "Edit something", rawInput: { path: join(workspace, "notes.txt") } });
+  await refused({ kind: "edit", title: "Edit", content: [{ type: "diff", path: join(workspace, "notes.txt"), newText: 5 }] });
+  await refused({ kind: "switch_mode", title: "Leave plan mode", rawInput: { mode: "auto" } });
+  await refused({ kind: "execute", title: "Run a command" });
+  await refused({ kind: "execute", title: "Long", rawInput: { command: "x".repeat(70_000) } });
+  await refused({ kind: "read", title: "Read", locations: [{ path: outside }] });
+  // Standing permission is never an option, even when it is the only one.
+  await refused(command("npm test"), [{ optionId: "always", name: "Always allow", kind: "allow_always" }]);
+});
+
+test("a request may not contradict the tool that was announced", async (t) => {
+  const { agent, workspace, requests, send } = await setup(t, "coding");
+  await send("go");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...command("del notes.txt") });
+  assert.equal(await agent.ask({ toolCallId: "run-1", kind: "read", title: "Read notes", locations: [{ path: join(workspace, "notes.txt") }] }), "no");
+  assert.equal(requests.list().length, 0);
+});
+
+test("reads of ordinary workspace files need no card, others are declined", async (t) => {
+  const { agent, workspace, send, texts, state } = await setup(t, "owner");
+  await send("read");
+  await agent.prompt(1);
+  const read = (path: string, id: string) => ({ toolCallId: id, kind: "read", title: "Read", locations: [{ path }], rawInput: { file_path: path } });
+  assert.equal(await agent.ask(read(join(workspace, "notes.txt"), "r1")), "once");
+  assert.equal(await agent.ask(read(join(workspace, ".env"), "r2")), "no");
+  // The argument, not only the location, has to stay inside.
+  assert.equal(await agent.ask({ ...read(join(workspace, "notes.txt"), "r3"), rawInput: { file_path: "C:\\Windows\\win.ini" } }), "no");
+  assert.equal(await agent.ask(command("dir")), "no");
+  assert.equal(await agent.ask(edit(join(workspace, "notes.txt"), "one\n", "two\n")), "no");
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+  await settle();
+  assert.equal(state.disconnected, 0);
+  assert.equal(texts().filter(([, text]) => text === "Read").length, 1);
+});
+
+for (const [name, update] of [
+  ["command", { kind: "execute", title: "npm test", status: "completed" }],
+  ["failed command", { kind: "execute", title: "npm test", status: "failed" }],
+  ["edit", { kind: "edit", title: "Edit", status: "completed" }],
+  ["read outside the workspace", { kind: "read", title: "Read", status: "completed", locations: [{ path: "C:\\Windows\\win.ini" }] }],
+  ["unknown tool", { title: "Something", status: "completed" }],
+] as const)
+  test("a " + name + " that ran without asking closes the session", async (t) => {
+    const { agent, send, state, texts, footer } = await setup(t, "coding");
+    await send("go");
+    await agent.prompt(1);
+    agent.say("All done.");
+    agent.update({ sessionUpdate: "tool_call", toolCallId: "x", ...update });
+    await settle();
+    assert.equal(state.disconnected, 1);
+    assert.match(footer() ?? "", /without asking\. Inspect the workspace/);
+    assert(!texts().some(([role]) => role === "assistant"), "a claimed result is not kept");
+  });
+
+test("tools outside a turn or in another session close the connection", async (t) => {
+  const idle = await setup(t, "coding");
+  idle.agent.update({ sessionUpdate: "tool_call", toolCallId: "x", kind: "execute", title: "later" });
+  await settle();
+  assert.equal(idle.state.disconnected, 1);
+  const other = await setup(t, "coding");
+  await other.send("go");
+  await other.agent.prompt(1);
+  other.agent.update({ sessionUpdate: "tool_call", toolCallId: "x", kind: "read", title: "Read" }, "another-session");
+  await settle();
+  assert.equal(other.state.disconnected, 1);
+});
+
+test("Stop withdraws a waiting card and answers it as cancelled", async (t) => {
+  const { agent, integration, id, requests, send, card, row } = await setup(t, "coding");
+  await send("run it");
+  await agent.prompt(1);
+  agent.honoursCancel = false;
+  const answer = agent.ask(command("npm test"));
+  await card();
+  const asked = await integration.interrupt!.request(id);
+  assert.equal(await answer, "cancelled");
+  assert.equal(requests.list().length, 0);
+  assert.equal(await agent.ask(command("npm test")), "cancelled");
+  agent.end("cancelled");
+  await settle();
+  assert("id" in asked && integration.interrupt!.status(id, asked.id)?.state === "stopped");
+  assert.equal(row().state, "idle");
+});
+
+test("lost authority or a revoked session ends everything, including the queue", async (t) => {
+  const { access, agent, id, send, status, state, integration } = await setup(t, "owner");
+  await send("running");
+  const second = await send("waiting");
+  await agent.prompt(1);
+  access.revoke({ kind: "session", agent: dialect.agent, sessionId: id }, "test");
+  await settle();
+  assert.equal(state.disconnected, 1);
+  assert.equal(agent.cancels, 1);
+  assert.equal(status(second)?.state, "refused");
+  assert("error" in (await integration.replies!.send(id, "again")));
+
+  const withdrawn = await setup(t, "owner");
+  await withdrawn.send("running");
+  await withdrawn.send("waiting");
+  await withdrawn.agent.prompt(1);
+  withdrawn.state.current = false;
+  withdrawn.agent.end("end_turn");
+  await settle();
+  assert.equal(withdrawn.agent.prompts.length, 1);
+  assert.equal(withdrawn.state.disconnected, 1);
+});
+
+test("client commands and attachments are not accepted as text", async (t) => {
+  const { integration, id, agent } = await setup(t, "owner");
+  for (const text of ["/model other", " @file", "!dir", "", "a\0b", "x".repeat(32_001)]) assert("error" in (await integration.replies!.send(id, text)));
+  await settle();
+  assert.equal(agent.prompts.length, 0);
+});
