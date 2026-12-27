@@ -188,40 +188,24 @@ export interface ResolutionView {
   at: number;
 }
 
-export const DEPLOYMENT_OUTCOMES = ["running", "succeeded", "failed", "rolled-back", "interrupted", "observed"] as const;
-export type DeploymentOutcome = (typeof DEPLOYMENT_OUTCOMES)[number];
-export interface Version {
-  commit: string | null;
-  tree: string | null;
-  schema: number | null;
-}
-export interface DeploymentView {
-  id: string;
-  kind: "deployment" | "rollback" | "observed";
-  /** Who ran it. Null: not known, and never inferred. */
-  by: string | null;
-  authorization: string | null;
-  from: Version;
-  to: Version;
-  pulls: number[];
-  backup: { id: string; location: string; verified: boolean } | null;
-  startedAt: number | null;
-  endedAt: number | null;
-  /** Null: not known. `atMost`: only the time between the last sign of one version and the first of the next is known. */
-  downtime: { ms: number; atMost: boolean } | null;
-  checks: Array<{ when: "before" | "after"; name: string; passed: boolean; said: string }>;
-  outcome: DeploymentOutcome;
-  note: string | null;
-  /** The deployment this one undid. */
-  undid: string | null;
-}
-
 export interface NoticeView {
   id: string;
   kind: "conflict" | "overlap" | "ci-failed" | "ci-escalated" | "ci-verified" | "integration-failed" | "resolution";
   about: string;
   facts: Record<string, unknown>;
   at: number;
+}
+/** A project in a few numbers. */
+export interface DevelopmentSummary {
+  project: string;
+  branches: number;
+  conflicts: number;
+  /** Failed checks that are still open. */
+  failures: number;
+  /** The latest integration, while it still is about what the branches are now. */
+  integration: IntegrationState | null;
+  /** Resolutions that wait for the owner. */
+  waiting: number;
 }
 export interface DevelopmentView {
   settings: SettingsView;

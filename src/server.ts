@@ -56,6 +56,9 @@ import type { TeamPlans } from "./team-plans.ts";
 import { leadingRefusal, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
+import type { DeploymentsPage } from "./deployment/page.ts";
+import { developmentApi } from "./development/api.ts";
+import type { Development } from "./development/development.ts";
 import type { Organizer } from "./organize.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -195,6 +198,9 @@ export interface ServerOptions {
   workstreams?: Workstreams;
   /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
   organizer?: Organizer;
+  /** Branches, CI and integrations, and which versions ran (docs/adr/0010-development-coordination.md); without them, their routes are off. */
+  development?: Development;
+  deployments?: DeploymentsPage;
 
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
@@ -247,6 +253,8 @@ export function startServer({
   workGuidelines,
   workstreams,
   organizer,
+  development,
+  deployments,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -264,7 +272,8 @@ export function startServer({
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
-  const operations = new Operations(db);
+  // An approval of a deployment is for a plan the engine finds on record itself.
+  const operations = new Operations(db, Date.now, deployments?.vouch);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
   const canonicalProject = (folder: string) => (folder.trim() && messaging?.projects.place(folder.trim())?.project?.id) || folder;
   const withCanonicalProject = (task: unknown) =>
@@ -715,6 +724,13 @@ export function startServer({
               if (error instanceof OperationError) return json(res, 409, { error: error.message, code: error.code });
               throw error;
             }
+          }
+          // Development coordination, and deployments (docs/adr/0010-development-coordination.md).
+          if (path.startsWith("/api/v1/development") || path.startsWith("/api/v1/deployments")) {
+            const asked = { method, path, query: url.searchParams, body: () => readBody(req), desktop: checked.via === "app" };
+            const answer = await developmentApi({ development, deployments, projects: messaging?.projects }, asked);
+            if (answer?.changed) notify();
+            return json(res, answer?.status ?? 404, answer?.body ?? { error: "not found" });
           }
           // Shared Working State: task records only the owner writes, and their board. A record authorizes nothing.
           if (path === "/api/v1/working-state/board" && method === "GET")

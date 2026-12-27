@@ -1,0 +1,121 @@
+// The agents' one tool (src/development/tool.ts): what a session gets of its own branches and of others', what the one
+// that leads gets, and that nothing is offered where the owner hasn't let agents take part.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { developmentTool } from "../src/development/tool.ts";
+import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
+import { lines } from "./development-repo.ts";
+import { development } from "./development-world.ts";
+
+const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
+
+function tools(t: { after(fn: () => void): void }, settings = {}) {
+  const w = development(t, { settings });
+  const refused: string[] = [];
+  const tool = developmentTool(w.development, (call, why) => refused.push(`${(call.principal as { sessionId: string }).sessionId}: ${why}`));
+  const call = async (key: string, args: Record<string, unknown>) => {
+    const { principal, integration } = w.caller(key);
+    return (await tool.run({ principal, integration, idempotencyKey: "r", args } as never)) as any;
+  };
+  return { w, tool, call, refused };
+}
+
+test("a session reads what concerns its own branches, and the one that leads reads all of it", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  w.repo.branch("three", { "docs/one.md": "three\n" });
+  await w.look();
+  const mine = await call(ALPHA, { action: "register", branch: "one", pull: 7 });
+  assert.deepEqual([mine.ok, mine.branch.session, mine.branch.attribution, mine.branch.pull], [true, ALPHA, "registered", 7]);
+  await call(BETA, { action: "register", branch: "two" });
+  await call(GAMMA, { action: "register", branch: "three", needs: ["one"] });
+  w.leads(LEAD);
+  await w.look();
+  const alpha = await call(ALPHA, { action: "status" });
+  assert.deepEqual(
+    alpha.branches.map((b: { branch: string }) => b.branch),
+    ["one"],
+  );
+  assert.deepEqual(alpha.meets[0].branches.sort(), ["one", "two"]);
+  assert.deepEqual([alpha.meets[0].kind, alpha.meets[0].paths[0].path, alpha.meets[0].sessions.sort()], ["conflict", "src/a.txt", [ALPHA, BETA].sort()]);
+  assert.match(alpha.news[0].next, /order\.first/);
+  assert.deepEqual((await call(ALPHA, { action: "status" })).news, [], "what is new is told once");
+  const gamma = await call(GAMMA, { action: "status" });
+  assert.deepEqual([gamma.meets, gamma.news], [[], []], "nobody is told of what doesn't concern them");
+  const lead = await call(LEAD, { action: "status" });
+  assert.deepEqual([lead.leads, lead.branches.length, lead.meets.length, lead.news[0].kind], [true, 3, 1, "conflict"]);
+});
+
+test("a finished branch is integrated and its result read, and a refusal is answered and recorded", async (t) => {
+  const { w, call, refused } = tools(t, { checks: [{ id: "same", label: "Same", command: "node -e 0", minutes: 1 }] });
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const at = w.repo.head("one");
+  w.repo.branch("two", { "src/b.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  assert.deepEqual(await call(BETA, { action: "register", branch: "one" }), {
+    ok: false,
+    code: "refused",
+    reason: "Another session works on that branch.",
+  });
+  assert.equal((await call(ALPHA, { action: "integrate" })).code, "refused");
+  assert.equal((await call(ALPHA, { action: "complete", branch: "one", commit: at.replace(/^./, "0") })).code, "stale");
+  assert.equal((await call(ALPHA, { action: "complete", branch: "one" })).code, "invalid");
+  assert.equal((await call(ALPHA, { action: "complete", branch: "one", commit: at })).branch.state, "complete");
+  const { integration } = await call(ALPHA, { action: "integrate" });
+  await w.integrations.settled(w.repo.path);
+  const result = (await call(ALPHA, { action: "result", integration: integration.id })).integration;
+  assert.deepEqual([result.state, result.outOfDate, result.checks[0].passed, result.startedBy], ["passed", null, true, ALPHA]);
+  assert.equal((await call(ALPHA, { action: "result", integration: "di-none" })).code, "unknown");
+  assert.equal((await call(ALPHA, { action: "merge" })).code, "invalid");
+  assert.deepEqual(refused, ["beta: register", "alpha: integrate"]);
+});
+
+test("list_tasks says how to take part, only where the project coordinates its branches", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await w.look();
+  const { yourBranches, news, note } = w.development.asks(w.caller(ALPHA))!;
+  assert.deepEqual([yourBranches, news], [["one"], 1]);
+  assert.match(note, /development tool/);
+  w.projects.save(w.repo.path, { mode: "observe" }, 1);
+  assert.equal(w.development.asks(w.caller(ALPHA)), null);
+});
+
+test("it is offered only while agents take part somewhere, and a revoked session gets nothing", async (t) => {
+  const { w, tool, call } = tools(t);
+  assert.equal(tool.listed!(), true);
+  w.revoke();
+  assert.equal((await call(ALPHA, { action: "status" })).code, "refused");
+  w.projects.save(w.repo.path, { mode: "observe" }, 1);
+  assert.equal(tool.listed!(), false);
+});
+
+test("what was settled long ago is removed, and what is open stays with all that belongs to it", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  const three = w.repo.branch("three", { "src/a.txt": lines({ 5: "three" }) });
+  for (const [key, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+    [GAMMA, "three"],
+  ] as const)
+    await call(key, { action: "register", branch });
+  await w.look();
+  const count = (table: string) => Number(w.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
+  assert.equal(count("development_overlaps"), 3);
+  w.repo.git(["worktree", "remove", "--force", three]);
+  w.repo.git(["branch", "-D", "three"]);
+  await w.look();
+  for (const key of [ALPHA, BETA, GAMMA]) await call(key, { action: "status" });
+  assert.equal(tidyDevelopment(w.db, w.clock()), 0, "nothing of it is old");
+  const removed = tidyDevelopment(w.db, w.clock() + KEPT_MS + 60_000);
+  assert.ok(removed > 0);
+  assert.deepEqual([count("development_overlaps"), count("development_branches")], [1, 2], "the one that is still open, and its two branches");
+  await w.look();
+  assert.deepEqual((await call(ALPHA, { action: "status" })).news, [], "and nobody is told of it a second time");
+});

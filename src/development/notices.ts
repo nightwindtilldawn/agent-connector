@@ -73,7 +73,7 @@ export class Notices {
   take(project: string, session: string): NoticeView[] {
     const rows = this.db
       .prepare(
-        "SELECT id, project, session, kind, about, facts, at FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, id",
+        "SELECT id, project, session, kind, about, facts, at FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id",
       )
       .all(project, session) as unknown as Row[];
     const settle = this.db.prepare("UPDATE development_notices SET state = 'seen', settled_at = ? WHERE id = ?");

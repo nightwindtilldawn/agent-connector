@@ -1094,7 +1094,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
     // (src/working-guidelines-tools.ts) need an identity, as messaging does; none is a reply channel.
     const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"];
     // Session organization (src/organize-tools.ts) is offered beside them, while a project has it on.
-    work.push("team_overview", "organize_sessions", "get_guidelines");
+    work.push("team_overview", "organize_sessions", "development", "get_guidelines");
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
     const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers");
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);

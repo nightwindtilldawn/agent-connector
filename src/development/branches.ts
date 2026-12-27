@@ -2,7 +2,7 @@
 // merges it was never asked for, and records what it found in one transaction, each finding with the exact commits it is
 // about. Nothing is held back by a finding: work goes on, and the sessions and the leader are told.
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Db } from "../db.ts";
 import type { AgentAccess } from "../messaging/access.ts";
@@ -501,10 +501,9 @@ export class Branches {
       const paths = JSON.stringify(f.paths.slice(0, PATHS_SHOWN));
       const working = Number([s, t].some((x) => x?.working));
       const id = row?.id ?? `do-${randomUUID().slice(0, 12)}`;
-      // Each time it turns from the one into the other is told anew.
-      const turn = !row ? 0 : Number(row.turn) + Number(row.kind !== f.kind);
+      // Another kind, or a further path, is something new to tell.
       const told = new Set<string>(row?.kind === f.kind ? JSON.parse(row.told) : []);
-      const news = f.paths.some((p) => !told.has(p.path));
+      const turn = !row ? 0 : Number(row.turn) + Number(f.paths.some((p) => !told.has(p.path)));
       const allTold = JSON.stringify([...new Set([...told, ...f.paths.map((p) => p.path)])].slice(0, 500));
       if (!row)
         this.db
@@ -532,9 +531,9 @@ export class Branches {
       const all = { ...facts, order: { first: first ? current.get(first)!.head.ref : null, why } };
       // One nobody has read yet says what is so now, and not what was when it was written.
       if (row && row.kind === f.kind) this.deps.notices.renew(id, f.kind, all);
-      if (!tells || !news) continue;
+      // Said at every look, and heard once: whoever takes a branch on, or leads, since the last look is told now.
       const sessions = [s.session, t?.session ?? null];
-      this.deps.notices.tell(project, f.kind === "conflict" ? [...sessions, ...leaders] : sessions, f.kind, id, `${f.kind}:${id}:${turn}:${told.size}`, all);
+      if (tells) this.deps.notices.tell(project, f.kind === "conflict" ? [...sessions, ...leaders] : sessions, f.kind, id, `${f.kind}:${id}:${turn}`, all);
     }
     for (const [name, row] of open)
       if (!still.has(name)) {

@@ -257,6 +257,12 @@ export class GitRepository implements SourceControl {
     return { branches, checkouts, merged };
   }
 
+  /** Where the project is pushed to, as its own settings say. Null: nowhere. */
+  async remote(): Promise<string | null> {
+    const said = await git(["config", "--get", "remote.origin.url"], { cwd: this.project, settings: true }).catch(() => "");
+    return said.trim() || null;
+  }
+
   async commit(name: string): Promise<Head | null> {
     // Named after "--end-of-options", so a name can't be taken for one. Not `git log`: its settings can ask for a program.
     const said = await this.read(["rev-list", "-1", "--no-commit-header", "--format=%H%x00%T%x00%ct", "--end-of-options", name, "--"]).catch(() => "");

@@ -1,6 +1,27 @@
-// Migration 52: what development coordination keeps in the ledger (ADR 0010). The deployment history isn't here: it has
-// a file of its own (src/development/deployments.ts), because a restoration replaces the ledger.
+// Migration 52: what development coordination keeps in the ledger (ADR 0010), and for how long. The deployment history
+// isn't here: it has a file of its own (src/deployment/history.ts), because a restoration replaces the ledger.
 import type { Db } from "../db.ts";
+import { writeTransaction } from "../transaction.ts";
+
+/** What is settled is kept this long. What is open stays, with everything that belongs to it. */
+export const KEPT_MS = 90 * 24 * 60 * 60_000;
+
+/** Removes what was settled long ago. Deployments, and what the owner approved, are never among it. */
+export function tidyDevelopment(db: Db, now: number): number {
+  const before = now - KEPT_MS;
+  const gone = [
+    "DELETE FROM development_notices WHERE settled_at < $before AND NOT EXISTS (SELECT 1 FROM development_overlaps o WHERE o.id = about AND o.closed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM development_failures f WHERE f.id = about AND f.closed_at IS NULL)",
+    "DELETE FROM development_overlaps WHERE closed_at < $before",
+    "DELETE FROM development_failures WHERE closed_at < $before",
+    "DELETE FROM development_reruns WHERE at < $before",
+    "DELETE FROM development_runs WHERE at < $before AND commit_id NOT IN (SELECT commit_id FROM development_branches WHERE state IN ('active', 'complete')) AND run NOT IN (SELECT run FROM development_failures)",
+    "DELETE FROM development_resolutions WHERE at < $before AND state IN ('declined', 'stale')",
+    "DELETE FROM development_checks WHERE at < $before AND integration IN (SELECT id FROM development_integrations WHERE stale IS NOT NULL) AND integration NOT IN (SELECT integration FROM development_resolutions)",
+    "DELETE FROM development_integrations WHERE ended_at < $before AND stale IS NOT NULL AND id NOT IN (SELECT integration FROM development_resolutions) AND id NOT IN (SELECT integration FROM development_checks)",
+    "DELETE FROM development_branches WHERE seen_at < $before AND state IN ('merged', 'gone') AND id NOT IN (SELECT one FROM development_overlaps) AND id NOT IN (SELECT other FROM development_overlaps WHERE other IS NOT NULL) AND id NOT IN (SELECT branch FROM development_failures)",
+  ];
+  return writeTransaction(db, () => gone.reduce((n, sql) => n + Number(db.prepare(sql).run({ $before: before }).changes), 0));
+}
 
 export function developmentSchema(db: Db): void {
   db.exec(`
@@ -35,8 +56,8 @@ export function developmentSchema(db: Db): void {
       kind TEXT NOT NULL CHECK (kind IN ('overlap', 'conflict')),
       one_commit TEXT NOT NULL, other_commit TEXT NOT NULL, working INTEGER NOT NULL CHECK (working IN (0, 1)),
       paths TEXT NOT NULL CHECK (json_type(paths) = 'array'), count INTEGER NOT NULL,
-      told TEXT NOT NULL DEFAULT '[]', -- the paths its sessions were told of
-      turn INTEGER NOT NULL DEFAULT 0, -- how often it turned from an overlap into a conflict, or back
+      told TEXT NOT NULL DEFAULT '[]', -- every path it had since it is of this kind
+      turn INTEGER NOT NULL DEFAULT 0, -- how often there was something new to tell of it: another kind, or a further path
       first TEXT, why TEXT NOT NULL, opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX development_overlaps_one ON development_overlaps(project, one, coalesce(other, '')) WHERE closed_at IS NULL;

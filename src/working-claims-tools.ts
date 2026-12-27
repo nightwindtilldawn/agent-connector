@@ -11,6 +11,7 @@ import {
   WORKSTREAM_NAME_LIMIT,
 } from "./api-types.ts";
 import type { AgentTool, ToolCall } from "./messaging/agent-tools.ts";
+import type { Development } from "./development/development.ts";
 import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
@@ -234,7 +235,12 @@ export interface GuidelinesVersions {
   currentVersion(project: string): number | null;
 }
 
-export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions, organizer?: Pick<Organizer, "takes" | "asks">): AgentTool[] {
+export function workingStateTools(
+  claims: WorkClaims,
+  guidelines?: GuidelinesVersions,
+  organizer?: Pick<Organizer, "takes" | "asks">,
+  development?: Pick<Development, "asks">,
+): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
    * is made before any session is known, so this goes with propose_plan (`listed`): while some project has Team on.
@@ -262,6 +268,7 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
         const view = claims.view(callerOf(call));
         const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
         const organization = organized ? organizer?.asks(callerOf(call)) : null;
+        const branches = view.project ? development?.asks(callerOf(call)) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -287,6 +294,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           // Where the project's sessions are organized. What it asks for, only while something is due.
           ...(organized && { sessionOrganization: "on" }),
           ...(organization && { organization }),
+          // Where the project coordinates its branches: how to take part, and whether something waits to be read.
+          ...(branches && { development: branches }),
         };
       },
     },

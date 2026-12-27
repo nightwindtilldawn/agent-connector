@@ -227,6 +227,11 @@ export class IntegrationManager {
     return this.view(id)!;
   }
 
+  /** The projects one runs in now. */
+  busy(): string[] {
+    return [...this.running.keys()];
+  }
+
   /** Until what runs in a project has ended. */
   async settled(project: string): Promise<void> {
     await this.running.get(project)?.done;

@@ -3,13 +3,9 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "../src/db.ts";
-import { Branches } from "../src/development/branches.ts";
-import { CiMonitor, type CiSource } from "../src/development/ci.ts";
-import { type Runner, runCommand } from "../src/development/command.ts";
-import { GitRepository } from "../src/development/git.ts";
-import { IntegrationManager } from "../src/development/integration.ts";
-import { Notices } from "../src/development/notices.ts";
-import { DevelopmentProjects } from "../src/development/settings.ts";
+import type { CiSource } from "../src/development/ci.ts";
+import type { Runner } from "../src/development/command.ts";
+import { Development } from "../src/development/development.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import type { AgentCaller } from "../src/working-claims.ts";
 import { ending, type Files, leads, lines, Repo } from "./development-repo.ts";
@@ -32,30 +28,21 @@ export function engineOn(
   db: Db,
   project: string,
   data: string,
-  { run = runCommand, taskNeeds = () => [], clock = Date.now, allowed = () => true, sources = [] }: Outside = {},
+  { run, taskNeeds = () => [], clock = Date.now, allowed = () => true, sources = [] }: Outside = {},
 ) {
-  const projects = new DevelopmentProjects(db, clock);
-  const notices = new Notices(db, clock);
-  const source = new GitRepository(project, data);
-  const branches = new Branches(db, {
-    ...{ projects, notices, clock, source: () => source },
+  const parts = new Development(db, {
+    ...{ dataDir: data, run, taskNeeds, clock, sources, engine: `engine-${process.pid}-${++engines}` },
     access: { check: () => (allowed() ? { ok: true } : { ok: false, reason: "revoked" }) as never },
     projectOf: (at) => (at ? project : null),
   });
-  const folder = join(data, "development", "integrations");
-  const ci = new CiMonitor(db, { projects, branches, notices, clock, sources });
-  const integrations = new IntegrationManager(db, {
-    ...{ projects, branches, notices, clock, folder, run, taskNeeds, source: () => source },
-    checked: (at, id, results) => ci.local(at, id, results),
-    engine: `engine-${process.pid}-${++engines}`,
-  });
+  const { projects, notices, branches, integrations, ci, folder } = parts;
   /** One pass of the engine: a look, and what follows from it. */
   const look = async () => {
     await branches.observe(project);
     await integrations.refresh(project);
     await ci.pass(project);
   };
-  return { projects, notices, source, branches, integrations, ci, look, folder };
+  return { projects, notices, source: parts.repository(project), branches, integrations, ci, look, folder, development: parts };
 }
 
 export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, sources }: WorldOptions = {}) {

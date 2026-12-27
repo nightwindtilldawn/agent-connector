@@ -83,6 +83,11 @@ export class DevelopmentProjects {
       .map((r) => String(r.project));
   }
 
+  /** Whether agents take part in any project. */
+  agentsAnywhere(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM development_projects WHERE mode = 'coordinate' LIMIT 1").get();
+  }
+
   /** The owner's own change, against the revision they were shown. */
   save(project: unknown, input: unknown, revision: unknown): SettingsView {
     if (typeof project !== "string" || !project.trim() || project.length > 500) throw new DevelopmentError("invalid", "Name the project.");
