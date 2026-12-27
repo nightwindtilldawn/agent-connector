@@ -325,6 +325,7 @@ export class IntegrationManager {
     inputs: ReadonlyArray<Pick<IntegrationInput, "ref" | "commit" | "complete">>,
     key: string,
   ): string | null {
+    if (!this.deps.branches.aims(project, target.ref)) return `${target.ref} isn't the target any more`;
     const seen = this.deps.branches.lastTarget(project);
     if (seen && seen.ref !== target.ref) return `the target is ${seen.ref} now`;
     if (seen && seen.commit !== target.commit) return `${target.ref} moved on`;

@@ -339,6 +339,28 @@ test("a look by anybody while a check runs, or after it, takes the result back b
   assert.equal(development.summaries()[0]!.integration, null);
 });
 
+test("a result for the former target is out of date as soon as Settings name another one, also after a restart", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "one.txt": "1\n" });
+  w.repo.branch("release", null);
+  const { id, state } = await w.integrate();
+  assert.equal(state, "passed");
+  const name = (target: string | null) => {
+    const { project: _, revision, ...settings } = w.projects.of(w.repo.path);
+    w.projects.save(w.repo.path, { ...settings, target }, revision);
+  };
+  name("release");
+  const next = w.restart();
+  for (const { integrations } of [w, next]) assert.equal(integrations.view(id)!.stale, "main isn't the target any more", "before any look");
+  await next.look();
+  assert.deepEqual([next.integrations.view(id)!.stale, next.branches.view(w.repo.path).target?.ref], ["main isn't the target any more", "release"]);
+  // The other one is at the same commit. A result is for the branch it is to go into, and not for its commit alone.
+  const again = await w.integrate();
+  assert.deepEqual([again.target.ref, again.state, again.stale], ["release", "passed", null]);
+  name(null);
+  assert.equal(w.integrations.view(again.id)!.stale, "release isn't the target any more");
+});
+
 test("a check that passed on a tree isn't run on that tree again", async (t) => {
   const ran: string[] = [];
   const w = await world(t, {}, async (command, options) => {

@@ -5,14 +5,18 @@
 // the gate is closed (src/deployment/gate.ts): no version can be started on it, by whoever, also while no command runs.
 // So a run that was cut short finds things as it left them. What it does then depends on one point only:
 //
-//   a deployment      until the new version may start, everything is put back as it was. After that it is finished.
+//   a deployment      until the gate is opened for the new version, everything is put back as it was. After that it is finished.
 //   a restoration     until the ledger is replaced, the same. After that it is finished.
 //
 // Each step says first that it begins, checks at its end that what it was for is so, and only then that it is done. Where
 // what is found is neither what was there nor what was meant to be, nothing is done, and the owner is told what it is.
 // That is looked at before anything is put back, and once more before the gate is opened: no engine is started on, and
-// no file is taken back from, what somebody else made of it. A restoration knows each file it replaces by its digest, as
-// it was found after the stop, and replaces no other one.
+// no file is taken back from, what somebody else made of it.
+//
+// The gate keeps engines out, and no other program. So what a run goes by is the checkpoint it makes after the stop: what
+// the owner is asked about again, what is tried and what is prepared all come from there. The files that were there then
+// are known by their digests. They are compared after every wait, before each of them is replaced, and right before the
+// gate is opened. Where somebody wrote one since, that isn't what was approved: it is put back, or stopped, and theirs stays.
 //
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -59,6 +63,8 @@ export interface Carry {
 
 /** An engine says that it runs at least this often (src/deployment/engine.ts), twice over. */
 const SAID_MS = 2 * 60_000 + 10_000;
+/** How long the ledger may still be open in the engine that was ended. */
+const LEDGER_MS = 5_000;
 /** How long the new version is given to write down its start, once it answers. */
 const RECORDS_MS = 10_000;
 
@@ -192,8 +198,6 @@ interface Staged {
   kept: string | null;
   rows: Record<string, number>;
   settings: Record<string, string | null>;
-  /** What each of them replaces, as it was found once nothing wrote any more. Null: there was none. */
-  found: Record<string, string | null>;
 }
 /** Each file a restoration puts in place, the ledger first, and what it is to be. */
 const placed = ({ ledger, kept, settings }: Staged): Record<string, string | null> => ({ [LEDGER]: ledger, ...(kept && { [KEPT]: kept }), ...settings });
@@ -259,28 +263,27 @@ class Run {
         c.at?.("stop: the engine has ended");
         await gate.close(c.dataDir, `${this.id} isn't finished. Settle it first:\n${c.settle}`);
       });
-      // Nothing writes any more. What was approved has to be so still.
+      // No engine writes any more. What was approved has to be so still.
       await stillSo(c, body, true);
-      await this.step("checkpoint", async () => {
-        c.say("Making a checkpoint of everything as it is now.");
-        const runtime = { ...installation.runtime(), packages: await installation.packages(body.from.commit!) };
-        const { manifest: _, ...taken } = await takeCheckpoint({ dataDir: c.dataDir, into: join(c.dataDir, CHECKPOINTS), version: body.from, runtime });
-        c.history.checkpoint(taken);
-        c.history.verified(taken.id, null);
-        c.history.note(this.id, { checkpoint: taken.id });
-      });
-      if (body.mode === "code-and-data") await this.step("stage", () => this.stage(), digestOf);
-      else if (body.schema.after !== body.schema.now || body.upgrade.length) await this.step("upgrade", () => this.upgrade(), JSON.stringify);
+      await this.step("checkpoint", () => this.checkpoint(), JSON.stringify);
+      const data = body.mode === "code-and-data";
+      // Always tried again: records that came since the plan may be the first ones that the version's start changes.
+      if (data) await this.step("stage", () => this.stage(), digestOf);
+      else await this.step("upgrade", () => this.upgrade(), JSON.stringify);
+      await this.unchanged();
       if (body.packages) await this.step("packages", () => installation.swapPackages(join(work, "version"), join(work, "former")));
       await this.step("code", () => installation.move(body.to));
-      if (body.mode === "code-and-data") await this.step("data", () => this.data());
+      if (data) {
+        await this.unchanged();
+        await this.step("data", () => this.data());
+      }
+      return await this.finish();
     } catch (error) {
       if (await this.pastTheTurn()) throw this.unfinished((error as Error).message);
       const unclear = await this.unclear();
       if (unclear) throw this.unfinished(`${(error as Error).message} ${unclear}`);
       return this.back((error as Error).message);
     }
-    return this.finish();
   }
   private unfinished = (why: string) => new Error(`${why} It isn't finished, and nothing starts before it is. Try again with:\n${this.c.settle}`);
   private formerPackages() {
@@ -291,15 +294,63 @@ class Run {
   /** Whether what this run did can no longer be undone without losing something. */
   async pastTheTurn(): Promise<boolean> {
     if (this.steps("back", "begun")) return false;
-    // It is recorded before the gate is opened. So whatever the new version did to the ledger comes after it.
-    if (this.steps("start", "begun") || this.steps("data", "done")) return true;
+    if (this.opened || this.steps("data", "done")) return true;
     // It was cut short while it replaced the ledger. That is one rename: before it the file is the one that was found.
-    return this.steps("data", "begun") !== null && (await this.now([LEDGER]))[LEDGER] !== this.staged().found[LEDGER];
+    return this.steps("data", "begun") !== null && (await this.now([LEDGER]))[LEDGER] !== this.stopped()[LEDGER];
   }
   private now = (names: readonly string[]) => digestsOf(this.c.dataDir, names);
-  /** Whether a version may have run on it, and written: the gate was opened for it. */
+  /**
+   * Whether a version may have run on it, and written: the gate was opened for it. That it is about to be is recorded
+   * first, so whatever a version did to the ledger comes after it.
+   */
   private get opened() {
-    return this.steps("start", "begun") !== null && !gate.closed(this.c.dataDir)?.includes(this.id);
+    return this.steps("start", "begun") !== null && !this.steps("back", "begun") && !gate.closed(this.c.dataDir)?.includes(this.id);
+  }
+
+  /**
+   * Makes the checkpoint, and says what each file that this run goes by was then: the ledger, what an earlier restoration
+   * put aside, and the settings that go back. The checkpoint has exactly these, or the run ends here.
+   */
+  private async checkpoint(): Promise<Record<string, string | null>> {
+    const { c, body, installation } = this;
+    c.say("Making a checkpoint of everything as it is now.");
+    await this.inOneFile();
+    const found = await this.now([LEDGER, KEPT, ...body.settings]);
+    const runtime = { ...installation.runtime(), packages: await installation.packages(body.from.commit!) };
+    const { manifest, ...taken } = await takeCheckpoint({ dataDir: c.dataDir, into: join(c.dataDir, CHECKPOINTS), version: body.from, runtime });
+    c.history.checkpoint(taken);
+    c.history.verified(taken.id, null);
+    c.history.note(this.id, { checkpoint: taken.id });
+    // The ledger's copy isn't the same file, so it is the ledger that has to be the same before and after.
+    const has: typeof found = { [LEDGER]: found[LEDGER]! };
+    for (const name of Object.keys(found)) if (name !== LEDGER) has[name] = manifest.files[name]?.sha256 ?? null;
+    const late = this.differ(has, found) ?? (await this.late(found));
+    if (late) throw new Error(late);
+    return found;
+  }
+  /** Where this run's own checkpoint is: the files as they were after the stop. */
+  private present() {
+    const { history } = this.c;
+    const { folder } = history.checkpoints().find((x) => x.id === history.of(this.id)!.checkpoint)!;
+    return { ledger: join(folder, LEDGER), files: join(folder, "files") };
+  }
+  /** What the files this run goes by were after the stop, by their digests. Null: there was none. */
+  private stopped(): Record<string, string | null> {
+    return JSON.parse(this.steps("checkpoint", "done")!.detail!) as Record<string, string | null>;
+  }
+  private differ(now: Record<string, string | null>, then: Record<string, string | null>): string | null {
+    const names = Object.keys(then).filter((name) => now[name] !== then[name]);
+    const were = names.length === 1 ? "was" : "were";
+    return names.length ? `${names.join(", ")} ${were} written by somebody else after the engine had ended, so it isn't what was put aside and tried.` : null;
+  }
+  /** What of it somebody wrote since, in a sentence, or null. */
+  private async late(then = this.stopped()): Promise<string | null> {
+    this.nothingBeside();
+    return this.differ(await this.now(Object.keys(then)), then);
+  }
+  private async unchanged(): Promise<void> {
+    const late = await this.late();
+    if (late) throw new Error(late);
   }
 
   /**
@@ -312,8 +363,7 @@ class Run {
     const { c, body, installation } = this;
     const [from, to] = [body.from.commit!, body.to.commit!];
     if (!this.steps("stop", "begun")) return null;
-    // It says that it opens the gate before it does.
-    const [starts, isBack] = [this.steps("start", "begun") !== null, this.steps("back", "done") !== null];
+    const [starts, isBack] = [this.opened, this.steps("back", "done") !== null];
     const open = !gate.closed(c.dataDir)?.includes(this.id);
     if (this.steps("stop", "done") && !starts && !isBack) {
       if (open) return "The data folder was opened to engines while this wasn't finished.";
@@ -329,7 +379,7 @@ class Run {
       if (foreign.length) return changedBySomebody(foreign);
     }
     const schema = schemaOf(join(c.dataDir, LEDGER));
-    if (this.opened) {
+    if (starts) {
       // The version may have run since, and written. Which ledger it is can still be told by its schema.
       const known = [body.schema.now, body.schema.after, ...(body.checkpoint ? [this.source().manifest.ledger.schema] : [])];
       return known.includes(schema) ? null : `The ledger has schema ${schema}, which neither version makes of it.`;
@@ -338,6 +388,9 @@ class Run {
       if (ready) return this.misplaced();
       // Until the ledger is replaced all of it can be left as it is, and nothing else is in the way.
       if (await this.pastTheTurn()) return this.foreign();
+    } else if (ready) {
+      const late = await this.late();
+      if (late) return late;
     }
     return schema === body.schema.now ? null : `The ledger has schema ${schema}, and this left it at ${body.schema.now}.`;
   }
@@ -371,22 +424,26 @@ class Run {
     const { c, work } = this;
     const { folder } = this.source();
     c.say("Preparing the ledger to go back to.");
-    const present = c.history.checkpoints().find((x) => x.id === c.history.of(this.id)!.checkpoint)!;
+    const present = this.present();
     const ledger = join(work, LEDGER);
     mkdirSync(work, { recursive: true });
     const kept = join(work, KEPT);
-    const made = await restoredLedger(join(folder, LEDGER), join(present.folder, LEDGER), work, c.dataDir);
+    const made = await restoredLedger(join(folder, LEDGER), present.ledger, work, present.files);
     const { check, upgrade } = await this.tried(ledger, kept);
     const scope = { ...made.scope, ...upgradeScope(upgrade) };
-    await this.askAgain({ ...made, scope, upgrade, checks: withTry(this.body.checks, check), replaces: await this.now(this.body.settings) });
+    await this.askAgain({ ...made, scope, upgrade, checks: withTry(this.body.checks, check), replaces: this.replaced() });
     const settings = await digestsOf(join(folder, "files"), this.body.settings);
     for (const file of [ledger, kept]) if (existsSync(file)) sync(file);
-    this.inOneFile();
-    const parts = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, rows: inspect(ledger).rows, settings, found: {} };
-    const staged: Staged = { ...parts, found: await this.now(Object.keys(placed(parts))) };
+    const staged: Staged = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, rows: inspect(ledger).rows, settings };
     writeFileSync(join(work, STAGED), JSON.stringify(staged));
     sync(join(work, STAGED));
     return staged;
+  }
+
+  /** The settings files that go, as they were after the stop. */
+  private replaced(): Record<string, string | null> {
+    const then = this.stopped();
+    return Object.fromEntries(this.body.settings.map((name) => [name, then[name]!]));
   }
 
   /** Asks the owner again where what would go is more, or other, than what they approved, now that nothing writes any more. */
@@ -413,8 +470,8 @@ class Run {
   private async upgrade(): Promise<string[]> {
     const { c, body } = this;
     c.say("Trying the upgrade on a copy of the ledger as it is now.");
-    const present = c.history.checkpoints().find((x) => x.id === c.history.of(this.id)!.checkpoint)!;
-    const { check, upgrade, emptied } = await this.tried(join(present.folder, LEDGER), join(c.dataDir, KEPT));
+    const present = this.present();
+    const { check, upgrade, emptied } = await this.tried(present.ledger, join(present.files, KEPT));
     await this.askAgain({ upgrade, scope: upgradeScope(upgrade), checks: withTry(body.checks, check) });
     return emptied;
   }
@@ -426,7 +483,7 @@ class Run {
    */
   private async data(): Promise<void> {
     const { dataDir } = this.c;
-    const staged = this.staged();
+    const [staged, found] = [this.staged(), this.stopped()];
     // All of them first, while nothing is replaced yet. Then each once more before its turn.
     const foreign = await this.foreign();
     if (foreign) throw new Error(foreign);
@@ -434,7 +491,7 @@ class Run {
       const to = join(dataDir, name);
       const there = (await this.now([name]))[name]!;
       if (there !== sha) {
-        if (there !== null && there !== staged.found[name]) throw new Error(byOthers([name]));
+        if (there !== null && there !== found[name]) throw new Error(byOthers([name]));
         const setting = name in staged.settings;
         if (name === LEDGER) this.nothingBeside();
         if (setting && there !== null) {
@@ -450,45 +507,59 @@ class Run {
     const wrong = await this.misplaced();
     if (wrong) throw new Error(wrong);
   }
+  /** What the files this run goes by are to be: those it puts in place, and the others as they were. */
+  private approved = () => ({ ...this.stopped(), ...placed(this.staged()) });
   /** Which of a restoration's files somebody else wrote, in a sentence, or null. One that isn't there is nobody's. */
   private async foreign(): Promise<string | null> {
-    const staged = this.staged();
-    const should = placed(staged);
+    const [should, found] = [this.approved(), this.stopped()];
     const now = await this.now(Object.keys(should));
-    const names = Object.keys(should).filter((name) => ![null, should[name], staged.found[name]].includes(now[name]!));
+    const names = Object.keys(should).filter((name) => ![null, should[name], found[name]].includes(now[name]!));
     return names.length ? byOthers(names) : null;
   }
   /** What of a restoration's files isn't in place as it was prepared, in a sentence, or null. */
   private async misplaced(): Promise<string | null> {
     this.nothingBeside();
-    const should = placed(this.staged());
+    const should = this.approved();
     const now = await this.now(Object.keys(should));
     const wrong = Object.keys(should).filter((name) => now[name] !== should[name]);
     return wrong.length ? `Not in place as prepared: ${wrong.join(", ")}.` : null;
   }
   /** Everything of the present ledger in its one file: no part of it is left beside another, and it can be told by its digest. */
-  private inOneFile() {
-    const db = new DatabaseSync(join(this.c.dataDir, LEDGER));
-    try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
-    } finally {
-      db.close();
-    }
-    this.nothingBeside();
+  private async inOneFile(): Promise<void> {
+    const ledger = join(this.c.dataDir, LEDGER);
+    if (!existsSync(ledger)) throw new Error("There is no ledger in the data folder.");
+    for (const end = Date.now() + LEDGER_MS; ; await wait(100))
+      try {
+        const db = new DatabaseSync(ledger);
+        try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
+        } finally {
+          db.close();
+        }
+        return this.nothingBeside();
+      } catch (error) {
+        // Windows can have the files of a program that has just ended open for a moment.
+        if (Date.now() > end) throw new Error(`Another program still has the ledger open. (${(error as Error).message})`);
+      }
   }
   private nothingBeside() {
     const ledger = join(this.c.dataDir, LEDGER);
     for (const beside of ["-wal", "-shm", "-journal"]) if (existsSync(ledger + beside)) throw new Error("Another program still has the ledger open.");
   }
 
-  /** Everything belongs together, which is looked at first: opens the gate, starts the version, and looks whether it is what was approved. */
+  /**
+   * Opens the gate, starts the version, and looks whether it is what was approved. That everything belongs together is
+   * looked at right before the gate is opened. It throws where it doesn't: then nothing was started.
+   */
   private async finish(): Promise<Deployment> {
     const { c, body } = this;
-    const unclear = await this.unclear(true);
-    if (unclear) throw this.unfinished(unclear);
     const wrong: string[] = [];
+    let whole = false;
     try {
       await this.step("start", async () => {
+        const unclear = await this.unclear(true);
+        if (unclear) throw new Error(unclear);
+        whole = true;
         c.say("Starting it again.");
         gate.open(c.dataDir);
         c.at?.("start: the gate is open");
@@ -499,6 +570,7 @@ class Run {
       c.history.note(this.id, { checksAfter: checks });
       wrong.push(...checks.filter((x) => !x.ok).map((x) => `${x.name}: ${x.detail}`));
     } catch (error) {
+      if (!whole) throw error;
       wrong.push((error as Error).message);
     }
     await this.clear();
@@ -512,10 +584,10 @@ class Run {
     try {
       // Also once more, where a file is gone that was in place.
       if (this.steps("data", "begun") && !this.opened && (!this.steps("data", "done") || (await this.misplaced()))) await this.step("data", () => this.data());
+      return await this.finish();
     } catch (error) {
       throw this.unfinished((error as Error).message);
     }
-    return this.finish();
   }
 
   /** Puts back what this run changed, and starts the version that was there. */

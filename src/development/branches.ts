@@ -38,6 +38,7 @@ const MOST_CHECKOUTS = 40;
 const AT_WORK_MS = DAY;
 const PATHS_SHOWN = 20;
 const TARGETS = ["refs/remotes/origin/main", "refs/heads/main", "refs/heads/master"];
+const short = (name: string) => name.replace(/^refs\/(heads|remotes)\//, "");
 /** Merges nobody asked about for this long are forgotten: they can be made again. */
 const MERGES_KEPT_MS = 14 * DAY;
 
@@ -146,9 +147,15 @@ export class Branches {
     const { target } = this.deps.projects.of(project);
     for (const name of target ? [`refs/heads/${target}`, `refs/remotes/${target}`] : TARGETS) {
       const found = await this.deps.source(project).commit(name);
-      if (found) return { ...found, ref: name.replace(/^refs\/(heads|remotes)\//, "") };
+      if (found) return { ...found, ref: short(name) };
     }
     throw new DevelopmentError("unknown", target ? `The project has no branch ${target}.` : "The project has no origin/main, main or master.");
+  }
+
+  /** Whether the project's settings, as they are now, still let this be its target. The next look says which it is. */
+  aims(project: string, ref: string): boolean {
+    const { target } = this.deps.projects.of(project);
+    return target ? ref === target : TARGETS.some((name) => short(name) === ref);
   }
 
   /** What the last look compared with, whichever engine it was. Null: there was none. */
@@ -415,7 +422,8 @@ export class Branches {
     now: number,
   ) {
     return writeTransaction(this.db, () => {
-      let changed = this.lastTarget(project)?.commit !== target.commit;
+      const last = this.lastTarget(project);
+      let changed = last?.ref !== target.ref || last.commit !== target.commit;
       this.db
         .prepare("INSERT OR REPLACE INTO development_targets (project, ref, commit_id, seen_at) VALUES (?, ?, ?, ?)")
         .run(project, target.ref, target.commit, now);

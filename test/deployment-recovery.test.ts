@@ -79,9 +79,9 @@ test("no version is started on an installation somebody moved, whichever point t
   await assert.rejects(recover(a.carry), /is at \w{8}, and this left it at \w{8}\..*nothing was changed/);
   assert.match(gate.closed(a.dataDir)!, /isn't finished/, "still closed");
   assert.deepEqual([a.host.started.length, a.schema(), a.at()], [began, 1, a.versions.plain]);
-  // Once it is where the command left it, it is finished.
+  // Once it is where the command left it, it can be told what to do: no version was started yet, so it is put back.
   a.repo.git(["switch", "-q", `production/${a.versions.two.slice(0, 8)}`]);
-  assert.deepEqual([(await recover(a.carry))!.state, a.schema(), a.messages()], ["done", 2, ["before"]]);
+  assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.schema(), a.messages()], ["undone", a.versions.one, 1, ["before"]]);
 });
 
 test("a file somebody edited is never taken back, and one that was being written is", async (t) => {
@@ -148,6 +148,111 @@ for (const [point, file] of [
     assert.ok(readFileSync(join(a.dataDir, "mine.txt")).equals(theirs));
   });
 
+// Reported by the fourth independent review: the gate keeps engines out, and other programs can still write. What they
+// write after the stop is neither in the checkpoint nor in what was tried.
+/** The owner, who is asked again because something came before the stop, and somebody who writes while they decide. */
+const slowly = (a: App, first: () => void, second: () => void) => {
+  const asked: Array<string | null> = [];
+  const carry: typeof a.carry = {
+    ...a.carry,
+    approve: async (plan, since) => {
+      asked.push(since);
+      (since === null ? first : second)();
+      return a.carry.approve(plan, since);
+    },
+  };
+  return { asked, carry };
+};
+/** A version at schema `n` whose start writes every message small. */
+const small = (a: App, n: 1 | 2) => {
+  a.repo.git(["switch", "-q", "--detach", n === 1 ? a.versions.one : a.versions.two]);
+  const text = a.repo.git(["show", `HEAD:src/db.ts`]).replace("return db;", 'db.exec("UPDATE agent_messages SET text = lower(text)"); return db;');
+  const commit = a.repo.commit({ "src/db.ts": `${text}\n` }, "Writes them small");
+  a.repo.git(["switch", "-q", "main"]);
+  return commit;
+};
+
+for (const file of ["ledger.db", "session-limits.json", "kept-records.db"] as const)
+  test(`a restoration doesn't go over a ${file} that somebody writes while the owner is asked again`, async (t) => {
+    const a = installed(t);
+    await a.host.start();
+    a.write("before");
+    a.named("First name");
+    const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+    const [limits, at] = [join(a.dataDir, "session-limits.json"), join(a.dataDir, file)];
+    writeFileSync(limits, '{ "minutes": 20 }\n');
+    const plan = await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] });
+    let theirs = Buffer.alloc(0);
+    const { asked, carry } = slowly(
+      a,
+      () => a.named("Before the stop"),
+      () => {
+        if (file === "ledger.db") a.write("after the stop");
+        else writeFileSync(at, '{ "minutes": 10 }\n');
+        theirs = readFileSync(at);
+      },
+    );
+    const r = await carryOut(carry, plan.id);
+    assert.deepEqual([r.state, asked.length], ["undone", 2]);
+    assert.ok(r.detail!.startsWith(`${file} was written by somebody else after the engine had ended`), r.detail!);
+    assert.deepEqual([a.at(), a.schema(), a.named()], [a.versions.two, 2, "Before the stop"]);
+    if (file === "ledger.db") assert.deepEqual(a.messages(), ["before", "after the stop"]);
+    else assert.ok(readFileSync(at).equals(theirs));
+    assert.ok(await a.host.running(), "and the version that was there runs again");
+  });
+
+test("a version is started only on the ledger it was tried on, also where somebody writes while the owner is asked again", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("A");
+  const plan = await planDeployment(a.history, a.ask, small(a, 2));
+  const { asked, carry } = slowly(
+    a,
+    () => a.write("B"),
+    () => a.write("C"),
+  );
+  const d = await carryOut(carry, plan.id);
+  assert.deepEqual([d.state, asked.length, a.at(), a.schema(), a.messages()], ["undone", 2, a.versions.one, 1, ["A", "B", "C"]]);
+  assert.match(d.detail!, /^ledger\.db was written by somebody else after the engine had ended/);
+});
+
+test("a version that upgrades nothing is tried again after the stop too", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("a");
+  const commit = small(a, 1);
+  const plan = await planDeployment(a.history, a.ask, commit);
+  assert.deepEqual([body(plan).upgrade, body(plan).scope], [[], {}]);
+  const { asked, carry } = slowly(
+    a,
+    () => a.write("B"),
+    () => {},
+  );
+  assert.equal((await carryOut({ ...carry, approve: async (p, since) => (since ? null : carry.approve(p, since)) }, plan.id)).state, "undone");
+  assert.deepEqual([a.at(), a.messages()], [a.versions.one, ["a", "B"]]);
+  // With a yes to exactly that, it is done.
+  const again = await planDeployment(a.history, a.ask, commit);
+  assert.deepEqual(
+    body(again).upgrade.map((u) => [u.what, u.changed]),
+    [["Messages between agents", 1]],
+  );
+  assert.deepEqual([(await carryOut(a.carry, again.id)).state, a.messages(), asked], ["done", ["a", "b"], [null]]);
+});
+
+test("a deployment cut short before the gate was opened isn't started on a ledger that somebody wrote since", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("before");
+  await cut(a, (await planDeployment(a.history, a.ask, a.versions.two)).id, "start: begun");
+  a.write("by hand");
+  assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.schema(), a.messages()], ["undone", a.versions.one, 1, ["before", "by hand"]]);
+  // And one that isn't cut short sees it too, up to the moment it opens the gate.
+  const late = { ...a.carry, at: (point: string) => void (point === "start: begun" && a.write("at the last moment")) };
+  const d = await carryOut(late, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+  assert.deepEqual([d.state, a.at(), a.messages()], ["undone", a.versions.one, ["before", "by hand", "at the last moment"]]);
+  assert.match(d.detail!, /^ledger\.db was written by somebody else/);
+});
+
 // Found by killing the command at random moments (experiments/development/rollback.ts): the engine it had started was
 // still opening its ledger. The next command started a second one, which ended at once, and called that a failure.
 test("an engine that a killed command had started, and that is still coming up, is waited for", async (t) => {
@@ -168,7 +273,7 @@ for (const [kind, point, expected] of [
   ["deployment", "stop: the engine has ended", "undone"],
   ["deployment", "code: begun", "undone"],
   ["deployment", "code: before it is recorded", "undone"],
-  ["deployment", "start: begun", "done"],
+  ["deployment", "start: begun", "undone"],
   ["deployment", "start: the gate is open", "done"],
   ["restoration", "code: done", "undone"],
   ["restoration", "data: begun", "undone"],

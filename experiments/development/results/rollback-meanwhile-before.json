@@ -1,0 +1,762 @@
+{
+  "experiment": "rollback-meanwhile",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what somebody else wrote after the checkpoint is there at the end, wherever it came",
+      "held": false,
+      "measured": [
+        "restoration, checkpoint: before it is recorded, ledger.db: done",
+        "restoration, checkpoint: before it is recorded, session-limits.json: done",
+        "restoration, checkpoint: done, ledger.db: done",
+        "restoration, checkpoint: done, session-limits.json: done",
+        "restoration, stage: begun, ledger.db: done",
+        "restoration, stage: begun, session-limits.json: done",
+        "restoration, the owner is asked again, ledger.db: done",
+        "restoration, the owner is asked again, session-limits.json: done"
+      ]
+    },
+    {
+      "what": "and no version is started on files that weren't what was put aside and tried",
+      "held": false,
+      "measured": [
+        "deployment, checkpoint: before it is recorded, ledger.db: done",
+        "deployment, checkpoint: before it is recorded, kept-records.db: done",
+        "deployment, checkpoint: done, ledger.db: done",
+        "deployment, checkpoint: done, kept-records.db: done",
+        "deployment, upgrade: begun, ledger.db: done",
+        "deployment, upgrade: begun, kept-records.db: done",
+        "deployment, upgrade: before it is recorded, ledger.db: done",
+        "deployment, upgrade: before it is recorded, kept-records.db: done",
+        "deployment, upgrade: done, ledger.db: done",
+        "deployment, upgrade: done, kept-records.db: done",
+        "deployment, code: begun, ledger.db: done",
+        "deployment, code: begun, kept-records.db: done",
+        "deployment, code: before it is recorded, ledger.db: done",
+        "deployment, code: before it is recorded, kept-records.db: done",
+        "deployment, code: done, ledger.db: done",
+        "deployment, code: done, kept-records.db: done",
+        "deployment, start: begun, ledger.db: done",
+        "deployment, start: begun, kept-records.db: done",
+        "restoration, checkpoint: before it is recorded, ledger.db: done",
+        "restoration, checkpoint: before it is recorded, session-limits.json: done",
+        "restoration, checkpoint: done, ledger.db: done",
+        "restoration, checkpoint: done, session-limits.json: done",
+        "restoration, stage: begun, ledger.db: done",
+        "restoration, stage: begun, session-limits.json: done",
+        "restoration, stage: before it is recorded, kept-records.db: done",
+        "restoration, stage: done, kept-records.db: done",
+        "restoration, code: begun, kept-records.db: done",
+        "restoration, code: before it is recorded, kept-records.db: done",
+        "restoration, code: done, kept-records.db: done",
+        "restoration, data: begun, kept-records.db: done",
+        "restoration, data: the ledger is replaced, kept-records.db: done",
+        "restoration, data: a setting is replaced, kept-records.db: done",
+        "restoration, data: before it is recorded, kept-records.db: done",
+        "restoration, data: done, kept-records.db: done",
+        "restoration, start: begun, ledger.db: done",
+        "restoration, start: begun, session-limits.json: done",
+        "restoration, start: begun, kept-records.db: done",
+        "restoration, the owner is asked again, ledger.db: done",
+        "restoration, the owner is asked again, session-limits.json: done",
+        "restoration, the owner is asked again, kept-records.db: done"
+      ]
+    },
+    {
+      "what": "what came before the checkpoint is in it",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it ends as approved, or puts everything back but theirs, or stops and says why",
+      "held": true,
+      "measured": [
+        "restoration, stage: before it is recorded, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
+        "restoration, stage: done, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
+        "restoration, code: begun, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
+        "restoration, code: before it is recorded, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
+        "restoration, code: done, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
+        "restoration, data: begun, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a"
+      ]
+    }
+  ],
+  "results": {
+    "cases": 83,
+    "done": 56,
+    "undone": 13,
+    "failed": 0,
+    "stopped": 14,
+    "lost": 8,
+    "each": [
+      {
+        "kind": "deployment",
+        "point": "stop: the engine has ended",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: the engine has ended",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "ledger.db",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "neither"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "session-limits.json",
+        "state": "undone",
+        "kept": true,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "session-limits.json",
+        "state": "stopped: session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "ledger.db",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "session-limits.json",
+        "state": "done",
+        "kept": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "kept-records.db",
+        "state": "done",
+        "kept": true,
+        "is": "approved"
+      }
+    ]
+  }
+}

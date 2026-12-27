@@ -1,11 +1,13 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | random | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | random | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
-// it is about: results/rollback-foreign-before.json is the same with the code of 0ffcb62d. `random` kills at any moment,
+// it is about: results/rollback-foreign-before.json is the same with the code of 0ffcb62d. `meanwhile` kills nothing:
+// somebody else writes one of the files at every point the command passes, or while it asks the owner again
+// (results/rollback-meanwhile-before.json: the code of 499bbbe1). `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts.
 // `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
@@ -148,6 +150,17 @@ async function cutShort(kind: Kind, cut: string | number, then: string | null, r
   });
 }
 
+/** Somebody else's row in the ledger. Windows can still have a file of a program that was just killed open for a moment. */
+function byHand(a: App) {
+  for (let tries = 1; ; tries++)
+    try {
+      return void a.write("by hand");
+    } catch (error) {
+      if (tries === 20) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      if (a.messages().includes("by hand")) return;
+    }
+}
 interface Meddled {
   cut: string;
   file: string;
@@ -166,16 +179,7 @@ async function meddled(cut: string, file: string): Promise<Meddled | null> {
     if (!(await command(a, plan.id, cut)).killed || !a.history.running()) return null;
     const at = join(a.dataDir, file);
     if (file !== LEDGER) writeFileSync(at, '{ "minutes": 10 }\n');
-    // Windows can still have a file of the program that was just killed open for a moment.
-    else
-      for (let tries = 1; ; tries++)
-        try {
-          a.write("by hand");
-          break;
-        } catch (error) {
-          if (tries === 20 || a.messages().includes("by hand")) throw error;
-          await wait(100);
-        }
+    else byHand(a);
     const came = await recover(a.carry).then(
       (d) => String(d?.state),
       (error: Error) => (/nothing was changed|isn't finished/.test(error.message) ? "refused" : `failed: ${error.message}`),
@@ -189,6 +193,47 @@ async function meddled(cut: string, file: string): Promise<Meddled | null> {
       () => null,
     );
     return { cut, file, came, kept, runs, then: state === "done" && same(generation(a, target), after) ? "as approved" : "MIXED" };
+  });
+}
+
+interface Crossed {
+  kind: Kind;
+  point: string;
+  file: string;
+  state: string;
+  /** Whether what they wrote is there at the end, as they wrote it. */
+  kept: boolean;
+  /** Whether all of it is as before, but for theirs. As approved, but for theirs. */
+  is: "before" | "approved" | "neither";
+}
+const ASKED = "the owner is asked again";
+/**
+ * A command that runs to its end, and somebody else who writes one of its files at one point of it. Before the stop
+ * something was recorded that the plan doesn't know, so it asks the owner once more, which can take any time.
+ */
+async function crossed(kind: Kind, point: string, file: string): Promise<Crossed> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, kind);
+    const at = join(a.dataDir, file);
+    const theirs = '{ "minutes": 10 }\n';
+    const write = () => (file === LEDGER ? byHand(a) : writeFileSync(at, theirs));
+    const d = await carryOut(
+      {
+        ...a.carry,
+        approve: async (p, since) => {
+          if (since === null) a.named("Before the stop");
+          else if (point === ASKED) write();
+          return a.carry.approve(p, since);
+        },
+        at: (here) => void (here === point && write()),
+      },
+      plan.id,
+    ).catch((error: Error) => ({ state: `stopped: ${error.message}` }));
+    const now = generation(a, target);
+    const kept = file === LEDGER ? a.messages().includes("by hand") : existsSync(at) && readFileSync(at, "utf8") === theirs;
+    const [back, there] = [kind === "restoration" ? "later" : "one", kind === "restoration" ? "one" : "later"];
+    const is = now.at === back && now.schema === (back === "one" ? 1 : 2) ? "before" : now.at === there && now.schema === (there === "one" ? 1 : 2) ? "approved" : "neither";
+    return { kind, point, file, state: d.state, kept, is };
   });
 }
 
@@ -283,6 +328,33 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "where it is refused, no engine is started on it", held: all.every((o) => o.came !== "refused" || !o.runs), measured: those((o) => o.came === "refused" && o.runs) },
         { what: "it is put back, refused or finished, and nothing else", held: all.every((o) => ["undone", "refused", "done"].includes(o.came)), measured: those((o) => o.came.startsWith("failed")) },
         { what: "once they have moved their file away, the next command ends with exactly what was approved", held: all.every((o) => o.then !== "MIXED"), measured: those((o) => o.then === "MIXED") },
+      ],
+    };
+  },
+  meanwhile: async () => {
+    const kinds = ["deployment", "restoration"] as const;
+    const points = await pool<{ passed: string[] }>(kinds.map((kind) => ({ do: "points", kind })));
+    const jobs = kinds.flatMap((kind, i) => {
+      const passed = points[i]!.passed;
+      // From the stop until the version may write itself. A deployment asks again only where its upgrade changes records.
+      const from = passed.indexOf("stop: the engine has ended");
+      const between = passed.slice(from, passed.indexOf("start: the gate is open"));
+      const files = kind === "restoration" ? [LEDGER, "session-limits.json", "kept-records.db"] : [LEDGER, "kept-records.db"];
+      return [...between, ...(kind === "restoration" ? [ASKED] : [])].flatMap((point) => files.map((file) => ({ do: "crossed", kind, point, file })));
+    });
+    const all = await pool<Crossed>(jobs, 10);
+    const those = (which: (o: Crossed) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.file}: ${o.state.slice(0, 60)}`);
+    // Until the checkpoint is made, what is written is part of what is put aside, tried and asked about.
+    const early = (o: Crossed) => /^(stop|checkpoint: begun)/.test(o.point);
+    const lost = those((o) => !o.kept && !early(o));
+    const untried = those((o) => o.state === "done" && !early(o));
+    return {
+      results: { cases: all.length, ...Object.fromEntries(["done", "undone", "failed"].map((s) => [s, all.filter((o) => o.state === s).length])), stopped: those((o) => o.state.startsWith("stopped")).length, lost: lost.length, each: all },
+      verdicts: [
+        { what: "what somebody else wrote after the checkpoint is there at the end, wherever it came", held: !lost.length, measured: lost },
+        { what: "and no version is started on files that weren't what was put aside and tried", held: !untried.length, measured: untried },
+        { what: "what came before the checkpoint is in it", held: all.every((o) => !early(o) || o.kept || o.state === "done"), measured: those((o) => early(o) && !o.kept && o.state !== "done") },
+        { what: "it ends as approved, or puts everything back but theirs, or stops and says why", held: all.every((o) => (o.state === "done" ? o.is === "approved" : o.state === "undone" ? o.is === "before" : o.state.startsWith("stopped"))), measured: those((o) => o.state === "failed" || o.is === "neither") },
       ],
     };
   },
@@ -599,7 +671,7 @@ async function real(scope: { after(fn: () => void): void }) {
 }
 
 if (process.argv[2] === "job") {
-  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string };
+  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string };
   const done =
     job.do === "plain"
       ? await plain(job.after)
@@ -607,7 +679,9 @@ if (process.argv[2] === "job") {
         ? await cutShort(job.kind, job.cut, job.then, job.rows)
         : job.do === "foreign"
           ? await meddled(String(job.cut), job.file)
-          : await lab(async (scope) => {
+          : job.do === "crossed"
+            ? await crossed(job.kind, job.point, job.file)
+            : await lab(async (scope) => {
             const { a, plan } = await ready(scope, job.kind, job.rows);
             return command(a, plan.id, null);
           });
