@@ -31,7 +31,18 @@ app
     // announces a change, so a background read starts, and fails, while the page's own read is still out
     // (found by Codex's re-review of bcafaa4).
     let overlap = 0;
+    let pendingHooks;
+    const holdHooks=()=>{pendingHooks=[]};
+    const releaseHooks=()=>{
+      const pending=pendingHooks;
+      pendingHooks=undefined;
+      for(const callback of pending)callback({cancel:false});
+    };
     session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      if (pendingHooks && ours(details.url) && new URL(details.url).pathname==="/api/hooks") {
+        pendingHooks.push(callback);
+        return;
+      }
       if (overlap && ours(details.url) && new URL(details.url).pathname === "/api/v1/workbench/launchers") {
         if (overlap++ === 1) {
           process.send?.("change");
@@ -97,7 +108,7 @@ app
       return app.exit(0);
     }
     if(process.env.UI_PREVIEW_AGENTS){
-      await require("./agents.cjs")({run,wait,shot,sleep,w});
+      await require("./agents.cjs")({run,wait,shot,sleep,w,holdHooks,releaseHooks});
       return app.exit(0);
     }
     const failures = [];

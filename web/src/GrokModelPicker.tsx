@@ -6,7 +6,7 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import { UsageContext, Period } from "./AgentUsage.tsx";
 import { amount, aggregate } from "./agent-usage.ts";
 import { SessionInfo } from "./AgentWorkspace.tsx";
-import { nativeModes, preview, group, type resolveChoice, type Draft } from "./release-choice.ts";
+import { nativeModes, preview, group, type resolveChoice, type Draft, type Choice } from "./release-choice.ts";
 import { Button, CopyField, Disclosure, FieldMessage, Picker, TeamIcon, CheckIcon } from "./ui/index.ts";
 
 const descriptions: Record<string, string> = {
@@ -24,6 +24,15 @@ const coverage = {
   external: "Billed separately from the Grok subscription.",
   unknown: "Check your plan. Coverage is unverified.",
 };
+
+// Models on one installation can have different review deadlines. Show the
+// first expiry here, then the exact model's deadline in Integration details.
+function setupDetail(c: Choice, candidates: Choice[]) {
+  const dates = candidates.filter((other) => group(other) === group(c)).map((other) => other.expires);
+  const earliest = Math.min(...dates);
+  const label = dates.some((date) => date !== earliest) ? "First review expires " : "Reviewed until ";
+  return [c.workspace.split(/[\\/]/).at(-1)?.slice(0, 32), "…" + c.account.slice(-6), "v" + c.version, label + new Date(earliest).toLocaleString()].join(" · ");
+}
 
 export function ReleaseFields({
   releases,
@@ -129,7 +138,7 @@ export function ReleaseFields({
           options={groups.map((c, i) => ({
             id: group(c),
             label: "Setup " + (i + 1) + " · " + c.tenant,
-            detail: c.workspace.split(/[\\/]/).at(-1)?.slice(0, 32) + " · …" + c.account.slice(-6),
+            detail: setupDetail(c, candidates),
           }))}
           onChange={(id) => change(preview(allowed, revision, mode, id))}
         />

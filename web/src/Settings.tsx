@@ -13,7 +13,7 @@
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
-import { AgentPage, AgentWorkspace, useAgentDraft } from "./AgentWorkspace.tsx";
+import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
@@ -1772,81 +1772,83 @@ function LauncherCard({
             : "The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed."}
         </Notice>
       )}
-      <CardSection>
-        <form
-          className="ui-form-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (open) {
-              if (session.key) onOpenSession(session.key);
-              return;
-            }
-            if (native || locked || recovery || starting || !workspace.trim()) return;
-            void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
-          }}
-        >
-          {!native && (
-            <FolderField
-              label={profile ? "Folder used as a label" : "Workspace folder"}
-              name="workspace"
-              placeholder="Full path, such as D:\work\project"
-              value={folder}
-              onChange={(event) => setWorkspace(event.target.value)}
-              readOnly={open}
-              disabled={busy !== null || starting}
-            />
-          )}
-          <Actions>
-            {native && !open ? (
-              <Confirm
-                key={profile?.revision + (locked ? "-locked" : "-ready")}
-                label={opening ? "Opening…" : "Open hosted session"}
-                disabled={!!locked || busy !== null || !!session}
-                question={
-                  <>
-                    {launcher.integration === "grok-acp" && modelCost(native.model)} Start {native.model} as{" "}
-                    <bdi>
-                      {native.account} · {native.tenant}
-                    </bdi>
-                    ?{" "}
-                    {native.mode
-                      ? nativeModes[native.mode] +
-                        ". " +
-                        (native.mode === "collaboration" || native.mode === "team" ? "Approved agents can initiate billable turns. " : "") +
-                        "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
-                      : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
-                    Agent Connector cannot cap charges.
-                  </>
-                }
-                confirmLabel="Start session"
-                onConfirm={() => {
-                  if (locked || session || busy || native.expires <= Date.now()) return;
-                  return run("open", () => api.openLaunched(launcher.id, native.workspace, profile?.revision, true));
-                }}
+      <SessionActions visible={!!native && !!session}>
+        <CardSection>
+          <form
+            className="ui-form-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (open) {
+                if (session.key) onOpenSession(session.key);
+                return;
+              }
+              if (native || locked || recovery || starting || !workspace.trim()) return;
+              void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
+            }}
+          >
+            {!native && (
+              <FolderField
+                label={profile ? "Folder used as a label" : "Workspace folder"}
+                name="workspace"
+                placeholder="Full path, such as D:\work\project"
+                value={folder}
+                onChange={(event) => setWorkspace(event.target.value)}
+                readOnly={open}
+                disabled={busy !== null || starting}
               />
-            ) : (
-              <Button
-                type="submit"
-                variant={locked && !open ? "secondary" : "primary"}
-                busy={opening}
-                disabled={!opening && (!!recovery || busy !== null || (!native && !folder.trim()) || (!open && locked))}
-              >
-                {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
-              </Button>
             )}
-            {session && (
-              <Button
-                busy={busy === "close"}
-                disabled={busy !== null && busy !== "close"}
-                onClick={() => void run("close", () => api.closeLaunched(launcher.id))}
-              >
-                {busy === "close" ? "Closing…" : "Close session"}
-              </Button>
-            )}
-          </Actions>
-        </form>
-        {error && <Notice tone="danger">{error}</Notice>}
-      </CardSection>
+            <Actions>
+              {native && !open ? (
+                <Confirm
+                  key={profile?.revision + (locked ? "-locked" : "-ready")}
+                  label={opening ? "Opening…" : "Open hosted session"}
+                  disabled={!!locked || busy !== null || !!session}
+                  question={
+                    <>
+                      {launcher.integration === "grok-acp" && modelCost(native.model)} Start {native.model} as{" "}
+                      <bdi>
+                        {native.account} · {native.tenant}
+                      </bdi>
+                      ?{" "}
+                      {native.mode
+                        ? nativeModes[native.mode] +
+                          ". " +
+                          (native.mode === "collaboration" || native.mode === "team" ? "Approved agents can initiate billable turns. " : "") +
+                          "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
+                        : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
+                      Agent Connector cannot cap charges.
+                    </>
+                  }
+                  confirmLabel="Start session"
+                  onConfirm={() => {
+                    if (locked || session || busy || native.expires <= Date.now()) return;
+                    return run("open", () => api.openLaunched(launcher.id, native.workspace, profile?.revision, true));
+                  }}
+                />
+              ) : (
+                <Button
+                  type="submit"
+                  variant={locked && !open ? "secondary" : "primary"}
+                  busy={opening}
+                  disabled={!opening && (!!recovery || busy !== null || (!native && !folder.trim()) || (!open && locked))}
+                >
+                  {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
+                </Button>
+              )}
+              {session && (
+                <Button
+                  busy={busy === "close"}
+                  disabled={busy !== null && busy !== "close"}
+                  onClick={() => void run("close", () => api.closeLaunched(launcher.id))}
+                >
+                  {busy === "close" ? "Closing…" : "Close session"}
+                </Button>
+              )}
+            </Actions>
+          </form>
+          {error && <Notice tone="danger">{error}</Notice>}
+        </CardSection>
+      </SessionActions>
       {(launcher.limits || launcher.duration) && (
         <CardSection>
           <LauncherLimits key={String((launcher.duration ?? launcher.limits)?.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
@@ -1962,18 +1964,24 @@ function AgentCard({
       )}
       {hook && (
         <SettingRow id={id} label="Receive approval requests" help="Answer this agent’s permission requests in Agent Connector.">
-          <Switch
-            checked={pending?.enabled ?? current}
-            state={hook.status?.error ? "Can't read" : hook.status?.outdated && !pending ? "Update" : true}
-            labelledBy={id}
-            describedBy={id + "-help"}
-            disabled={busy || !hook.status || !!hook.status.error}
-            onChange={(enabled) => {
-              setReview(false);
-              setDraft(enabled === current ? undefined : { base, enabled });
-            }}
-            title={hook.status?.error ?? undefined}
-          />
+          {!hook.status ? (
+            <span className="ui-switch-state" role="status">
+              Reading…
+            </span>
+          ) : (
+            <Switch
+              checked={pending?.enabled ?? current}
+              state={hook.status?.error ? "Can't read" : hook.status?.outdated && !pending ? "Update" : true}
+              labelledBy={id}
+              describedBy={id + "-help"}
+              disabled={busy || !!hook.status.error}
+              onChange={(enabled) => {
+                setReview(false);
+                setDraft(enabled === current ? undefined : { base, enabled });
+              }}
+              title={hook.status?.error ?? undefined}
+            />
+          )}
         </SettingRow>
       )}
       {approvalsNote && <CardHelp>{approvalsNote}</CardHelp>}

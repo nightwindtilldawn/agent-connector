@@ -39,7 +39,7 @@ export function Period() {
     </Menu>
   );
 }
-function Trend({ rows }: { rows: ModelUsage[] }) {
+function Trend({ rows, decorative = false }: { rows: ModelUsage[]; decorative?: boolean }) {
   const { edges } = useContext(UsageContext),
     id = useId();
   if (!rows.length) return null;
@@ -50,8 +50,13 @@ function Trend({ rows }: { rows: ModelUsage[] }) {
   return (
     <svg
       className="agent-trend"
-      role="img"
-      aria-label={"Recorded tokens, " + (edges.length > 8 && edges.length < 30 ? "hourly" : "daily") + ". " + points.map((p) => p ?? "unknown").join(", ")}
+      role={decorative ? undefined : "img"}
+      aria-hidden={decorative || undefined}
+      aria-label={
+        decorative
+          ? undefined
+          : "Recorded tokens, " + (edges.length > 8 && edges.length < 30 ? "hourly" : "daily") + ". " + points.map((p) => p ?? "unknown").join(", ")
+      }
       viewBox="0 0 100 36"
     >
       <defs>
@@ -106,7 +111,7 @@ export function UsageCard({ agent, title, filter }: { agent: string; title: stri
           <strong>API usage</strong>
           <small>{filter ? modelName(filter) : "All models"}</small>
         </span>
-        <Trend rows={displayed} />
+        <Trend rows={displayed} decorative />
         <span>
           <small>Requests</small>
           <strong>{amount(summary?.requests)}</strong>

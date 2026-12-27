@@ -158,7 +158,8 @@ const nativeReleases={
     return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
   },
   view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
-    ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true}))]}),
+    ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true})),
+    ...(args["agents-only"]?[{...candidate,setup:"second-install",id:"earlier",mode:"owner",version:"2.0.9",expires:candidate.expires-1000,qualified:true}]:[])]}),
   startupDecision(input){
     if(input.enable && (selected!=="team" || input.binding!=="preview-only" || !input.acceptCharges ||
       input.consent!==followups.get("team").view(true).profile.revision)) throw Error("Wrong preview consent.");
@@ -176,12 +177,13 @@ const nativeReleases={
     selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
+const activePreview = { id:"antigravity-acp-owner",integration:"antigravity-acp",name:"Antigravity CLI",help:"Preview only" };
 const secondReleases={
   revision:()=>"second-preview",
-  view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
+  view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:args["agents-only"]?"second-owner":null,choices:["owner","coding","collaboration"].map((mode)=>
     ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
-  active:()=>undefined,
-  status:()=>undefined,
+  active:()=>args["agents-only"]?{info:activePreview,view:()=>({...activePreview,session:{state:"open",key:"antigravity-acp:example",workspace:candidate.workspace}})}:undefined,
+  status:()=>({...candidate,model:"sample-model",mode:"owner",current:true,billingReady:true}),
   async change(){},
 };
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });

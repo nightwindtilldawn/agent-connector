@@ -1,5 +1,5 @@
 // Synthetic engine only. No real session launches, trust updates or billing writes.
-module.exports = async ({ run, wait, shot, sleep, w }) => {
+module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) => {
   const failures = [];
   const key = (code) => {
     w.webContents.sendInputEvent({ type: "keyDown", keyCode: code });
@@ -22,10 +22,24 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
   for (const theme of ["dark", "light"]) {
     w.setSize(1300, 900);
     w.webContents.setZoomFactor(1);
+    holdHooks();
     await run('localStorage.setItem("theme","' + theme + '");location.reload();void 0');
     await sleep(480);
     await click("document.querySelector('[aria-label=Settings]')");
     await click("document.querySelector('#settings-tab-agents')");
+    for (const name of ["claude", "codex"]) {
+      await page(name);
+      await wait(active + ".querySelector('.ui-switch-state[role=status]')?.innerText==='Reading…'", "Hook state is unknown during the initial read");
+      if (await run(active + ".querySelector('[role=switch]')!==null")) throw Error("Unreported hook state was presented as a switch");
+    }
+    releaseHooks();
+    await wait(active + ".querySelector('[aria-labelledby=agent-codex-approvals]')");
+    await page("antigravity");
+    await wait(button("Close session"));
+    const visible = await run(
+      "[" + button("Go to session") + "," + button("Close session") + "].every(b=>b?.getClientRects().length&&!b.disabled&&!b.closest('details'))",
+    );
+    if (!visible || (await run(active + ".querySelector('.agent-details').open"))) throw Error("Active hosted controls hidden in details");
     await wait("document.querySelector('[aria-labelledby=grok-acp-startup]')");
     await page("grok");
     const auto = active + ".querySelector('[aria-labelledby=grok-acp-startup]')";
@@ -33,6 +47,25 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
     await wait(button("Load account models"));
     await wait(active + ".querySelector('.agent-trend')");
     await shot(theme + "-overview");
+    await click(active + ".querySelector('[name=grok-mode]')");
+    await click(active + ".querySelector('[role=option][value=owner]')");
+    await click(active + ".querySelector('[name=grok-setup]')");
+    await wait(active + ".querySelectorAll('[role=option]').length===2");
+    const setupNames = await run("[..." + active + ".querySelectorAll('[role=option]')].map(b=>b.innerText)");
+    if (
+      !setupNames.every((s) => s.includes("Reviewed until")) ||
+      !setupNames.some((s) => s.includes("v2.0.9")) ||
+      !setupNames.some((s) => s.includes("v2.1.0"))
+    )
+      throw Error("Setups lack review dates or versions");
+    await shot(theme + "-setups");
+    await click(active + ".querySelector('[role=option][value=second-install]')");
+    await click(button("Save changes"));
+    await wait("document.querySelector('dialog[open]')?.innerText.includes('2.0.9')");
+    key("Escape");
+    await wait("!document.querySelector('dialog[open]')");
+    await click(button("Cancel"));
+    await wait(button("Load account models"));
     for (const [before, after] of [
       ["Last 7 days", "Today"],
       ["Today", "Last 30 days"],
@@ -42,6 +75,12 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
       await click("[...document.querySelectorAll('[role^=menuitem]')].find(b=>b.textContent.includes('" + after + "'))");
       await wait(active + ".querySelector('.agent-trend')");
       await wait(button(after));
+      if (after === "Last 30 days") {
+        const tree = await w.webContents.debugger.sendCommand("Accessibility.getFullAXTree");
+        const name = tree.nodes.find((n) => n.role?.value === "button" && n.name?.value?.startsWith("API usage"))?.name?.value;
+        if (!name?.includes("Tokens") || !name.includes("Requests") || !name.includes("Extra cost") || /Recorded tokens|unknown/.test(name))
+          throw Error("No compact usage summary: " + name);
+      }
     }
     await run("document.querySelector('.agent-nav [data-agent=grok]').focus()");
     key("Right");
@@ -83,7 +122,10 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
     key("Escape");
     await wait("!document.querySelector('dialog[open]')");
     await click(button("API usage"));
-    await wait("document.querySelector('dialog[open]').innerText.includes('42% used at last reading') && document.querySelector('dialog[open]').innerText.includes('Account refresh failed')","Cached quota is marked stale");
+    await wait(
+      "document.querySelector('dialog[open]').innerText.includes('42% used at last reading') && document.querySelector('dialog[open]').innerText.includes('Account refresh failed')",
+      "Cached quota is marked stale",
+    );
     await shot(theme + "-usage");
     await click("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('By session type'))");
     await shot(theme + "-sessions");
@@ -116,25 +158,25 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
         if (zoom === 1 || agent === "grok") await shot(label);
       }
     }
-    w.setSize(1300,900);
+    w.setSize(1300, 900);
     w.webContents.setZoomFactor(1);
     await page("claude");
-    const hook=active+".querySelector('[aria-labelledby=agent-claude-approvals]')";
-    const before=await run(hook+".getAttribute('aria-checked')");
+    const hook = active + ".querySelector('[aria-labelledby=agent-claude-approvals]')";
+    const before = await run(hook + ".getAttribute('aria-checked')");
     await click(hook);
-    await wait(hook+".getAttribute('aria-checked')!=='"+before+"'");
+    await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
-    const go=button("Go to session");
-    await run("for(const d of "+active+".querySelectorAll('details'))d.open=true; void 0");
+    const go = button("Go to session");
+    await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
     await click(go);
-    const dialogButton=text=>"[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('"+text+"'))";
+    const dialogButton = (text) => "[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('" + text + "'))";
     await click(dialogButton("Keep editing"));
     await page("claude");
-    await wait(hook+".getAttribute('aria-checked')!=='"+before+"'");
+    await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
     await click(go);
     await click(dialogButton("Discard changes"));
-    await wait("!document.querySelector('.modal.settings')","Guarded session navigation");
+    await wait("!document.querySelector('.modal.settings')", "Guarded session navigation");
   }
   if (failures.length) throw Error(JSON.stringify(failures));
   console.log("Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");

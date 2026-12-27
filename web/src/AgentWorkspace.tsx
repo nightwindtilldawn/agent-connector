@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, type ReactNode, type RefObject } from "react";
 import type { RegistryView, AgentUsage } from "../../src/api-types.ts";
 import { api, type QuotaReading } from "./api.ts";
@@ -172,6 +173,14 @@ export function SessionInfo() {
   );
 }
 
+// Keep one launcher and one set of event handlers even when a hosted session
+// starts or ends while its integration details are collapsed.
+const SessionSlot = createContext<HTMLElement | null>(null);
+export function SessionActions({ visible, children }: { visible: boolean; children: ReactNode }) {
+  const target = useContext(SessionSlot);
+  return visible && target ? createPortal(children, target) : children;
+}
+
 export function AgentPage({
   agent,
   title,
@@ -193,6 +202,7 @@ export function AgentPage({
   details: ReactNode;
   footer?: ReactNode;
 }) {
+  const [sessionSlot, setSessionSlot] = useState<HTMLDivElement | null>(null);
   const registry = useContext(AccountContext);
   const accounts = registry?.accounts.filter((a) => a.agent === agent) ?? [];
   const plan =
@@ -223,6 +233,7 @@ export function AgentPage({
           </div>
         </div>
         <div className="agent-body">
+          <div className="agent-session-actions" ref={setSessionSlot} />
           {fields ?? (
             <>
               <div className="agent-heading">
@@ -273,7 +284,7 @@ export function AgentPage({
                 {i.displayHarness ?? i.harness} · {i.version} · {i.state}
               </CardHelp>
             ))}
-            {details}
+            <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
           </Disclosure>
         </div>
       </div>

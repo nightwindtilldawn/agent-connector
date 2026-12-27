@@ -22,6 +22,7 @@
 .agent-hero h3+span{display:flex;align-items:center;gap:var(--space-2);color:var(--color-fg-secondary)}
 .agent-mark{display:grid;place-items:center;width:54px;height:54px;flex:none;background:var(--color-bg-canvas);border:1px solid var(--color-border-subtle);border-radius:var(--radius-2xl)}
 .agent-body{display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-4) var(--agent-pad) var(--space-7)}
+.agent-session-actions:empty{display:none}
 .agent-heading,.agent-footer{display:flex;gap:var(--gap-controls);justify-content:space-between;align-items:center;flex-wrap:wrap}
 .agent-heading,.agent-body strong,.agent-report strong{font-weight:var(--font-weight-semibold)}
 .agent-heading .ui-button{font-weight:var(--font-weight-regular);color:var(--color-fg-muted)}
