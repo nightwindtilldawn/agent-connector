@@ -1,0 +1,56 @@
+{
+  "experiment": "ci-loops",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "a worker who never manages is told as often as allowed, then once more",
+      "held": true,
+      "measured": {
+        "ci-failed": 3,
+        "ci-escalated": 1
+      }
+    },
+    {
+      "what": "two failures in turns are bounded for each check (baseline: one word a round)",
+      "held": true,
+      "measured": {
+        "ci-failed": 6,
+        "ci-verified": 23,
+        "ci-escalated": 2,
+        "baseline": 24
+      }
+    },
+    {
+      "what": "one who manages is told of it, and nothing is escalated",
+      "held": true,
+      "measured": {
+        "ci-failed": 3,
+        "ci-verified": 1
+      }
+    }
+  ],
+  "results": {
+    "rounds": 24,
+    "allowed": 3,
+    "told": {
+      "never": {
+        "ci-failed": 3,
+        "ci-escalated": 1
+      },
+      "in turns": {
+        "ci-failed": 6,
+        "ci-verified": 23,
+        "ci-escalated": 2
+      },
+      "the third time": {
+        "ci-failed": 3,
+        "ci-verified": 1
+      }
+    }
+  }
+}

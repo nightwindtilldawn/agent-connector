@@ -1,0 +1,69 @@
+{
+  "experiment": "ci-load",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "an hour of passes stays far under GitHub's 5,000 requests (baseline: one request for each branch)",
+      "held": true,
+      "measured": {
+        "perHour": 434,
+        "baseline": 6000
+      }
+    },
+    {
+      "what": "the engine never pauses long",
+      "held": true,
+      "measured": {
+        "first": 20.9
+      }
+    },
+    {
+      "what": "one new run costs its own requests only",
+      "held": true,
+      "measured": 9
+    }
+  ],
+  "results": {
+    "first": {
+      "ms": 176.5,
+      "cpuMs": 47,
+      "longestPauseMs": 20.9,
+      "programs": 4,
+      "requests": 52
+    },
+    "quiet": {
+      "ms": {
+        "n": 30,
+        "median": 134.2,
+        "p95": 158.2,
+        "max": 167.5
+      },
+      "requests": {
+        "n": 30,
+        "median": 7,
+        "p95": 7,
+        "max": 14
+      },
+      "longestPauseMs": {
+        "n": 30,
+        "median": 15.8,
+        "p95": 16.2,
+        "max": 16.3
+      }
+    },
+    "one": {
+      "ms": 127.1,
+      "cpuMs": 47,
+      "longestPauseMs": 15.3,
+      "programs": 4,
+      "requests": 9
+    },
+    "perHour": 434,
+    "baselinePerHour": 6000
+  }
+}

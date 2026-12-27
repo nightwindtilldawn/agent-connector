@@ -68,10 +68,10 @@ export interface Known {
 export function classify(run: Outcome, known: Known): { class: CiClass; why: string; evidence: string[] } {
   const evidence = run.evidence ?? [];
   const as = (c: CiClass, why: string, named = evidence) => ({ class: c, why, evidence: named });
-  if (known.passedAgain) return as("flaky", "Another attempt of the same run passed.");
   if (run.conclusion === "startup_failure") return as("infrastructure", "The run never began.");
   if (run.machine) return as("infrastructure", "The machine or the network ended it.");
   if (run.step && MACHINE_STEP.test(run.step)) return as("infrastructure", `It failed at "${run.step}", before anything of the project ran.`);
+  if (known.passedAgain) return as("flaky", "Another attempt of the same run passed.");
   const { target } = known;
   if (target && !target.passed) {
     const theirs = target.evidence ?? [];

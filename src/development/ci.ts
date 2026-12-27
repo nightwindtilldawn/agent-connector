@@ -13,6 +13,7 @@ import { AuditLog } from "../messaging/audit.ts";
 import { writeTransaction } from "../transaction.ts";
 import type { BranchRow, Branches } from "./branches.ts";
 import { classify, follows, type Known, type Outcome, readLog } from "./ci-rules.ts";
+import { sideBySide } from "./git.ts";
 import type { Notices } from "./notices.ts";
 import type { DevelopmentProjects } from "./settings.ts";
 import type { CiClass, CiSummary, FailureView } from "./types.ts";
@@ -55,8 +56,9 @@ export interface LocalResult {
   tail: string;
 }
 
-/** The most logs read in one pass. The others are read in the next. */
-const LOGS = 10;
+/** The most logs read in one pass, and at once. The others are read in the next. */
+const LOGS = 40;
+const AT_ONCE = 5;
 const LOG_TRIES = 3;
 /** A run that was asked for again is waited for this long, and then its failure is told as it is. */
 export const AGAIN_MS = 15 * 60_000;
@@ -190,12 +192,15 @@ export class CiMonitor {
           throw error;
         }
       }
+      // Only what is asked about now: the last attempt, of a commit that is looked at.
       const unread = this.db
         .prepare(
-          "SELECT * FROM development_runs WHERE project = ? AND source = ? AND state = 'failed' AND evidence IS NULL ORDER BY at DESC, run, attempt, name LIMIT ?",
+          `SELECT * FROM development_runs r WHERE project = ? AND source = ? AND state = 'failed' AND evidence IS NULL AND commit_id IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM development_runs l WHERE l.project = r.project AND l.source = r.source AND l.run = r.run AND l.name = r.name AND l.attempt > r.attempt)
+           ORDER BY at DESC, run, name LIMIT ?`,
         )
-        .all(project, source.id, LOGS) as unknown as RunRow[];
-      for (const r of unread) {
+        .all(project, source.id, JSON.stringify([...commits]), LOGS) as unknown as RunRow[];
+      await sideBySide(unread, AT_ONCE, async (r) => {
         const at = `${name} ${r.run} ${r.attempt} ${r.name}`;
         const log = await source.log(project, { ...r, commit: r.commit_id, startedAt: r.started_at, endedAt: r.ended_at }).catch(() => {
           // The service just answered, so it is this log that is missing: it is asked for a few times, and then done without.
@@ -203,12 +208,12 @@ export class CiMonitor {
           this.unread.set(at, tries);
           return tries < LOG_TRIES ? null : { named: [], machine: null };
         });
-        if (!log) continue;
+        if (!log) return;
         this.unread.delete(at);
         this.db
           .prepare("UPDATE development_runs SET evidence = ?, machine = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?")
           .run(JSON.stringify(log.named), log.machine, project, source.id, r.run, r.attempt, r.name);
-      }
+      });
       const pulls = await source.pulls?.(project);
       if (pulls) {
         const link = this.db.prepare("UPDATE development_branches SET pull = ? WHERE project = ? AND ref = ? AND pull IS NOT ?");
@@ -297,7 +302,7 @@ export class CiMonitor {
               f,
               same ? "excused" : "verified",
               same ? "The same commit passed when it was run again." : `Commit ${branch.commit_id.slice(0, 8)} passes it.`,
-              same ? "flaky" : f.class,
+              same && f.class !== "infrastructure" ? "flaky" : f.class,
             );
             this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky: same });
             changed = true;
@@ -343,7 +348,7 @@ export class CiMonitor {
       .get(branch.id, run.source, run.name) as FailureRow | undefined;
     // Judged already, and closed: what was excused isn't looked at again.
     if (!before && prior && prior.commit_id === run.commit_id && prior.run === run.run && Number(prior.attempt) === Number(run.attempt)) return undefined;
-    const verdict = classify(outcome(run), this.known(project, branch, run, target));
+    const verdict = this.judge(project, branch, run, target);
     const now = this.clock();
     const excused = verdict.class === "flaky" || verdict.class === "pre-existing";
     const id = before?.id ?? `df-${randomUUID().slice(0, 12)}`;
@@ -370,6 +375,19 @@ export class CiMonitor {
           ...([prior?.state === "verified" ? Number(prior.corrections) + 1 : 0, excused ? "excused" : "open", now, now, excused ? now : null] as const),
         );
     return excused ? undefined : this.failure(id);
+  }
+
+  /** What a failed run means. Where a machine ended it, an earlier attempt of the same run may have said more. */
+  private judge(project: string, branch: BranchRow, run: RunRow, target: string | null) {
+    const known = this.known(project, branch, run, target);
+    const verdict = classify(outcome(run), known);
+    if (verdict.class !== "infrastructure") return verdict;
+    const earlier = this.db
+      .prepare(
+        `SELECT * FROM development_runs WHERE project = ? AND source = ? AND run = ? AND name = ? AND attempt < ? AND state = 'failed' AND evidence IS NOT NULL ORDER BY attempt DESC`,
+      )
+      .all(project, run.source, run.run, run.name, run.attempt) as unknown as RunRow[];
+    return earlier.map((r) => classify(outcome(r), known)).find((v) => v.class !== "infrastructure") ?? verdict;
   }
 
   private known(project: string, branch: BranchRow, run: RunRow, target: string | null): Known {
