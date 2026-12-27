@@ -282,6 +282,13 @@ app
                 await wait(button("Use model")+".disabled && "+picker+".innerText.includes('billed separately')","external billing before selection");
                 await run(model+".scrollIntoView({block:'center'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-cursor-external`);
+                const reviewCommand=await run(`[...${picker}.querySelectorAll('code')].map(el=>el.textContent).find(s=>s.includes(' --model gpt-5.4'))`);
+                if (!reviewCommand?.includes(" --client 'C:\\Example\\Grok Build\\grok.exe' --workspace 'D:\\Example\\Workspace'")) failures.push("Missing reviewed installation or workspace");
+                await run(`${select}.value='trial'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(model+".value==='grok-4.7'", "trial reset");
+                if(await run(model+".options.length!==2 || !!"+button("Refresh account models"))) failures.push("Trial inherited conversation discovery");
+                await run(`${select}.value='team'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(model+".options.length===8","Team account list");
                 await chooseModel("grok-4.6");
                 if(!await run(button("Use model")+".disabled && "+picker+".innerText.includes('separate review')")) failures.push("Discovery inherited approval");
                 await chooseModel("grok-4.7");

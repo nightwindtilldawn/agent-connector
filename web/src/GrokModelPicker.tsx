@@ -41,7 +41,7 @@ export function GrokModelPicker({
   const groups = [...new Map(candidates.map((c) => [group(c), c])).values()];
   const scope = candidates.filter((c) => group(c) === setup);
   const anchor = scope[0];
-  const names = [...new Set([...scope.map((c) => c.model), ...(anchor && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
+  const names = [...new Set([...scope.map((c) => c.model), ...(anchor?.mode && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
   const labels = names.map(modelName);
   const needsReview = anchor && model && !scope.some((c) => c.model === model);
   function chooseSetup(next: Choice[]) {
@@ -53,7 +53,7 @@ export function GrokModelPicker({
     setError("");
   }
   async function discover() {
-    if (!anchor || loading || disabled || startup?.enabled) return;
+    if (!anchor?.mode || loading || disabled || startup?.enabled) return;
     setBusy(true);
     setLoading(true);
     setError("");
@@ -169,7 +169,9 @@ export function GrokModelPicker({
                 anchor.mode +
                 " --model " +
                 model +
-                " --workspace '" +
+                " --client '" +
+                anchor.installation.replaceAll("'", "''") +
+                "' --workspace '" +
                 anchor.workspace.replaceAll("'", "''") +
                 "'"
               }

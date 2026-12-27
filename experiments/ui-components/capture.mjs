@@ -146,8 +146,8 @@ const nativeReleases={
     if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
     return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new"];
   },
-  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
-    ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
+    ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true}))]}),
   startupDecision(input){
     if(input.enable && (selected!=="team" || input.binding!=="preview-only" || !input.acceptCharges ||
       input.consent!==followups.get("team").view(true).profile.revision)) throw Error("Wrong preview consent.");
