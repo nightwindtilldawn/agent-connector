@@ -47,6 +47,7 @@ export function start(ctx, channel, options = {}) {
   const timers = new Set();
   const checkedIn = new Set();
   const queues = new Map();
+  const submitting = new Map();
   const asks = new Map();
   const calls = new Map();
   let answerTimer = null;
@@ -111,7 +112,8 @@ export function start(ctx, channel, options = {}) {
     }
   };
   const checkIn = (id) => {
-    write(folder("sessions", `${id}.json`), { at: now(), host, client: "deepseek-harness" });
+    const pending = [...submitting].filter(([, session]) => session === id).map(([prompt]) => prompt);
+    write(folder("sessions", `${id}.json`), { at: now(), host, client: "deepseek-harness", pending });
     checkedIn.add(id);
   };
   const end = (id) => {
@@ -135,6 +137,7 @@ export function start(ctx, channel, options = {}) {
     // Claimed before it is submitted, so a reload never submits it twice.
     const receipt = { id: prompt.id, at: prompt.at, expiresAt: prompt.expiresAt, takenAt };
     write(file, receipt);
+    submitting.set(prompt.id, sessionId);
     const became = (what) => quietly(() => write(file, { ...receipt, ...what }));
     const previous = queues.get(sessionId) ?? Promise.resolve();
     const next = previous
@@ -150,6 +153,7 @@ export function start(ctx, channel, options = {}) {
       );
     queues.set(sessionId, next);
     next.then(() => {
+      submitting.delete(prompt.id);
       if (queues.get(sessionId) === next) queues.delete(sessionId);
     });
   };

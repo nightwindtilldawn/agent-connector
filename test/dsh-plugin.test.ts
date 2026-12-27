@@ -39,6 +39,29 @@ function fakeHost() {
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
+test("a DeepSeek prompt still being submitted survives ordinary channel cleanup", async (t) => {
+  const dir = join(root, "channel-b");
+  const host = fakeHost();
+  const waiting = Promise.withResolvers<{ accepted: boolean }>();
+  host.ctx.get = () => ({ prompt: () => waiting.promise });
+  let now = Date.now();
+  const pluginHost = plugin.start(host.ctx, dir, { now: () => now, checkInMs: 60_000, promptPollMs: 60_000 });
+  t.after(() => pluginHost.stop());
+  const channel = new ClaudeChannel(dir);
+  const left = channel.leave("session-1", "Long wait");
+  assert.ok("id" in left);
+  pluginHost.tick();
+  now += 2 * 60 * 60_000;
+  pluginHost.tick();
+  channel.tidy(now);
+  assert.equal(channel.read("session-1", left.id)?.state, "taken");
+  waiting.resolve({ accepted: true });
+  await settle();
+  pluginHost.tick();
+  assert.equal(channel.read("session-1", left.id)?.state, "started");
+  assert.equal(channel.submitting("session-1", left.id, now), false);
+});
+
 test("a session checks in, takes words left for it once, and says when it ends", async () => {
   const dir = join(root, "channel-a");
   const host = fakeHost();

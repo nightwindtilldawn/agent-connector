@@ -88,6 +88,8 @@ export const register: Register = (on) => {
     let busy = false;
     let ticks = 0;
     let last = "";
+    // An unresolved submit can be a long, genuine wait for the outer turn to finish.
+    const submitting = new Map<string, string>();
 
     $.clock.every(POLL_MS, () => {
       if (busy) return;
@@ -99,7 +101,8 @@ export const register: Register = (on) => {
           const now = await $.clock.now();
           if (ticks++ % CHECK_IN_EVERY === 0 || id !== last) {
             last = id;
-            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 2, features: ["stop"] }));
+            const pending = [...submitting].filter(([, session]) => session === id).map(([prompt]) => prompt);
+            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 2, features: ["stop"], pending }));
           }
           // Stop requests first: a click should take effect within a second, before anything new is submitted.
           const stops = `${channel}/stops/${id}`;
@@ -145,7 +148,7 @@ export const register: Register = (on) => {
           }
           waiting.sort((a, b) => Number(a.prompt.at) - Number(b.prompt.at));
           for (const { path, prompt } of waiting) {
-            const base = { id: prompt.id, at: prompt.at };
+            const base = { id: prompt.id, at: prompt.at, expiresAt: prompt.expiresAt };
             if (typeof prompt.expiresAt === "number" && prompt.expiresAt <= now) {
               await $.fs.write(path, JSON.stringify({ ...base, takenAt: now, refused: "expired" }));
               continue;
@@ -159,13 +162,24 @@ export const register: Register = (on) => {
             };
             // Never await it here: it waits for the session to be idle, and the
             // check-ins must go on meanwhile.
-            void $.prompt.submit({ text: String(prompt.text), asUser: true }).then(
-              async (result) => {
+            const submit = async () => {
+              if (typeof prompt.id === "string") submitting.set(prompt.id, id);
+              try {
+                let result: unknown;
+                try {
+                  result = await $.prompt.submit({ text: String(prompt.text), asUser: true });
+                } catch (error) {
+                  return await settle({ refused: String(error) });
+                }
                 const dropped = (result as { drop?: unknown }).drop;
                 await settle(dropped === undefined ? { startedAt: await $.clock.now() } : { refused: String(dropped) });
-              },
-              (error) => settle({ refused: String(error) }),
-            );
+              } catch {
+                // A lost result after submission is not a refusal.
+              } finally {
+                if (typeof prompt.id === "string") submitting.delete(prompt.id);
+              }
+            };
+            void submit();
           }
         } catch {
           // One failed pass is tried again on the next tick.

@@ -13,6 +13,8 @@ async function host(files = new Map<string, string>()) {
     session: "s",
     now: 1_000,
     aborts: [] as string[],
+    submits: [] as string[],
+    result: Promise.withResolvers<{ drop?: string }>(),
     afterClaim: undefined as (() => Promise<void>) | undefined,
     tick: () => {},
   };
@@ -26,6 +28,12 @@ async function host(files = new Map<string, string>()) {
       },
     },
     turn: { abort: async (e: { turnId: string }) => state.aborts.push(e.turnId) },
+    prompt: {
+      submit: ({ text }: { text: string }) => {
+        state.submits.push(text);
+        return state.result.promise;
+      },
+    },
     fs: {
       read: async (path: string) => (path === "plugin/channel.json" ? JSON.stringify({ channel: "fake" }) : files.get(path)),
       list: async (dir: string) => [...files.keys()].filter((p) => p.startsWith(dir + "/")).map((p) => ({ kind: "file", name: p.slice(dir.length + 1) })),
@@ -55,6 +63,35 @@ async function host(files = new Map<string, string>()) {
       return JSON.parse(files.get(path) ?? "null");
     },
   };
+}
+
+for (const mode of ["accepted", "refused", "expired"]) {
+  test(`claimed prompts preserve expiry until settlement and are never submitted twice on reload (${mode})`, async () => {
+    const h = await host();
+    const path = "fake/prompts/s/m-1.json";
+    const expiresAt = mode === "expired" ? 999 : 3_600_000;
+    h.files.set(path, JSON.stringify({ id: "m-1", at: 500, text: "synthetic", expiresAt }));
+    const receipt = () => JSON.parse(h.files.get(path)!);
+    await h.poll();
+    assert.deepEqual(h.state.submits, mode === "expired" ? [] : ["synthetic"]);
+    assert.equal(receipt().expiresAt, expiresAt);
+    assert.equal(receipt().takenAt, 1_000);
+    assert.equal(receipt().text, undefined);
+    const reloaded = await host(h.files);
+    await reloaded.poll();
+    assert.deepEqual(reloaded.state.submits, []);
+    if (mode === "expired") return assert.equal(receipt().refused, "expired");
+    h.state.now = 90_000_000;
+    for (let i = 0; i < 5; i++) await h.poll();
+    assert.deepEqual(JSON.parse(h.files.get("fake/sessions/s.json")!).pending, ["m-1"]);
+    h.state.result.resolve(mode === "accepted" ? {} : { drop: "busy" });
+    await setImmediate();
+    if (mode === "accepted") assert.equal(receipt().startedAt, h.state.now);
+    else assert.equal(receipt().refused, "busy");
+    assert.equal(receipt().expiresAt, expiresAt);
+    for (let i = 0; i < 5; i++) await h.poll();
+    assert.deepEqual(JSON.parse(h.files.get("fake/sessions/s.json")!).pending ?? [], []);
+  });
 }
 
 test("Stop claims once and stops only the still-running outer turn, including across a reload", async () => {
