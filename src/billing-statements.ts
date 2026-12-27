@@ -104,18 +104,20 @@ export class BillingStatements {
       if (through === previous.through && previous.revision === revision && previous.reported === cents) return "replay";
       throw Error("Stale or conflicting provider statement.");
     }
-    pending.set(key, { provider, through, revision, cents });
-    requireSync(db);
-    const outcome = writeTransaction(db, () => {
-      const row = db
-        .prepare(`SELECT COUNT(*) AS prompts, COUNT(*) FILTER(WHERE g.disputed OR
+    const row = db
+      .prepare(`SELECT COUNT(*) AS prompts, COUNT(*) FILTER(WHERE g.disputed OR
           (g.completed IS NULL AND t.charged IS NULL) OR g.completed>? OR (t.charged IS NOT NULL AND t.observed>?)) AS incomplete,
           COALESCE(SUM(t.charged),0) AS confirmed, COALESCE(SUM(g.micros),0) AS total
         FROM billing_gateway_prompts g JOIN billing_tasks t ON t.id=g.task
         WHERE t.provider=? AND g.scope=? AND t.month=? AND t.opened<=?`)
-        .get(through, through, provider, scope, month, through)!;
-      // Never interpret a missing receipt, a prompt straddling the cutoff or another account as zero.
-      if (!row.prompts || row.incomplete) return "deferred";
+      .get(through, through, provider, scope, month, through)!;
+    // Never interpret a missing receipt, a prompt straddling the cutoff or another account as zero.
+    if (!row.prompts || row.incomplete) return "deferred";
+    // A deferred period must neither create a pause nor erase a prior
+    // comparable statement that still needs to commit.
+    pending.set(key, { provider, through, revision, cents });
+    requireSync(db);
+    const outcome = writeTransaction(db, () => {
       const confirmed = Number(row.confirmed);
       const micros = Number(row.total) + confirmed * microsPerCent;
       const { difference, tolerance, paused } = compareStatement(Math.round(micros / microsPerCent), cents, policy);
@@ -131,8 +133,7 @@ export class BillingStatements {
       );
       return result;
     });
-    if (outcome === "deferred" && prior) pending.set(key, prior);
-    else pending.delete(key);
+    pending.delete(key);
     return outcome;
   }
 

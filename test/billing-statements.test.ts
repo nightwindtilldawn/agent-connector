@@ -379,3 +379,48 @@ test("automatic discrepancy recovery cannot undo a desktop owner pause or spend 
   assert.equal(f.state().gateway?.budgetCents, 16);
   assert.ok("error" in (await f.run()));
 });
+
+for (const failure of ["batch", "sync", "queue"])
+  test("unprocessed late usage cannot hide a dispute after " + failure + " failure", async (t) => {
+    const f = fixture(t);
+    const task = await f.finish();
+    const open = await f.open();
+    async function interrupt(input: number) {
+      const batch: Promise<unknown>[] = [];
+      if (failure === "batch") {
+        f.db.exec("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON audit_log WHEN NEW.outcome='held' BEGIN SELECT RAISE(ROLLBACK,'offline'); END");
+        batch.push(f.requests.forward(attempt(open), current, send));
+      } else if (failure === "sync") f.db.exec("PRAGMA synchronous=NORMAL");
+      else for (let i = 0; i < 128; i++) batch.push(f.requests.report(task, "first", usage(task)));
+      batch.push(f.requests.report(task, "first", usage(task, input)));
+      const results = await Promise.all(batch);
+      assert.equal(results.at(-1), "unavailable");
+      if (failure === "batch") f.db.exec("DROP TRIGGER fail_hold");
+      if (failure === "sync") f.db.exec("PRAGMA synchronous=FULL");
+    }
+    await interrupt(100);
+    assert.equal(f.state().blocked, false);
+    await interrupt(99);
+    assert.equal(f.state().blocked, true);
+    assert.equal(await new Billing(f.db).requests.forward(attempt(open), current, send), "blocked");
+  });
+
+test("a failed sync check cannot wedge an unrelated month or forget a comparable interruption", async (t) => {
+  const f = fixture(t);
+  await f.finish();
+  const s = f.statement(60);
+  const empty = { ...s, month: "2025-12", through: Date.UTC(2026, 0, 1) - 1 };
+  f.db.exec("PRAGMA synchronous=NORMAL");
+  assert.equal(f.statements.record(empty), "deferred");
+  f.db.exec("PRAGMA synchronous=FULL");
+  assert.equal(f.statements.record(empty), "deferred");
+  assert.equal(f.state().blocked, false);
+  await f.open();
+  f.db.exec("PRAGMA synchronous=NORMAL");
+  assert.throws(() => f.statements.record(s));
+  f.db.exec("PRAGMA synchronous=FULL");
+  assert.equal(f.statements.record(f.statement(2)), "deferred");
+  assert.equal(f.state().blocked, true);
+  assert.throws(() => f.statements.record({ ...s, cents: 2 }));
+  assert.equal(f.statements.record(s), "paused");
+});

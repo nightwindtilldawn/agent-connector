@@ -167,13 +167,16 @@ export class BillingRequests {
       oldest: row.oldest === null ? null : Number(row.oldest),
     };
   }
+  private flagDispute(task: string, provider: string) {
+    const pending = disputes.get(this.db) ?? new Map<string, string>();
+    disputes.set(this.db, pending);
+    pending.set(task, provider);
+  }
   private pause(task: string, reason: string) {
     const parent = this.parent(task);
     if (parent?.completed != null) {
       if (reason === "conflicting usage" || reason === "invalid usage") {
-        const pending = disputes.get(this.db) ?? new Map<string, string>();
-        disputes.set(this.db, pending);
-        pending.set(task, parent.provider);
+        this.flagDispute(task, parent.provider);
         this.db.prepare("UPDATE billing_gateway_prompts SET disputed=1 WHERE task=?").run(task);
         this.audit.record(system, "billing-request", task, "disputed", reason);
       }
@@ -292,12 +295,7 @@ export class BillingRequests {
   report(task: string, attempt: string, usage: RequestUsage): Promise<ReportResult> {
     const { receipt, cents, evidence } = usage ?? {};
     const tokens = usage?.tokens && { ...usage.tokens };
-    return enqueue<ReportResult>(this.db, () => {
-      if (!key(task) || !key(attempt)) return "invalid";
-      const id = digest(attempt);
-      const parent = this.parent(task);
-      const prior = this.db.prepare("SELECT * FROM billing_request_holds WHERE task=? AND attempt=?").get(task, id);
-      if (!parent || !prior) return "invalid";
+    const validate = (parent: Parent) => {
       const priced = tokens && price(tokens);
       if (
         !key(receipt) ||
@@ -305,11 +303,24 @@ export class BillingRequests {
         !amount(cents) ||
         (parent.tariff !== null ? !priced || tokens?.tariff !== parent.tariff || priced.cents !== cents : tokens !== undefined)
       ) {
-        this.pause(task, "invalid usage");
-        return "invalid";
+        return;
       }
       const ref = digest(parent.provider, receipt);
       const details = tokens ? digest(evidence, tokens.tariff, String(tokens.input), String(tokens.output)) : digest(evidence);
+      return { ref, details, priced };
+    };
+    return enqueue<ReportResult>(this.db, () => {
+      if (!key(task) || !key(attempt)) return "invalid";
+      const id = digest(attempt);
+      const parent = this.parent(task);
+      const prior = this.db.prepare("SELECT * FROM billing_request_holds WHERE task=? AND attempt=?").get(task, id);
+      if (!parent || !prior) return "invalid";
+      const checked = validate(parent);
+      if (!checked) {
+        this.pause(task, "invalid usage");
+        return "invalid";
+      }
+      const { ref, details, priced } = checked;
       if (prior.state === "reported" || this.db.prepare("SELECT 1 FROM billing_request_holds WHERE receipt=?").get(ref)) {
         if (prior.receipt === ref && prior.cents === cents && prior.evidence === details) return "replay";
         this.pause(task, "conflicting usage");
@@ -338,6 +349,18 @@ export class BillingRequests {
         this.pause(task, "stop threshold");
       return "counted";
     }).then((result) => {
+      // A full queue, sync failure or another failed operation can prevent
+      // validation from running at all. Compare with the committed receipt
+      // before yielding back to the caller. An exact replay is harmless.
+      if (result === "unavailable" && key(task) && key(attempt) && this.db.isOpen) {
+        const parent = this.parent(task);
+        if (parent?.completed != null) {
+          const prior = this.db.prepare("SELECT receipt,cents,evidence FROM billing_request_holds WHERE task=? AND attempt=?").get(task, digest(attempt));
+          const checked = validate(parent);
+          if (prior && (!checked || prior.receipt !== checked.ref || prior.cents !== cents || prior.evidence !== checked.details))
+            this.flagDispute(task, parent.provider);
+        }
+      }
       if (
         (result === "conflict" || result === "invalid") &&
         disputes.get(this.db)?.has(task) &&
