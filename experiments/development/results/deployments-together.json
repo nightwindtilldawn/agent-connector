@@ -11,15 +11,15 @@
       "what": "of two commands exactly one acts, and the other says why it doesn't",
       "held": true,
       "measured": [
-        "the same plan twice: Another command is carrying a deployment out. / done",
-        "the same plan twice: Another command is carrying a deployment out. / done",
-        "the same plan twice: Another command is carrying a deployment out. / done",
+        "the same plan twice: done / Another command is carrying a deployment out.",
+        "the same plan twice: done / Another command is carrying a deployment out.",
+        "the same plan twice: done / Another command is carrying a deployment out.",
         "the same plan twice: done / Another command is carrying a deployment out.",
         "two plans: done / Another command is carrying a deployment out.",
         "two plans: done / Another command is carrying a deployment out.",
         "two plans: done / Another command is carrying a deployment out.",
-        "two plans: Another command is carrying a deployment out. / done",
-        "carry and recover: done / done",
+        "two plans: done / Another command is carrying a deployment out.",
+        "carry and recover: done / Another command is carrying a deployment out.",
         "carry and recover: done / Another command is carrying a deployment out.",
         "carry and recover: done / Another command is carrying a deployment out.",
         "carry and recover: done / Another command is carrying a deployment out."
@@ -37,44 +37,12 @@
         "which": "the same plan twice",
         "ended": [
           {
-            "code": 1,
-            "said": "Another command is carrying a deployment out."
-          },
-          {
             "code": 0,
             "said": ""
-          }
-        ],
-        "deployments": 1,
-        "state": "done",
-        "whole": true
-      },
-      {
-        "which": "the same plan twice",
-        "ended": [
+          },
           {
             "code": 1,
             "said": "Another command is carrying a deployment out."
-          },
-          {
-            "code": 0,
-            "said": ""
-          }
-        ],
-        "deployments": 1,
-        "state": "done",
-        "whole": true
-      },
-      {
-        "which": "the same plan twice",
-        "ended": [
-          {
-            "code": 1,
-            "said": "Another command is carrying a deployment out."
-          },
-          {
-            "code": 0,
-            "said": ""
           }
         ],
         "deployments": 1,
@@ -98,7 +66,23 @@
         "whole": true
       },
       {
-        "which": "two plans",
+        "which": "the same plan twice",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "the same plan twice",
         "ended": [
           {
             "code": 0,
@@ -149,12 +133,28 @@
         "which": "two plans",
         "ended": [
           {
+            "code": 0,
+            "said": ""
+          },
+          {
             "code": 1,
             "said": "Another command is carrying a deployment out."
-          },
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "two plans",
+        "ended": [
           {
             "code": 0,
             "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
           }
         ],
         "deployments": 1,
@@ -169,8 +169,8 @@
             "said": ""
           },
           {
-            "code": 0,
-            "said": ""
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
           }
         ],
         "deployments": 1,

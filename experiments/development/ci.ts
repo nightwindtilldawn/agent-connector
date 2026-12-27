@@ -19,7 +19,7 @@ import { Repo } from "../../test/development-repo.ts";
 import { development, engineOn } from "../../test/development-world.ts";
 import { freshLedger } from "../../test/ledger.ts";
 import { tempDir } from "../../test/temp-dir.ts";
-import { chance, history, importCommits, lab, measured, report, round, run, spread, type Verdict } from "./lab.ts";
+import { type Chance, chance, history, importCommits, lab, measured, report, round, run, spread, type Verdict } from "./lab.ts";
 
 const MACHINE = "The runner has received a shutdown signal. This can happen when the runner service is stopped.";
 /** Branches with a fault, among as many without, in `crash`. */
@@ -33,7 +33,10 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     lab(async (scope) => {
       const matrix: Record<string, Record<string, number>> = {};
       const told = { monitor: { right: 0, wrong: 0 }, everyFailure: { right: 0, wrong: 0 }, targetPasses: { right: 0, wrong: 0 } };
-      let [regressions, excused, twice, unnamed] = [0, 0, 0, 0];
+      let [regressions, excused] = [0, 0];
+      // What each notice called it as the worker read it. A later look may know better, and then says so in the ledger.
+      const asTold: Record<string, number> = {};
+      const later: Record<string, number> = {};
       const passesUntilTold: number[] = [];
       const turn = async (seed: number) => {
         const c = chance(seed);
@@ -45,7 +48,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         await importCommits(w.repo.path, history(c, 80, refs.length, 5, true));
         // The truth. A regression fails every time, a flaky test sometimes, and a machine dies whatever it runs.
         const broken = new Map(refs.map((ref) => [ref, c.next() < 0.3 ? c.pick(JOBS) : null]));
-        const attempt = (ref: string | null): Array<Job & { causes: Cause[] }> =>
+        const attempt = (ref: string | null, c: Chance): Array<Job & { causes: Cause[] }> =>
           JOBS.map((name) => {
             const causes: Cause[] = [];
             const tests: string[] = [];
@@ -63,27 +66,33 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         const causes = new Map<string, Cause[]>();
         for (const ref of refs) {
           await w.branches.register(w.caller(`claude:${ref}`), { branch: ref });
-          const jobs = attempt(ref);
+          const jobs = attempt(ref, c);
           github.run(w.repo.head(ref), jobs, ref);
           for (const j of jobs) if (j.causes.length) first.set(`${ref} ${j.name}`, j.causes);
         }
-        // Run again, a failed job is tried anew: what fails now has what it fails of now.
+        // Run again, a failed job is tried anew: what fails now has what it fails of now. Its chances are the branch's own,
+        // so they don't depend on which request came first.
         github.onAgain = (r) =>
-          attempt(r.branch).map((job, i) => {
+          attempt(r.branch, chance(seed * 1000 + refs.indexOf(r.branch!) * 10 + r.attempts.length)).map((job, i) => {
             const before = r.attempts.at(-1)![i]!;
             if (before.conclusion !== "failure") return before;
             causes.set(`${r.branch} ${job.name}`, job.causes);
             return job;
           });
         const notices = () => Number(w.db.prepare("SELECT count(*) n FROM development_notices WHERE kind = 'ci-failed'").get()!.n);
+        const notes: Array<{ who: string; check: string; class: string }> = [];
         for (let i = 1, before = 0; i <= 8; i++) {
           w.later(60_000);
           await w.look();
           const now = notices();
+          for (const ref of refs)
+            for (const n of w.told(`claude:${ref}`))
+              if (n.kind === "ci-failed") notes.push({ who: `claude:${ref}`, check: String(n.facts.check), class: String(n.facts.class) });
           for (; before < now; before++) passesUntilTold.push(i);
         }
         const by = new Map(w.branches.rows(w.repo.path).map((r) => [r.id, r.ref]));
         const failures = w.db.prepare("SELECT branch, name, class, state FROM development_failures").all() as Array<{ branch: string; name: string; class: string; state: string }>;
+        const truths = new Map<string, Cause>();
         for (const [key, was] of first) {
           const [ref, job] = key.split(" ") as [string, string];
           const f = failures.find((x) => by.get(x.branch) === ref && x.name === `CI / ${job}`);
@@ -94,19 +103,28 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           matrix[truth]![f?.class ?? "nothing"] = (matrix[truth]![f?.class ?? "nothing"] ?? 0) + 1;
           if (truth === "regression") regressions++;
           if (truth === "regression" && f?.state === "excused") excused++;
-          if (truth === "flaky" && f?.class === "regression") twice++;
-          if (truth !== "regression" && f?.class === "unknown") unnamed++;
+          truths.set(key, truth);
           const count = (who: { right: number; wrong: number }) => (truth === "regression" ? who.right++ : who.wrong++);
           count(told.everyFailure);
           if (job !== "windows") count(told.targetPasses);
         }
         for (const ref of refs)
-          for (const n of w.told(`claude:${ref}`).filter((n) => n.kind === "ci-failed"))
-            broken.get(ref) === String(n.facts.check).slice(5) ? told.monitor.right++ : told.monitor.wrong++;
+          for (const n of notes.filter((n) => n.who === `claude:${ref}`)) {
+            const job = n.check.slice(5);
+            if (broken.get(ref) === job) {
+              told.monitor.right++;
+              continue;
+            }
+            told.monitor.wrong++;
+            const what = `${truths.get(`${ref} ${job}`)}, told as ${n.class}`;
+            asTold[what] = (asTold[what] ?? 0) + 1;
+            const now = failures.find((x) => by.get(x.branch) === ref && x.name === n.check)!.class;
+            if (now !== n.class) later[`${what}, later ${now}`] = (later[`${what}, later ${now}`] ?? 0) + 1;
+          }
       };
       await Promise.all([21, 22, 23].map(turn));
       return {
-        results: { truthThenClass: matrix, workersTold: told, regressions, flakyTwice: twice, passesUntilTold: spread(passesUntilTold) },
+        results: { truthThenClass: matrix, workersTold: told, regressions, toldForNothing: asTold, corrected: later, passesUntilTold: spread(passesUntilTold) },
         verdicts: [
           { what: "no real regression is excused", held: excused === 0 && regressions > 30, measured: { regressions, excused } },
           { what: "every real regression reaches its worker", held: told.monitor.right === regressions, measured: { told: `${told.monitor.right} of ${regressions}`, passes: spread(passesUntilTold) } },
@@ -117,8 +135,8 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           },
           {
             what: "what is told for nothing is a flaky test whose second attempt didn't pass either, or a log that names nothing, and that is told as unknown",
-            held: told.monitor.wrong === twice + unnamed,
-            measured: { wrong: told.monitor.wrong, twice, unnamed },
+            held: Object.keys(asTold).every((k) => k === "flaky, told as regression" || k.endsWith("told as unknown")),
+            measured: { asTold, later },
           },
         ],
       };

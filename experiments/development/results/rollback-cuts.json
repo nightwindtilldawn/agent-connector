@@ -13,6 +13,11 @@
       "measured": []
     },
     {
+      "what": "and every start that failed was refused by the closed gate, for no other reason",
+      "held": true,
+      "measured": []
+    },
+    {
       "what": "after settling it, everything is as before or as approved, never something between",
       "held": true,
       "measured": []
@@ -26,42 +31,43 @@
       "what": "the command was cut short at every one of its points",
       "held": true,
       "measured": [
-        116,
-        116
+        124,
+        124
       ]
     }
   ],
   "results": {
     "points": {
-      "deployment": 17,
-      "deployment with packages": 23,
-      "restoration": 25,
-      "restoration with packages": 31
+      "deployment": 20,
+      "deployment with packages": 26,
+      "restoration": 26,
+      "restoration with packages": 32
     },
-    "cut": 116,
-    "putBack": 76,
-    "finished": 40,
+    "cut": 124,
+    "putBack": 82,
+    "finished": 42,
     "mixed": 0,
-    "startedInBetween": {
-      "refused": 108,
-      "onAWholeOne": 8
+    "inBetween": {
+      "refusedByTheGate": 86,
+      "ranAlready": 30,
+      "startedOnAWholeOne": 8
     },
     "recoveryMs": {
-      "n": 116,
-      "median": 430,
-      "p95": 911,
-      "max": 1092
+      "n": 124,
+      "median": 752,
+      "p95": 1922,
+      "max": 2380
     },
     "each": [
       {
         "kind": "deployment",
         "cut": "stop: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 408
+        "recoveryMs": 330
       },
       {
         "kind": "deployment",
@@ -71,7 +77,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 283
+        "recoveryMs": 326
       },
       {
         "kind": "deployment",
@@ -81,7 +87,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 517
+        "recoveryMs": 463
       },
       {
         "kind": "deployment",
@@ -91,7 +97,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 441
+        "recoveryMs": 439
       },
       {
         "kind": "deployment",
@@ -101,7 +107,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 416
+        "recoveryMs": 421
       },
       {
         "kind": "deployment",
@@ -111,7 +117,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 447
+        "recoveryMs": 440
       },
       {
         "kind": "deployment",
@@ -121,221 +127,21 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 418
+        "recoveryMs": 485
       },
       {
         "kind": "deployment",
-        "cut": "code: begun",
+        "cut": "upgrade: begun",
         "then": null,
         "opened": "closed",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 808
+        "recoveryMs": 470
       },
       {
         "kind": "deployment",
-        "cut": "code: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1092
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: done",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1026
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 476
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open",
-        "then": null,
-        "opened": "whole",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 306
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 351
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: done",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 294
-      },
-      {
-        "kind": "deployment",
-        "cut": "verify: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 337
-      },
-      {
-        "kind": "deployment",
-        "cut": "verify: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 323
-      },
-      {
-        "kind": "deployment",
-        "cut": "verify: done",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 291
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "prepare: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 85
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "prepare: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 110
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "prepare: done",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 84
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "stop: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 275
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "stop: the engine has ended",
-        "then": null,
-        "opened": "whole",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 297
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "stop: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 444
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "stop: done",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 427
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "checkpoint: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 416
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "checkpoint: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 410
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "checkpoint: done",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 398
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "packages: begun",
-        "then": null,
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 409
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "packages: before it is recorded",
+        "cut": "upgrade: before it is recorded",
         "then": null,
         "opened": "closed",
         "state": "undone",
@@ -344,6 +150,266 @@
         "recoveryMs": 442
       },
       {
+        "kind": "deployment",
+        "cut": "upgrade: done",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 414
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: begun",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1249
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: before it is recorded",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1463
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: done",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1402
+      },
+      {
+        "kind": "deployment",
+        "cut": "start: begun",
+        "then": null,
+        "opened": "closed",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 996
+      },
+      {
+        "kind": "deployment",
+        "cut": "start: the gate is open",
+        "then": null,
+        "opened": "whole",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 805
+      },
+      {
+        "kind": "deployment",
+        "cut": "start: before it is recorded",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 768
+      },
+      {
+        "kind": "deployment",
+        "cut": "start: done",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 752
+      },
+      {
+        "kind": "deployment",
+        "cut": "verify: begun",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 826
+      },
+      {
+        "kind": "deployment",
+        "cut": "verify: before it is recorded",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 786
+      },
+      {
+        "kind": "deployment",
+        "cut": "verify: done",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 770
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "prepare: begun",
+        "then": null,
+        "opened": "running",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 139
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "prepare: before it is recorded",
+        "then": null,
+        "opened": "running",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 139
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "prepare: done",
+        "then": null,
+        "opened": "running",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 131
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "stop: begun",
+        "then": null,
+        "opened": "running",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 273
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "stop: the engine has ended",
+        "then": null,
+        "opened": "whole",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 246
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "stop: before it is recorded",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 829
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "stop: done",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 446
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "checkpoint: begun",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 465
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "checkpoint: before it is recorded",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 502
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "checkpoint: done",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 476
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "upgrade: begun",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 477
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "upgrade: before it is recorded",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 430
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "upgrade: done",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 468
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "packages: begun",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 459
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "packages: before it is recorded",
+        "then": null,
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 425
+      },
+      {
         "kind": "deployment with packages",
         "cut": "packages: done",
         "then": null,
@@ -351,7 +417,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 420
+        "recoveryMs": 432
       },
       {
         "kind": "deployment with packages",
@@ -361,7 +427,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 964
+        "recoveryMs": 1045
       },
       {
         "kind": "deployment with packages",
@@ -371,7 +437,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 862
+        "recoveryMs": 1018
       },
       {
         "kind": "deployment with packages",
@@ -381,7 +447,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 876
+        "recoveryMs": 922
       },
       {
         "kind": "deployment with packages",
@@ -391,7 +457,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 550
+        "recoveryMs": 755
       },
       {
         "kind": "deployment with packages",
@@ -401,67 +467,67 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 338
+        "recoveryMs": 645
       },
       {
         "kind": "deployment with packages",
         "cut": "start: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 352
+        "recoveryMs": 757
       },
       {
         "kind": "deployment with packages",
         "cut": "start: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 351
+        "recoveryMs": 754
       },
       {
         "kind": "deployment with packages",
         "cut": "verify: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 302
+        "recoveryMs": 749
       },
       {
         "kind": "deployment with packages",
         "cut": "verify: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 274
+        "recoveryMs": 659
       },
       {
         "kind": "deployment with packages",
         "cut": "verify: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 294
+        "recoveryMs": 625
       },
       {
         "kind": "restoration",
         "cut": "stop: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 277
+        "recoveryMs": 299
       },
       {
         "kind": "restoration",
@@ -471,7 +537,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 407
+        "recoveryMs": 308
       },
       {
         "kind": "restoration",
@@ -481,7 +547,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 437
+        "recoveryMs": 447
       },
       {
         "kind": "restoration",
@@ -491,7 +557,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 469
+        "recoveryMs": 449
       },
       {
         "kind": "restoration",
@@ -501,7 +567,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 446
+        "recoveryMs": 411
       },
       {
         "kind": "restoration",
@@ -511,7 +577,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 441
+        "recoveryMs": 771
       },
       {
         "kind": "restoration",
@@ -521,7 +587,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 444
+        "recoveryMs": 828
       },
       {
         "kind": "restoration",
@@ -531,7 +597,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 466
+        "recoveryMs": 922
       },
       {
         "kind": "restoration",
@@ -541,7 +607,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 430
+        "recoveryMs": 809
       },
       {
         "kind": "restoration",
@@ -551,7 +617,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 428
+        "recoveryMs": 811
       },
       {
         "kind": "restoration",
@@ -561,7 +627,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 857
+        "recoveryMs": 1849
       },
       {
         "kind": "restoration",
@@ -571,7 +637,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 861
+        "recoveryMs": 1996
       },
       {
         "kind": "restoration",
@@ -581,7 +647,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 878
+        "recoveryMs": 2083
       },
       {
         "kind": "restoration",
@@ -591,7 +657,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 835
+        "recoveryMs": 2198
       },
       {
         "kind": "restoration",
@@ -601,7 +667,17 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 758
+        "recoveryMs": 1177
+      },
+      {
+        "kind": "restoration",
+        "cut": "data: what stays is kept beside it",
+        "then": null,
+        "opened": "closed",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 1922
       },
       {
         "kind": "restoration",
@@ -611,7 +687,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 772
+        "recoveryMs": 1701
       },
       {
         "kind": "restoration",
@@ -621,7 +697,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 778
+        "recoveryMs": 1938
       },
       {
         "kind": "restoration",
@@ -631,7 +707,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 667
+        "recoveryMs": 1222
       },
       {
         "kind": "restoration",
@@ -641,7 +717,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 554
+        "recoveryMs": 1509
       },
       {
         "kind": "restoration",
@@ -651,97 +727,97 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 496
+        "recoveryMs": 1149
       },
       {
         "kind": "restoration",
         "cut": "start: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 323
+        "recoveryMs": 1093
       },
       {
         "kind": "restoration",
         "cut": "start: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 310
+        "recoveryMs": 1160
       },
       {
         "kind": "restoration",
         "cut": "verify: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 291
+        "recoveryMs": 932
       },
       {
         "kind": "restoration",
         "cut": "verify: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 259
+        "recoveryMs": 1221
       },
       {
         "kind": "restoration",
         "cut": "verify: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 327
+        "recoveryMs": 1023
       },
       {
         "kind": "restoration with packages",
         "cut": "prepare: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 122
+        "recoveryMs": 176
       },
       {
         "kind": "restoration with packages",
         "cut": "prepare: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 129
+        "recoveryMs": 184
       },
       {
         "kind": "restoration with packages",
         "cut": "prepare: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 131
+        "recoveryMs": 150
       },
       {
         "kind": "restoration with packages",
         "cut": "stop: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 229
+        "recoveryMs": 495
       },
       {
         "kind": "restoration with packages",
@@ -751,7 +827,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 291
+        "recoveryMs": 450
       },
       {
         "kind": "restoration with packages",
@@ -761,7 +837,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 565
+        "recoveryMs": 607
       },
       {
         "kind": "restoration with packages",
@@ -771,7 +847,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 435
+        "recoveryMs": 745
       },
       {
         "kind": "restoration with packages",
@@ -781,7 +857,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 445
+        "recoveryMs": 630
       },
       {
         "kind": "restoration with packages",
@@ -791,7 +867,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 484
+        "recoveryMs": 561
       },
       {
         "kind": "restoration with packages",
@@ -801,7 +877,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 453
+        "recoveryMs": 563
       },
       {
         "kind": "restoration with packages",
@@ -811,7 +887,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 410
+        "recoveryMs": 471
       },
       {
         "kind": "restoration with packages",
@@ -821,7 +897,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 399
+        "recoveryMs": 578
       },
       {
         "kind": "restoration with packages",
@@ -831,7 +907,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 459
+        "recoveryMs": 508
       },
       {
         "kind": "restoration with packages",
@@ -841,7 +917,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 436
+        "recoveryMs": 524
       },
       {
         "kind": "restoration with packages",
@@ -851,7 +927,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 420
+        "recoveryMs": 457
       },
       {
         "kind": "restoration with packages",
@@ -861,7 +937,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 473
+        "recoveryMs": 532
       },
       {
         "kind": "restoration with packages",
@@ -871,7 +947,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 727
+        "recoveryMs": 1206
       },
       {
         "kind": "restoration with packages",
@@ -881,7 +957,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 854
+        "recoveryMs": 1237
       },
       {
         "kind": "restoration with packages",
@@ -891,7 +967,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 800
+        "recoveryMs": 2380
       },
       {
         "kind": "restoration with packages",
@@ -901,7 +977,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 854
+        "recoveryMs": 1954
       },
       {
         "kind": "restoration with packages",
@@ -911,7 +987,17 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 736
+        "recoveryMs": 1206
+      },
+      {
+        "kind": "restoration with packages",
+        "cut": "data: what stays is kept beside it",
+        "then": null,
+        "opened": "closed",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 1061
       },
       {
         "kind": "restoration with packages",
@@ -921,7 +1007,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 621
+        "recoveryMs": 1159
       },
       {
         "kind": "restoration with packages",
@@ -931,7 +1017,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 652
+        "recoveryMs": 1014
       },
       {
         "kind": "restoration with packages",
@@ -941,7 +1027,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 645
+        "recoveryMs": 1168
       },
       {
         "kind": "restoration with packages",
@@ -951,7 +1037,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 471
+        "recoveryMs": 1130
       },
       {
         "kind": "restoration with packages",
@@ -961,197 +1047,197 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 299
+        "recoveryMs": 954
       },
       {
         "kind": "restoration with packages",
         "cut": "start: before it is recorded",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 332
+        "recoveryMs": 976
       },
       {
         "kind": "restoration with packages",
         "cut": "start: done",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 281
+        "recoveryMs": 850
       },
       {
         "kind": "restoration with packages",
         "cut": "verify: begun",
         "then": null,
-        "opened": "closed",
+        "opened": "running",
         "state": "done",
         "end": "after",
-        "runs": true,
-        "recoveryMs": 715
-      },
-      {
-        "kind": "restoration with packages",
-        "cut": "verify: before it is recorded",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 319
-      },
-      {
-        "kind": "restoration with packages",
-        "cut": "verify: done",
-        "then": null,
-        "opened": "closed",
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 269
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: done",
-        "then": "back: begun",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 810
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: done",
-        "then": "back: before it is recorded",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 753
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: done",
-        "then": "back: done",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 238
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: done",
-        "then": "back: the gate is open",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 237
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "code: done",
-        "then": "back: begun",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 955
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "code: done",
-        "then": "back: before it is recorded",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 911
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "code: done",
-        "then": "back: done",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 284
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": "code: done",
-        "then": "back: the gate is open",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 299
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: done",
-        "then": "back: begun",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 772
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: done",
-        "then": "back: before it is recorded",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 941
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: done",
-        "then": "back: done",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 274
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: done",
-        "then": "back: the gate is open",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 250
-      },
-      {
-        "kind": "restoration with packages",
-        "cut": "code: done",
-        "then": "back: begun",
-        "opened": "closed",
-        "state": "undone",
-        "end": "before",
         "runs": true,
         "recoveryMs": 835
       },
       {
         "kind": "restoration with packages",
+        "cut": "verify: before it is recorded",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 805
+      },
+      {
+        "kind": "restoration with packages",
+        "cut": "verify: done",
+        "then": null,
+        "opened": "running",
+        "state": "done",
+        "end": "after",
+        "runs": true,
+        "recoveryMs": 851
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: done",
+        "then": "back: begun",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1535
+      },
+      {
+        "kind": "deployment",
         "cut": "code: done",
         "then": "back: before it is recorded",
         "opened": "closed",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 742
+        "recoveryMs": 1592
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: done",
+        "then": "back: done",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 531
+      },
+      {
+        "kind": "deployment",
+        "cut": "code: done",
+        "then": "back: the gate is open",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 476
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "code: done",
+        "then": "back: begun",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1330
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "code: done",
+        "then": "back: before it is recorded",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1415
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "code: done",
+        "then": "back: done",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 652
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": "code: done",
+        "then": "back: the gate is open",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 545
+      },
+      {
+        "kind": "restoration",
+        "cut": "code: done",
+        "then": "back: begun",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1430
+      },
+      {
+        "kind": "restoration",
+        "cut": "code: done",
+        "then": "back: before it is recorded",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1332
+      },
+      {
+        "kind": "restoration",
+        "cut": "code: done",
+        "then": "back: done",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 537
+      },
+      {
+        "kind": "restoration",
+        "cut": "code: done",
+        "then": "back: the gate is open",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 470
+      },
+      {
+        "kind": "restoration with packages",
+        "cut": "code: done",
+        "then": "back: begun",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1167
+      },
+      {
+        "kind": "restoration with packages",
+        "cut": "code: done",
+        "then": "back: before it is recorded",
+        "opened": "closed",
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1080
       },
       {
         "kind": "restoration with packages",
@@ -1161,7 +1247,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 248
+        "recoveryMs": 434
       },
       {
         "kind": "restoration with packages",
@@ -1171,7 +1257,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 206
+        "recoveryMs": 381
       },
       {
         "kind": "restoration",
@@ -1181,7 +1267,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 510
+        "recoveryMs": 726
       },
       {
         "kind": "restoration",
@@ -1191,7 +1277,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 486
+        "recoveryMs": 706
       },
       {
         "kind": "restoration",
@@ -1201,7 +1287,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 330
+        "recoveryMs": 695
       },
       {
         "kind": "restoration",
@@ -1211,7 +1297,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 308
+        "recoveryMs": 628
       }
     ]
   }

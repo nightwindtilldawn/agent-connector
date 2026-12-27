@@ -21,7 +21,7 @@
       "measured": {
         "told": "50 of 50",
         "passes": {
-          "n": 74,
+          "n": 76,
           "median": 3,
           "p95": 5,
           "max": 5
@@ -34,7 +34,7 @@
       "measured": {
         "monitor": {
           "right": 50,
-          "wrong": 24
+          "wrong": 26
         },
         "everyFailure": {
           "right": 50,
@@ -50,24 +50,28 @@
       "what": "what is told for nothing is a flaky test whose second attempt didn't pass either, or a log that names nothing, and that is told as unknown",
       "held": true,
       "measured": {
-        "wrong": 24,
-        "twice": 17,
-        "unnamed": 7
+        "asTold": {
+          "flaky, told as regression": 19,
+          "pre-existing, told as unknown": 7
+        },
+        "later": {
+          "pre-existing, told as unknown, later pre-existing": 1
+        }
       }
     }
   ],
   "results": {
     "truthThenClass": {
       "infrastructure": {
-        "infrastructure": 36
+        "infrastructure": 31
       },
       "pre-existing": {
-        "pre-existing": 159,
-        "unknown": 7
+        "pre-existing": 161,
+        "unknown": 6
       },
       "flaky": {
-        "flaky": 30,
-        "regression": 17
+        "flaky": 32,
+        "regression": 19
       },
       "regression": {
         "regression": 50
@@ -76,7 +80,7 @@
     "workersTold": {
       "monitor": {
         "right": 50,
-        "wrong": 24
+        "wrong": 26
       },
       "everyFailure": {
         "right": 50,
@@ -88,9 +92,15 @@
       }
     },
     "regressions": 50,
-    "flakyTwice": 17,
+    "toldForNothing": {
+      "flaky, told as regression": 19,
+      "pre-existing, told as unknown": 7
+    },
+    "corrected": {
+      "pre-existing, told as unknown, later pre-existing": 1
+    },
     "passesUntilTold": {
-      "n": 74,
+      "n": 76,
       "median": 3,
       "p95": 5,
       "max": 5

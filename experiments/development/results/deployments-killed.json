@@ -25,12 +25,12 @@
     {
       "what": "the kills fell before and after a start was written down",
       "held": true,
-      "measured": 52
+      "measured": 50
     }
   ],
   "results": {
     "kills": 60,
-    "startsThatGotOnRecord": 52,
+    "startsThatGotOnRecord": 50,
     "entries": 11
   }
 }

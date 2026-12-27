@@ -499,7 +499,7 @@ async function real(scope: { after(fn: () => void): void }) {
     name("since");
     // A retry that was made and a failure's count, in tables that main has no place for.
     const retries = () => ledger((db) => db.prepare("SELECT run, attempt, state FROM development_reruns").all().map((x) => Object.values(x).join(" ")));
-    ledger((db) => db.exec("INSERT INTO development_reruns VALUES ('p', 'github', '7', 1, 'asked', 1)"));
+    ledger((db) => db.prepare("INSERT INTO development_reruns VALUES ('p', 'github', '7', 1, 'asked', ?)").run(Date.now()));
     const back = await measured(() => planRestoration(history, ask, d.id));
     const r = await carryOut(carry, back.value.id);
     const schemaBack = schema();

@@ -13,40 +13,70 @@
       "measured": [
         {
           "seed": 3,
-          "ms": 7486,
+          "ms": 2994.6,
           "merged": 7,
           "waiting": 0,
           "leftOut": 5,
+          "everyOne": true,
+          "early": [],
           "sameBranches": true,
           "sameTree": true
         },
         {
           "seed": 5,
-          "ms": 8786.4,
+          "ms": 3695.9,
           "merged": 5,
           "waiting": 1,
           "leftOut": 7,
+          "everyOne": true,
+          "early": [],
           "sameBranches": true,
           "sameTree": true
         },
         {
           "seed": 8,
-          "ms": 6926.9,
+          "ms": 2503.9,
           "merged": 9,
           "waiting": 0,
           "leftOut": 3,
+          "everyOne": true,
+          "early": [],
           "sameBranches": true,
           "sameTree": true
         },
         {
           "seed": 13,
-          "ms": 6717.7,
+          "ms": 3738.5,
           "merged": 9,
           "waiting": 0,
           "leftOut": 3,
+          "everyOne": true,
+          "early": [],
           "sameBranches": true,
           "sameTree": true
         }
+      ]
+    },
+    {
+      "what": "every branch that was reported complete is in it, once, and none before one it is made on",
+      "held": true,
+      "measured": [
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ]
       ]
     },
     {
@@ -76,37 +106,45 @@
     "merged": [
       {
         "seed": 3,
-        "ms": 7486,
+        "ms": 2994.6,
         "merged": 7,
         "waiting": 0,
         "leftOut": 5,
+        "everyOne": true,
+        "early": [],
         "sameBranches": true,
         "sameTree": true
       },
       {
         "seed": 5,
-        "ms": 8786.4,
+        "ms": 3695.9,
         "merged": 5,
         "waiting": 1,
         "leftOut": 7,
+        "everyOne": true,
+        "early": [],
         "sameBranches": true,
         "sameTree": true
       },
       {
         "seed": 8,
-        "ms": 6926.9,
+        "ms": 2503.9,
         "merged": 9,
         "waiting": 0,
         "leftOut": 3,
+        "everyOne": true,
+        "early": [],
         "sameBranches": true,
         "sameTree": true
       },
       {
         "seed": 13,
-        "ms": 6717.7,
+        "ms": 3738.5,
         "merged": 9,
         "waiting": 0,
         "leftOut": 3,
+        "everyOne": true,
+        "early": [],
         "sameBranches": true,
         "sameTree": true
       }

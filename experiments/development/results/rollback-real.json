@@ -25,6 +25,16 @@
       ]
     },
     {
+      "what": "what was used under the later schema is still used when that version is deployed again",
+      "held": true,
+      "measured": [
+        null,
+        [
+          "7 1 asked"
+        ]
+      ]
+    },
+    {
       "what": "what was there before is there, and what came after is only in the checkpoint",
       "held": true,
       "measured": [
@@ -34,27 +44,33 @@
   ],
   "results": {
     "from": "6088a30c",
-    "to": "9db65c21",
+    "to": "c7bf7902",
     "schemas": [
       50,
       52,
-      50
+      50,
+      52
     ],
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 3405,
-      "downMs": 3140,
+      "planMs": 1924,
+      "downMs": 3446,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 31908."
+          "detail": "Process 54060."
+        },
+        {
+          "name": "It runs from the approved installation",
+          "ok": true,
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-36264\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "9db65c21."
+          "detail": "c7bf7902."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -62,9 +78,14 @@
           "detail": "Schema 52."
         },
         {
-          "name": "The ledger is whole and no record is gone",
+          "name": "The ledger is whole",
           "ok": true,
           "detail": "153 tables."
+        },
+        {
+          "name": "No table was emptied unexpectedly",
+          "ok": true,
+          "detail": "None."
         }
       ],
       "blockers": []
@@ -72,13 +93,18 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 1852,
-      "downMs": 2541,
+      "planMs": 1679,
+      "downMs": 2390,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 47304."
+          "detail": "Process 39220."
+        },
+        {
+          "name": "It runs from the approved installation",
+          "ok": true,
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-36264\\app."
         },
         {
           "name": "The approved version is installed",
@@ -91,9 +117,14 @@
           "detail": "Schema 50."
         },
         {
-          "name": "The ledger is whole and no record is gone",
+          "name": "The ledger is whole",
           "ok": true,
           "detail": "142 tables."
+        },
+        {
+          "name": "No table was emptied unexpectedly",
+          "ok": true,
+          "detail": "None."
         }
       ],
       "lost": [
@@ -102,16 +133,21 @@
           "added": 0,
           "changed": 4,
           "removed": 0,
-          "again": false
+          "again": false,
+          "ongoing": false
         },
         {
           "what": "Workstreams",
           "added": 1,
           "changed": 0,
           "removed": 0,
-          "again": false
+          "again": false,
+          "ongoing": false
         }
       ],
+      "aside": {
+        "Development coordination": 1
+      },
       "blockers": []
     }
   }

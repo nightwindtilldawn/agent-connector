@@ -94,7 +94,7 @@ Two entries of [development coordination](development-coordination.md), in devel
 
 **The engine vouches for the scope.** Before a request is shown, and again when it is approved, the engine finds the plan in the deployment history. It refuses one that isn't there, one whose commit or digest is
 another, and one with something in its way. So here the owner doesn't rely on what the requester says it will do: the page shows the engine's own plan. The use is spent a second time in the deployment history,
-which a restoration doesn't replace.
+which a restoration doesn't replace. The command ends its request as soon as it has used it, so the next plan can be asked for.
 
 ## The runner
 

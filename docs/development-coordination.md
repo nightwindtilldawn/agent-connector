@@ -45,20 +45,31 @@ node src/deployment/run.ts recover                       # finishes or undoes on
 node src/deployment/run.ts history                       # what is on record
 ```
 
+## On the page
+
+Three lines, **Conflicts**, **Checks** and **Integration**, stand in Team's overview and in the Workbench's Project details. **Open development…** shows what they come from. Deployments are shown in the project that Agent Connector itself is installed from.
+
+| | |
+|---|---|
+| ![Project details](screenshots/development-project-details-light-1440.png) | ![A conflict before anything was committed](screenshots/development-conflict-light-1440.png) |
+| ![Two branches that pass alone and fail together](screenshots/development-integration-failed-light-1440.png) | ![What going back would lose](screenshots/development-going-back-light-1440.png) |
+
+More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `node experiments/development/pictures.ts <folder>` takes all of them from the rehearsal, and checks that nothing is wider than its window and that every control has a name.
+
 ## Checklist
 
 **Not started**, **in progress**, **built** (its tests pass here), **reviewed** (an independent reviewer approved it).
 
 | Feature | Code | Status |
 |---|---|---|
-| Conflict detection | `src/development/git.ts`, `branches.ts` | built. First review's findings corrected, second review next |
+| Conflict detection | `src/development/git.ts`, `branches.ts` | built. The findings of two reviews corrected, third look next |
 | Integration manager | `src/development/integration.ts` | the same |
 | CI monitoring | `src/development/ci.ts`, `ci-rules.ts`, `ci-github.ts` | the same |
-| Deployment history | `src/deployment/history.ts`, `engine.ts` | built, review next |
-| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `reconcile.ts`, `gate.ts`, `run.ts` | built, review next |
-| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | built, review next |
-| Page | `web/src/Development*.tsx` | not started |
-| Acceptance rehearsal | `test/development-rehearsal.test.ts` | not started |
+| Deployment history | `src/deployment/history.ts`, `engine.ts` | the same |
+| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `reconcile.ts`, `kept.ts`, `gate.ts`, `run.ts` | the same |
+| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | the same |
+| Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | built. Pictures in `docs/screenshots/development-*.png` |
+| Acceptance rehearsal | `test/development-rehearsal.test.ts` | built. 17 steps, with the engine started again after each |
 
 ## Experiments
 
@@ -82,9 +93,9 @@ The truth is worked out by a merge of its own in a normal checkout, not by the c
 
 | Question | Baseline | Result |
 |---|---|---|
-| Is the combined tree right? | Merging by hand | The same tree with the same branches left out, 4 of 4 histories |
-| Whose fault is a failure of the combination? 8 cases with 11 planted faults | Each branch alone: 3 missed. Every pair: 36 runs | All at the right door in 8 to 24 runs |
-| Branches move while it runs, and after | | No result counts for a commit its branch has left |
+| Is the combined tree right? 4 made-up histories of 12 branches | Merging by hand, with the 12 branches and what each is made on read from Git and not from the result | The same tree with the same branches left out, none forgotten, and none before one it is made on, 4 of 4 |
+| Whose fault is a failure of the combination? 8 cases with 11 planted faults, 3 of a single branch, 4 of a pair and 4 of three | Each branch alone: 8 runs, 3 found and 8 missed. Alone and in every pair: 36 runs, 7 found and 4 missed | All 11 at the right door, in 8 to 24 runs |
+| A branch moves at 8 random moments, and then either the engine's pass or only another session's look sees it | | From then on no result of a commit it has left is shown as current, whichever saw it. Before anybody has looked, the page can't know |
 | Killed at 10 points | | An unfinished one says nothing of any commit. The next gives the undisturbed answer. No checkout is left behind |
 
 ### Checks (`ci.ts`)
@@ -93,14 +104,15 @@ GitHub is simulated, so the truth of each failure is known.
 
 | Question | Baseline | Result |
 |---|---|---|
-| Whose is a failure? 50 real regressions among flaky tests, infrastructure faults and failures of the target | Telling every failure: 249 told for nothing. "The target passes, so it's yours": 82 told for nothing, 13 missed | 50 of 50 told. 24 told for nothing: 17 flaky tests that failed twice in a row, and 7 logs that name nothing, told as "unknown" |
+| Whose is a failure? 50 real regressions among flaky tests, infrastructure faults and failures of the target | Telling every failure: 249 told for nothing. "The target passes, so it's yours": 82 told for nothing, 13 missed | 50 of 50 told. 26 told for nothing: 19 flaky tests that failed twice in a row, and 7 logs that name nothing, told as "unknown" |
 | A worker who never manages, and two failures that take turns | A word every round (24) | 3 words and one escalation for each check |
 | An hour with 100 branches | 6,000 requests | 420 requests. GitHub allows 5,000 |
 | Killed before and after each of 33 calls | | No run is asked for twice, and everybody is told exactly once |
 | This repository's own 37 failed jobs | | The log says what failed in 36 |
 
 **To read these fairly:** the truth of the first part was extended to cover both attempts of a run, and one expectation was reworded, after the first results were seen. An early version of the last-but-one part compared with a counter that
-had moved on. Both were changed before the results above.
+had moved on. Both were changed before the results above. In a repetition after the second review the first part's last claim failed: two failures that were told as "unknown" had a name by the end, and the count was of what they were called at the end.
+It now counts what each notice said. The attempts that are made again used to draw their chances in the order the requests came in, so runs differed. Now each branch has its own, and three runs in a row told the same 76 things.
 
 ### Deployment history (`deployments.ts`)
 
@@ -110,16 +122,16 @@ had moved on. Both were changed before the results above.
 | Moves nobody can see | | 32 of them: a version that was replaced again before any engine started leaves no trace |
 | 60 engines killed while they write their start down | | The history is sound, without gaps or repeats |
 | Two commands at once, 12 times | | One acts, and the other says why it doesn't |
-| Cost | | 85 ms at a start, 7 ms a minute |
+| Cost | | About 0.1 s at a start, 7 ms a minute |
 
 ### Rollback (`rollback.ts`)
 
 | Question | Baseline | Result |
 |---|---|---|
-| Killed at each of 116 points of a deployment and a restoration | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None. Each was as before or as approved after one `recover` |
-| Killed at 42 random moments, with a 45 MB ledger | | 39 were cut short, and the same holds. The first of these runs had one fault, see below |
+| Killed at each of 124 points of a deployment and a restoration. Then somebody starts the application | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None did. The lock refused 86 starts, 30 times a whole version was running already, and 8 starts got a whole one. After one `recover` each was exactly the former commit or the approved one, with its ledger, settings and packages |
+| Killed at 54 random moments with a 45 MB ledger, 12 of them while Git moves the files | | The same: 42 refused, 11 running, 1 started on a whole one. The first of these runs had one fault, see below |
 | What a restoration loses, on a 121 MB ledger with 153 tables | A copy of `ledger.db` alone missed the last 100 records each time | The preview names exactly the rows an independent count finds. No used approval, revoked permission or sent message comes back |
-| Main's real engine to this branch's and back | | Schema 50 to 52 and back to 50. Down 3.1 s and 2.5 s |
+| Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.4 s and 2.4 s |
 
 **The fault the random kills found:** a killed command had started an engine that was still opening its ledger. The next command started a second one, saw that one end, and recorded a failure, although the first came up. It now waits for whichever engine has the
 folder. `results/rollback-random-before.json` keeps that run. The baseline is a plain copy of files, not the way this application was really deployed until now.
@@ -130,6 +142,10 @@ folder. `results/rollback-random-before.json` keeps that run. The baseline is a 
 - Filters such as Git LFS and merge drivers of a project's own aren't run in trial merges. A checkout for an integration has LFS pointers in place of the files.
 - The checks run with the owner's rights, as every session here does. Only the owner sets them.
 - A flaky test that fails twice in a row can't be told from a regression by its log. It is told as new, with both attempts.
+- Between two looks (every 20 seconds while a project is on) a result can be of commits that have just moved. Whatever acts on one looks first.
+- A plan for an upgrade says what is removed or rewritten by comparing rows. A table that an upgrade gives another name counts as gone, with its rows.
+- After a restoration to a version without development coordination, its settings are given again. What it used up isn't forgotten.
+- The page works a plan out and gives the command. It doesn't start it: whatever replaces the engine can't be the engine's own child.
 - After an escalation nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it.
 - A version from before 5 December 2026 doesn't know the lock, so nothing goes back to one.
 - A restoration with data takes tasks, messages and memory made since the checkpoint away. The preview counts them, and the ledger as it was is kept in a checkpoint of its own.

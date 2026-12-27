@@ -19,7 +19,7 @@
       "what": "the engine never pauses long",
       "held": true,
       "measured": {
-        "first": 18.9
+        "first": 15.2
       }
     },
     {
@@ -30,18 +30,18 @@
   ],
   "results": {
     "first": {
-      "ms": 170.7,
-      "cpuMs": 125,
-      "longestPauseMs": 18.9,
+      "ms": 95.5,
+      "cpuMs": 31,
+      "longestPauseMs": 15.2,
       "programs": 4,
       "requests": 59
     },
     "quiet": {
       "ms": {
         "n": 30,
-        "median": 149.4,
-        "p95": 195.1,
-        "max": 205.9
+        "median": 91.8,
+        "p95": 103.8,
+        "max": 112.5
       },
       "requests": {
         "n": 30,
@@ -51,15 +51,15 @@
       },
       "longestPauseMs": {
         "n": 30,
-        "median": 16,
-        "p95": 16.5,
-        "max": 16.9
+        "median": 14.9,
+        "p95": 16,
+        "max": 25.1
       }
     },
     "one": {
-      "ms": 191.3,
+      "ms": 86.2,
       "cpuMs": 16,
-      "longestPauseMs": 16.1,
+      "longestPauseMs": 14.2,
       "programs": 4,
       "requests": 9
     },
