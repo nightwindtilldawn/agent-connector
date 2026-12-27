@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ScopeSummary } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
-import { clock, goalOf, PLAN_STATE, planBy, runProgress, sessionName, streamName } from "./team-view.ts";
+import { clock, goalOf, PLAN_STATE, planBy, runProgress, sessionName, setAsideLabel, streamName } from "./team-view.ts";
 import { PlanTasks } from "./TeamPlan.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import { room } from "./team-window.ts";
@@ -105,6 +105,17 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
                         <>
                           <ProgressBar value={progress.done} max={progress.total} label={`${name} tasks completed`} />
                           <p className="team-meta">{progress.note}</p>
+                          {progress.aside > 0 &&
+                            tasks.map((t) => {
+                              const label = setAsideLabel(t);
+                              return (
+                                label && (
+                                  <p key={t.id}>
+                                    “{t.title}” · {label}
+                                  </p>
+                                )
+                              );
+                            })}
                           {progress.open.map((t) => {
                             const worker = t.holder ?? t.agent;
                             return (
