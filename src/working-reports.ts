@@ -232,7 +232,7 @@ export function completionReport(
       if (what === null || !among(VERIFICATION_RESULTS, v.result)) throw invalid(refusal);
       const criterion = Object.hasOwn(v, "criterion") ? criterionIndex(v.criterion, acceptance.length) : undefined;
       const exploratory = Object.hasOwn(v, "exploratory") ? v.exploratory : undefined;
-      if (exploratory !== undefined && exploratory !== true) throw invalid(refusal);
+      if (exploratory !== undefined && exploratory !== true) throw invalid("For an unrelated check set exploratory to true. Otherwise leave it out.");
       if (exploratory && criterion !== undefined) throw invalid("An exploratory check cannot name an acceptance criterion.");
       return { what, result: v.result, ...(criterion !== undefined && { criterion }), ...(exploratory && { exploratory: true as const }) };
     });

@@ -1718,7 +1718,7 @@ export class TeamWork {
    * 1. Team is on, the task is a run's task at its approved revision, and the run hasn't ended;
    * 2. the proposal is pending, its claim live, and it was made for that revision;
    * 3. every dependency is done;
-   * 4. its completion report marks every criterion met, each with evidence;
+   * 4. its completion report marks every criterion met with evidence and has no failed acceptance check;
    * 5. every check the owner's confirmation makes under owner-after-review holds, over the counting verdicts
    *    recorded after the task's review cutoff and, where it names a reviewer, that reviewer's alone;
    * 6. the task isn't marked as needing the owner;

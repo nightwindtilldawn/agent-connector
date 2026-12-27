@@ -983,6 +983,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- A failed acceptance check now holds automatic Team completion even after reviewer approval. Workers can submit a corrected proposal for fresh review. Owners see the checks and reviewer summary before deciding.
+
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 
 - Sessions keeps questions, answers and replies in reach in narrow windows. Navigation and details

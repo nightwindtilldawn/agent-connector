@@ -4,6 +4,7 @@
 // board. What is shown, and how a report against an earlier revision is worded, is decided in report-view.ts.
 import type { CompletionReport, ProgressReport, TaskEvidence } from "../../src/api-types.ts";
 import { MarkdownLine } from "./markdown.tsx";
+import { Badge } from "./ui/index.ts";
 import { completionReportView, progressReportView, type ReportedTask, type ReportView as Report } from "./report-view.ts";
 
 type Reported = { progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] };
@@ -14,7 +15,14 @@ export function ReportedChecks({ lines }: { lines: Report["verification"] }) {
       {lines.map((v) => (
         <li key={v.position}>
           {v.scope && <span>{v.scope} · </span>}
-          <MarkdownLine text={v.what} /> · <strong>{v.result}</strong>
+          <MarkdownLine text={v.what} /> ·{" "}
+          {v.result === "failed" ? (
+            <Badge tone="warning" icon>
+              Failed
+            </Badge>
+          ) : (
+            <strong>{v.result}</strong>
+          )}
         </li>
       ))}
     </ul>

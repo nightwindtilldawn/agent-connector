@@ -2124,6 +2124,27 @@ test("an approved proposal with a failed check shows both accounts at the owner'
     assert.deepEqual(work.proposal?.verification, verification);
     assert.equal(work.reviews.find((r) => r.counts)?.summary, "Looked.");
     assert.equal(work.completed, null);
+    const { NeedCard, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+    const given = {
+      data,
+      send: async () => true,
+      control: () => ({ busy: false, disabled: false }),
+      outcome: () => null,
+      openTask() {},
+      inPlan: () => false,
+      seeTask() {},
+      seePlan() {},
+      seeLeader() {},
+      openMessaging() {},
+    };
+    const need = needs(data, null).find((n) => n.kind === "confirm")!;
+    for (const html of [
+      renderToStaticMarkup(createElement(NeedCard, { ...given, need })),
+      renderToStaticMarkup(createElement(Tasks, { ...given, filter: null, open: task.id })),
+    ]) {
+      assert.match(html, /Worker verification.*Criterion 1.*Delivery test.*Failed/s);
+      assert.match(html, /Reviewer approved the proposal.*Looked\./s);
+    }
   } finally {
     await s.world.stop();
   }
