@@ -46,6 +46,7 @@ import {
   type WakeState,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { openingWorkers } from "./team-worker-schema.ts";
 import type { AgentAccess } from "./messaging/access.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
@@ -356,16 +357,7 @@ export class TeamWakes {
 
   /** Joins the caller's open transaction, or runs its own. */
   private tx<T>(fn: () => T): T {
-    if (this.db.isTransaction) return fn();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const out = fn();
-      this.db.exec("COMMIT");
-      return out;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return this.db.isTransaction ? fn() : writeTransaction(this.db, fn);
   }
 
   private nextArmed(): number {

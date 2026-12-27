@@ -852,6 +852,16 @@ test("with Team off in the project, list_tasks writes nothing about wake-ups; on
   assert.equal(s.of("alpha:a1")[0]![0], "answered");
 });
 
+test("a wake-up aborted by SQLite reports the cause and leaves no new cause behind", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  const before = s.wakes.mark();
+  s.db.exec("CREATE TRIGGER abort_cause AFTER INSERT ON team_wake_causes BEGIN SELECT RAISE(ROLLBACK, 'cause unavailable'); END");
+  assert.throws(() => s.wakes.arise(offer("o1", "t1"), "beta:b2", run.id), /cause unavailable/);
+  assert.equal(s.db.isTransaction, false);
+  assert.equal(s.wakes.mark(), before);
+});
+
 test("arise only writes rows, inside the caller's transaction, and says what it is given wrongly", async () => {
   const s = setup();
   const { run } = await s.settled();
