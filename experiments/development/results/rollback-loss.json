@@ -42,17 +42,17 @@
           0
         ],
         "Sessions and usage": [
-          5895,
-          5794,
-          5895
+          5908,
+          5786,
+          5908
         ],
         "Workstreams": [
-          50,
-          26,
+          54,
+          25,
           29
         ],
         "Shared Memory": [
-          32,
+          30,
           0,
           0
         ],
@@ -67,12 +67,12 @@
           0
         ],
         "Turns and what they changed": [
-          63,
-          138,
-          146
+          53,
+          136,
+          147
         ],
         "Team runs": [
-          100,
+          101,
           0,
           0
         ],
@@ -93,19 +93,19 @@
       "held": true,
       "measured": [
         120.8,
-        115
+        116
       ]
     }
   ],
   "results": {
-    "tables": 153,
-    "tablesWithRows": 115,
-    "rows": 401390,
+    "tables": 154,
+    "tablesWithRows": 116,
+    "rows": 401550,
     "megabytes": 120.8,
     "did": {
       "added": 7922,
-      "changed": 7905,
-      "deleted": 8006
+      "changed": 7911,
+      "deleted": 8011
     },
     "said": [
       {
@@ -118,15 +118,15 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 63,
-        "changed": 138,
-        "removed": 146,
+        "added": 53,
+        "changed": 136,
+        "removed": 147,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 100,
+        "added": 101,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -134,23 +134,23 @@
       },
       {
         "what": "Workstreams",
-        "added": 50,
-        "changed": 26,
+        "added": 54,
+        "changed": 25,
         "removed": 29,
-        "again": false,
-        "ongoing": false
-      },
-      {
-        "what": "Shared Memory",
-        "added": 32,
-        "changed": 0,
-        "removed": 0,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Tasks, claims and reviews",
         "added": 31,
+        "changed": 0,
+        "removed": 0,
+        "again": false,
+        "ongoing": false
+      },
+      {
+        "what": "Shared Memory",
+        "added": 30,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -174,16 +174,16 @@
       },
       {
         "what": "Sessions and usage",
-        "added": 5895,
-        "changed": 5794,
-        "removed": 5895,
+        "added": 5908,
+        "changed": 5786,
+        "removed": 5908,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2937,
-    "checkpointMs": 237,
-    "previewMs": 1307,
-    "longestPauseMs": 16
+    "carriedOver": 2956,
+    "checkpointMs": 214,
+    "previewMs": 1352,
+    "longestPauseMs": 16.1
   }
 }

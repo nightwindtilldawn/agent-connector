@@ -62,7 +62,7 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 
 | Feature | Code | Status |
 |---|---|---|
-| Conflict detection | `src/development/git.ts`, `branches.ts` | built. The findings of two reviews corrected, third look next |
+| Conflict detection | `src/development/git.ts`, `branches.ts` | built. The findings of three reviews corrected, fourth look next |
 | Integration manager | `src/development/integration.ts` | the same |
 | CI monitoring | `src/development/ci.ts`, `ci-rules.ts`, `ci-github.ts` | the same |
 | Deployment history | `src/deployment/history.ts`, `engine.ts` | the same |
@@ -73,17 +73,17 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 
 ## Reviews and checks
 
-As of 27 December 2026, 14:50 EST. **No part has an approval yet.** All reviews are by one Codex session, read-only.
+As of 27 December 2026, 15:45 EST. **The code as a whole has no approval yet.** All reviews are by one Codex session, read-only.
 
 | Reviewed commit | Verdict | What followed |
 |---|---|---|
 | `dce795be` | Changes needed, 18 findings | Corrected by `9db65c21` |
 | `b41f297f`, all parts but the page and the rehearsal | Changes needed: B1, B2, C1 to C4, D1 (high), E1 to E3 (medium). It would not close all 18 earlier ones because of these | Corrected in `ca68fd84` to `201b56da`, each with a test or a repeated experiment |
-| `201b56da`, with the page and the rehearsal | Asked for, not answered yet | |
+| `201b56da`, with the page and the rehearsal | Approved: the engine's wiring, the earlier corrections of the experiments, and the rehearsal, which it ran itself. Changes needed: 5 high, 2 medium and 2 on the experiments' descriptions | Corrected in `22ef8fe3`, each with a test or a repeated experiment |
 | The final combined commit, by a session that hasn't seen it before | Not asked for yet | |
 
-- **Hosted CI at `201b56da`:** the source checks and 7 of 8 parts of the tests passed. One test failed, which expected the page's former wording. It is corrected in the commit after it.
-- **Here:** both type checks, the format check and the web build pass, and so do the tests of every part above, the Team rehearsals and the acceptance rehearsal.
+- **Hosted CI at `b8af0998`,** the corrected code with main at `68099aad`: the source checks and all 8 parts of the tests passed. Only documents, pictures and results of experiments follow it.
+- **Here, on the same code:** all 5,205 tests, both type checks, the format check and the web build pass.
 
 ## Experiments
 
@@ -142,11 +142,11 @@ It now counts what each notice said. Of the 19 with a flaky test, 8 failed of it
 
 | Question | Baseline | Result |
 |---|---|---|
-| Killed at each of 124 points of a deployment and a restoration. Then somebody starts the application | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None did. The lock refused 86 starts, 30 times a whole version was running already, and 8 starts got a whole one. After one `recover` each was exactly the former commit or the approved one, with its ledger, settings and packages |
-RANDOM
-FOREIGN
+| Killed at each of 122 points of a deployment and a restoration. Then somebody starts the application | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None did. The lock refused 84 starts, 30 times a whole version was running already, and 8 starts got a whole one. After one `recover` each was exactly the former commit or the approved one, with its ledger, settings and packages |
+| Killed at 54 moments with a 45 MB ledger: 42 random ones, and 12 fixed offsets after the step that moves the files began | | The same: 42 refused, 10 running, 2 started on a whole one. Of the 12, 7 came before any file had moved, 1 while some had, and 4 after all had. The first of these runs had one fault, see below |
+| A restoration killed at each of 25 points, and then somebody else writes the ledger or the settings file it is about: 50 cases | The code before the third review: their file was replaced in 4 cases, the version was started with it in place of the approved one in 5, and in 7 even moving it away didn't help (`rollback-foreign-before.json`) | None of these. 27 were put back with their file untouched, 11 refused by name and finished exactly as approved once the file was moved away, and in 12 the gate was already open, so the version could have written the file itself |
 | What a restoration loses, on a 121 MB ledger with 153 tables | A copy of `ledger.db` alone missed the last 100 records each time | The preview names exactly the rows an independent count finds. No used approval, revoked permission or sent message comes back |
-| Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.4 s and 2.4 s |
+| Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.4 s and 3.7 s: since the third review a restoration also tries the prepared ledger while the engine is down |
 
 **The fault the random kills found:** a killed command had started an engine that was still opening its ledger. The next command started a second one, saw that one end, and recorded a failure, although the first came up. It now waits for whichever engine has the
 folder. `results/rollback-random-before.json` keeps that run. The baseline is a plain copy of files, not the way this application was really deployed until now.
