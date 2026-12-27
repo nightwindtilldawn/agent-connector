@@ -1569,13 +1569,17 @@ export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
 
 /** Cancelled or moved, or put on hold by its owner (no session holds it).
  * These are still members of the run, even though nobody is working on them. */
-const setAside = (t: TeamTask) => t.moved || t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"));
+export function setAsideLabel(t: TeamTask): string | null {
+  if (t.moved) return ASIDE["task-moved"].label;
+  if (t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"))) return ASIDE[`task-${t.column}`].label;
+  return null;
+}
 
 /** TeamRuns.endIfComplete requires the approved revision for an open run.
  * A later Plan edit cannot undo the completion of a run that has ended. */
 export function runProgress(run: TeamPageData["run"], tasks: readonly TeamTask[]) {
   const total = tasks.length;
-  const active = tasks.filter((t) => !setAside(t));
+  const active = tasks.filter((t) => !setAsideLabel(t));
   const aside = total - active.length;
   const open = active.filter((t) => t.column !== "done");
   const changed = runOpen({ run }) ? active.filter(changedAfterApproval) : [];
