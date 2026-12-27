@@ -393,7 +393,7 @@ app
     await until(async () => (({ reviewTrust, reviewSeparation }) => reviewTrust === "corroborated" && reviewSeparation === "integration")(await settingsOf(D)), "and how separate a reviewer is");
     await set("Reviewer", "session");
     await set("Completion", "owner");
-    await until(async () => (({ acceptance, reviewSeparation }) => acceptance === "owner" && reviewSeparation === "session")(await settingsOf(D)), "and what Completion");
+    await until(async () => (({ acceptance, reviewSeparation }) => acceptance === "owner" && reviewSeparation === "session")(await settingsOf(D)), "and the completion requirement");
     await set("Completion", "owner-after-review");
     await until(async () => (await settingsOf(D)).acceptance === "owner-after-review", "and back");
     await project("legacy-importer");
@@ -417,10 +417,10 @@ app
     await choose(roleForm(3) + "select", "reviewer");
     await give(a);
     await wait(answered, "a session nobody knows is refused a role", ...["That session isn't listed by its agent now", "codex:nobody"]);
+    check(await c(localOutcome, "alert") && beforeRefusal === await c(paneTops), "one refusal beside the role form leaves all three panes in place");
     await click(nested,"Back");
     check(await c(() => document.querySelector(".board-role-form input").value === "  codex:nobody  " &&
       document.activeElement.closest(".decision-sheet .decision-sheet")!==null), "refusal preserves the exact key and focused action");
-    check(await c(localOutcome, "alert") && beforeRefusal === await c(paneTops), "one refusal beside the role form leaves all three panes in place");
     await choose(roleForm(1) + "select", HANDOFF);
     await give(a);
     await wait(answered, "so is a listed session that isn't open in Codex", ...["That session isn't listed by its agent now", HANDOFF]);

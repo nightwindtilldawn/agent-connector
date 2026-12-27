@@ -69,7 +69,22 @@ test("checkout navigation includes inactive bindings first, and omits retired an
   const rows = checkoutRows(snapshot, stream);
   assert.equal(rows.summary, "1 inactive · 1 suggested");
   const html = renderToStaticMarkup(createElement(Checkouts, { stream, rows, locked: false, ask() {} }));
-  assert.match(html, /Add checkout.*Inactive.*Rebind.*Unbind.*Suggested.*C:\/b\/repo.*Copy path.*Bind/);
+  assert.match(html, /Add checkout.*Rebind.*Unbind.*<\/details>.*Inactive.*Suggested.*C:\/b\/repo.*Copy path.*Bind/);
   assert.doesNotMatch(html, /foreign|data-binding="c"/);
   assert.equal(checkoutRows(snapshot, { ...stream, state: "archived" }).suggested.length, 0);
+});
+
+test("suggestions use full parent identity, shared disclosure scope and unique parent suffixes", async () => {
+  const { CheckoutFolders } = await vite.ssrLoadModule("/src/CheckoutFolders.tsx");
+  const roots = ["C:\\one\\tools\\repo", "C:\\two\\tools\\repo", "C:\\one\\tools\\" + "long".repeat(35)];
+  const html = renderToStaticMarkup(createElement(CheckoutFolders, { suggested: roots.map((root) => ({ root })), locked: true, bind() {} }));
+  assert.equal(html.match(/class="checkout-parent"/g)?.length, 2);
+  assert.match(html, />one\\tools</);
+  assert.match(html, />two\\tools</);
+  const groups = [...html.matchAll(/<details[^>]* name="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(groups.length, 3);
+  assert.equal(new Set(groups).size, 1);
+  for (const root of roots) assert.ok(html.includes('aria-label="Bind ' + root + '"'));
+  assert.equal(html.match(/disabled=""/g)?.length, 3);
+  assert.match(html, /<wbr/);
 });
