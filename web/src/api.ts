@@ -428,7 +428,7 @@ export const api = {
   development: (project: string, signal?: AbortSignal) =>
     get<import("../../src/development/types.ts").DevelopmentView & { canChange: boolean }>("/api/v1/development?" + new URLSearchParams({ project }), signal),
   saveDevelopment: (project: string, settings: import("../../src/development/types.ts").DevelopmentSettings, revision: number) =>
-    post<{ ok: true }>("/api/v1/development/settings", { project, settings, revision }),
+    post<{ ok: true; result: import("../../src/development/types.ts").SettingsView }>("/api/v1/development/settings", { project, settings, revision }),
   integrate: (project: string, action: "start" | "stop") => post<unknown>("/api/v1/development/integrations", { project, action }),
   decideResolution: (id: string, approve: boolean, commit: string) => post<{ ok: true }>("/api/v1/development/resolutions", { id, approve, commit }),
   /** Which versions of Agent Connector ran here, and what a deployment or going back would do. Nothing here carries one out. */

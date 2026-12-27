@@ -30,6 +30,11 @@ export function developmentSchema(db: Db): void {
       settings TEXT NOT NULL CHECK (json_type(settings) = 'object'), revision INTEGER NOT NULL CHECK (revision >= 1), at INTEGER NOT NULL
     ) WITHOUT ROWID;
 
+    -- What a project's branches were last compared with, written with them: a result made on another commit is out of date.
+    CREATE TABLE development_targets (
+      project TEXT PRIMARY KEY, ref TEXT NOT NULL, commit_id TEXT NOT NULL, seen_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+
     CREATE TABLE development_branches (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, ref TEXT NOT NULL, checkout TEXT,
       session TEXT, source TEXT NOT NULL CHECK (source IN ('registered', 'folder', 'several', 'unknown')),

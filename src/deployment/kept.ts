@@ -69,7 +69,7 @@ export function putAside(ledger: string, now: string, before: string, to: string
 
 /**
  * Brings back what was put aside and this ledger has a place for again, in one transaction. What it has none for stays
- * aside. Done twice before anything else is written, it changes nothing more. It throws where a row can't come back: an
+ * aside, also a column of a table that is there again. Done twice before anything else is written, it changes nothing more. It throws where a row can't come back: an
  * engine that went on without it would allow again what was used or taken away.
  */
 export function bringBack(db: DatabaseSync, dataDir: string): Record<string, number> {
@@ -81,7 +81,8 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
     db.prepare("ATTACH DATABASE ? AS present").run(file);
     try {
       const all = entries(db, "present");
-      const done: number[] = [];
+      /** What still waits of each that was brought back: the columns this version has no place for either. */
+      const left = new Map<number, string[]>();
       if (!all.length) return back;
       db.exec("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON");
       try {
@@ -93,6 +94,7 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
           const [t, rows] = [quote(e.name), `present.rows_${e.id}`];
           const mine = new Set(columnsOf(db, "main", e.name).map((c) => c.name));
           const { both, same, rowid, keyed } = shape(db, e.name, "present", `rows_${e.id}`);
+          const names = e.columns === null ? columnsOf(db, "present", `rows_${e.id}`).map((c) => c.name) : (JSON.parse(e.columns) as string[]);
           let n: number | bigint;
           if (e.columns === null) {
             const number = rowid && !keyed ? "rowid, " : "";
@@ -101,13 +103,15 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
               .prepare(`INSERT INTO main.${t} (${list}) SELECT ${list} FROM ${rows} b WHERE NOT EXISTS (SELECT 1 FROM main.${t} a WHERE ${same})`)
               .run().changes;
           } else {
-            const more = (JSON.parse(e.columns) as string[]).filter((c) => mine.has(c)).map(quote);
+            const more = names.filter((c) => mine.has(c)).map(quote);
             if (!more.length) continue;
             const set = more.map((c) => `${c} = (SELECT b.${c} FROM ${rows} b WHERE ${same})`).join(", ");
             n = db.prepare(`UPDATE main.${t} AS a SET ${set} WHERE EXISTS (SELECT 1 FROM ${rows} b WHERE ${same})`).run().changes;
           }
           if (Number(n)) back[e.name] = (back[e.name] ?? 0) + Number(n);
-          done.push(e.id);
+          const waits = names.filter((c) => !mine.has(c) && c !== "rowid");
+          const some = waits.length && db.prepare(`SELECT 1 FROM ${rows} WHERE ${waits.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")} LIMIT 1`).get();
+          left.set(e.id, some ? waits : []);
         }
         // Only of what was content, and went back: a row that says something of one that isn't there any more.
         references(db, () => {});
@@ -117,8 +121,8 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
       }
-      const forget = db.prepare("DELETE FROM present.kept WHERE id = ?");
-      for (const id of done) forget.run(id);
+      const [forget, narrow] = [db.prepare("DELETE FROM present.kept WHERE id = ?"), db.prepare("UPDATE present.kept SET columns = ? WHERE id = ?")];
+      for (const [id, columns] of left) columns.length ? narrow.run(JSON.stringify(columns), id) : forget.run(id);
       return back;
     } finally {
       db.exec("DETACH DATABASE present");

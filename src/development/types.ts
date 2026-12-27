@@ -58,7 +58,10 @@ export interface BranchView {
   uncommitted: { paths: number; compared: boolean } | null;
   committedAt: number;
   changedAt: number;
+  /** The checks of its own commit. Null: none yet, or it has no commit of its own. */
   ci: CiSummary | null;
+  /** Where it has no commit of its own: the checks of the target's commit it is at. They say nothing of its work. */
+  startsFrom: CiSummary | null;
 }
 
 /** `overlap`: both touched the same paths and Git merges them. `conflict`: Git's own merge of the two commits fails. */
@@ -93,6 +96,8 @@ export interface CiSummary {
   passed: number;
   failed: number;
   pending: number;
+  /** How many of the failed ones were found not to be due to the branch. They failed all the same. */
+  excused: number;
   url: string | null;
 }
 export interface FailureView {

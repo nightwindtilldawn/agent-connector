@@ -36,9 +36,17 @@ export async function restoredLedger(then: string, now: string, to: string, data
   return { stays, aside, lost: lostBetween(now, ledger), scope: fingerprint(now) };
 }
 
-/** The scope of an approval of an upgrade: how much of each kind goes, and which kinds are rewritten. */
+/**
+ * The scope of an approval of an upgrade: exactly the records that go or are rewritten. Where agents add to them all the
+ * time it is what is done to them, and the plan says that it is done to those that come until the stop too.
+ */
 export const upgradeScope = (upgrade: readonly Upgraded[]): Record<string, string> =>
-  Object.fromEntries(upgrade.map((u) => [u.what, `${u.gone} gone${u.changed ? ", some rewritten" : ""}`]));
+  Object.fromEntries(
+    upgrade.map((u) => [
+      `${u.what} in the upgrade`,
+      u.ongoing ? `${u.gone ? "some" : "none"} gone, ${u.changed ? "some" : "none"} rewritten` : `${u.gone} gone, ${u.changed} rewritten: ${u.rows}`,
+    ]),
+  );
 
 const OPENS = `const { openDb } = await import(process.argv[2]);
 const db = openDb(process.argv[3]);
@@ -95,7 +103,10 @@ export async function rehearse(installation: Installation, commit: string, ledge
   }
 }
 
-export const upgraded = (u: Upgraded) => `${u.what}: ${[...(u.gone ? [`${u.gone} gone`] : []), ...(u.changed ? [`${u.changed} rewritten`] : [])].join(", ")}`;
+export const upgraded = (u: Upgraded) =>
+  `${u.what}: ${[...(u.gone ? [`${u.gone} gone`] : []), ...(u.changed ? [`${u.changed} rewritten`] : []), ...(u.ongoing ? ["and those that come until the stop"] : [])].join(", ")}`;
+/** The checks of a plan with a newer try in place of the one it had. */
+export const withTry = (checks: readonly Check[], tried: Check): Check[] => checks.map((c) => (c.name === tried.name ? tried : c));
 
 export interface Ask {
   dataDir: string;
@@ -203,7 +214,6 @@ export async function planRestoration(
   };
   if (mode === "code") {
     if (now !== null) after = await rehearsed(ledger, "a copy of the ledger as it is", join(ask.dataDir, KEPT));
-    restored = { ...restored, scope: upgradeScope(upgrade) };
   } else if (!taken)
     c.blockers.push(`${short(to)} can't read the ledger as it is now (schema ${now}), and there is no checkpoint from before this deployment.`);
   else {
@@ -236,6 +246,7 @@ export async function planRestoration(
     else if (!changed.includes(name)) c.blockers.push(`${name} is as it was at the checkpoint, or no settings file.`);
   const staying = changed.filter((f) => !settings.includes(f) && !isKey(f));
   if (staying.length) c.warnings.push(`Settings written since then stay as they are: ${staying.join(", ")}. ${short(to)} may not know all that is in them.`);
+  restored = { ...restored, scope: { ...restored.scope, ...upgradeScope(upgrade) } };
   const body: PlanBody = {
     ...{ folder: ask.folder, from: bare(from), to, mode, checkpoint: mode === "code" || !taken ? null : { id: taken.id, digest: taken.digest, at: taken.at } },
     ...{ restores: undone.id, pulls: c.pulls, without: c.without, schema: { now, after }, packages: c.packages, ...restored, upgrade, settings },

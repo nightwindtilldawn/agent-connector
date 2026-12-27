@@ -37,7 +37,7 @@ export function words(plan: Plan): string {
     lines.push(`The ledger goes back to ${new Date(b.checkpoint?.at ?? 0).toLocaleString()}. What was recorded since then is no longer in it:`);
     for (const l of b.lost)
       lines.push(
-        `  ${l.what}: ${l.added} new, ${l.changed} changed, ${l.removed} deleted${l.again ? " (read again by itself)" : l.ongoing ? ", and what agents add until the stop" : ""}`,
+        `  ${l.what}: ${l.added} new, ${l.changed} changed, ${l.removed} deleted${l.again ? " (read again by itself)" : l.ongoing ? ", and whatever agents add until the stop" : ""}`,
       );
     if (!b.lost.length) lines.push("  Nothing.");
     const aside = Object.entries(b.aside).map(([what, rows]) => `${what} (${rows})`);

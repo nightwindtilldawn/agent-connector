@@ -26,12 +26,22 @@ const MACHINE = "The runner has received a shutdown signal. This can happen when
 const FAULTS = 4;
 const JOBS = ["lint", "unit", "integration", "windows"];
 type Cause = "regression" | "pre-existing" | "flaky" | "infrastructure";
+/** One attempt of a job as the simulation decided it: what it failed of, nothing where it passed, and whether its log names it. */
+interface Attempt {
+  causes: Cause[];
+  named: boolean;
+}
 
 const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[] }>> = {
   /** Sixty branches, each with its own faults, on a target with a broken test, flaky tests and machines that die. */
   whose: () =>
     lab(async (scope) => {
       const matrix: Record<string, Record<string, number>> = {};
+      const missing: string[] = [];
+      const twice: string[] = [];
+      /** What the attempts really were of those that are told for nothing. */
+      const attempts: Record<string, number> = {};
+      const contrary: string[] = [];
       const told = { monitor: { right: 0, wrong: 0 }, everyFailure: { right: 0, wrong: 0 }, targetPasses: { right: 0, wrong: 0 } };
       let [regressions, excused] = [0, 0];
       // What each notice called it as the worker read it. A later look may know better, and then says so in the ledger.
@@ -62,13 +72,13 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           });
         // The target's own results, where the machines held.
         github.run(w.repo.head("main"), JOBS.map((name) => (name === "windows" ? fails(name, "always broken here") : passes(name))));
-        const first = new Map<string, Cause[]>();
-        const causes = new Map<string, Cause[]>();
+        const tries = new Map<string, Attempt[]>();
+        const tried = (key: string, job: Job & { causes: Cause[] }) => tries.set(key, [...(tries.get(key) ?? []), { causes: job.causes, named: job.log !== "exited" }]);
         for (const ref of refs) {
           await w.branches.register(w.caller(`claude:${ref}`), { branch: ref });
           const jobs = attempt(ref, c);
           github.run(w.repo.head(ref), jobs, ref);
-          for (const j of jobs) if (j.causes.length) first.set(`${ref} ${j.name}`, j.causes);
+          for (const j of jobs) if (j.causes.length) tried(`${ref} ${j.name}`, j);
         }
         // Run again, a failed job is tried anew: what fails now has what it fails of now. Its chances are the branch's own,
         // so they don't depend on which request came first.
@@ -76,7 +86,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           attempt(r.branch, chance(seed * 1000 + refs.indexOf(r.branch!) * 10 + r.attempts.length)).map((job, i) => {
             const before = r.attempts.at(-1)![i]!;
             if (before.conclusion !== "failure") return before;
-            causes.set(`${r.branch} ${job.name}`, job.causes);
+            tried(`${r.branch} ${job.name}`, job);
             return job;
           });
         const notices = () => Number(w.db.prepare("SELECT count(*) n FROM development_notices WHERE kind = 'ci-failed'").get()!.n);
@@ -93,11 +103,11 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         const by = new Map(w.branches.rows(w.repo.path).map((r) => [r.id, r.ref]));
         const failures = w.db.prepare("SELECT branch, name, class, state FROM development_failures").all() as Array<{ branch: string; name: string; class: string; state: string }>;
         const truths = new Map<string, Cause>();
-        for (const [key, was] of first) {
+        for (const [key, all] of tries) {
           const [ref, job] = key.split(" ") as [string, string];
           const f = failures.find((x) => by.get(x.branch) === ref && x.name === `CI / ${job}`);
           // What its attempts failed of. A machine is the truth only where nothing else was: it hides what it interrupts.
-          const of = new Set([...was, ...(causes.get(key) ?? [])]);
+          const of = new Set(all.flatMap((x) => x.causes));
           const truth = (["regression", "pre-existing", "flaky", "infrastructure"] as const).find((x) => of.has(x))!;
           matrix[truth] ??= {};
           matrix[truth]![f?.class ?? "nothing"] = (matrix[truth]![f?.class ?? "nothing"] ?? 0) + 1;
@@ -108,35 +118,51 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           count(told.everyFailure);
           if (job !== "windows") count(told.targetPasses);
         }
+        const reached = new Set<string>();
         for (const ref of refs)
           for (const n of notes.filter((n) => n.who === `claude:${ref}`)) {
             const job = n.check.slice(5);
+            const key = `${ref} ${job}`;
             if (broken.get(ref) === job) {
-              told.monitor.right++;
+              if (reached.has(key)) twice.push(`${seed} ${key}`);
+              reached.add(key);
               continue;
             }
             told.monitor.wrong++;
-            const what = `${truths.get(`${ref} ${job}`)}, told as ${n.class}`;
+            const what = `${truths.get(key)}, told as ${n.class}`;
             asTold[what] = (asTold[what] ?? 0) + 1;
+            // By the attempts themselves, and not by what they have in common.
+            const all = tries.get(key)!;
+            const were = `${all.map((x) => (x.causes.length ? `${x.causes.join(" and ")}${x.named ? "" : ", unnamed"}` : "passed")).join(", then ")}; told as ${n.class}`;
+            attempts[were] = (attempts[were] ?? 0) + 1;
+            const failedTwice = all.length === 2 && all.every((x) => x.causes.length > 0);
+            const why = n.class === "regression" ? all.some((x) => x.causes.includes("flaky")) : n.class === "unknown" && all.some((x) => !x.named);
+            if (!failedTwice || !why) contrary.push(`${seed} ${key}: ${were}`);
             const now = failures.find((x) => by.get(x.branch) === ref && x.name === n.check)!.class;
             if (now !== n.class) later[`${what}, later ${now}`] = (later[`${what}, later ${now}`] ?? 0) + 1;
           }
+        told.monitor.right += reached.size;
+        for (const [ref, job] of broken) if (job && !reached.has(`${ref} ${job}`)) missing.push(`${seed} ${ref} ${job}`);
       };
       await Promise.all([21, 22, 23].map(turn));
       return {
-        results: { truthThenClass: matrix, workersTold: told, regressions, toldForNothing: asTold, corrected: later, passesUntilTold: spread(passesUntilTold) },
+        results: { truthThenClass: matrix, workersTold: told, regressions, toldForNothing: asTold, attemptsOfThose: attempts, corrected: later, passesUntilTold: spread(passesUntilTold) },
         verdicts: [
           { what: "no real regression is excused", held: excused === 0 && regressions > 30, measured: { regressions, excused } },
-          { what: "every real regression reaches its worker", held: told.monitor.right === regressions, measured: { told: `${told.monitor.right} of ${regressions}`, passes: spread(passesUntilTold) } },
+          {
+            what: "every real regression reaches its worker, each of them by its own branch and check, and once",
+            held: !missing.length && !twice.length && told.monitor.right === regressions,
+            measured: { told: `${told.monitor.right} of ${regressions}`, missing, twice, passes: spread(passesUntilTold) },
+          },
           {
             what: "workers are troubled for nothing less often than with either baseline",
             held: told.monitor.wrong < told.targetPasses.wrong && told.targetPasses.wrong < told.everyFailure.wrong,
             measured: told,
           },
           {
-            what: "what is told for nothing is a flaky test whose second attempt didn't pass either, or a log that names nothing, and that is told as unknown",
-            held: Object.keys(asTold).every((k) => k === "flaky, told as regression" || k.endsWith("told as unknown")),
-            measured: { asTold, later },
+            what: "what is told for nothing failed in both attempts: as new where a flaky test failed in at least one of them, as unknown where a log named nothing",
+            held: !contrary.length,
+            measured: { asTold, attempts, contrary, later },
           },
         ],
       };

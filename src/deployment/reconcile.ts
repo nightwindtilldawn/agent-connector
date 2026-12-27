@@ -20,7 +20,7 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^agent_(access_revocations|pair_manual|projects_unregistered)$/, "stays"],
   [/^(owner_reply_receipts|codex_question_receipts|message_purge_cleanup|initiative_suppression)$/, "stays"],
   // Branches, checks and retries are outside, and none of it goes back with the ledger. What was tried and told stays so.
-  [/^development_(branches|runs|reruns|failures|integrations|checks|notices)$/, "stays"],
+  [/^development_(targets|branches|runs|reruns|failures|integrations|checks|notices)$/, "stays"],
   [/^knowledge_(access_epochs|trust_exclusions|trust_events|read_debits|context_)/, "stays"],
   // An id that was given once is never given again, and a history has no gaps.
   [/^work_((designation|offer|review)_ids|scope_endings|scope_serial|events|task_history|policy_decisions|delegations|agent_requests)$/, "stays"],
@@ -210,8 +210,9 @@ export function lostBetween(now: string, other: string): Lost[] {
           l.changed += count(`SELECT count(*) AS n FROM main.${t} a JOIN was.${t} b ON ${same} WHERE ${rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ")}`);
       }
     }
+    // One that agents add to is named also where nothing has come yet: what comes until the stop goes without another question.
     return [...by.values()]
-      .filter((l) => l.added || l.changed || l.removed)
+      .filter((l) => l.added || l.changed || l.removed || l.ongoing)
       .sort((a, b) => Number(a.again) - Number(b.again) || b.added + b.changed - a.added - a.changed);
   } finally {
     db.close();
@@ -228,26 +229,43 @@ export function rewritten(before: string, after: string): Upgraded[] {
     db.prepare("ATTACH DATABASE ? AS next").run(after);
     db.exec("BEGIN");
     const there = new Set(tablesOf(db, "next"));
-    const count = (sql: string) => Number(db.prepare(sql).get()?.n);
-    const by = new Map<string, Upgraded>();
+    const by = new Map<string, Omit<Upgraded, "rows"> & { hash: ReturnType<typeof createHash> }>();
     for (const table of tablesOf(db)) {
       const t = quote(table);
-      const { what } = kindOf(table);
-      const u = by.get(what) ?? { what, gone: 0, changed: 0 };
+      const { what, again, ongoing } = kindOf(table);
+      const u = by.get(what) ?? { what, gone: 0, changed: 0, ongoing: again || ongoing, hash: createHash("sha256") };
       by.set(what, u);
+      const { text, order } = rowsOf(db, table);
+      const each = (how: "gone" | "changed", which: string) => {
+        u.hash.update(`\n${how} ${table}\n`);
+        for (const { r } of db.prepare(`SELECT ${text} AS r FROM main.${t} a ${which} ORDER BY ${order}`).iterate()) {
+          u.hash.update(`${r}\n`);
+          u[how]++;
+        }
+      };
       if (!there.has(table)) {
-        u.gone += count(`SELECT count(*) AS n FROM main.${t}`);
+        each("gone", "");
         continue;
       }
       const { rest, only, same } = shape(db, table, "next");
-      u.gone += count(`SELECT count(*) AS n FROM main.${t} a WHERE NOT EXISTS (SELECT 1 FROM next.${t} b WHERE ${same})`);
+      each("gone", `WHERE NOT EXISTS (SELECT 1 FROM next.${t} b WHERE ${same})`);
       const differs = [...rest.map((c) => `a.${c} IS NOT b.${c}`), ...only.map((c) => `a.${c} IS NOT NULL`)];
-      if (differs.length) u.changed += count(`SELECT count(*) AS n FROM main.${t} a JOIN next.${t} b ON ${same} WHERE ${differs.join(" OR ")}`);
+      if (differs.length) each("changed", `JOIN next.${t} b ON ${same} WHERE ${differs.join(" OR ")}`);
     }
-    return [...by.values()].filter((u) => u.gone || u.changed).sort((a, b) => b.gone - a.gone || b.changed - a.changed);
+    return [...by.values()]
+      .filter((u) => u.gone || u.changed)
+      .map(({ hash, ...u }) => ({ ...u, rows: hash.digest("hex") }))
+      .sort((a, b) => b.gone - a.gone || b.changed - a.changed);
   } finally {
     db.close();
   }
+}
+
+/** A table's rows as text, whatever is in them, and the order in which two ledgers list the same ones. */
+function rowsOf(db: DatabaseSync, table: string) {
+  const columns = db.prepare("SELECT name, pk FROM pragma_table_info(?)").all(table) as Array<{ name: string; pk: number }>;
+  const key = columns.filter((c) => Number(c.pk)).map((c) => `a.${quote(c.name)}`);
+  return { text: columns.map((c) => `quote(a.${quote(c.name)})`).join(" || ',' || "), order: key.join(", ") || "a.rowid" };
 }
 
 /**
@@ -265,13 +283,9 @@ export function fingerprint(file: string): Record<string, string> {
       if (again || ongoing || ruleOf(table) === "stays") continue;
       if (!by.has(what)) by.set(what, createHash("sha256"));
       const hash = by.get(what)!;
-      const columns = (db.prepare("SELECT name, pk FROM pragma_table_info(?)").all(table) as Array<{ name: string; pk: number }>).map((c) => c);
-      const key = columns.filter((c) => Number(c.pk)).map((c) => quote(c.name));
+      const { text, order } = rowsOf(db, table);
       hash.update(`\n${table}\n`);
-      const rows = db.prepare(
-        `SELECT ${columns.map((c) => `quote(${quote(c.name)})`).join(" || ',' || ")} AS r FROM ${quote(table)} ORDER BY ${key.join(", ") || "rowid"}`,
-      );
-      for (const row of rows.iterate()) hash.update(`${row.r}\n`);
+      for (const { r } of db.prepare(`SELECT ${text} AS r FROM ${quote(table)} a ORDER BY ${order}`).iterate()) hash.update(`${r}\n`);
     }
     return Object.fromEntries([...by].map(([what, hash]) => [what, hash.digest("hex")]));
   } finally {

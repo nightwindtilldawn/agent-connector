@@ -1,17 +1,19 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | random | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | random | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
-// kills the settling too. `random` kills at any moment, with a ledger large enough that copying it takes a while. Its
-// first run killed at 42 moments and found one fault: see results/rollback-random-before.json, and answered() in host.ts.
+// kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
+// it is about: results/rollback-foreign-before.json is the same with the code of 0ffcb62d. `random` kills at any moment,
+// with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
+// results/rollback-random-before.json, and answered() in host.ts.
 // `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
 // its own, on the real ledger's tables at their real size. `real` moves this very repository, installed in a disposable
 // folder, from main to this branch and back, with its real engine. Each installation, ledger and engine is the
 // experiment's own. No production folder is opened.
 import { execFileSync, fork } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
@@ -109,6 +111,8 @@ interface Outcome {
    * what, or it didn't start for another reason, which is named.
    */
   opened: "closed" | "running" | "whole" | "MIXED" | string;
+  /** For a cut by the clock in the step that moves the version: how far the files were when the command had ended. */
+  files: "not moved" | "partly" | "moved" | null;
   state: string;
   end: "before" | "after" | "MIXED";
   runs: boolean;
@@ -120,6 +124,11 @@ async function cutShort(kind: Kind, cut: string | number, then: string | null, r
     const { killed } = await command(a, plan.id, cut);
     if (!killed) return null; // it was faster
     if (!a.history.running()) return null; // killed before it began anything
+    let files: Outcome["files"] = null;
+    if (/^code: begun \+/.test(String(cut))) {
+      const now = generation(a, target);
+      files = now.files ? "partly" : now.at === before.at ? "not moved" : "moved";
+    }
     const which = () => {
       const now = generation(a, target);
       return same(now, before) ? "before" : same(now, after) ? "after" : (`MIXED` as const);
@@ -135,7 +144,51 @@ async function cutShort(kind: Kind, cut: string | number, then: string | null, r
     const began = performance.now();
     const settled = await recover(a.carry);
     const state = settled?.state ?? a.history.list(1)[0]!.state;
-    return { kind, cut, then, opened, state, end: which(), runs: (await a.host.running()) !== null, recoveryMs: round(performance.now() - began, 0) };
+    return { kind, cut, then, opened, files, state, end: which(), runs: (await a.host.running()) !== null, recoveryMs: round(performance.now() - began, 0) };
+  });
+}
+
+interface Meddled {
+  cut: string;
+  file: string;
+  /** What the next command made of it: its state, or that it refused. */
+  came: "undone" | "done" | "refused" | string;
+  /** Whether what they wrote is still there, and whether an engine runs. */
+  kept: boolean;
+  runs: boolean;
+  /** Once they have moved a file that it refused for: what the command after that made of it. */
+  then: "as approved" | "MIXED" | null;
+}
+/** A restoration that is cut short, and one of its files that somebody else writes before it is settled. */
+async function meddled(cut: string, file: string): Promise<Meddled | null> {
+  return lab(async (scope) => {
+    const { a, plan, after, target } = await ready(scope, "restoration");
+    if (!(await command(a, plan.id, cut)).killed || !a.history.running()) return null;
+    const at = join(a.dataDir, file);
+    if (file !== LEDGER) writeFileSync(at, '{ "minutes": 10 }\n');
+    // Windows can still have a file of the program that was just killed open for a moment.
+    else
+      for (let tries = 1; ; tries++)
+        try {
+          a.write("by hand");
+          break;
+        } catch (error) {
+          if (tries === 20 || a.messages().includes("by hand")) throw error;
+          await wait(100);
+        }
+    const came = await recover(a.carry).then(
+      (d) => String(d?.state),
+      (error: Error) => (/nothing was changed|isn't finished/.test(error.message) ? "refused" : `failed: ${error.message}`),
+    );
+    const kept = file === LEDGER ? a.messages().includes("by hand") : JSON.parse(readFileSync(at, "utf8")).minutes === 10;
+    const runs = (await a.host.running()) !== null;
+    if (came !== "refused") return { cut, file, came, kept, runs, then: null };
+    renameSync(at, join(a.dataDir, "theirs"));
+    const state = await recover(a.carry).then(
+      (d) => d?.state,
+      () => null,
+    );
+    return { cut, file, came, kept, runs, then: state === "done" && same(generation(a, target), after) ? "as approved" : "MIXED" };
   });
 }
 
@@ -213,6 +266,26 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       ],
     };
   },
+  foreign: async () => {
+    const [{ passed }] = (await pool<{ passed: string[] }>([{ do: "points", kind: "restoration" }])) as [{ passed: string[] }];
+    const jobs = passed.flatMap((cut) => ["session-limits.json", LEDGER].map((file) => ({ do: "foreign", cut, file })));
+    const all = (await pool<Meddled | null>(jobs, 10)).filter((o) => o !== null);
+    const those = (which: (o: Meddled) => boolean) => all.filter(which).map((o) => `${o.cut}, ${o.file}: ${o.came}`);
+    const lost = those((o) => !o.kept);
+    // Until the gate is opened no version has run on it: then theirs is neither the former file nor the approved one.
+    const opened = passed.indexOf("start: the gate is open");
+    const startedOn = those((o) => o.came === "done" && passed.indexOf(o.cut) < opened);
+    return {
+      results: { points: passed.length, cut: all.length, ...Object.fromEntries(["undone", "refused", "done"].map((c) => [c, those((o) => o.came === c).length])), lost: lost.length, each: all },
+      verdicts: [
+        { what: "what somebody else wrote is never replaced or taken back, wherever the restoration was cut short", held: !lost.length, measured: lost },
+        { what: "and nothing is finished with it in place of what was approved, unless a version may have written it", held: opened > 0 && !startedOn.length, measured: startedOn },
+        { what: "where it is refused, no engine is started on it", held: all.every((o) => o.came !== "refused" || !o.runs), measured: those((o) => o.came === "refused" && o.runs) },
+        { what: "it is put back, refused or finished, and nothing else", held: all.every((o) => ["undone", "refused", "done"].includes(o.came)), measured: those((o) => o.came.startsWith("failed")) },
+        { what: "once they have moved their file away, the next command ends with exactly what was approved", held: all.every((o) => o.then !== "MIXED"), measured: those((o) => o.then === "MIXED") },
+      ],
+    };
+  },
   random: async () => {
     const c = chance(41);
     const rows = 40_000; // about 45 MB
@@ -223,11 +296,12 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     });
     // Where the first run of this found a fault: the engine it started is still opening the ledger.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `start: the gate is open +${40 + 45 * i}`, then: null, rows });
-    // And while Git moves the files, which takes no longer than this.
+    // And after the step that moves the files has begun, which takes about as long as this. How far they were is recorded.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `code: begun +${5 + 12 * i}`, then: null, rows });
     const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
+    const files = Object.fromEntries(["not moved", "partly", "moved"].map((f) => [f, all.filter((o) => o.files === f).length]));
     return {
-      results: { lastsMs: lasts.map((l) => round(l.ms, 0)), tried: jobs.length, ...summary(all), each: all },
+      results: { lastsMs: lasts.map((l) => round(l.ms, 0)), tried: jobs.length, ...summary(all), files, each: all },
       verdicts: [...whole(all), { what: "enough of them were cut short", held: all.length >= 30, measured: all.length }],
     };
   },
@@ -525,13 +599,15 @@ async function real(scope: { after(fn: () => void): void }) {
 }
 
 if (process.argv[2] === "job") {
-  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string };
+  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string };
   const done =
     job.do === "plain"
       ? await plain(job.after)
       : job.do === "cut"
         ? await cutShort(job.kind, job.cut, job.then, job.rows)
-        : await lab(async (scope) => {
+        : job.do === "foreign"
+          ? await meddled(String(job.cut), job.file)
+          : await lab(async (scope) => {
             const { a, plan } = await ready(scope, job.kind, job.rows);
             return command(a, plan.id, null);
           });

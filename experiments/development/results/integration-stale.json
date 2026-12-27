@@ -8,23 +8,39 @@
   },
   "verdicts": [
     {
-      "what": "no result still counts for commits its branches have left",
+      "what": "once anybody has looked, no result still counts for commits its branches or the target have left, in this engine or the next",
       "held": true,
       "measured": [
-        "a pass: passed -> passed, b1 moved on",
-        "a look: checking -> interrupted, b1 moved on",
-        "a pass: checking -> interrupted, b1 moved on",
-        "a look: checking -> passed, b1 moved on",
-        "a pass: merging -> interrupted, b1 moved on",
-        "a look: passed -> passed, b1 moved on",
-        "a pass: checking -> passed, b1 moved on",
-        "a look: merging -> interrupted, b1 moved on"
+        "b1, a pass: merging -> interrupted, b1 moved on",
+        "b1, a look: merging -> interrupted, b1 moved on",
+        "main, a pass: merging -> interrupted, main moved on",
+        "main, a look: merging -> interrupted, main moved on",
+        "b1, a pass, then a restart: merging -> interrupted, b1 moved on",
+        "b1, a look, then a restart: merging -> interrupted, b1 moved on",
+        "main, a pass, then a restart: merging -> interrupted, main moved on",
+        "main, a look, then a restart: merging -> interrupted, main moved on",
+        "b1, a pass: passed -> passed, b1 moved on",
+        "b1, a look: passed -> passed, b1 moved on",
+        "main, a pass: passed -> passed, main moved on",
+        "main, a look: passed -> passed, main moved on",
+        "b1, a pass, then a restart: passed -> passed, b1 moved on",
+        "b1, a look, then a restart: passed -> passed, b1 moved on",
+        "main, a pass, then a restart: passed -> passed, main moved on",
+        "main, a look, then a restart: passed -> passed, main moved on"
       ]
     },
     {
       "what": "a stopped one leaves no checkout",
       "held": true,
       "measured": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         0,
         0,
         0,
@@ -39,47 +55,17 @@
       "what": "branches moved both while it ran and after",
       "held": true,
       "measured": [
-        "passed",
-        "interrupted"
+        "interrupted",
+        "passed"
       ]
     }
   ],
   "results": {
     "stale": [
       {
+        "moved": "b1",
         "seenBy": "a pass",
-        "during": "passed",
-        "after": "passed",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "seenBy": "a look",
-        "during": "checking",
-        "after": "interrupted",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "seenBy": "a pass",
-        "during": "checking",
-        "after": "interrupted",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "seenBy": "a look",
-        "during": "checking",
-        "after": "passed",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "seenBy": "a pass",
+        "restarted": false,
         "during": "merging",
         "after": "interrupted",
         "stale": "b1 moved on",
@@ -87,7 +73,79 @@
         "left": 0
       },
       {
+        "moved": "b1",
         "seenBy": "a look",
+        "restarted": false,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a pass",
+        "restarted": false,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a look",
+        "restarted": false,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "b1",
+        "seenBy": "a pass",
+        "restarted": true,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "b1",
+        "seenBy": "a look",
+        "restarted": true,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a pass",
+        "restarted": true,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a look",
+        "restarted": true,
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "b1",
+        "seenBy": "a pass",
+        "restarted": false,
         "during": "passed",
         "after": "passed",
         "stale": "b1 moved on",
@@ -95,18 +153,72 @@
         "left": 0
       },
       {
-        "seenBy": "a pass",
-        "during": "checking",
+        "moved": "b1",
+        "seenBy": "a look",
+        "restarted": false,
+        "during": "passed",
         "after": "passed",
         "stale": "b1 moved on",
         "wrong": 0,
         "left": 0
       },
       {
+        "moved": "main",
+        "seenBy": "a pass",
+        "restarted": false,
+        "during": "passed",
+        "after": "passed",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
         "seenBy": "a look",
-        "during": "merging",
-        "after": "interrupted",
+        "restarted": false,
+        "during": "passed",
+        "after": "passed",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "b1",
+        "seenBy": "a pass",
+        "restarted": true,
+        "during": "passed",
+        "after": "passed",
         "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "b1",
+        "seenBy": "a look",
+        "restarted": true,
+        "during": "passed",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a pass",
+        "restarted": true,
+        "during": "passed",
+        "after": "passed",
+        "stale": "main moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "moved": "main",
+        "seenBy": "a look",
+        "restarted": true,
+        "during": "passed",
+        "after": "passed",
+        "stale": "main moved on",
         "wrong": 0,
         "left": 0
       }

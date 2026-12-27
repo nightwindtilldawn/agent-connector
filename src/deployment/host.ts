@@ -137,7 +137,9 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
   // Recorded before anything happens: the approval is spent, also if this ends in the next moment.
   await call(`/${id}/step`, { use: scope.uses[0], step: plan.kind });
   // It was for this one time. Left open it would hold up the next request until it runs out.
-  await call(`/${id}/end`).catch(() => {});
+  await call(`/${id}/end`).catch((error: Error) =>
+    say(`Request ${id} is used, but it couldn't be closed: ${error.message} Another one may be refused until it runs out or you end it under Operations.`),
+  );
   return { kind: "approved", request: id, digest: plan.digest, at: Date.now() };
 }
 

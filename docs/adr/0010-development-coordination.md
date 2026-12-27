@@ -30,6 +30,7 @@ timestamp of a loose object the project already has, instead of storing it a sec
 **3. Evidence is tied to exact commits.** Merging two fixed commits always gives the same answer, so that answer is kept by the pair and never goes
 stale. What goes stale is its use: a finding, an integration or a check counts only while the commits it names are still the current ones. That is
 compared where a result is used or shown, with what the last look found, whoever looked. Waiting for a pass to mark it outdated would show the old one meanwhile.
+What a look found, the target's commit included, is in the ledger, so the next engine knows it too.
 
 **4. An overlap is not a conflict.** *Overlap*: both sides touched something in common, and Git merges it. *Conflict*: Git's own merge
 of these two fails, and the paths and reasons are Git's. An overlap never interrupts anybody. Two branches are compared as each would be integrated, on the target as
@@ -41,7 +42,8 @@ pull, or go through the messenger's own engine sender, with its guards, limits, 
 the owner's decision on a record, like accepting a proposal: all it allows is using that commit in the next integration. The passes run on the engine's existing timers.
 
 **6. Monitoring asks no model.** Classes of failure come from commits, attempts, steps and the target's own results. Where those don't decide it, the
-answer is `unknown`. Corrections are bounded by a count that only grows. It goes on when a check that was corrected fails again, so two failures can't take turns for ever.
+answer is `unknown`. That a check failed and that somebody has to correct it are told apart: one that no branch is the cause of is still shown as failed. A branch
+without a commit of its own has no checks of its own, and the target's aren't shown as if it had. Corrections are bounded by a count that only grows. It goes on when a check that was corrected fails again, so two failures can't take turns for ever.
 
 **7. The deployment history isn't in the ledger.** It is a small SQLite file of its own beside it, `deployments.db`. A restoration replaces the
 ledger with an earlier one, and a history kept inside would lose the record of that very restoration.
@@ -67,7 +69,7 @@ cut leaves the gate closed. This version shows the words, which name the command
 | `prepare` | Installs the packages in a folder beside, if they change | Undone |
 | `stop` | Ends the engine, and closes the gate. Then what was approved is checked again: the versions, the settings files and the checkpoint | Undone |
 | `checkpoint` | Copies the ledger, the settings, the keys and the clients' helpers, and names the digest of each | Undone |
-| `stage` | Restoration with data: prepares the ledger to go back to, beside the present one, and counts the loss again | Undone |
+| `stage` | Restoration with data: prepares the ledger to go back to, beside the present one, has the version open a copy of it, and counts the loss again | Undone |
 | `upgrade` | Deployment to another schema: tries the upgrade again on a copy of the stopped ledger. If it removes or rewrites something the plan didn't say, the owner is asked again | Undone |
 | `packages`, `code` | Two renames, and Git's own checkout | Undone |
 | `data` | Restoration with data: replaces the ledger in one rename, then the settings that were asked for | Undone before the rename, finished after it |
@@ -77,6 +79,7 @@ cut leaves the gate closed. This version shows the words, which name the command
 - Each step is recorded before and after it. The next command reads where the last one came to. For each point it is known which version, which files, which ledger and which settings can be there: the former, the approved
   one, or files that are partly either while Git is at it. That is compared before anything is put back, before anything is finished, and before the gate opens. If anything else is there, somebody changed something: then
   nothing is started or reset, and the owner looks first (`recover --as-it-is`). A file that nobody here wrote is never overwritten or removed.
+- A restoration replaces a file only where it is the one that was there after the stop, by its digest, each time it goes on. Once somebody has moved a file of theirs out of the data folder, the next command finishes.
 - A plan is for one installation, and only that one carries it out. The engine that answers afterwards must be of that installation: its command line says so, or else the record of its own start.
 - What is recorded between the plan and the stop would be lost too. After the stop nothing writes any more, so the loss is counted once more. If it is another one, the owner is asked again about exactly that. Without a yes, everything goes back to how it was.
 - A deployment whose checks fail afterwards stays as it is and offers the restoration, which needs its own approval. Nothing is ever restored by itself.
@@ -86,6 +89,9 @@ by kind of record, and names what is read again by itself. "Read again" is said 
 the file it replaces, and one that was changed since isn't replaced. Keys never go back: an earlier one would let in who was shut out since.
 
 An upgrade can lose records too. A plan of a deployment upgrades a copy of the real ledger, compares every row before and after, and says which kinds of record the upgrade removes or rewrites.
+The approval is for exactly those rows, by a digest of them. The try is made again after the stop, and if it is other rows, the owner is asked again and shown the new try.
+
+Agents at work add turns and usage all the time. Asking again about each would never end, so for these the plan says that whatever comes until the stop is part of it, also where nothing has come yet.
 
 **12. An earlier ledger brings content back, and no authority.** A plain copy of an earlier ledger would revive a revoked permission, a spent approval, a paid charge and a message that was sent. So the ledger that is put
 in place is made from both, table by table (`src/deployment/reconcile.ts`):
@@ -99,7 +105,7 @@ in place is made from both, table by table (`src/deployment/reconcile.ts`):
 What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table without a rule fails a test. Team is paused after such a restoration, until the owner goes on.
 
 An earlier version may have no table or column for something that stays, such as a retry that was made. The ledger it gets can't hold that, so it is put aside in `kept-records.db` beside the ledger, and the plan says so. The
-next version that has a place for it brings it back at its start, in one transaction and before anything is allowed by it. If that fails, the version doesn't start.
+next version that has a place for it brings it back at its start, in one transaction and before anything is allowed by it. A version that has a place for some of the columns brings back those, and the others wait on. If that fails, the version doesn't start.
 
 ## Consequences
 

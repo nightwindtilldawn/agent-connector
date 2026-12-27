@@ -16,10 +16,12 @@
       }
     },
     {
-      "what": "every real regression reaches its worker",
+      "what": "every real regression reaches its worker, each of them by its own branch and check, and once",
       "held": true,
       "measured": {
         "told": "50 of 50",
+        "missing": [],
+        "twice": [],
         "passes": {
           "n": 76,
           "median": 3,
@@ -47,34 +49,44 @@
       }
     },
     {
-      "what": "what is told for nothing is a flaky test whose second attempt didn't pass either, or a log that names nothing, and that is told as unknown",
+      "what": "what is told for nothing failed in both attempts: as new where a flaky test failed in at least one of them, as unknown where a log named nothing",
       "held": true,
       "measured": {
         "asTold": {
           "flaky, told as regression": 19,
           "pre-existing, told as unknown": 7
         },
+        "attempts": {
+          "flaky, then flaky; told as regression": 8,
+          "flaky, then infrastructure; told as regression": 2,
+          "pre-existing, then pre-existing, unnamed; told as unknown": 5,
+          "flaky, unnamed, then infrastructure; told as regression": 1,
+          "infrastructure, then pre-existing, unnamed; told as unknown": 1,
+          "infrastructure, then flaky; told as regression": 8,
+          "pre-existing, unnamed, then pre-existing, unnamed; told as unknown": 1
+        },
+        "contrary": [],
         "later": {
-          "pre-existing, told as unknown, later pre-existing": 1
+          "pre-existing, told as unknown, later pre-existing": 3
         }
       }
     }
   ],
   "results": {
     "truthThenClass": {
-      "infrastructure": {
-        "infrastructure": 31
-      },
       "pre-existing": {
-        "pre-existing": 161,
-        "unknown": 6
+        "pre-existing": 163,
+        "unknown": 4
+      },
+      "regression": {
+        "regression": 50
       },
       "flaky": {
         "flaky": 32,
         "regression": 19
       },
-      "regression": {
-        "regression": 50
+      "infrastructure": {
+        "infrastructure": 31
       }
     },
     "workersTold": {
@@ -96,8 +108,17 @@
       "flaky, told as regression": 19,
       "pre-existing, told as unknown": 7
     },
+    "attemptsOfThose": {
+      "flaky, then flaky; told as regression": 8,
+      "flaky, then infrastructure; told as regression": 2,
+      "pre-existing, then pre-existing, unnamed; told as unknown": 5,
+      "flaky, unnamed, then infrastructure; told as regression": 1,
+      "infrastructure, then pre-existing, unnamed; told as unknown": 1,
+      "infrastructure, then flaky; told as regression": 8,
+      "pre-existing, unnamed, then pre-existing, unnamed; told as unknown": 1
+    },
     "corrected": {
-      "pre-existing, told as unknown, later pre-existing": 1
+      "pre-existing, told as unknown, later pre-existing": 3
     },
     "passesUntilTold": {
       "n": 76,

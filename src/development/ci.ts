@@ -560,12 +560,25 @@ export class CiMonitor {
 
   /** What the checks say of one exact commit. Null: nothing yet. */
   summary(project: string, commit: string): CiSummary | null {
-    const runs = [...this.latest(project, commit).values()];
+    const latest = this.latest(project, commit);
+    const runs = [...latest.values()];
     if (!runs.length) return null;
     const of = (state: CiRun["state"]) => runs.filter((r) => r.state === state).length;
     const [passed, failed, pending] = [of("passed"), of("failed"), of("pending")];
     const first = runs.find((r) => r.state === "failed") ?? runs.find((r) => r.state === "pending") ?? runs[0]!;
-    return { state: failed ? "failed" : pending ? "pending" : passed ? "passed" : "none", commit, passed, failed, pending, url: first.url };
+    const state = failed ? "failed" : pending ? "pending" : passed ? "passed" : "none";
+    return { state, commit, passed, failed, pending, excused: failed ? this.excused(project, latest) : 0, url: first.url };
+  }
+
+  /** How many of a commit's failed checks nobody has to correct. One that only gathers the others is as they are. */
+  private excused(project: string, latest: ReadonlyMap<string, RunRow>): number {
+    const failed = [...latest.values()].filter((r) => r.state === "failed");
+    const own = failed.filter((r) => !this.only(latest, r));
+    const row = this.db.prepare(
+      "SELECT 1 FROM development_failures WHERE project = ? AND commit_id = ? AND source = ? AND name = ? AND run = ? AND attempt = ? AND state = 'excused'",
+    );
+    const excused = own.filter((r) => row.get(project, r.commit_id, r.source, r.name, r.run, r.attempt)).length;
+    return own.length && excused === own.length ? failed.length : excused;
   }
 
   /** The failures that are open, and the last ones that were settled. */

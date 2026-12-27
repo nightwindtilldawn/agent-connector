@@ -326,6 +326,17 @@ test("a look by anybody while a check runs, or after it, takes the result back b
   await w.branches.observe(w.repo.path);
   const later = w.integrations.view(v.id)!;
   assert.deepEqual([later.state, later.stale, later.tree], ["passed", "one moved on", v.tree], "what it was stays on record");
+  // Nor does an engine that starts before any pass has recorded it forget what was seen, of a branch or of the target.
+  await w.branches.complete(w.caller("claude:one"), "one", w.repo.head("one"));
+  const last = await w.integrate();
+  assert.deepEqual([last.state, last.stale], ["passed", null]);
+  w.repo.commit({ "docs.txt": "y\n" }, "The target moves again");
+  await w.branches.observe(w.repo.path);
+  assert.equal(w.integrations.view(last.id)!.stale, "main moved on");
+  const { development, integrations } = w.restart();
+  await development.recover();
+  assert.equal(integrations.view(last.id)!.stale, "main moved on");
+  assert.equal(development.summaries()[0]!.integration, null);
 });
 
 test("a check that passed on a tree isn't run on that tree again", async (t) => {

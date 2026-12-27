@@ -113,6 +113,8 @@ test("an earlier ledger brings back content, and no permission, approval or mess
     "Permissions of agents": [1, 0, 0],
     "Tasks, claims and reviews": [1, 0, 0],
     Workstreams: [0, 1, 0],
+    // Agents add to these all the time, and nobody is asked again about it: so it is said also where nothing came yet.
+    "Turns and what they changed": [0, 0, 0],
   });
   // The version that belongs to it opens it, and works with it under those rules.
   const db = openDb(a.file("then.db"));
@@ -214,8 +216,14 @@ test("what stays survives a version that has no place for it, and comes back wit
   mkdirSync(file("work"));
   const first = await restoredLedger(file("then.db"), file("now.db"), file("work"), at);
   assert.deepEqual(
-    [first.aside, first.lost],
-    [{ "Development coordination": 4 }, [{ what: "Development coordination", added: 1, changed: 0, removed: 0, again: false, ongoing: false }]],
+    [first.aside, first.lost.map((l) => [l.what, l.added, l.changed, l.removed, l.again, l.ongoing])],
+    [
+      { "Development coordination": 4 },
+      [
+        ["Development coordination", 1, 0, 0, false, false],
+        ["Turns and what they changed", 0, 0, 0, false, true],
+      ],
+    ],
   );
   // The settings let the engine run commands, so like any permission they are given again, and not brought back. That is
   // a loss the owner is shown, and asked about again when it grows.
@@ -272,6 +280,29 @@ test("a column the earlier version doesn't have is kept too, and an upgrade says
   assert.deepEqual(list(db, "SELECT use, spent FROM operation_steps ORDER BY use"), ["u at noon", "v "]);
   db.close();
 
+  // A version in between that has a place for one of two columns only: the other waits on, also for a whole table.
+  const two = make(
+    "two.db",
+    `${steps}, spent TEXT, by TEXT, PRIMARY KEY (operation, use)); INSERT INTO operation_steps VALUES ('o', 'u', 's', 'at noon', 'x')`,
+  );
+  for (const [name, table] of [
+    ["columns", `${steps}, PRIMARY KEY (operation, use)); INSERT INTO operation_steps VALUES ('o', 'u', 's')`],
+    ["table", "CREATE TABLE other (id)"],
+  ] as const) {
+    const earlier = make(`${name}.db`, table);
+    const to = join(at, name);
+    mkdirSync(to);
+    await restoredLedger(earlier, two, to, at);
+    const back = new DatabaseSync(join(to, LEDGER));
+    back.exec(name === "table" ? `${steps}, spent TEXT, PRIMARY KEY (operation, use))` : "ALTER TABLE operation_steps ADD COLUMN spent TEXT");
+    assert.deepEqual(bringBack(back, to), { operation_steps: 1 }, name);
+    assert.deepEqual([list(back, "SELECT * FROM operation_steps"), bringBack(back, to)], [["o u s at noon"], {}], name);
+    back.exec("UPDATE operation_steps SET spent = 'later'; ALTER TABLE operation_steps ADD COLUMN by TEXT");
+    assert.deepEqual(bringBack(back, to), { operation_steps: 1 }, name);
+    assert.deepEqual([list(back, "SELECT * FROM operation_steps"), bringBack(back, to)], [["o u s later x"], {}], "and only that one");
+    back.close();
+  }
+
   const before = make(
     "before.db",
     "CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT, note TEXT); INSERT INTO agent_messages VALUES (1, 'a', NULL), (2, 'b', 'n'), (3, 'c', NULL); CREATE TABLE team_runs (id TEXT PRIMARY KEY); INSERT INTO team_runs VALUES ('r'); CREATE TABLE workstreams (id TEXT PRIMARY KEY); INSERT INTO workstreams VALUES ('w')",
@@ -280,8 +311,11 @@ test("a column the earlier version doesn't have is kept too, and an upgrade says
     "after.db",
     "CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT); INSERT INTO agent_messages VALUES (2, 'b'), (3, 'C'), (4, 'new'); CREATE TABLE workstreams (id TEXT PRIMARY KEY, more TEXT); INSERT INTO workstreams VALUES ('w', 'x')",
   );
-  assert.deepEqual(rewritten(before, after), [
-    { what: "Messages between agents", gone: 1, changed: 2 },
-    { what: "Team runs", gone: 1, changed: 0 },
-  ]);
+  assert.deepEqual(
+    rewritten(before, after).map((u) => [u.what, u.gone, u.changed]),
+    [
+      ["Messages between agents", 1, 2],
+      ["Team runs", 1, 0],
+    ],
+  );
 });

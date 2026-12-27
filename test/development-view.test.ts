@@ -5,12 +5,15 @@ import { test } from "node:test";
 import type { Deployment, PlanBody, Version } from "../src/deployment/types.ts";
 import type { BranchView, DevelopmentView, FailureView, IntegrationView, OverlapView } from "../src/development/types.ts";
 import {
+  afterSave,
+  branchSays,
   canGoBack,
   causeSays,
   correction,
   deployedBy,
   deploymentSays,
   downtime,
+  excusedFailures,
   freshId,
   inputSays,
   integrationState,
@@ -19,6 +22,7 @@ import {
   meeting,
   overviewLines,
   planSays,
+  quietSays,
   settingsProblem,
   upgradeLines,
   wholeChecks,
@@ -55,7 +59,7 @@ test("the overview tells what is known from what isn't, and an old result from a
     ["None yet", "off"],
     ["None yet", "off"],
   ]);
-  const passed = { state: "passed", passed: 2, failed: 0, pending: 0 } as BranchView["ci"];
+  const passed = { state: "passed", passed: 2, failed: 0, pending: 0, excused: 0 } as BranchView["ci"];
   const v = view({
     overlaps: [overlap({}), overlap({ kind: "overlap" })],
     branches: [branch("a", { ci: passed })],
@@ -73,6 +77,39 @@ test("the overview tells what is known from what isn't, and an old result from a
   ]);
   assert.equal(says(view({ settings: { github: false } as DevelopmentView["settings"] }))[1]![0], "Not followed");
   assert.deepEqual([integrationState(integration("passed")).tone, integrationState(integration("interrupted")).label], ["success", "Interrupted"]);
+});
+
+// Both were reported by the third independent review.
+test("a check that failed isn't shown as passed because no branch is the cause, and the target's checks aren't a branch's", () => {
+  const ci = (state: string, more = {}) =>
+    ({ state, commit: "a1", passed: 7, failed: 0, pending: 0, excused: 0, url: null, ...more }) as NonNullable<BranchView["ci"]>;
+  const excused = branch("a", { commit: "a1", base: "m0", ci: ci("failed", { failed: 1, excused: 1 }) });
+  const failure = { id: "f", branch: "a", commit: "a1", state: "excused" } as FailureView;
+  const one = view({ branches: [excused], failures: [failure] });
+  assert.deepEqual(
+    [says(one)[1], quietSays(one)],
+    [["1 failed, not because of a branch", "warning"], { value: "No conflicts. Checks: 1 failed, not because of a branch.", tone: "neutral" }],
+  );
+  assert.deepEqual([branchSays(excused).value, branchSays(excused).tone], ["In progress · 1 of 8 checks failed, not because of it", "warning"]);
+  assert.deepEqual(excusedFailures(one), [failure]);
+  assert.deepEqual(excusedFailures(view({ branches: [{ ...excused, commit: "a2", ci: null }], failures: [failure] })), [], "of a commit it has left");
+  const open = view({ branches: [excused], failures: [failure, { state: "open" } as FailureView] });
+  assert.deepEqual([says(open)[1], quietSays(open)], [["1 failed, and 1 not because of a branch", "danger"], null]);
+  // Its log isn't read yet: that it failed is known, and whose it is isn't.
+  const unread = view({ branches: [branch("a", { ci: ci("failed", { failed: 2 }) })] });
+  assert.deepEqual([says(unread)[1], quietSays(unread)!.tone], [["2 failed", "danger"], "neutral"]);
+
+  const begun = branch("b", { commit: "m0".repeat(4), base: "m0".repeat(4), ci: null, startsFrom: ci("passed") });
+  assert.deepEqual([says(view({ branches: [begun] }))[1], quietSays(view({ branches: [begun] }))!.value], [["None yet", "off"], "No conflicts."]);
+  assert.deepEqual(branchSays(begun), { value: "In progress · nothing committed yet", tone: "off", from: "starts from m0m0m0m0, where 7 checks passed" });
+  assert.deepEqual(says(view({ branches: [begun, branch("c", { ci: ci("passed") })] }))[1], ["Passed", "success"]);
+});
+
+test("what is written in the settings while they are saved isn't lost", () => {
+  const [sent, later] = [{ corrections: 3 }, { corrections: 4 }] as unknown as Array<DevelopmentView["settings"]>;
+  assert.equal(afterSave({ from: 1, now: sent! }, sent!, 2), null);
+  assert.deepEqual(afterSave({ from: 1, now: later! }, sent!, 2), { from: 2, now: later }, "it goes on from what was saved");
+  assert.equal(afterSave(null, sent!, 2), null);
 });
 
 test("a check of the whole combination is told once, with what came of trying it again", () => {
@@ -173,12 +210,23 @@ test("what a plan loses, rewrites or keeps aside is said, and that a ledger stay
       { ...row, what: "Workstreams", changed: 1, removed: 2 },
     ]).map((l) => `${l.what}: ${l.says}`),
     [
-      "Turns and what they changed: 3 made since, and what agents add until it stops",
+      "Turns and what they changed: 3 made since, and whatever agents add until it stops",
       "Workstreams: 1 changed since, 2 deleted since would be back",
       "Sessions and usage: 1,200 made since",
     ],
   );
-  assert.deepEqual(upgradeLines([{ what: "Team runs", gone: 1, changed: 2 }]), [{ what: "Team runs", says: "1 no longer there, 2 rewritten" }]);
+  assert.deepEqual(
+    lossLines([{ ...row, what: "Turns", ongoing: true }]).map((l) => l.says),
+    ["whatever agents add until it stops"],
+    "said also where nothing has come yet",
+  );
+  assert.deepEqual(
+    upgradeLines([
+      { what: "Team runs", gone: 1, changed: 2, rows: "r", ongoing: false },
+      { what: "Turns", gone: 0, changed: 1, rows: "r", ongoing: true },
+    ]).map((u) => u.says),
+    ["1 no longer there, 2 rewritten", "1 rewritten, and those that come until it stops"],
+  );
   const body = {
     from: at("a".repeat(40)),
     to: at("b".repeat(40)),

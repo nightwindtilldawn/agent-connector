@@ -147,28 +147,41 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     lab(async (scope) => {
       const c = chance(4);
       const each = await Promise.all(
-        Array.from({ length: 8 }, async (_, i) => {
+        Array.from({ length: 16 }, async (_, i) => {
           const w = development(scope, { files: { "check.mjs": CHECK, "rules.json": "[]" }, settings: { checks: [{ ...check, command: "node check.mjs && node -e \"setTimeout(() => {}, 400)\"" }] } });
           await finished(w, 3);
           const before = w.repo.head("b1");
           const { id } = await w.integrations.start(w.repo.path);
-          await wait(c.whole(2500));
+          // Half of the moves come at a random moment of it, and half once it has a result.
+          if (i < 8) await wait(c.whole(2500));
+          else await w.integrations.settled(w.repo.path);
           const during = w.integrations.view(id)!.state;
-          await importCommits(w.repo.path, [{ ref: "b1", from: before, files: { "flags/b1": `moved ${i}\n` }, at: Math.floor(Date.now() / 1000) }]);
+          const [byLook, target, restarted] = [i % 2 === 1, i % 4 > 1, i % 8 > 3];
+          if (target) w.repo.commit({ "docs.md": `moved ${i}\n` }, "The target moves");
+          else await importCommits(w.repo.path, [{ ref: "b1", from: before, files: { "flags/b1": `moved ${i}\n` }, at: Math.floor(Date.now() / 1000) }]);
           // Every other time only somebody's look sees it, as after another session's report: the engine's own pass, which
-          // records what follows, hasn't come yet.
-          if (i % 2) await w.branches.observe(w.repo.path);
+          // records what follows, hasn't come yet. And in half of them it never comes: the engine ends, and another starts.
+          if (byLook) await w.branches.observe(w.repo.path);
           else await w.look();
           await w.integrations.settled(w.repo.path);
-          const v = w.integrations.view(id)!;
-          const wrong = w.integrations.list(w.repo.path).filter((x) => !x.stale && x.inputs.some((input) => input.commit !== w.repo.head(input.ref)));
-          return { seenBy: i % 2 ? "a look" : "a pass", during, after: v.state, stale: v.stale, wrong: wrong.length, left: readdirSync(w.folder).length };
+          const next = restarted ? w.restart() : w;
+          if (restarted) await next.development.recover();
+          const v = next.integrations.view(id)!;
+          const wrong = next.integrations
+            .list(w.repo.path)
+            .filter((x) => !x.stale && (x.target.commit !== w.repo.head("main") || x.inputs.some((input) => input.commit !== w.repo.head(input.ref))));
+          const moved = target ? "main" : "b1";
+          return { moved, seenBy: byLook ? "a look" : "a pass", restarted, during, after: v.state, stale: v.stale, wrong: wrong.length, left: readdirSync(w.folder).length };
         }),
       );
       return {
         results: each,
         verdicts: [
-          { what: "no result still counts for commits its branches have left", held: each.every((e) => e.wrong === 0 && e.stale === "b1 moved on"), measured: each.map((e) => `${e.seenBy}: ${e.during} -> ${e.after}, ${e.stale}`) },
+          {
+            what: "once anybody has looked, no result still counts for commits its branches or the target have left, in this engine or the next",
+            held: each.every((e) => e.wrong === 0 && e.stale === `${e.moved} moved on`),
+            measured: each.map((e) => `${e.moved}, ${e.seenBy}${e.restarted ? ", then a restart" : ""}: ${e.during} -> ${e.after}, ${e.stale}`),
+          },
           { what: "a stopped one leaves no checkout", held: each.every((e) => e.left === 0), measured: each.map((e) => e.left) },
           { what: "branches moved both while it ran and after", held: new Set(each.map((e) => e.after)).size > 1, measured: [...new Set(each.map((e) => e.after))] },
         ],

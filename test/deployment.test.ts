@@ -1,15 +1,12 @@
 // Deployments and restorations (src/deployment/) on a small application that is really installed, started and stopped
 // (test/deployment-app.ts). What happens at every single point where one can be cut short is measured in
-// experiments/development/rollback.ts. A few of those points are kept here.
+// experiments/development/rollback.ts. A few of those points are kept in deployment-recovery.test.ts.
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as wait } from "node:timers/promises";
-import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
+import { carryOut } from "../src/deployment/carry.ts";
 import { takeCheckpoint, verifyCheckpoint } from "../src/deployment/checkpoint.ts";
-import * as gate from "../src/deployment/gate.ts";
 import { DeploymentHistory } from "../src/deployment/history.ts";
 import { installationIn, LocalHost } from "../src/deployment/host.ts";
 import { type PlanBody, planDeployment, planRestoration } from "../src/deployment/plan.ts";
@@ -293,110 +290,7 @@ test("what is recorded after the approval is approved again, or the restoration 
   assert.equal((await carryOut(a.carry, next.id)).state, "done");
 });
 
-test("while a deployment isn't finished, no version starts on the data folder, also with nothing running", async (t) => {
-  const a = installed(t);
-  await a.host.start();
-  a.write("before");
-  const plan = await planDeployment(a.history, a.ask, a.versions.plain); // the same schema: its engine could open the ledger
-  await cut(a, plan.id, "code: done");
-  assert.match(gate.closed(a.dataDir)!, /isn't finished\. Settle it first:\nnode run\.ts recover/);
-  assert.equal(a.at(), a.versions.plain);
-  await assert.rejects(a.host.start(), /not a database/, "the version that is installed now");
-  a.repo.git(["switch", "-q", "--detach", a.versions.one]);
-  await assert.rejects(a.host.start(), /not a database/, "and the one before it");
-  a.repo.git(["switch", "-q", "--detach", a.versions.plain]);
-  assert.equal((await recover(a.carry))!.state, "undone");
-  assert.deepEqual([gate.closed(a.dataDir), a.at(), a.messages()], [null, a.versions.one, ["before"]]);
-  await a.host.stop();
-  // A version from before the lock couldn't be kept out, so it is no version to go to.
-  const old = a.repo.commit({ "src/main.ts": "// no lock\n" }, "An old one");
-  a.repo.git(["reset", "-q", "--hard", a.versions.one]);
-  assert.match(body(await planDeployment(a.history, a.ask, old)).blockers.join(" "), /doesn't take the data folder's lock/);
-});
-
-test("what somebody else changed in between is neither finished nor put back, until the owner has looked", async (t) => {
-  const a = installed(t);
-  await a.host.start();
-  a.write("before");
-  await cut(a, (await planDeployment(a.history, a.ask, a.versions.two)).id, "code: done");
-  // Somebody opens the folder by hand and starts the new version: the ledger is upgraded, and nothing on record says so.
-  gate.open(a.dataDir);
-  await a.host.start();
-  a.write("since");
-  const found = [a.at(), a.schema(), a.messages()];
-  await assert.rejects(recover(a.carry), /opened to engines while this wasn't finished.*nothing was changed/);
-  await a.host.stop();
-  await gate.close(a.dataDir, `${a.history.running()!.id} isn't finished.`);
-  await assert.rejects(recover(a.carry), /schema 2, and this left it at 1/);
-  assert.deepEqual([a.at(), a.schema(), a.messages()], found);
-  await assert.rejects(
-    settleAsItIs(a.carry, async () => false),
-    /didn't agree/,
-  );
-  const settled = (await settleAsItIs(a.carry, async (text) => /schema 2/.test(text)))!;
-  assert.deepEqual([settled.state, gate.closed(a.dataDir), a.history.running()], ["failed", null, null]);
-  assert.deepEqual([a.at(), a.schema(), a.messages()], found);
-});
-
-type App = ReturnType<typeof installed>;
-/** Carries a plan out in a program of its own that is killed at one point. */
-async function cut(a: App, plan: string, point: string) {
-  const child = fork(join(import.meta.dirname, "deployment-cut.ts"), [a.folder, a.dataDir, plan, point], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
-  await new Promise((done) => child.once("exit", done));
-  assert.ok(a.history.running(), "it was cut short");
-}
-
-// The next five were reported by the second independent review, each with a way to make it happen.
-test("no version is started on an installation somebody moved, whichever point the command was killed at", async (t) => {
-  const a = installed(t);
-  await a.host.start();
-  a.write("before");
-  await cut(a, (await planDeployment(a.history, a.ask, a.versions.two)).id, "start: begun");
-  a.repo.git(["switch", "-q", "--detach", a.versions.plain]);
-  const began = a.host.started.length;
-  await assert.rejects(recover(a.carry), /is at \w{8}, and this left it at \w{8}\..*nothing was changed/);
-  assert.match(gate.closed(a.dataDir)!, /isn't finished/, "still closed");
-  assert.deepEqual([a.host.started.length, a.schema(), a.at()], [began, 1, a.versions.plain]);
-  // Once it is where the command left it, it is finished.
-  a.repo.git(["switch", "-q", `production/${a.versions.two.slice(0, 8)}`]);
-  assert.deepEqual([(await recover(a.carry))!.state, a.schema(), a.messages()], ["done", 2, ["before"]]);
-});
-
-test("a file somebody edited is never taken back, and one that was being written is", async (t) => {
-  const a = installed(t);
-  await a.host.start();
-  const file = (name: string) => join(a.folder, ...name.split("/"));
-  await cut(a, (await planDeployment(a.history, a.ask, a.versions.plain)).id, "code: done");
-  const main = readFileSync(file("src/main.ts"), "utf8");
-  writeFileSync(file("src/main.ts"), `${main}// the owner's own\n`);
-  await assert.rejects(recover(a.carry), /changed by somebody else: src\/main\.ts\. .*nothing was changed/);
-  assert.match(readFileSync(file("src/main.ts"), "utf8"), /the owner's own/);
-  writeFileSync(file("src/main.ts"), main);
-  assert.equal((await recover(a.carry))!.state, "undone");
-
-  // The command ends while Git moves the files: one is new, one is replaced, one is half there, and Git's list is the old one.
-  const next = a.repo.commit(
-    { "src/migrations.ts": `${readFileSync(file("src/migrations.ts"), "utf8")}// two\n`, "docs/new.md": "All of it.\n".repeat(50), "docs/more.md": "x\n" },
-    "Later",
-  );
-  a.repo.git(["reset", "-q", "--hard", a.versions.one]);
-  const again = await planDeployment(a.history, a.ask, next);
-  await cut(a, again.id, "code: begun");
-  const of = (name: string) => a.repo.git(["show", `${next}:${name}`]);
-  writeFileSync(file("src/migrations.ts"), `${of("src/migrations.ts")}\n`);
-  mkdirSync(file("docs"));
-  writeFileSync(file("docs/new.md"), of("docs/new.md").slice(0, 40));
-  const undone = (await recover(a.carry))!;
-  assert.deepEqual([undone.state, a.at(), a.repo.git(["status", "--porcelain"])], ["undone", a.versions.one, ""]);
-  // Its own beginnings aren't in the way of the next attempt, and an edit in the same place would have been kept.
-  await cut(a, (await planDeployment(a.history, a.ask, next)).id, "code: begun");
-  writeFileSync(file("src/migrations.ts"), "// somebody's\n");
-  await assert.rejects(recover(a.carry), /changed by somebody else: src\/migrations\.ts/);
-  a.repo.git(["checkout", "-q", "--", "src/migrations.ts"]);
-  await recover(a.carry);
-  assert.equal((await carryOut(a.carry, (await planDeployment(a.history, a.ask, next)).id)).state, "done");
-});
-
+// The next two, and the last one of this file, were reported by the second independent review.
 test("a settings file that goes back is the one the owner saw, or they are asked again", async (t) => {
   const a = installed(t);
   await a.host.start();
@@ -450,11 +344,11 @@ test("an upgrade that removes records says so before it is approved, and is trie
   };
   const says = async (commit: string) => {
     const plan = await planDeployment(a.history, a.ask, commit);
-    return { plan, upgrade: body(plan).upgrade, tried: body(plan).checks.find((c) => /Tried/.test(c.name))!.detail };
+    return { plan, upgrade: body(plan).upgrade.map((u) => [u.what, u.gone, u.changed]), tried: body(plan).checks.find((c) => /Tried/.test(c.name))!.detail };
   };
   assert.match((await says(a.versions.two)).tried, /Its start removes and rewrites nothing in it/);
   const one = await says(loses("id = 1"));
-  assert.deepEqual(one.upgrade, [{ what: "Messages between agents", gone: 1, changed: 0 }]);
+  assert.deepEqual(one.upgrade, [["Messages between agents", 1, 0]]);
   assert.match(one.tried, /removes or rewrites records: Messages between agents: 1 gone/);
   // What is written after the approval is part of the second try.
   const growing = loses("text LIKE 'late%'");
@@ -470,9 +364,49 @@ test("an upgrade that removes records says so before it is approved, and is trie
   });
   const refused = await carryOut(owner(false), none.plan.id);
   assert.deepEqual([refused.state, a.messages(), a.schema()], ["undone", ["first", "second", "late one"], 1]);
-  assert.match(refused.detail!, /Changed after you approved: Messages between agents\. Going on wasn't approved/);
+  assert.match(refused.detail!, /Changed after you approved: Messages between agents in the upgrade\. Going on wasn't approved/);
   const agreed = await carryOut(a.carry, (await says(growing)).plan.id);
   assert.deepEqual([agreed.state, a.messages(), a.schema()], ["done", ["first", "second"], 2]);
+});
+
+// Reported by the third independent review.
+test("an approval of an upgrade is of exactly the records it was shown to rewrite, not of the kind", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.repo.git(["switch", "-q", "--detach", a.versions.one]);
+  const small = a.repo
+    .git(["show", `${a.versions.two}:src/migrations.ts`])
+    .replace("ALTER TABLE agent_messages", "UPDATE agent_messages SET text = lower(text); ALTER TABLE agent_messages");
+  const commit = a.repo.commit({ "src/migrations.ts": `${small}\n` }, "Writes them small");
+  a.repo.git(["switch", "-q", "main"]);
+  a.write("A");
+  const asked: Array<{ since: string | null; upgrade: PlanBody["upgrade"]; tried: string }> = [];
+  const owner = (meanwhile: () => void): typeof a.carry => ({
+    ...a.carry,
+    approve: async (p, since) => {
+      asked.push({ since, upgrade: body(p).upgrade, tried: body(p).checks.find((c) => /Tried/.test(c.name))!.detail });
+      if (since === null) meanwhile();
+      return since === null ? a.carry.approve(p, since) : null;
+    },
+  });
+  const messages = "Messages between agents";
+  const go = async (meanwhile: () => void) => (await carryOut(owner(meanwhile), (await planDeployment(a.history, a.ask, commit)).id)).state;
+  assert.equal(await go(() => a.write("B")), "undone");
+  assert.deepEqual([asked.length, asked[1]!.since], [2, `Changed after you approved: ${messages} in the upgrade.`]);
+  assert.deepEqual(
+    [asked[0]!, asked[1]!].map((x) => x.upgrade.map((u) => [u.what, u.gone, u.changed])),
+    [[[messages, 0, 1]], [[messages, 0, 2]]],
+  );
+  assert.match(asked[1]!.tried, /Messages between agents: 2 rewritten/, "what the second question shows was tried again");
+  assert.deepEqual([a.messages(), a.schema()], [["A", "B"], 1]);
+  // As many as before, and another one among them.
+  assert.equal(
+    await go(() => a.ledger((db) => db.exec("DELETE FROM agent_messages WHERE text = 'B'; INSERT INTO agent_messages (text) VALUES ('C')"))),
+    "undone",
+  );
+  assert.deepEqual([asked.length, a.messages()], [4, ["A", "C"]]);
+  assert.equal(await go(() => {}), "done");
+  assert.deepEqual([asked.length, a.messages()], [5, ["a", "c"]]);
 });
 
 test("a plan is carried out in its own installation only, and another one that takes the data folder isn't taken for it", async (t) => {
@@ -509,52 +443,3 @@ test("a plan is carried out in its own installation only, and another one that t
   assert.match(d.detail!, /It runs from the approved installation: From .*ac-other-/);
   await there.stop();
 });
-
-// Found by killing the command at random moments (experiments/development/rollback.ts): the engine it had started was
-// still opening its ledger. The next command started a second one, which ended at once, and called that a failure.
-test("an engine that a killed command had started, and that is still coming up, is waited for", async (t) => {
-  const a = installed(t);
-  await a.host.start();
-  const plan = await planDeployment(a.history, a.ask, a.versions.two);
-  writeFileSync(join(a.dataDir, "slow.txt"), "1500");
-  await cut(a, plan.id, "start: the gate is open");
-  const left = a.host.start();
-  while (!gate.held(a.dataDir)) await wait(10);
-  const settled = (await recover(a.carry))!;
-  await left;
-  assert.deepEqual([settled.state, settled.detail], ["done", null]);
-  assert.equal((await a.host.running())?.pid, a.host.started.at(-2)!.pid, "the first of the two");
-});
-
-for (const [kind, point, expected] of [
-  ["deployment", "stop: the engine has ended", "undone"],
-  ["deployment", "code: begun", "undone"],
-  ["deployment", "code: before it is recorded", "undone"],
-  ["deployment", "start: begun", "done"],
-  ["deployment", "start: the gate is open", "done"],
-  ["restoration", "code: done", "undone"],
-  ["restoration", "data: begun", "undone"],
-  ["restoration", "data: the ledger is replaced", "done"],
-] as const)
-  test(`a ${kind} cut short at "${point}" is ${expected} by the next command`, async (t) => {
-    const a = installed(t);
-    await a.host.start();
-    a.write("before");
-    let plan = await planDeployment(a.history, a.ask, a.versions.two);
-    if (kind === "restoration") {
-      const d = await carryOut(a.carry, plan.id);
-      a.write("since");
-      writeFileSync(join(a.dataDir, "session-limits.json"), '{ "minutes": 60 }\n');
-      plan = await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] });
-    }
-    await cut(a, plan.id, point);
-    await assert.rejects(carryOut(a.carry, plan.id), /cut short/);
-    const settled = (await recover(a.carry))!;
-    const forward = kind === "deployment" ? [a.versions.two, 2, ["before"], 30] : [a.versions.one, 1, ["before"], 30];
-    const back = kind === "deployment" ? [a.versions.one, 1, ["before"], 30] : [a.versions.two, 2, ["before", "since"], 60];
-    const minutes = JSON.parse(readFileSync(join(a.dataDir, "session-limits.json"), "utf8")).minutes;
-    assert.deepEqual([settled.state, a.at(), a.schema(), a.messages(), minutes], [expected, ...(expected === "done" ? forward : back)]);
-    assert.ok(await a.host.running(), "and the application runs");
-    assert.deepEqual([await recover(a.carry), gate.closed(a.dataDir)], [null, null]);
-    assert.ok(!existsSync(join(a.dataDir, "ledger.db.next")));
-  });

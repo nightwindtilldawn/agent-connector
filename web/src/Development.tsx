@@ -7,24 +7,29 @@ import type { DevelopmentSettings, DevelopmentView, FailureView, IntegrationView
 import { api, timeAgo } from "./api.ts";
 import { Deployments } from "./Deployments.tsx";
 import {
-  BRANCH_STATE,
+  afterSave,
+  branchSays,
   causeSays,
-  ciState,
   CLASS,
   conflicts,
   correction,
   DEVELOPMENT_SETTING,
+  excusedFailures,
   freshId,
   inputSays,
   integrationState,
   lasted,
+  live,
   meeting,
   type NameOf,
   openFailures,
   overviewLines,
   pathReason,
   proposed,
+  quietSays,
+  refOf,
   running,
+  type SettingsDraft,
   settingsProblem,
   short,
   wholeChecks,
@@ -256,7 +261,7 @@ function Branches({ view, nameOf, openSession }: Part) {
   const meets = conflicts(view);
   const mild = view.overlaps.filter((o) => o.kind === "overlap");
   const failures = openFailures(view);
-  const branches = view.branches.filter((b) => b.state === "active" || b.state === "complete");
+  const [excused, quiet, branches] = [excusedFailures(view), quietSays(view), live(view)];
   return (
     <>
       <p className="ui-group-help">
@@ -265,7 +270,7 @@ function Branches({ view, nameOf, openSession }: Part) {
         {view.leftOut > 0 &&
           ` ${view.leftOut === 1 ? "1 older branch that is nobody’s isn’t" : `${view.leftOut} older branches that are nobody’s aren’t`} compared.`}
       </p>
-      {meets.length === 0 && failures.length === 0 && <Notice tone="success">No conflicts, and no failed check that is new.</Notice>}
+      {quiet && <Notice tone={quiet.tone === "success" ? "success" : "neutral"}>{quiet.value}</Notice>}
       {meets.map((o) => {
         const { title, says, advice } = meeting(view, o);
         const sessions = [o.one, o.other].flatMap((id) => view.branches.find((b) => b.id === id)?.session ?? []);
@@ -293,6 +298,21 @@ function Branches({ view, nameOf, openSession }: Part) {
       {failures.map((f) => (
         <Failure key={f.id} f={f} view={view} nameOf={nameOf} openSession={openSession} />
       ))}
+      {excused.length > 0 && (
+        <Disclosure summary="Failed, but not because of a branch" meta={String(excused.length)}>
+          <StatusList wrap>
+            {excused.map((f) => (
+              <StatusItem
+                key={f.id}
+                tone={CLASS[f.class].tone}
+                label={f.check}
+                value={CLASS[f.class].label}
+                note={`${refOf(view, f.branch)} at ${short(f.commit)}. ${f.why}`}
+              />
+            ))}
+          </StatusList>
+        </Disclosure>
+      )}
       <section aria-label="Branches">
         <h3>Branches ({branches.length})</h3>
         {branches.length === 0 ? (
@@ -300,16 +320,16 @@ function Branches({ view, nameOf, openSession }: Part) {
         ) : (
           <StatusList wrap>
             {branches.map((b) => {
-              const ci = ciState(b.ci);
+              const { value, tone, from } = branchSays(b);
               return (
                 <StatusItem
                   key={b.id}
-                  tone={ci.tone}
+                  tone={tone}
                   label={b.ref}
-                  value={b.ci && b.ci.state !== "none" ? `${BRANCH_STATE[b.state]} · ${ci.label}` : BRANCH_STATE[b.state]}
+                  value={value}
                   note={[
                     whose(b, nameOf),
-                    `${b.files} ${b.files === 1 ? "file" : "files"} at ${short(b.commit)}`,
+                    from ?? `${b.files} ${b.files === 1 ? "file" : "files"} at ${short(b.commit)}`,
                     b.uncommitted && `${b.uncommitted.paths} not committed${b.uncommitted.compared ? "" : ", not compared"}`,
                     b.needs.length > 0 && `builds on ${b.needs.join(", ")}`,
                   ]
@@ -513,10 +533,11 @@ function Resolution({ r, canChange, nameOf, busy, said, act }: { r: ResolutionVi
 
 function SettingsForm({ view, project, busy, said, act }: Part) {
   const { project: _, revision, ...saved } = view.settings;
-  const [draft, change] = useState<{ from: number; now: DevelopmentSettings } | null>(null);
+  const [draft, change] = useState<SettingsDraft | null>(null);
   const s = draft?.now ?? saved;
   const set = (part: Partial<DevelopmentSettings>) => change({ from: draft?.from ?? revision, now: { ...s, ...part } });
-  const moved = draft !== null && draft.from !== revision;
+  // What was just saved may not be in the view yet: only a later revision is somebody else's.
+  const moved = draft !== null && draft.from < revision;
   const problem = settingsProblem(s);
   const off = !view.canChange;
   const check = (at: number, part: Partial<DevelopmentSettings["checks"][number]>): void =>
@@ -595,7 +616,12 @@ function SettingsForm({ view, project, busy, said, act }: Part) {
       onSubmit={(e) => {
         e.preventDefault();
         if (!draft || problem || off) return;
-        void act("settings", () => api.saveDevelopment(project, s, draft.from), "Saved.").then((ok) => ok && change(null));
+        // What is written while this is on its way stays, and is the next change.
+        const save = async () => {
+          const { result } = await api.saveDevelopment(project, s, draft.from);
+          change((now) => afterSave(now, s, result.revision));
+        };
+        void act("settings", save, "Saved.");
       }}
     >
       {off && <Notice tone="info">These can be changed in the Agent Connector desktop app.</Notice>}

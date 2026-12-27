@@ -95,7 +95,7 @@ export interface PlanBody extends Record<string, unknown> {
   aside: Record<string, number>;
   /** What the version's own upgrade takes out of the ledger or rewrites in it. */
   upgrade: Upgraded[];
-  /** A digest by kind of everything that could be lost. What is approved is losing exactly this. */
+  /** By kind, a digest of everything that could be lost and of what the upgrade is done to. What is approved is exactly this. */
   scope: Record<string, string>;
   /** Settings files that go back too, because that was asked for. The others stay as they are. */
   settings: string[];
@@ -116,7 +116,7 @@ export interface Lost {
   removed: number;
   /** Whether the engine reads all of it again by itself, from the agents' own files or from Git. */
   again: boolean;
-  /** Whether agents at work add to it all the time: what comes until the stop goes too. */
+  /** Whether agents at work add to it all the time: what comes until the stop goes too, also where nothing has come yet. */
   ongoing: boolean;
 }
 /** What an upgrade does to one kind of record. */
@@ -125,6 +125,10 @@ export interface Upgraded {
   /** Rows that aren't there any more under their own key, and rows that say something else. */
   gone: number;
   changed: number;
+  /** A digest of those rows as they are before it. What is approved is this for exactly them. */
+  rows: string;
+  /** Whether agents at work add to it all the time: it is done to what comes until the stop too, and not asked again. */
+  ongoing: boolean;
 }
 
 export interface DeploymentsView {

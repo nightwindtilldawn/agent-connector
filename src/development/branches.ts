@@ -151,9 +151,10 @@ export class Branches {
     throw new DevelopmentError("unknown", target ? `The project has no branch ${target}.` : "The project has no origin/main, main or master.");
   }
 
-  /** What the last look compared with. Null: there was none since the engine began. */
-  lastTarget(project: string): Head | null {
-    return this.looks.get(project)?.look?.target ?? null;
+  /** What the last look compared with, whichever engine it was. Null: there was none. */
+  lastTarget(project: string): Pick<Head, "ref" | "commit"> | null {
+    const row = this.db.prepare("SELECT ref, commit_id FROM development_targets WHERE project = ?").get(project);
+    return row ? { ref: String(row.ref), commit: String(row.commit_id) } : null;
   }
 
   /** One look at a project. A call while one is running gets that one's answer. */
@@ -247,7 +248,7 @@ export class Branches {
       return { id: s.id, commit: work ?? s.head.commit, change: work ? works.get(work)! : s.change, unread: s.working?.unread ?? [] };
     });
     const { found, failed, unmade, pairs, asked } = await this.compared(project, source, sides, target, rules);
-    const changed = this.record(project, known, seen, merged, found, failed, now);
+    const changed = this.record(project, target, known, seen, merged, found, failed, now);
     this.looks.set(project, {
       at: now,
       look: this.looks.get(project)?.look ?? null,
@@ -405,6 +406,7 @@ export class Branches {
 
   private record(
     project: string,
+    target: Head,
     known: ReadonlyMap<string, BranchRow>,
     seen: readonly Seen[],
     merged: ReadonlySet<string>,
@@ -413,7 +415,10 @@ export class Branches {
     now: number,
   ) {
     return writeTransaction(this.db, () => {
-      let changed = false;
+      let changed = this.lastTarget(project)?.commit !== target.commit;
+      this.db
+        .prepare("INSERT OR REPLACE INTO development_targets (project, ref, commit_id, seen_at) VALUES (?, ?, ?, ?)")
+        .run(project, target.ref, target.commit, now);
       const before = new Map(this.rows(project).map((r) => [r.ref, r]));
       const put = this.db.prepare(
         `INSERT INTO development_branches (id, project, ref, checkout, session, source, task, pull, needs, state, completed, commit_id, tree, base, files, work, committed_at, changed_at, seen_at)
@@ -688,6 +693,8 @@ export class Branches {
 
   shown(r: BranchRow): BranchView {
     const work = r.work === null ? null : (JSON.parse(r.work) as { paths: number; commit: string | null });
+    const checks = this.deps.ci?.(r.project, r.commit_id) ?? null;
+    const own = r.base !== r.commit_id;
     return {
       ...{ id: r.id, ref: r.ref, checkout: r.checkout, session: r.session, source: r.source, task: r.task },
       pull: r.pull === null ? null : Number(r.pull),
@@ -696,7 +703,7 @@ export class Branches {
       uncommitted: work && { paths: work.paths, compared: work.commit !== null },
       committedAt: Number(r.committed_at),
       changedAt: Number(r.changed_at),
-      ci: this.deps.ci?.(r.project, r.commit_id) ?? null,
+      ...{ ci: own ? checks : null, startsFrom: own ? null : checks },
     };
   }
 
@@ -705,7 +712,7 @@ export class Branches {
     const branches = this.rows(project).filter((r) => r.state !== "gone" && r.state !== "merged");
     const looked = this.looks.get(project);
     return {
-      target: looked?.look ? { ref: looked.look.target.ref, commit: looked.look.target.commit } : null,
+      target: this.lastTarget(project),
       lookedAt: looked?.at ?? null,
       trouble: looked?.trouble ?? null,
       leftOut: looked?.look?.leftOut ?? 0,

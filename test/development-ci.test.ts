@@ -126,6 +126,28 @@ test("flaky, infrastructure and pre-existing failures aren't the worker's", asyn
   assert.equal(w.told(LEAD).length, 1);
 });
 
+test("a check that failed counts as failed, whosever it is, and those of the target's commit aren't the branch's", async (t) => {
+  const w = await world(t);
+  const at = (jobs: Job[]) => w.github.run(w.head(), jobs);
+  w.github.run(w.main(), [passes("new"), fails("old", "always broken"), gathers()]);
+  at([passes("new"), fails("old", "always broken"), gathers()]);
+  const ci = async (ref = "feature") => {
+    await w.pass();
+    return w.branches.view(w.repo.path).branches.find((b) => b.ref === ref)!;
+  };
+  const one = (await ci()).ci!;
+  assert.deepEqual([one.state, one.failed, one.excused, w.told()], ["failed", 2, 2, []], "the job that gathers the others is as they are");
+  w.push([fails("new", "breaks"), fails("old", "always broken"), gathers()]);
+  const two = (await ci()).ci!;
+  assert.deepEqual([two.failed, two.excused, w.told().length], [3, 1, 1]);
+  // One that has only begun is at the target's commit, and has no checks of its own.
+  const begun = w.repo.branch("begun");
+  w.repo.write({ "begun.txt": "not committed\n" }, begun);
+  await w.branches.register(w.caller("claude:begun"), { branch: "begun" });
+  const three = await ci("begun");
+  assert.deepEqual([three.ci, three.startsFrom!.state, three.uncommitted!.paths], [null, "failed", 1]);
+});
+
 test("a failure is run again first where the owner allows it, and only as often", async (t) => {
   const w = await world(t, { reruns: 1 });
   w.github.run(w.main(), [passes()]);

@@ -109,7 +109,7 @@ The truth is worked out by a merge of its own in a normal checkout, not by the c
 |---|---|---|
 | Is the combined tree right? 4 made-up histories of 12 branches | Merging by hand, with the 12 branches and what each is made on read from Git and not from the result | The same tree with the same branches left out, none forgotten, and none before one it is made on, 4 of 4 |
 | Whose fault is a failure of the combination? 8 cases with 11 planted faults, 3 of a single branch, 4 of a pair and 4 of three | Each branch alone: 8 runs, 3 found and 8 missed. Alone and in every pair: 36 runs, 7 found and 4 missed | All 11 at the right door, in 8 to 24 runs |
-| A branch moves at 8 random moments, and then either the engine's pass or only another session's look sees it | | From then on no result of a commit it has left is shown as current, whichever saw it. Before anybody has looked, the page can't know |
+| A branch or the target moves while an integration runs or after it, 16 times. Then the engine's pass or only another session's look sees it, and in half of them the engine starts again before its pass | Before the third review: 1 of 16 was shown as passed again after the start (`integration-stale-before.json`) | None. Before anybody has looked, the page can't know |
 | Killed at 10 points | | An unfinished one says nothing of any commit. The next gives the undisturbed answer. No checkout is left behind |
 
 ### Checks (`ci.ts`)
@@ -118,7 +118,7 @@ GitHub is simulated, so the truth of each failure is known.
 
 | Question | Baseline | Result |
 |---|---|---|
-| Whose is a failure? 50 real regressions among flaky tests, infrastructure faults and failures of the target | Telling every failure: 249 told for nothing. "The target passes, so it's yours": 82 told for nothing, 13 missed | 50 of 50 told. 26 told for nothing: 19 flaky tests that failed twice in a row, and 7 logs that name nothing, told as "unknown" |
+| Whose is a failure? 50 real regressions among flaky tests, infrastructure faults and failures of the target | Telling every failure: 249 told for nothing. "The target passes, so it's yours": 82 told for nothing, 13 missed | 50 of 50 told, each once and by its own branch and check. 26 told for nothing, none of which passed in either of its two attempts: 19 with a flaky test, told as new, and 7 with a log that names nothing, told as "unknown" |
 | A worker who never manages, and two failures that take turns | A word every round (24) | 3 words and one escalation for each check |
 | An hour with 100 branches | 6,000 requests | 420 requests. GitHub allows 5,000 |
 | Killed before and after each of 33 calls | | No run is asked for twice, and everybody is told exactly once |
@@ -126,7 +126,7 @@ GitHub is simulated, so the truth of each failure is known.
 
 **To read these fairly:** the truth of the first part was extended to cover both attempts of a run, and one expectation was reworded, after the first results were seen. An early version of the last-but-one part compared with a counter that
 had moved on. Both were changed before the results above. In a repetition after the second review the first part's last claim failed: two failures that were told as "unknown" had a name by the end, and the count was of what they were called at the end.
-It now counts what each notice said. The attempts that are made again used to draw their chances in the order the requests came in, so runs differed. Now each branch has its own, and three runs in a row told the same 76 things.
+It now counts what each notice said. Of the 19 with a flaky test, 8 failed of it twice, and in 11 the machine died the other time. An earlier version of this page said that all 19 failed of it twice, which was only true of 8. The attempts that are made again used to draw their chances in the order the requests came in, so runs differed. Now each branch has its own, and three runs in a row told the same 76 things.
 
 ### Deployment history (`deployments.ts`)
 
@@ -143,7 +143,8 @@ It now counts what each notice said. The attempts that are made again used to dr
 | Question | Baseline | Result |
 |---|---|---|
 | Killed at each of 124 points of a deployment and a restoration. Then somebody starts the application | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None did. The lock refused 86 starts, 30 times a whole version was running already, and 8 starts got a whole one. After one `recover` each was exactly the former commit or the approved one, with its ledger, settings and packages |
-| Killed at 54 random moments with a 45 MB ledger, 12 of them while Git moves the files | | The same: 42 refused, 11 running, 1 started on a whole one. The first of these runs had one fault, see below |
+RANDOM
+FOREIGN
 | What a restoration loses, on a 121 MB ledger with 153 tables | A copy of `ledger.db` alone missed the last 100 records each time | The preview names exactly the rows an independent count finds. No used approval, revoked permission or sent message comes back |
 | Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.4 s and 2.4 s |
 
@@ -155,7 +156,7 @@ folder. `results/rollback-random-before.json` keeps that run. The baseline is a 
 - **Git 2.45 or later** is needed. An older one is named, and nothing runs.
 - Filters such as Git LFS and merge drivers of a project's own aren't run in trial merges. A checkout for an integration has LFS pointers in place of the files.
 - The checks run with the owner's rights, as every session here does. Only the owner sets them.
-- A flaky test that fails twice in a row can't be told from a regression by its log. It is told as new, with both attempts.
+- A flaky test can't be told from a regression by its log when no attempt passes: it failed twice, or the machine died the other time. It is told as new.
 - Between two looks (every 20 seconds while a project is on) a result can be of commits that have just moved. Whatever acts on one looks first.
 - A plan for an upgrade says what is removed or rewritten by comparing rows. A table that an upgrade gives another name counts as gone, with its rows.
 - After a restoration to a version without development coordination, its settings are given again. What it used up isn't forgotten.

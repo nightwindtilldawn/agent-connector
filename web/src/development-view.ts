@@ -43,14 +43,41 @@ export interface Line {
 const open = (f: FailureView) => f.state === "open" || f.state === "correcting" || f.state === "escalated";
 export const openFailures = (v: Pick<DevelopmentView, "failures">) => v.failures.filter(open);
 export const conflicts = (v: Pick<DevelopmentView, "overlaps">) => v.overlaps.filter((o) => o.kind === "conflict");
+/** Branches that are being worked on, or wait to be integrated. */
+export const live = (v: Pick<DevelopmentView, "branches">) => v.branches.filter((b) => b.state === "active" || b.state === "complete");
+/** Checks that failed on what a branch is at now, for a reason that isn't the branch's. */
+export const excusedFailures = (v: Pick<DevelopmentView, "failures" | "branches">) =>
+  v.failures.filter((f) => f.state === "excused" && live(v).some((b) => b.id === f.branch && b.ci?.commit === f.commit && b.ci.failed > 0));
 /** Decisions that wait for the owner. */
 export const proposed = (v: Pick<DevelopmentView, "resolutions">) => v.resolutions.filter((r) => r.state === "proposed");
 
+/**
+ * What the checks of the branches' own commits came to. A check that failed is said to have failed, also where no branch
+ * is the cause: who has to act is told apart from it.
+ */
+export function checksSay(v: DevelopmentView): Pick<Line, "value" | "tone"> {
+  const seen = live(v).flatMap((b) => (b.ci && b.ci.state !== "none" ? [b.ci] : []));
+  const sum = (of: "failed" | "excused" | "pending") => seen.reduce((n, ci) => n + ci[of], 0);
+  const excused = sum("excused");
+  const caused = openFailures(v).length || sum("failed") - excused;
+  if (caused) return { value: `${caused} failed${excused ? `, and ${excused} not because of a branch` : ""}`, tone: "danger" };
+  if (excused) return { value: `${excused} failed, not because of a branch`, tone: "warning" };
+  if (sum("pending")) return { value: "Running", tone: "info" };
+  return seen.length ? { value: "Passed", tone: "success" } : { value: v.settings.github ? "None yet" : "Not followed", tone: "off" };
+}
+/** The line over the branches where none of them needs anything, or null. */
+export function quietSays(v: DevelopmentView): Pick<Line, "value" | "tone"> | null {
+  if (v.lookedAt === null || conflicts(v).length || openFailures(v).length) return null;
+  const { value, tone } = checksSay(v);
+  if (tone === "success") return { value: "No conflicts, and no check failed.", tone };
+  if (tone === "warning") return { value: `No conflicts. Checks: ${value}.`, tone: "neutral" };
+  return tone === "danger"
+    ? { value: `No conflicts. Checks: ${value}. What they mean is being worked out.`, tone: "neutral" }
+    : { value: "No conflicts.", tone: "success" };
+}
+
 export function overviewLines(v: DevelopmentView): Line[] {
   const meets = conflicts(v).length;
-  const failures = openFailures(v);
-  const live = v.branches.filter((b) => b.state === "active" || b.state === "complete");
-  const seen = live.flatMap((b) => (b.ci && b.ci.state !== "none" ? [b.ci.state] : []));
   const last = v.integrations[0];
   return [
     {
@@ -58,22 +85,9 @@ export function overviewLines(v: DevelopmentView): Line[] {
       label: "Conflicts",
       value: meets ? counted(meets, "conflict") : v.lookedAt === null ? "Not looked at yet" : "None",
       tone: meets ? "warning" : v.lookedAt === null ? "off" : "success",
-      note: `${counted(live.length, "branch").replace("branchs", "branches")} compared${v.target ? ` on ${v.target.ref}` : ""}`,
+      note: `${counted(live(v).length, "branch").replace("branchs", "branches")} compared${v.target ? ` on ${v.target.ref}` : ""}`,
     },
-    {
-      id: "checks",
-      label: "Checks",
-      value: failures.length
-        ? `${failures.length} failed`
-        : seen.includes("pending")
-          ? "Running"
-          : seen.length
-            ? "Passed"
-            : v.settings.github
-              ? "None yet"
-              : "Not followed",
-      tone: failures.length ? "danger" : seen.includes("pending") ? "info" : seen.length ? "success" : "off",
-    },
+    { id: "checks", label: "Checks", ...checksSay(v) },
     {
       id: "integration",
       label: "Integration",
@@ -137,9 +151,21 @@ export function correction(f: FailureView, allowed: number): string {
 }
 export function ciState(ci: CiSummary | null): { label: string; tone: Tone | "off" } {
   if (!ci || ci.state === "none") return { label: "No checks", tone: "off" };
-  if (ci.state === "failed") return { label: `${ci.failed} of ${counted(ci.passed + ci.failed + ci.pending, "check")} failed`, tone: "danger" };
+  if (ci.state === "failed") {
+    const label = `${ci.failed} of ${counted(ci.passed + ci.failed + ci.pending, "check")} failed`;
+    return ci.excused < ci.failed ? { label, tone: "danger" } : { label: `${label}, not because of it`, tone: "warning" };
+  }
   if (ci.state === "pending") return { label: `${counted(ci.pending, "check")} running`, tone: "info" };
   return { label: `${counted(ci.passed, "check")} passed`, tone: "success" };
+}
+/** A branch's state and what its own checks say. Those of the commit it only starts from are the target's, and are said to be. */
+export function branchSays(b: BranchView): { value: string; tone: Tone | "off"; from: string | null } {
+  const [ci, from] = [ciState(b.ci), ciState(b.startsFrom)];
+  const parts = [BRANCH_STATE[b.state], b.base === b.commit ? "nothing committed yet" : ci.tone !== "off" && ci.label];
+  return {
+    ...{ value: parts.filter(Boolean).join(" · "), tone: ci.tone },
+    from: from.tone === "off" ? null : `starts from ${short(b.commit)}, where ${from.label.replace(", not because of it", "")}`,
+  };
 }
 export const BRANCH_STATE: Record<BranchView["state"], string> = { active: "In progress", complete: "Complete", merged: "In the target", gone: "Gone" };
 
@@ -255,14 +281,15 @@ export function canGoBack(deployments: readonly Deployment[]): string | null {
 /** What going back loses, one line for each kind, what comes back by itself last. */
 export function lossLines(lost: readonly Lost[]): Array<{ what: string; says: string; again: boolean }> {
   return lost
-    .filter((l) => l.added || l.changed || l.removed)
+    .filter((l) => l.added || l.changed || l.removed || l.ongoing)
     .map((l) => ({
       what: l.what,
       says: [
         l.added && `${l.added.toLocaleString("en-US")} made since`,
         l.changed && `${l.changed.toLocaleString("en-US")} changed since`,
         l.removed && `${l.removed.toLocaleString("en-US")} deleted since would be back`,
-        l.ongoing && "and what agents add until it stops",
+        // Said also where nothing has come yet: what comes goes too, without another question.
+        l.ongoing && (l.added || l.changed || l.removed ? "and whatever agents add until it stops" : "whatever agents add until it stops"),
       ]
         .filter(Boolean)
         .join(", "),
@@ -274,7 +301,11 @@ export function lossLines(lost: readonly Lost[]): Array<{ what: string; says: st
 export function upgradeLines(upgrade: readonly Upgraded[]): Array<{ what: string; says: string }> {
   return upgrade.map((u) => ({
     what: u.what,
-    says: [u.gone && `${u.gone.toLocaleString("en-US")} no longer there`, u.changed && `${u.changed.toLocaleString("en-US")} rewritten`]
+    says: [
+      u.gone && `${u.gone.toLocaleString("en-US")} no longer there`,
+      u.changed && `${u.changed.toLocaleString("en-US")} rewritten`,
+      u.ongoing && "and those that come until it stops",
+    ]
       .filter(Boolean)
       .join(", "),
   }));
@@ -300,6 +331,15 @@ export function planSays(kind: "deployment" | "restoration", p: PlanBody): strin
     "Agent Connector stops for a moment, and starts again by itself.",
   ];
 }
+
+/** Settings being written, and the revision they were begun on. */
+export interface SettingsDraft {
+  from: number;
+  now: DevelopmentSettings;
+}
+/** What is left of a draft once `sent` was saved as `revision`: nothing, or what was written after it was sent. */
+export const afterSave = (draft: SettingsDraft | null, sent: DevelopmentSettings, revision: number): SettingsDraft | null =>
+  draft === null || draft.now === sent ? null : { from: revision, now: draft.now };
 
 /** Settings as the form has them, checked as the engine will: the first problem in words, or null. */
 export function settingsProblem(s: DevelopmentSettings): string | null {
