@@ -17,7 +17,7 @@
 // hasn't ended and the project's team setting is on: src/team-work.ts decides it, inside these same transactions.
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
-import { askBefore, askFirst } from "./transaction.ts";
+import { askBefore, askFirst, readTransaction } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { RevocationObserver } from "./messaging/access.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./messaging/principal.ts";
@@ -159,6 +159,7 @@ export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
 const NOTES_SHOWN = 5;
 const ENDED_SHOWN = 3;
+const REVIEWS_SHOWN = 200;
 /** A designated session's sighting is recorded once the last recorded one is this old: "last seen" is kept to the minute. */
 const SEEN_RECORDED_AFTER_MS = 60_000;
 const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
@@ -1200,7 +1201,7 @@ export class WorkClaims {
         const column: BoardColumn = t.status !== "open" ? t.status : claim ? claim.progress : unmet.length ? "waiting" : "ready";
         counts[column]++;
         const card = mine.get(t.id);
-        const reported = this.reportedEvidence(t.id);
+        const reported = this.reportedEvidence(t);
         const fromPlan = this.deps.plans?.agentText(t.id, t.acceptance);
         const answered = claim?.session === session && this.team.blockerAnsweredBy(claim);
         const attention = led && overseen ? this.team.needsAttention(t.id, hideHolder, may) : [];
@@ -2713,8 +2714,7 @@ export class WorkClaims {
   }
 
   // Read this with the board so a decision cannot race a second request for its review history.
-  private taskContext(task: BoardTask, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
-    const listed = this.reviews.listed({ task: task.id }, 200);
+  private taskContext(task: BoardTask, readHistory: () => ReturnType<WorkingState["history"]>, reviews: ReviewRow[], hasConfirmed: boolean): TaskContext {
     // A task can have reviews from before a project change. Share settings only within this read and project.
     const settings = new Map<string, ProjectWorkSettings>();
     // Within this synchronous projection only. Actual decisions always recheck the hierarchy.
@@ -2727,9 +2727,9 @@ export class WorkClaims {
       separation.set(key, projected.independence);
       return projected;
     };
-    const history = listed.rows.map(view);
+    const history = reviews.slice(0, REVIEWS_SHOWN).map(view);
     // Keep the original report through owner edits only while Done is continuous, with no missing revisions.
-    const last = task.status === "done" ? this.lastConfirmed(task.id) : undefined;
+    const last = hasConfirmed && task.status === "done" ? this.lastConfirmed(task.id) : undefined;
     // Include only earlier criteria referenced on this card. Keep one list per revision even if many
     // reviewers refer to it. Nothing here is used for decisions or returned to agent callers.
     const referenced = new Set<number>();
@@ -2752,7 +2752,7 @@ export class WorkClaims {
     }
     return {
       history,
-      more: listed.more,
+      more: reviews.length > REVIEWS_SHOWN,
       ...(Object.keys(criteriaByRevision).length && { criteriaByRevision }),
       confirmed: p
         ? {
@@ -2775,55 +2775,79 @@ export class WorkClaims {
 
   board(withContext = false): Board {
     this.sweep();
-    const at = this.clock();
-    const board = this.state.board(at);
-    const claims = new Map(this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").map((c) => [c.task, c]));
-    const cards = this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending' ORDER BY created_at");
-    const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
-    const tasks = board.tasks.map((t) => {
+    // The sweep commits before the owner reads. Every group below then reads the same snapshot.
+    return readTransaction(this.db, () => this.boardSnapshot(withContext));
+  }
+
+  /** Read the latest rows per task in groups. Only the current claims and the ended ones shown need their notes. */
+  private boardCards(tasks: BoardTask[], claims: Map<string, ClaimRow>, projects: ProjectWorkSettings[], withContext: boolean): BoardTask[] {
+    if (!tasks.length) return [];
+    const blocking = Map.groupBy(claims.values(), (c) => c.blocked_on);
+    const cards = Map.groupBy(this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending' ORDER BY created_at"), (r) => r.task);
+    const settings = new Map(projects.map((p) => [p.project, p]));
+    const policy = (project: string) => settings.get(project) ?? this.settings(project);
+    const offers = this.offers.forBoard();
+    const ended = this.rows<ClaimRow>(
+      `WITH ranked AS (
+         SELECT rowid AS id, task, row_number() OVER (PARTITION BY task ORDER BY ended_at DESC, rowid DESC) AS n
+         FROM work_claims WHERE state <> 'active'
+       ) SELECT c.* FROM ranked r JOIN work_claims c ON c.rowid = r.id WHERE r.n <= ? ORDER BY r.task, r.n`,
+      ENDED_SHOWN,
+    );
+    const endedByTask = Map.groupBy(ended, (c) => c.task);
+    const notes = this.boardNotes([...claims.values(), ...ended].map((c) => c.id));
+    const pending = new Map(this.rows<ProposalRow>("SELECT * FROM work_proposals WHERE state = 'pending'").map((p) => [p.claim, p]));
+    // Only cards with a confirmation need its evidence and revision history. Keep that potentially large read lazy.
+    const confirmed = new Set(
+      this.rows<{ task: string }>("SELECT DISTINCT task FROM work_proposals WHERE state = 'confirmed' AND accepted_revision IS NOT NULL").map((p) => p.task),
+    );
+    const earlier = claims.size ? this.reviews.earlier(ENDED_SHOWN * 2) : undefined;
+    const histories = withContext ? this.reviews.histories(REVIEWS_SHOWN) : undefined;
+    return tasks.map((t) => {
       const c = claims.get(t.id);
       const column: BoardColumn = c && t.status === "open" ? c.progress : t.column;
-      counts[column]++;
-      const offers = this.offers.open(t.id);
+      const open = offers.open.get(t.id) ?? [];
+      const proposal = c && pending.get(c.id);
+      const previous = (c && earlier?.get(c.id)) ?? [];
       let revisions: ReturnType<WorkingState["history"]> | undefined;
       const readHistory = () => (revisions ??= this.state.history(t.id));
       const card: BoardTask = {
         ...t,
         column,
-        offers: offers.map((o) => this.offers.view(o)),
-        endedOffers: this.offers.ended(t.id).map((o) => this.offers.view(o)),
-        reservedFor: offers.find((o) => o.state === "pending")?.session ?? null,
+        offers: open.map((o) => this.offers.view(o)),
+        endedOffers: (offers.ended.get(t.id) ?? []).map((o) => this.offers.view(o)),
+        reservedFor: open.find((o) => o.state === "pending")?.session ?? null,
         // The tasks whose holders say they wait on this one: the other end of each structured blocker.
-        blocking: [...claims.values()].filter((other) => other.blocked_on === t.id).map((other) => other.task),
-        claim: c ? this.claimView(c) : null,
-        requests: cards.filter((r) => r.task === t.id).map((r) => this.cardView(r)),
-        notes: c ? this.notes(c.id) : [],
-        proposal: c ? this.pendingProposal(c) : null,
-        earlierReviews: c
-          ? this.reviews
-              .earlier(c.id, this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending'", c.id)?.id ?? null, ENDED_SHOWN * 2)
-              .map((r) => this.reviews.view(r))
-          : [],
-        reviewDisagreement: c ? this.reviews.disagreement(c.id) : false,
-        endedClaims: this.rows<ClaimRow>(
-          "SELECT * FROM work_claims WHERE task = ? AND state <> 'active' ORDER BY ended_at DESC, rowid DESC LIMIT ?",
-          t.id,
-          ENDED_SHOWN,
-        ).map(
+        blocking: (blocking.get(t.id) ?? []).map((other) => other.task),
+        claim: c ? this.claimView(c, policy(c.project)) : null,
+        requests: (cards.get(t.id) ?? []).map((r) => this.cardView(r)),
+        notes: c ? (notes.get(c.id) ?? []) : [],
+        proposal: c && proposal ? this.pendingProposal(proposal, policy(c.project)) : null,
+        earlierReviews: previous.map((r) => this.reviews.view(r, policy(r.project))),
+        reviewDisagreement: !!c && previous.length > 0 && this.reviews.disagreement(c.id),
+        endedClaims: (endedByTask.get(t.id) ?? []).map(
           (e): EndedClaimView => ({
-            ...this.claimView(e),
+            ...this.claimView(e, policy(e.project)),
             reason: e.reason ?? "",
             releaseReason: e.release_reason,
             endedAt: e.ended_at ?? 0,
-            notes: this.notes(e.id),
+            notes: notes.get(e.id) ?? [],
           }),
         ),
-        reportedEvidence: this.reportedEvidence(t.id, readHistory),
+        reportedEvidence: confirmed.has(t.id) ? this.reportedEvidence(t, readHistory) : [],
       };
-      if (withContext) card.context = this.taskContext(card, readHistory);
+      if (histories) card.context = this.taskContext(card, readHistory, histories.get(t.id) ?? [], confirmed.has(t.id));
       return card;
     });
+  }
+
+  private boardSnapshot(withContext: boolean): Board {
+    const board = this.state.board(this.clock());
+    const claims = new Map(this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").map((c) => [c.task, c]));
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
+    const tasks = this.boardCards(board.tasks, claims, projects, withContext);
+    const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
+    for (const t of tasks) counts[t.column]++;
     const teamProjects = new Set(projects.filter((p) => p.team !== "off").map((p) => p.project));
     const roles = roleTemplates();
     // Each project by itself, so that no project's loops take the room of another's.
@@ -4609,7 +4633,7 @@ export class WorkClaims {
     this.audit.record(principal, `work-${e.action}`, e.task ?? e.designation ?? null, e.outcome, e.reason ?? null, at);
   }
 
-  private claimView(c: ClaimRow): ClaimView {
+  private claimView(c: ClaimRow, settings: ProjectWorkSettings): ClaimView {
     return {
       id: c.id,
       task: c.task,
@@ -4622,7 +4646,7 @@ export class WorkClaims {
       blockedOn: c.blocked_on,
       offer: c.offer,
       acquiredAt: c.acquired_at,
-      lapsesAt: c.renewed_at + this.settings(c.project).limits.lapseAfterMs,
+      lapsesAt: c.renewed_at + settings.limits.lapseAfterMs,
     };
   }
 
@@ -4639,20 +4663,29 @@ export class WorkClaims {
     };
   }
 
-  /** A claim's newest notes, each with the progress report sent with it. */
-  private notes(claim: string): NoteView[] {
-    return this.rows<Omit<NoteView, "report"> & { report: string | null }>(
-      "SELECT seq, at, text, progress, blocked_on AS blockedOn, report FROM work_claim_notes WHERE claim = ? ORDER BY seq DESC LIMIT ?",
-      claim,
+  /** The newest notes of each claim shown on this board, each with the report sent with it. */
+  private boardNotes(claims: string[]): Map<string, NoteView[]> {
+    const notes = new Map<string, NoteView[]>();
+    if (!claims.length) return notes;
+    const rows = this.rows<Omit<NoteView, "report"> & { claim: string; report: string | null }>(
+      `WITH ranked AS (
+         SELECT claim, seq, row_number() OVER (PARTITION BY claim ORDER BY seq DESC) AS n
+         FROM work_claim_notes WHERE claim IN (SELECT value FROM json_each(?))
+       ) SELECT claim, seq, at, text, progress, blocked_on AS blockedOn, report
+         FROM ranked JOIN work_claim_notes USING (claim, seq) WHERE n <= ? ORDER BY claim, n`,
+      JSON.stringify(claims),
       NOTES_SHOWN,
-    ).map((n) => ({ ...n, report: storedProgressReport(n.report) }));
+    );
+    for (const { claim, ...note } of rows) {
+      const group = notes.get(claim) ?? [];
+      group.push({ ...note, report: storedProgressReport(note.report) });
+      notes.set(claim, group);
+    }
+    return notes;
   }
 
   /** A claim's pending proposal, with the completion report sent with it. */
-  private pendingProposal(claim: ClaimRow): ProposalView | null {
-    const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
-    if (!p) return null;
-    const settings = this.settings(claim.project);
+  private pendingProposal(p: ProposalRow, settings: ProjectWorkSettings): ProposalView {
     const openTurn = this.team.openTurn(p);
     const confirmationNeeds = this.reviews.confirmationNeeds(p, settings) ?? (openTurn && "changes-unread");
     const runFound = this.team.runFound(p.task);
@@ -4858,12 +4891,11 @@ export class WorkClaims {
    * must have been present continuously since the very revision that confirmation wrote. An entry the owner added, or
    * one removed and added again since, is not attributed. A revision missing from history leaves it unattributed.
    */
-  private reportedEvidence(taskId: string, readHistory = () => this.state.history(taskId)): ReportedEvidence[] {
-    const task = this.state.task(taskId);
-    if (!task) return [];
+  private reportedEvidence(task: TaskRecord, readHistory = () => this.state.history(task.id)): ReportedEvidence[] {
+    if (!task.evidence.length) return [];
     const confirmed = this.rows<ProposalRow & { session: string; accepted_revision: number }>(
       "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision IS NOT NULL",
-      taskId,
+      task.id,
     );
     if (!confirmed.length) return [];
     const key = (e: TaskEvidence) => `${e.label}\n${e.ref}`;
