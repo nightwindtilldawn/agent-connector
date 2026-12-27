@@ -1,0 +1,503 @@
+// Checks of the branches' commits, from any source, and what follows from a failure (ADR 0010). A pass reads what the
+// sources have, records each run once, and settles every branch by the runs of the commit it is at now: whose failure it
+// is (src/development/ci-rules.ts), who is told, and whether a correction held. It costs no model anything.
+//
+// A failure is one row for one check of one branch, through all its corrections. Its worker is told once for each commit
+// that failed. A correction counts only once a run of the new commit says so. After as many failed corrections as the
+// owner allows it is escalated, and its worker is told no more: that count goes on if the same check fails again after it
+// was corrected, so two failures can't take turns for ever. A run of a commit the branch has left never tells anybody
+// anything.
+import { randomUUID } from "node:crypto";
+import type { Db } from "../db.ts";
+import { AuditLog } from "../messaging/audit.ts";
+import { writeTransaction } from "../transaction.ts";
+import type { BranchRow, Branches } from "./branches.ts";
+import { classify, follows, type Known, type Outcome, readLog } from "./ci-rules.ts";
+import type { Notices } from "./notices.ts";
+import type { DevelopmentProjects } from "./settings.ts";
+import type { CiClass, CiSummary, FailureView } from "./types.ts";
+
+export interface CiRun {
+  run: string;
+  attempt: number;
+  /** The check's name, the same for every commit. */
+  name: string;
+  commit: string;
+  /** What its log is asked for by, or null when it has none. */
+  job: string | null;
+  state: "pending" | "passed" | "failed" | "skipped";
+  conclusion: string | null;
+  step: string | null;
+  url: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+}
+/** A service that runs checks. It is asked, and never asks: the monitor decides when. */
+export interface CiSource {
+  readonly id: string;
+  /** The runs of these commits that are new or changed since it was last asked. */
+  runs(project: string, commits: readonly string[]): Promise<CiRun[]>;
+  log(project: string, run: CiRun): Promise<{ named: string[]; machine: string | null }>;
+  /** Runs what failed of a run again. */
+  again?(project: string, run: Pick<CiRun, "run">): Promise<void>;
+  /** The open pull requests, by their branches. */
+  pulls?(project: string): Promise<Array<{ number: number; ref: string }>>;
+  /** What was answered wasn't kept: it is to be answered again. */
+  forget(): void;
+}
+
+/** A result of the owner's own checks, from an integration. */
+export interface LocalResult {
+  commit: string;
+  check: string;
+  label: string;
+  passed: boolean;
+  tail: string;
+}
+
+/** The most logs read in one pass. The others are read in the next. */
+const LOGS = 10;
+const LOG_TRIES = 3;
+/** A run that was asked for again is waited for this long, and then its failure is told as it is. */
+export const AGAIN_MS = 15 * 60_000;
+/** After an error a source is left alone for a while, twice as long each time. */
+const REST_MS = 60_000;
+const MOST_REST_MS = 30 * 60_000;
+const LOCAL = "local";
+
+interface RunRow {
+  source: string;
+  run: string;
+  attempt: number;
+  name: string;
+  commit_id: string;
+  job: string | null;
+  state: CiRun["state"];
+  conclusion: string | null;
+  step: string | null;
+  evidence: string | null;
+  machine: string | null;
+  url: string | null;
+  started_at: number | null;
+  ended_at: number | null;
+  at: number;
+}
+interface FailureRow {
+  id: string;
+  project: string;
+  branch: string;
+  source: string;
+  name: string;
+  commit_id: string;
+  run: string;
+  attempt: number;
+  class: CiClass;
+  why: string;
+  step: string | null;
+  evidence: string;
+  url: string | null;
+  corrections: number;
+  reruns: number;
+  rerun_at: number | null;
+  state: FailureView["state"];
+  opened_at: number;
+  at: number;
+}
+type Again = { source: string; run: string; failure: string };
+
+const outcome = (r: RunRow): Outcome => ({
+  ...{ name: r.name, commit: r.commit_id, conclusion: r.conclusion, step: r.step, machine: r.machine },
+  evidence: r.evidence === null ? null : (JSON.parse(r.evidence) as string[]),
+});
+const begun = (r: RunRow) => r.started_at ?? r.at;
+const later = (a: RunRow, b: RunRow) => begun(a) - begun(b) || a.attempt - b.attempt;
+
+export interface CiDeps {
+  projects: DevelopmentProjects;
+  branches: Branches;
+  notices: Notices;
+  sources: readonly CiSource[];
+  clock?: () => number;
+  onChange?: () => void;
+}
+
+export class CiMonitor {
+  private readonly db: Db;
+  private readonly deps: CiDeps;
+  private readonly clock: () => number;
+  private readonly passing = new Map<string, Promise<void>>();
+  private readonly unread = new Map<string, number>();
+  private readonly rests = new Map<string, { until: number; ms: number; why: string }>();
+
+  constructor(db: Db, deps: CiDeps) {
+    this.db = db;
+    this.deps = deps;
+    this.clock = deps.clock ?? Date.now;
+  }
+
+  /** One pass over a project's checks. A call while one is running gets that one. */
+  pass(project: string): Promise<void> {
+    const running = this.passing.get(project);
+    if (running) return running;
+    const pass = this.look(project).finally(() => this.passing.delete(project));
+    this.passing.set(project, pass);
+    return pass;
+  }
+
+  private async look(project: string): Promise<void> {
+    const settings = this.deps.projects.of(project);
+    if (settings.github) {
+      const target = await this.deps.branches.target(project);
+      for (const source of this.deps.sources) await this.read(project, source, target.commit);
+    }
+    const again = this.settle(project, await this.targetCommit(project));
+    for (const ask of again) {
+      const source = this.deps.sources.find((s) => s.id === ask.source);
+      await source?.again?.(project, { run: ask.run }).catch((error: Error) => {
+        // It was counted before it was asked, so it is never asked twice. What it was to find out is told as it is.
+        console.error(`[development] couldn't run checks again: ${error.message}`);
+        this.db.prepare("UPDATE development_failures SET rerun_at = 0 WHERE id = ?").run(ask.failure);
+      });
+    }
+  }
+
+  private async targetCommit(project: string): Promise<string | null> {
+    return this.deps.branches.target(project).then(
+      (t) => t.commit,
+      () => null,
+    );
+  }
+
+  private async read(project: string, source: CiSource, target: string): Promise<void> {
+    const name = `${source.id} ${project}`;
+    const rest = this.rests.get(name);
+    if (rest && this.clock() < rest.until) return;
+    try {
+      const rows = this.open(project);
+      // The branches' own commits, the target's, and where a failing branch left it: what it failed there is compared.
+      const failing = new Set(
+        (this.db.prepare("SELECT branch FROM development_failures WHERE project = ? AND closed_at IS NULL").all(project) as Array<{ branch: string }>).map(
+          (f) => f.branch,
+        ),
+      );
+      const commits = new Set([...rows.map((r) => r.commit_id), target, ...rows.flatMap((r) => (r.base && failing.has(r.id) ? [r.base] : []))]);
+      const runs = await source.runs(project, [...commits]);
+      if (runs.length) {
+        try {
+          this.keep(project, source.id, runs);
+        } catch (error) {
+          source.forget();
+          throw error;
+        }
+      }
+      const unread = this.db
+        .prepare(
+          "SELECT * FROM development_runs WHERE project = ? AND source = ? AND state = 'failed' AND evidence IS NULL ORDER BY at DESC, run, attempt, name LIMIT ?",
+        )
+        .all(project, source.id, LOGS) as unknown as RunRow[];
+      for (const r of unread) {
+        const at = `${name} ${r.run} ${r.attempt} ${r.name}`;
+        const log = await source.log(project, { ...r, commit: r.commit_id, startedAt: r.started_at, endedAt: r.ended_at }).catch(() => {
+          // The service just answered, so it is this log that is missing: it is asked for a few times, and then done without.
+          const tries = (this.unread.get(at) ?? 0) + 1;
+          this.unread.set(at, tries);
+          return tries < LOG_TRIES ? null : { named: [], machine: null };
+        });
+        if (!log) continue;
+        this.unread.delete(at);
+        this.db
+          .prepare("UPDATE development_runs SET evidence = ?, machine = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?")
+          .run(JSON.stringify(log.named), log.machine, project, source.id, r.run, r.attempt, r.name);
+      }
+      const pulls = await source.pulls?.(project);
+      if (pulls) {
+        const link = this.db.prepare("UPDATE development_branches SET pull = ? WHERE project = ? AND ref = ? AND pull IS NOT ?");
+        writeTransaction(this.db, () => {
+          for (const p of pulls) link.run(p.number, project, p.ref, p.number);
+        });
+      }
+      this.rests.delete(name);
+    } catch (error) {
+      const ms = Math.min(MOST_REST_MS, rest ? rest.ms * 2 : REST_MS);
+      this.rests.set(name, { until: this.clock() + ms, ms, why: (error as Error).message });
+    }
+  }
+
+  /** Records runs. One that is finished keeps what it said: only a pending one changes. */
+  private keep(project: string, source: string, runs: readonly CiRun[]): void {
+    const now = this.clock();
+    const put = this.db.prepare(
+      `INSERT INTO development_runs (project, source, run, attempt, name, commit_id, job, state, conclusion, step, url, started_at, ended_at, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project, source, run, attempt, name) DO UPDATE SET state = excluded.state, conclusion = excluded.conclusion, step = excluded.step, job = excluded.job,
+         url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at, at = excluded.at WHERE state = 'pending'`,
+    );
+    writeTransaction(this.db, () => {
+      for (const r of runs)
+        put.run(...([project, source, r.run, r.attempt, r.name, r.commit, r.job, r.state, r.conclusion, r.step, r.url, r.startedAt, r.endedAt, now] as const));
+    });
+    this.deps.onChange?.();
+  }
+
+  /** The owner's own checks, as an integration ran them: they count for these very commits, like any other source's. */
+  local(project: string, run: string, results: readonly LocalResult[]): void {
+    const now = this.clock();
+    const put = this.db.prepare(
+      `INSERT OR IGNORE INTO development_runs (project, source, run, attempt, name, commit_id, state, conclusion, evidence, started_at, ended_at, at)
+       VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    writeTransaction(this.db, () => {
+      for (const r of results) {
+        const evidence = r.passed ? null : JSON.stringify(readable(r.tail));
+        put.run(...([project, LOCAL, `${run} ${r.commit}`, r.label, r.commit, r.passed ? "passed" : "failed", null, evidence, now, now, now] as const));
+      }
+    });
+  }
+
+  private open(project: string): BranchRow[] {
+    return this.deps.branches.rows(project).filter((r) => r.state === "active" || r.state === "complete");
+  }
+
+  /** Each check's latest run of a commit, by source and name. */
+  private latest(project: string, commit: string): Map<string, RunRow> {
+    const rows = this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ?").all(project, commit) as unknown as RunRow[];
+    const by = new Map<string, RunRow>();
+    for (const r of rows) {
+      const name = `${r.source}\0${r.name}`;
+      const before = by.get(name);
+      // A run that was cancelled or skipped doesn't take back what an earlier one said.
+      if (!before || (r.state !== "skipped" && (before.state === "skipped" || later(r, before) > 0))) by.set(name, r);
+    }
+    return by;
+  }
+
+  /** Every branch by the runs of the commit it is at. Gives the runs that are to be made again, each counted already. */
+  settle(project: string, target: string | null): Again[] {
+    let changed = false;
+    const again: Again[] = [];
+    writeTransaction(this.db, () => {
+      const settings = this.deps.projects.of(project);
+      const leaders = this.deps.branches.leaders(project);
+      const rows = this.deps.branches.rows(project);
+      const now = this.clock();
+      for (const f of this.failures(project)) {
+        const branch = rows.find((r) => r.id === f.branch);
+        if (branch && (branch.state === "active" || branch.state === "complete")) continue;
+        this.close(f, "superseded", "Its branch was merged, or is gone.");
+        changed = true;
+      }
+      for (const branch of this.open(project)) {
+        const latest = this.latest(project, branch.commit_id);
+        const failures = new Map(this.failures(project, branch.id).map((f) => [`${f.source}\0${f.name}`, f]));
+        for (const [name, f] of failures) {
+          const run = latest.get(name);
+          if (run?.state === "passed") {
+            const same = f.commit_id === branch.commit_id;
+            this.close(
+              f,
+              same ? "excused" : "verified",
+              same ? "The same commit passed when it was run again." : `Commit ${branch.commit_id.slice(0, 8)} passes it.`,
+              same ? "flaky" : f.class,
+            );
+            this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky: same });
+            changed = true;
+          } else if (run?.state !== "failed" && f.commit_id !== branch.commit_id && f.state === "open") {
+            this.db.prepare("UPDATE development_failures SET state = 'correcting', at = ? WHERE id = ?").run(now, f.id);
+            this.deps.notices.withdraw(f.id, ["ci-failed"]);
+            changed = true;
+          }
+        }
+        for (const [name, run] of latest) {
+          if (run.state !== "failed" || this.only(latest, run)) continue;
+          // Its log is read first: what it names decides most of it.
+          if (run.evidence === null && run.source !== LOCAL && !this.resting(project, run.source)) continue;
+          const before = failures.get(name);
+          let f = before;
+          if (!before || before.commit_id !== run.commit_id || before.run !== run.run || Number(before.attempt) !== Number(run.attempt)) {
+            f = this.failed(project, branch, run, before, target);
+            changed ||= f !== undefined;
+          }
+          if (f) again.push(...this.follow(project, branch, f, settings, leaders, now));
+        }
+      }
+    });
+    if (changed) this.deps.onChange?.();
+    return again;
+  }
+
+  /** Whether it failed only because others of the same run did. */
+  private only(latest: ReadonlyMap<string, RunRow>, run: RunRow): boolean {
+    const others = [...latest.values()].filter((r) => r !== run && r.source === run.source && r.run === run.run && r.state === "failed");
+    return follows(
+      { startedAt: run.started_at, evidence: run.evidence === null ? null : JSON.parse(run.evidence) },
+      others.map((r) => ({ endedAt: r.ended_at })),
+    );
+  }
+
+  /** Records that a run failed: a new failure, or the next commit or attempt of one that is open. */
+  private failed(project: string, branch: BranchRow, run: RunRow, before: FailureRow | undefined, target: string | null): FailureRow | undefined {
+    const prior = this.db
+      .prepare(
+        "SELECT * FROM development_failures WHERE branch = ? AND source = ? AND name = ? AND closed_at IS NOT NULL ORDER BY closed_at DESC, corrections DESC LIMIT 1",
+      )
+      .get(branch.id, run.source, run.name) as FailureRow | undefined;
+    // Judged already, and closed: what was excused isn't looked at again.
+    if (!before && prior && prior.commit_id === run.commit_id && prior.run === run.run && Number(prior.attempt) === Number(run.attempt)) return undefined;
+    const verdict = classify(outcome(run), this.known(project, branch, run, target));
+    const now = this.clock();
+    const excused = verdict.class === "flaky" || verdict.class === "pre-existing";
+    const id = before?.id ?? `df-${randomUUID().slice(0, 12)}`;
+    const values = [run.commit_id, run.run, run.attempt, verdict.class, verdict.why, run.step, JSON.stringify(verdict.evidence), run.url] as const;
+    if (before) {
+      const corrected = before.commit_id !== run.commit_id;
+      this.db
+        .prepare(
+          `UPDATE development_failures SET commit_id = ?, run = ?, attempt = ?, class = ?, why = ?, step = ?, evidence = ?, url = ?,
+             corrections = corrections + ?, reruns = CASE WHEN ? THEN 0 ELSE reruns END, rerun_at = NULL,
+             state = CASE WHEN state = 'escalated' THEN state ELSE 'open' END, at = ? WHERE id = ?`,
+        )
+        .run(...values, Number(corrected), Number(corrected), now, id);
+      if (excused) this.close(this.failure(id)!, "excused", verdict.why, verdict.class);
+    } else
+      this.db
+        .prepare(
+          `INSERT INTO development_failures (id, project, branch, source, name, first_commit, commit_id, run, attempt, class, why, step, evidence, url, corrections, state, opened_at, at, closed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          ...([id, project, branch.id, run.source, run.name, run.commit_id, ...values] as const),
+          // Corrected before, and failing again: the count goes on, so corrections can't undo each other for ever.
+          ...([prior?.state === "verified" ? Number(prior.corrections) + 1 : 0, excused ? "excused" : "open", now, now, excused ? now : null] as const),
+        );
+    return excused ? undefined : this.failure(id);
+  }
+
+  private known(project: string, branch: BranchRow, run: RunRow, target: string | null): Known {
+    const same = this.db
+      .prepare("SELECT * FROM development_runs WHERE project = ? AND source = ? AND name = ? AND commit_id = ?")
+      .all(project, run.source, run.name, run.commit_id) as unknown as RunRow[];
+    const theirs = this.db
+      .prepare("SELECT * FROM development_runs WHERE project = ? AND source = ? AND name = ? AND commit_id IN (?, ?) AND state IN ('passed', 'failed')")
+      .all(project, run.source, run.name, target ?? "", branch.base ?? "") as unknown as RunRow[];
+    const last = theirs.sort(later).at(-1);
+    return {
+      // Another run of a pull request may have been of another merge with the target. Another attempt never is.
+      passedAgain: same.some((r) => r.run === run.run && r.state === "passed"),
+      failures: same.filter((r) => r.state === "failed").length,
+      target: last ? { ...outcome(last), passed: last.state === "passed" } : null,
+    };
+  }
+
+  /** What follows from an open failure: another run, a word to its worker, or an escalation. Each happens once. */
+  private follow(
+    project: string,
+    branch: BranchRow,
+    f: FailureRow,
+    settings: ReturnType<DevelopmentProjects["of"]>,
+    leaders: readonly string[],
+    now: number,
+  ): Again[] {
+    if (f.state === "escalated") return [];
+    const source = this.deps.sources.find((s) => s.id === f.source);
+    if (f.corrections >= settings.corrections) {
+      this.escalate(project, branch, f, leaders, now, `${f.corrections} corrections didn't hold.`);
+      return [];
+    }
+    if (settings.github && source?.again && f.rerun_at === null && f.reruns < settings.reruns) {
+      this.db.prepare("UPDATE development_failures SET reruns = reruns + 1, rerun_at = ? WHERE id = ?").run(now, f.id);
+      return [{ source: f.source, run: f.run, failure: f.id }];
+    }
+    if (f.rerun_at !== null && now - f.rerun_at < AGAIN_MS) return []; // it may pass yet
+    if (f.class === "infrastructure") this.escalate(project, branch, f, leaders, now, "No change of the branch corrects this.");
+    else {
+      const whose = branch.session ? [branch.session] : leaders;
+      this.tell(project, whose, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
+    }
+    return [];
+  }
+
+  private escalate(project: string, branch: BranchRow, f: FailureRow, leaders: readonly string[], now: number, why: string) {
+    this.db.prepare("UPDATE development_failures SET state = 'escalated', at = ? WHERE id = ?").run(now, f.id);
+    this.deps.notices.withdraw(f.id, ["ci-failed"]);
+    // Once for a check of a branch, also when it passes for a while and is escalated again: a word each time would start
+    // the very loop this ends.
+    this.tell(project, [branch.session, ...leaders], "ci-escalated", f, `ci:${branch.id}:${f.source}:${f.name}:escalated`, branch, {
+      corrections: f.corrections,
+      escalated: why,
+    });
+    new AuditLog(this.db).record({ kind: "system", component: "development" }, "development-escalate", project, "escalated", `${f.name}: ${why}`, now);
+    this.deps.onChange?.();
+  }
+
+  private close(f: FailureRow, state: "verified" | "superseded" | "excused", why: string, as: CiClass = f.class) {
+    const now = this.clock();
+    this.db.prepare("UPDATE development_failures SET state = ?, class = ?, why = ?, at = ?, closed_at = ? WHERE id = ?").run(state, as, why, now, now, f.id);
+    this.deps.notices.withdraw(f.id);
+  }
+
+  private tell(
+    project: string,
+    sessions: Iterable<string | null>,
+    kind: "ci-failed" | "ci-verified" | "ci-escalated",
+    f: FailureRow,
+    key: string,
+    branch: BranchRow,
+    more: object,
+  ) {
+    if (this.deps.projects.of(project).mode !== "coordinate") return;
+    const about = { branch: branch.ref, commit: branch.commit_id, check: f.name, class: f.class, why: f.why };
+    const facts = kind === "ci-verified" ? { ...about, ...more } : { ...about, step: f.step, evidence: JSON.parse(f.evidence), url: f.url, ...more };
+    this.deps.notices.tell(project, sessions, kind, f.id, key, facts);
+  }
+
+  private resting(project: string, source: string): boolean {
+    return this.clock() < (this.rests.get(`${source} ${project}`)?.until ?? 0);
+  }
+  private failure(id: string): FailureRow | undefined {
+    return this.db.prepare("SELECT * FROM development_failures WHERE id = ?").get(id) as FailureRow | undefined;
+  }
+  private failures(project: string, branch: string | null = null): FailureRow[] {
+    return this.db
+      .prepare("SELECT * FROM development_failures WHERE project = ? AND closed_at IS NULL AND (? IS NULL OR branch = ?) ORDER BY opened_at, id")
+      .all(project, branch, branch) as unknown as FailureRow[];
+  }
+
+  // ---- what is known ----
+
+  /** What the checks say of one exact commit. Null: nothing yet. */
+  summary(project: string, commit: string): CiSummary | null {
+    const runs = [...this.latest(project, commit).values()];
+    if (!runs.length) return null;
+    const of = (state: CiRun["state"]) => runs.filter((r) => r.state === state).length;
+    const [passed, failed, pending] = [of("passed"), of("failed"), of("pending")];
+    const first = runs.find((r) => r.state === "failed") ?? runs.find((r) => r.state === "pending") ?? runs[0]!;
+    return { state: failed ? "failed" : pending ? "pending" : passed ? "passed" : "none", commit, passed, failed, pending, url: first.url };
+  }
+
+  /** The failures that are open, and the last ones that were settled. */
+  view(project: string): FailureView[] {
+    const rows = this.db
+      .prepare("SELECT * FROM development_failures WHERE project = ? ORDER BY closed_at IS NOT NULL, at DESC, id LIMIT 30")
+      .all(project) as unknown as FailureRow[];
+    return rows.map((f) => ({
+      ...{ id: f.id, branch: f.branch, commit: f.commit_id, check: f.name, step: f.step, class: f.class, why: f.why, evidence: JSON.parse(f.evidence) },
+      ...{ url: f.url, attempt: Number(f.attempt), corrections: Number(f.corrections), state: f.state, at: Number(f.at) },
+    }));
+  }
+
+  /** Why a source isn't read now, or null. */
+  trouble(project: string): string | null {
+    for (const source of this.deps.sources) {
+      const rest = this.rests.get(`${source.id} ${project}`);
+      if (rest) return rest.why;
+    }
+    return null;
+  }
+}
+
+/** What a local command's output names, or its last line where it names nothing. */
+function readable(tail: string): string[] {
+  const { named } = readLog(tail);
+  const last = tail.trim().split("\n").at(-1)?.trim().slice(0, 240);
+  return named.length ? named : last ? [last] : [];
+}

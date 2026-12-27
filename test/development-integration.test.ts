@@ -107,7 +107,8 @@ test("whose failure it is: the target's, one branch's, or two that only fail tog
     await w.finished("bad", { "broken.flag": "1\n" }, BETA);
     const v = await w.integrate();
     assert.deepEqual([v.state, v.failures], ["failed", [{ check: "test", cause: "branch", refs: ["bad"] }]]);
-    assert.deepEqual([w.notices.waiting(w.repo.path, BETA), w.notices.waiting(w.repo.path, "claude:good")], [1, 0]);
+    await w.look();
+    assert.deepEqual([w.told(BETA).map((n) => [n.kind, n.facts.check]), w.told("claude:good")], [[["ci-failed", "Tests"]], []]);
     assert.match(v.results.find((r) => r.of.includes("bad"))!.tail, /broken by itself/);
   });
   await t.test("two together", async (t) => {
@@ -292,6 +293,10 @@ test("a session starts one only where it leads, or where nobody leads, with its 
   await assert.rejects(w.integrations.startAs(w.caller(BETA)), /Report your own branch/);
   w.leads(LEAD);
   await assert.rejects(w.integrations.startAs(w.caller(ALPHA)), /Only the session that leads/);
+  const alone = await w.integrations.startAs(w.caller(ALPHA), ["one"]);
+  assert.equal(alone.by, ALPHA, "its own branch it may check at any time");
+  await w.integrations.settled(w.repo.path);
+  w.repo.commit({ "main.txt": "x\n" }, "Main moves on");
   const { id } = await w.integrations.startAs(w.caller(LEAD));
   await w.integrations.settled(w.repo.path);
   assert.deepEqual([w.integrations.view(id)!.state, w.integrations.view(id)!.by], ["passed", LEAD]);

@@ -18,12 +18,11 @@ import { openDb } from "../../src/db.ts";
 import { Repo } from "../../test/development-repo.ts";
 import { freshLedger } from "../../test/ledger.ts";
 import { tempDir } from "../../test/temp-dir.ts";
-import { agreement, type Chance, chance, importCommits, lab, measured, type Planned, report, round, run, spread, type Verdict } from "./lab.ts";
+import { agreement, chance, history, importCommits, lab, measured, type Planned, report, round, run, spread, type Verdict } from "./lab.ts";
 
 /** In each made-up history of `truth`: 120 pairs, each merged for real. */
 const BRANCHES = 16;
 const pair = (a: string, b: string) => (a < b ? `${a} ${b}` : `${b} ${a}`);
-const text = (path: string, count = 40) => Array.from({ length: count }, (_, i) => `${path} line ${i + 1}\n`);
 
 /** What the engine makes of a project, on a ledger of its own. */
 function observer(db: Db, project: string, data: string) {
@@ -35,70 +34,6 @@ function observer(db: Db, project: string, data: string) {
     source,
     branches: new Branches(db, { projects, notices, source: () => source, access: { check: () => ({ ok: true }) as never }, projectOf: () => project }),
   };
-}
-
-/**
- * A project of `files` files and branches that change it as agents do: mostly edits in a few files, some additions,
- * deletions, renamed files and folders, files that take a folder's place, and branches built on other branches.
- * `still`: the target doesn't move meanwhile.
- */
-function history(c: Chance, files: number, branches: number, hot: number, still = false) {
-  const folders = Math.max(4, Math.round(files / 25));
-  const names = Array.from({ length: files }, (_, i) => `src/area${i % folders}/file${i}.ts`);
-  const base = new Map(names.map((n) => [n, text(n)]));
-  const now = Math.floor(Date.now() / 1000);
-  const commits: Planned[] = [{ ref: "main", from: null, files: Object.fromEntries([...base].map(([n, t]) => [n, t.join("")])), at: now - 90_000 }];
-  const states = new Map([["main", base]]);
-  for (let b = 0; b < branches; b++) {
-    // The target moves on while branches are made, so they start from different commits of it.
-    if (b % 4 === 3 && !still) {
-      const main = new Map(states.get("main")!);
-      const files: Record<string, string> = {};
-      for (let n = 0; n < 3; n++) {
-        const [name, at] = [names[c.whole(hot)]!, c.whole(40)];
-        main.set(name, main.get(name)!.map((l, i) => (i === at ? `main changed line ${i + 1} before b${b}\n` : l)));
-        files[name] = main.get(name)!.join("");
-      }
-      states.set("main", main);
-      commits.push({ ref: "main", from: "refs/heads/main", files, at: now - 80_000 + b });
-    }
-    const ref = `b${b}`;
-    const from = b > 2 && c.next() < 0.15 ? `b${c.whole(b)}` : "main";
-    const state = new Map(states.get(from)!);
-    const changed: Record<string, string | null> = {};
-    const put = (name: string, lines: string[] | null) => {
-      if (lines) state.set(name, lines);
-      else state.delete(name);
-      changed[name] = lines && lines.join("");
-    };
-    // Some files are touched by many branches, as a changelog, a schema or an index is.
-    const file = () => (c.next() < 0.5 ? names[c.whole(hot)]! : c.pick(names));
-    for (let n = 1 + c.whole(5); n > 0; n--) {
-      const [name, how] = [file(), c.next()];
-      const lines = state.get(name);
-      if (how < 0.72 && lines) {
-        const at = c.whole(lines.length);
-        // A few make the very same change, which merges.
-        put(name, lines.map((l, i) => (i === at ? (c.next() < 0.1 ? `the same change ${at}\n` : `${ref} changed line ${i + 1}\n`) : l)));
-      } else if (how < 0.82) put(`${name.slice(0, name.lastIndexOf("/"))}/new-${c.whole(6)}.ts`, text(`${ref} new`, 5));
-      else if (how < 0.88 && lines) put(name, null);
-      else if (how < 0.93 && lines) {
-        put(name, null);
-        put(name.replace(".ts", "-renamed.ts"), lines);
-      } else if (how < 0.97) {
-        const folder = name.slice(0, name.lastIndexOf("/") + 1);
-        const to = `src/moved${c.whole(3)}/`;
-        for (const [n, l] of [...state])
-          if (n.startsWith(folder)) {
-            put(n, null);
-            put(n.replace(folder, to), l);
-          }
-      } else if (![...state.keys()].some((n) => n.startsWith(`docs/place${c.whole(3)}`))) put(c.next() < 0.5 ? "docs/place" : "docs/place/inside.md", text(ref, 3));
-    }
-    states.set(ref, state);
-    commits.push({ ref, from: `refs/heads/${from}`, files: changed, at: now - 80_000 + b });
-  }
-  return commits;
 }
 
 /** Changes one line of a file in a checkout, if the file is there. */

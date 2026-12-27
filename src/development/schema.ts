@@ -55,27 +55,31 @@ export function developmentSchema(db: Db): void {
     -- One check of one exact commit, from any source. A later attempt is another row, so what an earlier one said stays.
     CREATE TABLE development_runs (
       project TEXT NOT NULL, source TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL CHECK (attempt >= 1), name TEXT NOT NULL,
-      commit_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'passed', 'failed', 'skipped')),
-      conclusion TEXT, step TEXT, evidence TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'), url TEXT,
-      started_at INTEGER, ended_at INTEGER, at INTEGER NOT NULL,
+      commit_id TEXT NOT NULL, job TEXT, state TEXT NOT NULL CHECK (state IN ('pending', 'passed', 'failed', 'skipped')),
+      conclusion TEXT, step TEXT, evidence TEXT CHECK (evidence IS NULL OR json_type(evidence) = 'array'), -- what its log names. NULL: not read
+      machine TEXT, url TEXT, started_at INTEGER, ended_at INTEGER, at INTEGER NOT NULL,
       PRIMARY KEY (project, source, run, attempt, name)
     ) WITHOUT ROWID;
     CREATE INDEX development_runs_commit ON development_runs(project, commit_id, name);
     CREATE TRIGGER development_runs_final BEFORE UPDATE ON development_runs WHEN OLD.state <> 'pending' AND NEW.state IS NOT OLD.state
       BEGIN SELECT RAISE(ABORT, 'What a finished run said stays.'); END;
 
-    -- One failure of one branch, by what failed, through its corrections.
+    -- One failing check of one branch, through its corrections.
     CREATE TABLE development_failures (
-      id TEXT PRIMARY KEY, project TEXT NOT NULL, branch TEXT NOT NULL REFERENCES development_branches(id), name TEXT NOT NULL,
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, branch TEXT NOT NULL REFERENCES development_branches(id), source TEXT NOT NULL, name TEXT NOT NULL,
       first_commit TEXT NOT NULL, commit_id TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL,
       class TEXT NOT NULL CHECK (class IN ('infrastructure', 'flaky', 'pre-existing', 'regression', 'unknown')), why TEXT NOT NULL,
-      step TEXT, evidence TEXT NOT NULL DEFAULT '[]', url TEXT,
-      corrections INTEGER NOT NULL DEFAULT 0 CHECK (corrections >= 0), reruns INTEGER NOT NULL DEFAULT 0 CHECK (reruns >= 0),
-      state TEXT NOT NULL CHECK (state IN ('open', 'correcting', 'verified', 'escalated', 'superseded', 'excused')),
+      step TEXT, evidence TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'), url TEXT,
+      corrections INTEGER NOT NULL DEFAULT 0 CHECK (corrections >= 0), reruns INTEGER NOT NULL DEFAULT 0 CHECK (reruns BETWEEN 0 AND 2),
+      rerun_at INTEGER, state TEXT NOT NULL CHECK (state IN ('open', 'correcting', 'verified', 'escalated', 'superseded', 'excused')),
       opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER,
       CHECK ((state IN ('open', 'correcting', 'escalated')) = (closed_at IS NULL))
     ) WITHOUT ROWID;
-    CREATE UNIQUE INDEX development_failures_one ON development_failures(branch, name) WHERE closed_at IS NULL;
+    CREATE UNIQUE INDEX development_failures_one ON development_failures(branch, source, name) WHERE closed_at IS NULL;
+    -- What bounds the corrections never goes back, and a settled failure stays settled.
+    CREATE TRIGGER development_failures_bounded BEFORE UPDATE ON development_failures
+      WHEN OLD.closed_at IS NOT NULL OR NEW.corrections < OLD.corrections OR (NEW.commit_id IS OLD.commit_id AND NEW.reruns < OLD.reruns)
+      BEGIN SELECT RAISE(ABORT, 'A failure keeps the count of its corrections.'); END;
 
     CREATE TABLE development_integrations (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, key TEXT NOT NULL, -- the digest of what it was made from

@@ -2,7 +2,9 @@
 // rows and answers here. What talks to a client, and how a project is placed, has its own tests.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Db } from "../src/db.ts";
 import { Branches } from "../src/development/branches.ts";
+import { CiMonitor, type CiSource } from "../src/development/ci.ts";
 import { type Runner, runCommand } from "../src/development/command.ts";
 import { GitRepository } from "../src/development/git.ts";
 import { IntegrationManager } from "../src/development/integration.ts";
@@ -19,9 +21,44 @@ export interface WorldOptions {
   settings?: Partial<DevelopmentSettings>;
   run?: Runner;
   taskNeeds?: (task: string) => readonly string[];
+  sources?: readonly CiSource[];
 }
 
-export function development(t: { after(fn: () => void): void }, { files, settings, run = runCommand, taskNeeds = () => [] }: WorldOptions = {}) {
+type Outside = Pick<WorldOptions, "run" | "taskNeeds" | "sources"> & { clock?: () => number; allowed?: () => boolean };
+let engines = 0;
+
+/** The parts as an engine has them that just started on this ledger and this data folder. */
+export function engineOn(
+  db: Db,
+  project: string,
+  data: string,
+  { run = runCommand, taskNeeds = () => [], clock = Date.now, allowed = () => true, sources = [] }: Outside = {},
+) {
+  const projects = new DevelopmentProjects(db, clock);
+  const notices = new Notices(db, clock);
+  const source = new GitRepository(project, data);
+  const branches = new Branches(db, {
+    ...{ projects, notices, clock, source: () => source },
+    access: { check: () => (allowed() ? { ok: true } : { ok: false, reason: "revoked" }) as never },
+    projectOf: (at) => (at ? project : null),
+  });
+  const folder = join(data, "development", "integrations");
+  const ci = new CiMonitor(db, { projects, branches, notices, clock, sources });
+  const integrations = new IntegrationManager(db, {
+    ...{ projects, branches, notices, clock, folder, run, taskNeeds, source: () => source },
+    checked: (at, id, results) => ci.local(at, id, results),
+    engine: `engine-${process.pid}-${++engines}`,
+  });
+  /** One pass of the engine: a look, and what follows from it. */
+  const look = async () => {
+    await branches.observe(project);
+    await integrations.refresh(project);
+    await ci.pass(project);
+  };
+  return { projects, notices, source, branches, integrations, ci, look, folder };
+}
+
+export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, sources }: WorldOptions = {}) {
   const scope = ending(t);
   const repo = new Repo(scope, files ?? { "src/a.txt": lines(), "src/b.txt": lines(), "docs/one.md": "one\n" });
   // Apart from the repository: its own files can be compared before and after.
@@ -31,34 +68,14 @@ export function development(t: { after(fn: () => void): void }, { files, setting
   let now = Date.now();
   let revoked = false;
   const clock = () => now;
-  const projects = new DevelopmentProjects(db, clock);
+  const start = () => engineOn(db, repo.path, data, { run, taskNeeds, sources, clock, allowed: () => !revoked });
+  const parts = start();
+  const { projects, notices } = parts;
+  mkdirSync(parts.folder, { recursive: true });
   projects.save(repo.path, { mode: "coordinate", ...settings }, 0);
-  const notices = new Notices(db, clock);
-  const folder = join(data, "development", "integrations");
-  mkdirSync(folder, { recursive: true });
-  let engines = 0;
-  /** The parts as an engine has them that just started on the same data. */
-  const start = () => {
-    const source = new GitRepository(repo.path, data);
-    const branches = new Branches(db, {
-      ...{ projects, notices, clock, source: () => source },
-      access: { check: () => (revoked ? { ok: false, reason: "revoked" } : { ok: true }) as never },
-      projectOf: (at) => (at ? repo.path : null),
-    });
-    const integrations = new IntegrationManager(db, {
-      ...{ projects, branches, notices, clock, folder, run, taskNeeds, source: () => source },
-      engine: `engine-${++engines}`,
-    });
-    /** One pass of the engine: a look, and what follows from it. */
-    const look = async () => {
-      await branches.observe(repo.path);
-      await integrations.refresh(repo.path);
-    };
-    return { source, branches, integrations, look };
-  };
   return {
-    ...{ repo, data, db, projects, notices, folder, clock },
-    ...start(),
+    ...{ repo, data, db, clock },
+    ...parts,
     restart: start,
     later: (ms: number) => (now += ms),
     revoke: () => (revoked = true),

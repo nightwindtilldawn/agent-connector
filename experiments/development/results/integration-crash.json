@@ -1,0 +1,138 @@
+{
+  "experiment": "integration-crash",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "an unfinished one is never taken for a result",
+      "held": true,
+      "measured": [
+        "150 ms: not begun -> not begun",
+        "500 ms: merging -> interrupted",
+        "900 ms: merging -> interrupted",
+        "1300 ms: checking -> interrupted",
+        "1800 ms: checking -> interrupted",
+        "2400 ms: checking -> interrupted",
+        "3000 ms: checking -> interrupted",
+        "3800 ms: checking -> interrupted"
+      ]
+    },
+    {
+      "what": "started again, it gives the undisturbed answer",
+      "held": true,
+      "measured": [
+        "b1+b3, 0 reused",
+        "b1+b3, 0 reused",
+        "b1+b3, 0 reused",
+        "b1+b3, 0 reused",
+        "b1+b3, 1 reused",
+        "b1+b3, 3 reused",
+        "b1+b3, 4 reused",
+        "b1+b3, 5 reused"
+      ]
+    },
+    {
+      "what": "no checkout is left behind",
+      "held": true,
+      "measured": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "what": "it was killed in more than one state",
+      "held": true,
+      "measured": [
+        "not begun",
+        "merging",
+        "checking"
+      ]
+    }
+  ],
+  "results": {
+    "crash": [
+      {
+        "after": 150,
+        "found": "not begun",
+        "cleared": "not begun",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 0,
+        "left": 0
+      },
+      {
+        "after": 500,
+        "found": "merging",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 0,
+        "left": 0
+      },
+      {
+        "after": 900,
+        "found": "merging",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 0,
+        "left": 0
+      },
+      {
+        "after": 1300,
+        "found": "checking",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 0,
+        "left": 0
+      },
+      {
+        "after": 1800,
+        "found": "checking",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 1,
+        "left": 0
+      },
+      {
+        "after": 2400,
+        "found": "checking",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 3,
+        "left": 0
+      },
+      {
+        "after": 3000,
+        "found": "checking",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 4,
+        "left": 0
+      },
+      {
+        "after": 3800,
+        "found": "checking",
+        "cleared": "interrupted",
+        "sound": true,
+        "named": "b1+b3",
+        "reused": 5,
+        "left": 0
+      }
+    ]
+  }
+}

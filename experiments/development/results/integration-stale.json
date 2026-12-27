@@ -1,0 +1,107 @@
+{
+  "experiment": "integration-stale",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "no result still counts for commits its branches have left",
+      "held": true,
+      "measured": [
+        "checking -> passed, b1 moved on",
+        "passed -> passed, b1 moved on",
+        "merging -> interrupted, b1 moved on",
+        "merging -> interrupted, b1 moved on",
+        "checking -> passed, b1 moved on",
+        "passed -> passed, b1 moved on",
+        "merging -> interrupted, b1 moved on",
+        "merging -> interrupted, b1 moved on"
+      ]
+    },
+    {
+      "what": "a stopped one leaves no checkout",
+      "held": true,
+      "measured": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "what": "branches moved both while it ran and after",
+      "held": true,
+      "measured": [
+        "passed",
+        "interrupted"
+      ]
+    }
+  ],
+  "results": {
+    "stale": [
+      {
+        "during": "checking",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "passed",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "checking",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "passed",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "merging",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      }
+    ]
+  }
+}
