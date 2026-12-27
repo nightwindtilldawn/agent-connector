@@ -1,5 +1,7 @@
 # Isolated initiative dispatch rehearsal
 
+> Archived experiment. Use the [pinned source and fixtures](../initiative-archive.md) for all commands and file paths below.
+
 Run `node experiments/initiative-timing/run.mjs` from the checkout with Node 24. This is a negative control and a small functional rehearsal. It is **not** an A3 or A5 qualification run.
 
 The orchestration process models the stdio relay. A worker hosts a disposable SQLite ledger, real AgentTools registry, two synthetic grants, A1 publication and A2/A3 intake. The fixture supplies the identity and project checks. There is no listener, model call, real project, startup registration, settings change or authorization. The existing token bucket algorithm uses its own fixture instance keyed by project and session. Fixture rates are not production policy.

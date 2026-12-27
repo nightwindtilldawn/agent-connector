@@ -13,6 +13,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Removed
 
+- Retired the unused initiative inbox, settings and agent protocol. Team and the Workbench use
+  [session organization](docs/session-organization.md). When earlier records exist, owners can inspect
+  them under **Workbench → Projects → Earlier decisions**, close proposals, detach associations and
+  lift eligible suppressions. No data migration or settings change is needed.
 - The Legacy Planning Board and its Settings link have retired. Both `?view=board` and
   `?view=board-legacy` now open the Task workspace, preserving saved session links and browser history.
 

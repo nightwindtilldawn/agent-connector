@@ -312,7 +312,7 @@ Reduce the corresponding count when migrating a control. Keep the keyboard behav
 
 | Class | Files | Moves to | Owner |
 | --- | --- | --- | --- |
-| `wb-btn` | `GroupingPreview.tsx`, `ImportGrouping.tsx`, `InitiativePanel.tsx`, `InitiativeSettings.tsx`, `Responsibilities.tsx`, `ScopeControls.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
+| `wb-btn` | `GroupingPreview.tsx`, `ImportGrouping.tsx`, `Responsibilities.tsx`, `ScopeControls.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
 | `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
 | `ms-input` | `BoardOffers.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
 | `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
