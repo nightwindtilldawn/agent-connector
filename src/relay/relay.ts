@@ -27,7 +27,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { dataDirOf, readServerFile } from "../../app/engine.mjs";
 import { validIntegrationId } from "../agents/types.ts";
 import { MAX_PRESENTED_GRANTS } from "../messaging/grants.ts";
-import { PROJECT_MEMORY_TOOLS } from "../messaging/agent-tools.ts";
+import { MAX_INSTRUCTIONS, PROJECT_MEMORY_TOOLS } from "../messaging/agent-tools.ts";
 
 export interface RelayOptions {
   client: string;
@@ -69,8 +69,6 @@ const CLOSED_REPORT_MS = 1500;
 const HEARTBEAT_MS = { default: 30_000, min: 1000, max: 120_000, unsupported: 10 * 60_000 };
 
 export type RelayPhase = "started" | "initialized" | "listed";
-/** The longest instructions the relay passes on. */
-const MAX_INSTRUCTIONS = 1000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
