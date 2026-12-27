@@ -650,13 +650,17 @@ export class WorkOffers {
     };
   }
 
-  /** A task's newest ended offers. */
-  ended(task: string): OfferRow[] {
-    return this.rows(
-      "SELECT * FROM work_offers WHERE task = ? AND state NOT IN ('held', 'pending') ORDER BY ended_at DESC, created_at DESC, id LIMIT ?",
-      task,
+  /** Open offers in the same order as open(), and the newest few ended offers of each task. */
+  forBoard() {
+    const open = this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY task, state, created_at, id");
+    const ended = this.rows(
+      `WITH ranked AS (
+         SELECT id, task, row_number() OVER (PARTITION BY task ORDER BY ended_at DESC, created_at DESC, id) AS n
+         FROM work_offers WHERE state NOT IN ('held', 'pending')
+       ) SELECT o.* FROM ranked r JOIN work_offers o ON o.id = r.id WHERE r.n <= ? ORDER BY r.task, r.n`,
       ENDED_SHOWN,
     );
+    return { open: Map.groupBy(open, (o) => o.task), ended: Map.groupBy(ended, (o) => o.task) };
   }
 
   /** When an open offer ends unanswered, for the session that asks. */

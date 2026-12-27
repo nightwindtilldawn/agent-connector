@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { type AgentCaller, ClaimError, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
@@ -861,6 +862,105 @@ test("storage refuses replacing rows and editing notes or events, and a deleted 
       assert.equal(s.count(`SELECT count(*) AS n FROM ${table}`), 0, table);
   } finally {
     s.done();
+  }
+});
+
+test("board queries stay bounded as unassigned tasks accumulate, with or without review history", (t) => {
+  const s = setup();
+  t.after(s.done);
+  const count = (context: boolean, expected: number) => {
+    const prepare = s.db.prepare;
+    let calls = 0;
+    try {
+      s.db.prepare = function (...args) {
+        calls++;
+        return prepare.apply(this, args);
+      };
+      const board = s.claims.board(context);
+      assert.equal(board.tasks.length, expected);
+      assert.equal(
+        board.tasks.every((card) => !!card.context === context),
+        true,
+      );
+      return calls;
+    } finally {
+      s.db.prepare = prepare;
+    }
+  };
+  let size = 0;
+  const costs = [20, 100, 500].map((n) => {
+    while (size < n) s.ws.create(Array.from({ length: Math.min(200, n - size) }, () => task("task" + ++size)));
+    return [count(false, n), count(true, n)];
+  });
+  assert.deepEqual(costs[1], costs[0]);
+  assert.deepEqual(costs[2], costs[0]);
+});
+
+test("the board reads task rows and their claim details from one snapshot", (t) => {
+  const s = setup();
+  t.after(s.done);
+  s.ws.create([task("a")]);
+  s.claims.setSettings(P, { mode: "allow" });
+  const claim = claimed(s.claims.claim(s.caller("one"), "a"));
+  const read = s.ws.board.bind(s.ws);
+  s.ws.board = (at) => {
+    const board = read(at);
+    s.ws.board = read;
+    const writer = new DatabaseSync(s.db.location()!);
+    try {
+      writer.prepare("INSERT INTO work_claim_notes(claim, seq, at, text) VALUES (?, 1, ?, 'new')").run(claim, s.now());
+    } finally {
+      writer.close();
+    }
+    return board;
+  };
+  assert.deepEqual(s.claims.board(true).tasks[0].notes, []);
+  assert.equal(s.claims.board(true).tasks[0].notes[0].text, "new");
+});
+
+test("the board settles expired claims and bounds each task's offers, claims and notes even at tied timestamps", async (t) => {
+  const s = setup();
+  t.after(s.done);
+  s.ws.create([task("a"), task("b"), task("due")]);
+  s.claims.setSettings(P, { mode: "allow", limits: { lapseAfterMs: 60_000, writesPerMinute: 600 } });
+  claimed(s.claims.claim(s.caller("due"), "due"));
+  s.tick(30_000);
+  const expected = new Map<string, string[]>();
+  for (const id of ["a", "b"]) {
+    const offers = [];
+    for (let i = 0; i < 4; i++) {
+      const name = id + i;
+      s.currentWorkspace.set(name, "ws-" + name);
+      const claim = claimed(s.claims.claim(s.caller(name), id));
+      for (let j = 0; j < 6; j++) assert.ok(s.claims.report(s.caller(name), { claim, note: name + "-" + j }).ok);
+      assert.ok(s.claims.release(s.caller(name), { claim, reason: "done for now" }).ok);
+      const made = await s.claims.offer(id, 1, "claude:" + name);
+      offers.push(made.offer);
+      s.claims.withdrawOffer(made.offer);
+    }
+    expected.set(id, offers.sort().slice(0, 3));
+    await s.claims.offer(id, 1, "claude:" + id + "0");
+  }
+  s.tick(30_000);
+  const [a, b, due] = s.claims.board(true).tasks;
+  assert.equal(due.claim, null);
+  assert.equal(due.endedClaims[0].state, "lapsed");
+  for (const card of [a, b]) {
+    assert.equal(card.reservedFor, "claude:" + card.id + "0");
+    assert.deepEqual(
+      card.endedOffers.map((o) => o.id),
+      expected.get(card.id),
+    );
+    assert.deepEqual(
+      card.endedClaims.map((c) => c.holder),
+      [3, 2, 1].map((i) => "claude:" + card.id + i),
+    );
+    for (const [index, claim] of card.endedClaims.entries()) {
+      assert.deepEqual(
+        claim.notes.map((n) => n.text),
+        [5, 4, 3, 2, 1].map((j) => card.id + (3 - index) + "-" + j),
+      );
+    }
   }
 });
 
