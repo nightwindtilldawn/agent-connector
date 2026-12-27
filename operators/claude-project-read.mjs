@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { removeOwnerFixture } from "./owner-task-cleanup.mjs";
 import { attemptStatus, finishAttempt, pilotParent } from "./project-read-reservation.mjs";
 
 const runFlag = "--run-approved-project-read";
@@ -46,15 +47,14 @@ async function execute() {
     if (!exact(runFlag) || process.platform !== "win32") throw Error("Unexpected runtime.");
     const temp = await realpath(tmpdir());
     const root = await mkdtemp(join(temp, "ac-pilot-native-"));
-    Object.assign(process.env, {
-      AGENT_CONNECTOR_DATA: join(root, "engine"), CLAUDE_CONFIG_DIR: join(root, "empty-claude"),
-      CODEX_HOME: join(root, "empty-codex"), DSH_HOME: join(root, "empty-dsh"), GROK_HOME: join(root, "empty-grok"),
-      GROK_BOT_DIR: join(root, "empty-bot"), ANTIGRAVITY_HOME: join(root, "empty-antigravity"),
-    });
-    const { runProjectRead } = await import("./project-read-runtime.mjs");
-    const { removeOwnerFixture } = await import("../experiments/claude-qualification/owner-task-cleanup.mjs");
     let stopped = true;
     try {
+      Object.assign(process.env, {
+        AGENT_CONNECTOR_DATA: join(root, "engine"), CLAUDE_CONFIG_DIR: join(root, "empty-claude"),
+        CODEX_HOME: join(root, "empty-codex"), DSH_HOME: join(root, "empty-dsh"), GROK_HOME: join(root, "empty-grok"),
+        GROK_BOT_DIR: join(root, "empty-bot"), ANTIGRAVITY_HOME: join(root, "empty-antigravity"),
+      });
+      const { runProjectRead } = await import("./project-read-runtime.mjs");
       await mkdir(process.env.AGENT_CONNECTOR_DATA);
       report = await runProjectRead(root, process.env.AGENT_CONNECTOR_DATA, stop.signal, value => { stopped = value; }, dir => {
         reservation = dir;
