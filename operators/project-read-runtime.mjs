@@ -23,7 +23,7 @@ import { Messenger } from "../src/messaging/messenger.ts";
 import { canonicalPath, Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { runOwnerTask } from "../experiments/claude-qualification/owner-task-cleanup.mjs";
+import { runOwnerTask } from "./owner-task-cleanup.mjs";
 import { ApprovedProjectReads } from "./project-read-store.mjs";
 import { approvedRepository, attemptStatus, MILESTONE, pilotParent, reserveAttempt } from "./project-read-reservation.mjs";
 
