@@ -15,7 +15,7 @@ import { catalogAt, catalogFormat, catalogPath } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
 
 const reference = z.string().trim().min(1).max(200);
-const modeSchema = z.enum(["owner", "collaboration", "coding"]);
+const modeSchema = z.enum(["owner", "collaboration", "coding", "team"]);
 const collaborationOps = [...operations, "collaboration"] as const;
 const decision = z.strictObject({ passed: z.boolean(), evidence: reference });
 function reportFor(policy: NativePolicy) {
@@ -29,7 +29,7 @@ function reportFor(policy: NativePolicy) {
   });
   const conversations = [
     trial.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference }),
-    trial.extend({ mode: z.literal("collaboration"), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
+    trial.extend({ mode: z.enum(["collaboration", "team"]), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
   ] as const;
   return z.union(policy.trialPrompt ? [trial, ...conversations] : conversations);
 }
@@ -37,6 +37,7 @@ function reportFor(policy: NativePolicy) {
 export async function prepareRelease(input: unknown, requested?: unknown, policy = grokPolicy) {
   const mode = modeSchema.optional().parse(requested);
   if (!mode && !policy.trialPrompt) throw Error("Choose a session type.");
+  if (mode === "team" && !policy.conversations.includes(mode)) throw Error("Team is not supported for this client.");
   const { selection } = await policy.measure(input, undefined, policy.maxAge(mode));
   return {
     protocol: policy.protocol,
@@ -45,7 +46,7 @@ export async function prepareRelease(input: unknown, requested?: unknown, policy
     ...(mode && { mode, firstExchange: "" }),
     reviewedAt: null,
     reviewer: "",
-    results: Object.fromEntries((mode === "collaboration" ? collaborationOps : operations).map((k) => [k, { passed: null, evidence: "" }])),
+    results: Object.fromEntries((mode === "collaboration" || mode === "team" ? collaborationOps : operations).map((k) => [k, { passed: null, evidence: "" }])),
   };
 }
 
@@ -53,7 +54,8 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabl
   const parsed = reportFor(policy).parse(raw);
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;
-  if (mode && !(enabled ?? policy.conversations).includes(mode)) throw Error("Recording this session type is disabled.");
+  if (mode && (!policy.conversations.includes(mode) || !(enabled ?? policy.conversations).includes(mode)))
+    throw Error("Recording this session type is disabled.");
   if (
     selectionFor(policy, release, mode) !== id ||
     reviewedAt > Date.now() ||

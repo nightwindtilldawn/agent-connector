@@ -227,9 +227,9 @@ export interface AgentIntegration {
   turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
   /**
    * Its sessions may be shown to the session that leads a project's Team (team_overview, src/organize.ts): which there
-   * are, what they say they are for, and what they reported. Default-deny, and never for a desktop-only source.
+   * are, what they say they are for, and what they reported. Desktop-only metadata requires a separate, explicit Team opt-in.
    */
-  teamOverview?: true;
+  teamOverview?: true | ((sessionId: string) => boolean);
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
   /**

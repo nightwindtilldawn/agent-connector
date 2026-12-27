@@ -123,26 +123,31 @@ for(const op of operations) registry.observe({...profileQuery(descriptor,op), va
 const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
   ()=>{throw Error("No preview startup.");},undefined,undefined,
   {profile:new ExecutionProfile(descriptor, registry,new AuditLog(db),undefined,"supervised")});
-// Synthetic, in-memory owner decisions only. The product exposes no follow-up modes.
-const followups = new Map(["owner","collaboration","coding"].map(mode => {
+// Synthetic, in-memory owner decisions only. The launcher never starts.
+const followups = new Map(["owner","collaboration","coding","team"].map(mode => {
   const {descriptor} = releaseProfile(candidate, mode);
-  for(const op of [...operations,...(mode==="collaboration"?["collaboration"]:[])]) {
+  for(const op of [...operations,...((mode==="collaboration"||mode==="team")?["collaboration"]:[])]) {
     registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"native-review/1"},validUntil:candidate.expires});
   }
-  const profile = new ExecutionProfile(descriptor,registry,new AuditLog(db),undefined,mode==="collaboration"?"supervised-collaboration":"supervised");
+  const profile = new ExecutionProfile(descriptor,registry,new AuditLog(db),undefined,mode==="team"?"supervised-team":mode==="collaboration"?"supervised-collaboration":"supervised");
   return [mode,new SessionLauncher({id:descriptor.id,name:"Preview",integration:"grok-acp",help:"One supervised session."},
-    ()=>{throw Error("No preview startup.");},undefined,undefined,{profile})];
+    ()=>{throw Error("No preview startup.");},undefined,undefined,{profile,durationStore:new LimitStore(join(dir,"session-limits.json"))})];
 }));
 let selected=null;
+// Start the first synthetic preview attached to an engine with a saved Team target.
+let attached=true;
 const nativeReleases={
-  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true},
+  revision:()=>"preview",
+  view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  startupDecision(input){if(input.enable!==false) throw Error("Preview cannot authorize startup."); attached=false;},
   active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
   status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
   async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
 const secondReleases={
+  revision:()=>"second-preview",
   view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
     ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
   active:()=>undefined,

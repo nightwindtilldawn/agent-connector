@@ -121,9 +121,11 @@ export interface LauncherInfo {
   help: string;
 }
 
-export type NativeConversationMode = "owner" | "collaboration" | "coding";
+export type NativeConversationMode = "owner" | "collaboration" | "coding" | "team";
 export interface NativeReleaseView {
   provider: string;
+  /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
+  startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };
   /** The reviewed release list in the data folder. */
   catalog?: string;
   revision: string;

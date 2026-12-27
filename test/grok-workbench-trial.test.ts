@@ -1,5 +1,6 @@
 import "./empty-homes.ts";
 import assert from "node:assert/strict";
+import { AuditLog } from "../src/messaging/audit.ts";
 import { once } from "node:events";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -24,6 +25,9 @@ import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
+import { workingStateTools } from "../src/working-claims-tools.ts";
+import { WorkingState } from "../src/working-state.ts";
+import { WorkClaims } from "../src/working-claims.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
 import { selectionId } from "../src/native-releases.ts";
@@ -106,6 +110,23 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   const tools = new AgentTools().register(
     sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy: messagingPolicy }),
   );
+  const board = new WorkingState(db);
+  const claims = new WorkClaims(db, board, {
+    access,
+    projectOf: () => workspace,
+    sessionNow: async () => ({ workspace }),
+    contact: { check: () => "allow", hierarchy: () => "ok" },
+  });
+  const listed: string[] = [];
+  const list = workingStateTools(claims).find((t) => t.name === "list_tasks")!;
+  tools.register({
+    ...list,
+    async run(call) {
+      const answer = await list.run(call);
+      listed.push(call.principal.sessionId);
+      return answer;
+    },
+  });
   let extra: SessionLauncher | undefined;
   let settingsPreview: SessionLauncher | undefined;
   const store = new LimitStore(join(dataDir, "session-limits.json"));
@@ -238,7 +259,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
         evidence: "fixture-" + op,
       });
     for (const op of operations) qualify(op);
-    const collaboration = kind === "collaboration";
+    const collaboration = kind === "collaboration" || kind === "team";
     if (collaboration) {
       await assert.rejects(prepare(), /not qualified/);
       qualify("collaboration");
@@ -301,6 +322,15 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     pairedBrowser,
     store,
     trial: releases.active()!,
+    candidate,
+    dataDir,
+    registry,
+    access,
+    requests,
+    releases,
+    listed,
+    claims,
+    board,
     installation,
     origin,
   };
@@ -747,7 +777,7 @@ test("Stop during a running coding turn cancels it, and Stop while an edit waits
   assert.deepEqual(await f.request("/api/requests"), []);
 });
 
-async function peerSession(t: TestContext, text: string) {
+async function peerSession(t: TestContext, text: string, kind: "team" | "collaboration" = "collaboration") {
   const f = await setup(t, "collaboration");
   assert.ok(f.projects.register(f.workspace).ok);
   const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
@@ -766,7 +796,7 @@ async function peerSession(t: TestContext, text: string) {
       observe: () => "observed",
     },
   });
-  const opened = await f.next("collaboration");
+  const opened = await f.next(kind);
   const { route, id } = opened;
   const send = (idempotencyKey = "ask") =>
     f.messenger.send({
@@ -778,6 +808,223 @@ async function peerSession(t: TestContext, text: string) {
       idempotencyKey,
     });
   return { ...f, ...opened, peer, received, send };
+}
+
+test("Team: a live approved task call uses the corroborated Grok relay, with no implicit role", windows, async (t) => {
+  const f = await peerSession(t, "Check project tasks. fixture:list-tasks", "team");
+  const shows = f.route.teamOverview;
+  assert.ok(typeof shows === "function");
+  assert.ok(shows(f.id));
+  assert.equal(shows("older-session"), false);
+  assert.equal(f.route.workbench?.desktopOnly, true);
+  assert.ok(f.route.tools?.includes("propose_plan"));
+  assert.ok(f.route.tools?.includes("review_task"));
+  assert.ok(f.route.tools?.includes("claim_task"));
+  assert.ok(!f.route.tools?.includes("project_memory_get"));
+  f.claims.setSettings(f.workspace, { mode: "allow" });
+  await f.request(policy, {
+    provider: f.peer.agent,
+    revision: (await f.request(policy)).revision,
+    acceptProviderBilling: true,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+  });
+  const held = await f.send();
+  assert.equal(held.state, "held", held.reason);
+  assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  assert.equal(card.toolName, "agent_connector__list_tasks");
+  assert.deepEqual(f.listed, []);
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" });
+  await eventually(async () => (await f.history()).at(-1) === "replied");
+  assert.deepEqual(f.listed, [f.id]);
+  assert.equal(f.db.prepare("select count(*) n from work_designations").get()!.n, 0);
+  f.qualify("collaboration", false);
+  assert.equal(shows(f.id), false);
+  assert.equal(f.route.delivery!.availability(f.id).ok, false);
+  await f.launcher.close();
+});
+
+async function startupFixture(t: TestContext) {
+  const f = await setup(t, "collaboration");
+  const { release } = f.candidate;
+  const id = selectionId(release, "team");
+  const { descriptor } = releaseProfile(release, "team");
+  for (const op of [...operations, "collaboration" as const])
+    f.registry.observe({
+      ...profileQuery(descriptor, op),
+      value: true,
+      source: { kind: "qualification", id: "native-review/1", locator: "offline" },
+      validUntil: release.expires,
+      evidence: "synthetic Team startup",
+    });
+  const controller = f.releases;
+  const select = async (id: string | null) => f.request(launch + "/release", { revision: controller.view().revision, id });
+  await select(null);
+  await select(id);
+  assert.equal(controller.view().startup?.enabled, false);
+  assert.equal(controller.view().choices.find((c) => c.mode === "collaboration")?.qualified, false);
+  const launcher = controller.active()!;
+  const revision = () => launcher.view(true).profile!.revision!;
+  const body = () => ({
+    enable: true,
+    acceptCharges: true,
+    revision: controller.view().revision,
+    consent: revision(),
+    binding: controller.view().startup?.binding,
+  });
+  const path = launch + "/startup";
+  await f.request(path, body(), 409);
+  await f.request(launch + "/profile", {
+    id: launcher.info.id,
+    decision: { revision: revision(), accept: true, options: { collaboration: true, gracefulRecovery: false, crashRecovery: false } },
+  });
+  const stale = body();
+  const browser = await f.pairedBrowser();
+  assert.equal((await browser(path, body())).status, 403);
+  await f.request(path, { ...body(), acceptCharges: false }, 409);
+  await f.request(path, { ...body(), binding: "wrong" }, 409);
+  await f.request(path, body());
+  await f.request(path, stale, 409);
+  assert.equal(controller.view().startup?.enabled, true);
+  const restart = async (desktop = true) => {
+    const { releases } = await grokLaunchers(
+      { db: f.db, access: f.access, executable: f.installation, integrations: f.integrations, requests: f.requests, dataDir: f.dataDir, changed: () => {} },
+      f.registry,
+    );
+    try {
+      if (desktop) await Promise.all([releases.startOnDesktop!(), releases.startOnDesktop!()]);
+      return releases;
+    } catch (e) {
+      await releases.active()?.shutdown();
+      throw e;
+    }
+  };
+  return { ...f, launcher, controller, revision, restart, path, select };
+}
+test("Team: a saved target cannot be confused with a different manual selection on an attached engine", windows, async (t) => {
+  const f = await startupFixture(t);
+  const engine = await f.restart(false);
+  const view = engine.view();
+  assert.equal(view.selected, null);
+  assert.equal(view.startup?.target, selectionId(f.candidate.release, "team"));
+  await assert.rejects(engine.change({ revision: view.revision, id: selectionId(f.candidate.release, "collaboration") }), /Turn off automatic startup/);
+  assert.equal(engine.active(), undefined);
+  assert.equal(f.events().length, 0);
+  await engine.change({ revision: engine.view().revision, id: view.startup?.target });
+  assert.equal(new AuditLog(f.db).recent().find((r) => r.action === "native-release")?.actor.kind, "user");
+  engine.startupDecision!({ revision: engine.view().revision, enable: false });
+  assert.equal(engine.view().startup?.target, undefined);
+});
+
+for (const fault of ["audit", "delete"])
+  test("Team: release removal stops the live session despite a startup " + fault + " failure", windows, async (t) => {
+    const f = await startupFixture(t);
+    const engine = await f.restart();
+    const launcher = engine.active()!;
+    try {
+      assert.ok(launcher.view(true).session?.key);
+      assert.equal(new AuditLog(f.db).recent().find((r) => r.action === "native-release")?.actor.kind, "system");
+      f.db.exec(
+        fault === "delete"
+          ? "CREATE TRIGGER fail_clear BEFORE DELETE ON native_startup BEGIN SELECT RAISE(ABORT,'fixture'); END"
+          : "CREATE TRIGGER fail_clear BEFORE INSERT ON audit_log WHEN NEW.action='native-startup' BEGIN SELECT RAISE(ABORT,'fixture'); END",
+      );
+      const remove = () => engine.change({ revision: engine.view().revision, id: null });
+      await assert.rejects(remove, /automatic startup/i);
+      assert.equal(engine.status()?.current, false);
+      assert.equal(f.integrations.get("grok-acp"), undefined);
+      assert.equal(launcher.view(true).profile?.consented, false);
+      assert.equal(engine.view().startup?.enabled, fault === "delete");
+      assert.match(engine.view().startup?.warning ?? "", fault === "delete" ? /before restarting/ : /audit entry/);
+      f.db.exec("DROP TRIGGER fail_clear");
+      await remove();
+      assert.equal(engine.active(), undefined);
+      assert.equal(engine.view().startup?.enabled, false);
+    } finally {
+      await launcher.shutdown();
+    }
+  });
+test("Team: HTTP removal revokes an open session even when the startup table cannot be read", windows, async (t) => {
+  const f = await startupFixture(t);
+  const revision = f.controller.view().revision;
+  await f.launcher.open(f.candidate.release.workspace, f.revision());
+  assert.ok(f.integrations.get("grok-acp"));
+  f.db.exec("CREATE TEMP VIEW native_startup AS SELECT * FROM missing_startup");
+  try {
+    await f.request(launch + "/release", { revision, id: null }, 409);
+    assert.equal(f.integrations.get("grok-acp"), undefined);
+    assert.equal(f.controller.status()?.current, false);
+    const listing = await f.request(launch);
+    assert.equal(listing.releases.startup.enabled, null);
+    assert.match(listing.releases.startup.warning, /could not be verified/);
+  } finally {
+    f.db.exec("DROP VIEW temp.native_startup");
+    await f.launcher.shutdown();
+  }
+  await f.select(null);
+  assert.equal(f.controller.view().startup?.enabled, false);
+});
+
+test("Team: explicit desktop opt-in opens one fresh session on restart, with no message, task or role replay", windows, async (t) => {
+  const f = await startupFixture(t);
+  assert.equal(f.events().length, 0);
+  const a = await f.restart();
+  let key: string | null | undefined;
+  try {
+    key = a.active()?.view(true).session?.key;
+    assert.ok(key, a.view().startup?.warning);
+    assert.equal(a.status()?.mode, "team");
+    assert.equal(f.events().filter((x) => x === "session/new").length, 1);
+    assert.equal(f.events().includes("session/prompt"), false);
+  } finally {
+    await a.active()?.shutdown();
+  }
+  const b = await f.restart();
+  try {
+    const fresh = b.active()?.view(true).session?.key;
+    assert.ok(fresh);
+    assert.notEqual(fresh, key);
+    assert.equal(f.db.prepare("select count(*) n from work_designations").get()!.n, 0);
+    b.startupDecision!({ revision: b.view().revision, enable: false });
+  } finally {
+    await b.active()?.shutdown();
+  }
+  assert.equal((await f.restart()).active(), undefined);
+});
+for (const change of ["billing", "trust", "limits", "review", "release", "client"]) {
+  test("Team: a change to " + change + " prevents automatic startup", windows, async (t) => {
+    const f = await startupFixture(t);
+    if (change === "billing") {
+      await f.request(policy, { provider: "grok", rule: null, revision: (await f.request(policy)).revision });
+      await f.request(policy, {
+        provider: "grok",
+        revision: (await f.request(policy)).revision,
+        acceptProviderBilling: true,
+        rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+      });
+    }
+    if (change === "trust") await f.request(launch + "/profile", { id: f.launcher.info.id, decision: { revision: f.revision(), accept: false } });
+    if (change === "limits") await f.request(launch + "/limits", { id: f.launcher.info.id, limits: longest });
+    if (change === "release") await f.select(null);
+    if (change === "client") writeFileSync(f.installation, "changed");
+    if (change === "review")
+      f.registry.observe({
+        ...profileQuery(releaseProfile(f.candidate.release, "team").descriptor, "collaboration"),
+        value: false,
+        source: { kind: "qualification", id: "native-review/1", locator: "offline" },
+        validUntil: f.candidate.release.expires,
+        evidence: "withdrawn",
+      });
+    const after = await f.restart();
+    try {
+      assert.equal(after.view().startup?.enabled, false);
+      assert.equal(f.integrations.get("grok-acp"), undefined);
+      assert.equal(f.events().length, 0);
+    } finally {
+      await after.active()?.shutdown();
+    }
+  });
 }
 
 test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
@@ -846,8 +1093,10 @@ for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "
   });
 }
 
-test("Stop while a peer's message waits for approval settles the card and sends nothing", windows, async (t) => {
-  const f = await peerSession(t, "Return a fixture reply");
+test("Stop while a peer's message waits for approval settles the card and sends nothing", windows, async (t) => stopPeer(t, "collaboration"));
+test("Team: Stop cancels an approved peer turn before its task call runs", windows, async (t) => stopPeer(t, "team"));
+async function stopPeer(t: TestContext, mode: "team" | "collaboration") {
+  const f = await peerSession(t, mode === "team" ? "Check project tasks. fixture:list-tasks" : "Return a fixture reply", mode);
   const { peer, received, route, id, launcher, history } = f;
   await f.request(policy, {
     provider: peer.agent,
@@ -857,10 +1106,10 @@ test("Stop while a peer's message waits for approval settles the card and sends 
   });
   const held = await f.send();
   assert.equal((await f.messenger.approve(held.id!)).state, "queued");
-  // The peer's message started a turn, and Grok's reply to it waits for the owner.
+  // The peer started a turn. Its tool call is waiting for the owner.
   await eventually(async () => (await f.request("/api/requests")).length === 1);
   const [card] = await f.request("/api/requests");
-  assert.equal(card.toolName, "agent_connector__send_message");
+  assert.equal(card.toolName, mode === "team" ? "agent_connector__list_tasks" : "agent_connector__send_message");
   assert.equal(route.interrupt!.availability(id).ok, true);
   assert.ok("id" in (await route.interrupt!.request(id)));
   await eventually(async () => (await f.request("/api/requests")).length === 0);
@@ -873,7 +1122,8 @@ test("Stop while a peer's message waits for approval settles the card and sends 
   assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
   await launcher.close();
   assert.equal(f.integrations.get(route.id), undefined);
-});
+  assert.deepEqual(f.listed, []);
+}
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {

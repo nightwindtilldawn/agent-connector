@@ -3,7 +3,7 @@
 //   node experiments/grok-acp/grok-setup.mjs check     show the folders and what is ready. Changes nothing but the folders
 //   node experiments/grok-acp/grok-setup.mjs login     your private sign-in, kept in a folder of its own
 //   node experiments/grok-acp/grok-setup.mjs models    list the models the signed-in account offers. No model request
-//   node experiments/grok-acp/grok-setup.mjs review [owner] [coding] [collaboration] [--workspace <folder>] [--reconciled]
+//   node experiments/grok-acp/grok-setup.mjs review [owner] [coding] [collaboration] [team] [--workspace <folder>] [--reconciled]
 //                                                      record your review of the session types. Agent Connector must be closed
 //
 // It selects no release, trusts nothing, changes no billing setting and starts no session: those stay in
@@ -149,12 +149,25 @@ async function review() {
       },
     },
   };
+  // Team is a separate decision. Never add it to a review of the original three modes.
+  const asked = args.slice(1).filter((a, i, all) => !a.startsWith("--") && !VALUED.includes(all[i - 1]));
+  if (asked.includes("team")) KINDS.team = {
+    title: "TEAM",
+    what: "Approved agents can start billable turns. Project leaders can see this session. Team tools can read tasks, propose plans, organize sessions, assign, claim and review work, and request workers under existing grants. Startup permission is separate. No shell, file editing or memory tools.",
+    offline: {
+      create: T + ": Team desktop restart opens one fresh session",
+      message: T + ": Team peer turn reaches an approved task call",
+      cancel: T + ": Stop cancels a Team task call waiting for approval",
+      cleanup: T + ": Team review withdrawn, then closed and unregistered",
+      collaboration: "team-plans.test.ts: Grok Team roles, grok-team.test.ts: frames",
+    },
+  };
   await reviewSitting({
     client: "Grok Build",
     place: "Settings > Agents > Grok Build",
     policy: grokPolicy,
     kinds: KINDS,
-    asked: args.slice(1).filter((a, i, all) => !a.startsWith("--") && !VALUED.includes(all[i - 1])),
+    asked,
     reconciled: args.includes("--reconciled"),
     root: ROOT,
     rehearsal,

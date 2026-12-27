@@ -79,7 +79,7 @@ export function processPipes({ executable, home, build, current: valid, kind, re
     stop: pipes.stop,
     async open(context: Parameters<NativeAdapter["connect"]>[0]) {
       const { child, ...io } = await pipes.open(context);
-      return { ...io, ...(conversation === "collaboration" && { child }) };
+      return { ...io, ...((conversation === "collaboration" || conversation === "team") && { child }) };
     },
   };
 }

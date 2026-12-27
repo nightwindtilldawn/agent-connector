@@ -4,6 +4,10 @@
 
 Team gives each run one goal and one approved plan. The owner can opt into [independent workstreams](team-workstreams.md) with a leader, plan history and turn budget per workstream. The default single-run behavior is described below. The run's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
 
+## Grok Build
+
+The [separately reviewed Team session](../experiments/grok-acp/after-first-exchange.md#team-setup-and-startup) can be a leader, worker or independent reviewer. Ordinary Grok collaboration stays messaging-only. Select the current session and use the same project access, role designations, independent review and delegation limits as other participants. Automatic startup creates a new identity. Check the session duration before assigning work. The single Grok launcher slot cannot supply two independent participants at once. A Grok leader can request existing supported workers under a delegation. Grok itself is started through the owner's Settings card.
+
 ## The setting
 
 Each project has a `team` setting beside its other working-state settings (`work_project_settings.team`, migration 38).

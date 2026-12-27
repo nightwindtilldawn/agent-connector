@@ -112,11 +112,13 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
       (conversation
         ? "This session permits multiple potentially billable turns. " +
           resendNotice +
-          (conversation === "collaboration"
-            ? "Approved peers can start turns and receive replies through Agent Connector. Each prompt can use multiple model steps."
-            : conversation === "coding"
-              ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
-              : "Only desktop owner text is enabled.")
+          (conversation === "team"
+            ? "Approved agents can start billable turns. Project leaders can see this session. Team tools can read tasks, propose plans, organize sessions, assign, claim and review work, and request workers under existing grants. No shell, editing or memory tools."
+            : conversation === "collaboration"
+              ? "Approved peers can start turns and receive replies through Agent Connector. Each prompt can use multiple model steps."
+              : conversation === "coding"
+                ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
+                : "Only desktop owner text is enabled.")
         : trialDisclosure),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };

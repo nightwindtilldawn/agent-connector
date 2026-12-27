@@ -108,6 +108,22 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
   return { root, data, sessions, client, env, run, open, qualified, reports };
 }
 const none = { releases: [], offered: [], modes: [] };
+test("Team review is separate and needs explicit peer acceptance", windows, (t) => {
+  const f = setup(t);
+  const refused = f.run(["review", "team"], [...start, "pass", "no", "RECORD"]);
+  assert.notEqual(refused.status, 0);
+  assert.deepEqual(f.qualified(), none);
+  const review = f.run(["review", "team"], [...start, "pass", "peers", "RECORD"]);
+  assert.equal(review.status, 0, review.stdout + review.stderr);
+  assert.deepEqual(f.qualified().modes, ["team"]);
+  assert.deepEqual(f.qualified().offered, ["team"]);
+  const report = f.reports().find((r) => r.mode === "team")!;
+  for (const op of ["create", "message", "cancel", "cleanup"]) {
+    assert.match(report.results[op].evidence, /grok-workbench-trial\.test\.ts: .*Team/);
+    assert.match(report.results[op].evidence, /Live run not checked/);
+  }
+  assert.match(report.results.collaboration.evidence, /team-plans\.test\.ts: Grok Team roles, grok-team\.test\.ts: frames/);
+});
 
 test("the setup tool records the session types a person passes, and only those", windows, (t) => {
   const f = setup(t);

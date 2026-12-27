@@ -27,28 +27,28 @@ function nativeTool(call: Record<string, unknown>, name: string) {
   return tool?.version === 1 && tool.namespace === "grok_build" && tool.name === name && tool.kind === name;
 }
 
-function named(raw: unknown) {
+function named(raw: unknown, allowed: readonly string[]) {
   const { tool_name, tool_input, variant = "MCPTool", ...rest } = record(raw) ?? {};
-  const tool = peerTools.find((name) => tool_name === SERVER + "__" + name);
+  const tool = allowed.find((name) => tool_name === SERVER + "__" + name);
   if (!tool || !record(tool_input) || variant !== "MCPTool" || Object.keys(rest).length) return;
   const shape = canonical([tool_name, tool_input]);
   return shape.length <= 8000 ? { tool, shape } : undefined;
 }
 
 /** The exact Connector call in an announcement, preview or permission request. */
-export function peerCall(call: Record<string, unknown>): string | undefined {
-  const found = nativeTool(call, "use_tool") && call.content === undefined ? named(call.rawInput) : undefined;
+export function peerCall(call: Record<string, unknown>, allowed: readonly string[] = peerTools): string | undefined {
+  const found = nativeTool(call, "use_tool") && call.content === undefined ? named(call.rawInput, allowed) : undefined;
   return found && (call.title === "use_tool" || call.title === SERVER + "__" + found.tool) ? found.shape : undefined;
 }
 
 /** Whether a later report fits the announced call and the owner's decision so far. */
-export function peerReport(update: Record<string, unknown>, shape: string, state: CallState): boolean {
+export function peerReport(update: Record<string, unknown>, shape: string, state: CallState, allowed: readonly string[] = peerTools): boolean {
   const { status, rawOutput, locations } = update;
   if (locations !== undefined && !(Array.isArray(locations) && !locations.length)) return false;
-  const found = named(update.rawInput);
+  const found = named(update.rawInput, allowed);
   if (found?.shape !== shape || update.title !== SERVER + "__" + found.tool) return false;
   const notRun = record(update._meta)?.toolNotRun;
-  if (status === undefined) return state === "announced" && rawOutput === undefined && notRun === undefined && peerCall(update) === shape;
+  if (status === undefined) return state === "announced" && rawOutput === undefined && notRun === undefined && peerCall(update, allowed) === shape;
   if (status === "failed" && state === "denied") return rawOutput === undefined && (notRun === "cancelled" || notRun === "rejected");
   if (state !== "granted" || notRun !== undefined) return false;
   if (status === "in_progress") return rawOutput === undefined;

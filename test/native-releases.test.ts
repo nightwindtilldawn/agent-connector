@@ -70,7 +70,7 @@ async function setup(t: TestContext, signIn = "synthetic noncredential marker") 
   return { input, preview, report, record, load, registry, login, path, db, options };
 }
 
-const modes = ["owner", "collaboration", "coding"] as const;
+const modes = ["owner", "collaboration", "coding", "team"] as const;
 for (const mode of modes) {
   test(`${mode} needs an independent review, an enabled selector and separate desktop consent`, windows, async (t) => {
     const f = await setup(t);
@@ -81,7 +81,7 @@ for (const mode of modes) {
     assert.equal(preview.mode, mode);
     const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
     const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
-    assert.deepEqual([...enabledConversations], ["owner", "coding", "collaboration"]);
+    assert.deepEqual([...enabledConversations], ["owner", "coding", "collaboration", "team"]);
     // A session type outside the list is refused before anything is measured or recorded.
     await assert.rejects(recordRelease(f.db, config.dataDir, report, []), /disabled/);
     assert.equal(releaseQualified(f.registry, release, mode), false);
@@ -90,7 +90,7 @@ for (const mode of modes) {
     await assert.rejects(f.record({ ...report, id: f.report.id }));
     await assert.rejects(f.record({ ...report, mode: mode === "owner" ? "coding" : "owner" }));
     await assert.rejects(f.record({ ...report, results: { ...results, cleanup: undefined } }));
-    if (mode === "collaboration") await assert.rejects(f.record({ ...report, results: f.report.results }));
+    if (mode === "collaboration" || mode === "team") await assert.rejects(f.record({ ...report, results: f.report.results }));
     const dataDir = config.dataDir;
     f.options.integrations = new Integrations({ billing: new Billing(f.db), ownerOf: () => undefined });
     const controller = nativeReleases(
@@ -129,8 +129,9 @@ for (const mode of modes) {
     const launcher = controller.active()!;
     const profile = launcher.view(true).profile!;
     assert.equal(profile.consented, false);
-    assert.equal(profile.disclosure.includes("Owner-initiated startup and replies only"), mode !== "collaboration");
-    assert.equal(profile.disclosure.includes("Approved agents can incur charges"), mode === "collaboration");
+    const peers = mode === "collaboration" || mode === "team";
+    assert.equal(profile.disclosure.includes("Owner-initiated startup and replies only"), !peers);
+    assert.equal(profile.disclosure.includes("Approved agents can incur charges"), peers);
     assert.equal(profile.id, releaseProfile(release, mode).descriptor.id);
     const consent = (collaboration: boolean) =>
       launcher.decide({
@@ -138,8 +139,8 @@ for (const mode of modes) {
         accept: true,
         options: { collaboration, gracefulRecovery: false, crashRecovery: false },
       });
-    await assert.rejects(consent(mode !== "collaboration"));
-    await consent(mode === "collaboration");
+    await assert.rejects(consent(!peers));
+    await consent(peers);
     assert.equal(controller.status()?.current, true);
     await select(null);
     assert.equal(launcher.view(true).profile?.consented, false);
@@ -366,7 +367,7 @@ test("a later denial with another expiry supersedes a positive review, even if t
       .load()
       .view()
       .choices.map((c) => c.qualified),
-    [false, false, false, false],
+    [false, false, false, false, false],
   );
   writeFileSync(f.path, earlier);
   const control = f.load();

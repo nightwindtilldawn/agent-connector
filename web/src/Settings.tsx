@@ -755,6 +755,32 @@ function Agents({
       : integrations.claudePlugin.installed
         ? ["success", "Installed"]
         : ["off", "Not installed"];
+  const grok = (l: LauncherView) => (l.integration ?? l.id) === "grok-acp";
+  const extras = launchers.filter((l) => grok(l) && !l.native);
+  const runningHelper = extras.some((l) => l.session);
+  const grokRelease = releases.find((r) => r.startup?.integration === "grok-acp" || r.provider === "Grok Build");
+  const launch = (launcher: LauncherView) => (
+    <LauncherCard
+      embedded={grok(launcher)}
+      slotBusy={grok(launcher) && !!launcher.native && runningHelper}
+      key={launcher.id}
+      launcher={launcher}
+      selecting={selecting}
+      onOpenSession={onOpenSession}
+      onChanged={loadLaunchers}
+    />
+  );
+  const otherClients = (
+    <>
+      <p>
+        For a Team review, quit Agent Connector and run this from its project folder. Replace the folder with your project workspace, then restart the app after
+        review.
+      </p>
+      <CopyField label="Team review" value={'node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\\path\\to\\workspace"'} />
+
+      <CardHelp>Grok CLI and Grok Bot sessions and usage are read automatically. These clients are read-only.</CardHelp>
+    </>
+  );
   const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
   return (
@@ -863,19 +889,39 @@ function Agents({
         }
       />
 
-      {releases.map((list) => (
-        <NativeReleasePicker key={list.provider} releases={list} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />
-      ))}
-      {launchers.map((launcher) => (
-        <LauncherCard key={launcher.id} launcher={launcher} selecting={selecting} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
-      ))}
-
-      <AgentCard
-        agent="grok"
-        name="Grok CLI and Grok Bot"
-        states={<StatusItem tone="success" label="Sessions and usage" value="Read automatically" />}
-        can={["Sessions and usage (read-only)"]}
-      />
+      {grokRelease ? (
+        <NativeReleasePicker
+          releases={grokRelease}
+          launcher={launchers.find((l) => grok(l) && l.native)}
+          busy={selecting}
+          setBusy={setSelecting}
+          onChanged={loadLaunchers}
+          details={otherClients}
+        >
+          {runningHelper && <Notice tone="info">Close the helper before opening a hosted session.</Notice>}
+          {!!extras.length && (
+            <Disclosure section summary="Offline sessions" open={runningHelper} meta={runningHelper ? "In use" : undefined}>
+              {extras.map(launch)}
+            </Disclosure>
+          )}
+          {launchers.filter((l) => grok(l) && l.native).map(launch)}
+        </NativeReleasePicker>
+      ) : (
+        <AgentCard
+          agent="grok"
+          name="Grok Build"
+          states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
+          can={["Sessions and usage (read-only)"]}
+        >
+          {launchers.filter(grok).map(launch)}
+        </AgentCard>
+      )}
+      {releases
+        .filter((list) => list !== grokRelease)
+        .map((list) => (
+          <NativeReleasePicker key={list.provider} releases={list} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />
+        ))}
+      {launchers.filter((l) => !grok(l)).map(launch)}
     </div>
   );
 }
@@ -894,17 +940,24 @@ function useReleaseClock(deadlines: number[]) {
 }
 
 const nativeModes = {
+  team: "Team",
   owner: "Owner conversation",
   collaboration: "Agent collaboration",
   coding: "Coding with approval",
 } as const;
 
 function NativeReleasePicker({
+  children,
+  details,
+  launcher,
   releases,
   busy,
   setBusy,
   onChanged,
 }: {
+  children?: ReactNode;
+  details?: ReactNode;
+  launcher?: LauncherView;
   releases: NativeReleaseView;
   busy: boolean;
   setBusy: (busy: boolean) => void;
@@ -921,7 +974,7 @@ function NativeReleasePicker({
   const chosen = choices.find((c) => c.id === (selected ?? (draft?.revision === revision ? draft.id : undefined)));
   const available = !releases.error && choices.some(ready);
   async function apply(id: string | null) {
-    if (busy || (id !== null && (!chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
+    if (busy || (id !== null && (mismatch || !chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
     setBusy(true);
     setFailure("");
     try {
@@ -938,11 +991,37 @@ function NativeReleasePicker({
       setBusy(false);
     }
   }
-  return (
-    <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
+  const { startup } = releases;
+  const consent = launcher?.profile?.revision;
+  const duration = launcher?.duration?.values;
+  const teamReady = choices.some((c) => c.mode === "team" && ready(c));
+  const activeTeam = launcher?.native?.mode === "team";
+  const unknownStartup = startup?.enabled === null;
+  const enabled = !!startup?.enabled;
+  const target = choices.find((c) => c.id === startup?.target);
+  const mismatch = unknownStartup || (enabled && chosen?.id !== startup?.target);
+  const toggleStartup = async () => {
+    if (!startup || busy) return;
+    setFailure("");
+    setBusy(true);
+    try {
+      if (enabled || unknownStartup) await api.setTeamStartup({ revision, enable: false });
+      else if (startup.binding && consent) await api.setTeamStartup({ revision, enable: true, binding: startup.binding, consent, acceptCharges: true });
+      await onChanged(true);
+    } catch (e) {
+      setFailure((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const controls = (
+    <>
       <CardHelp>
         {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
-        Selection resets when the engine restarts. Trust and billing each require separate approval.
+        {startup
+          ? "Team can start a fresh session with the desktop app if you enable it below. Other selections reset on restart."
+          : "Selection resets when the engine restarts."}{" "}
+        Trust and billing each require separate approval.
       </CardHelp>
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
@@ -952,20 +1031,35 @@ function NativeReleasePicker({
             result in <code>{releases.catalog ?? "native-releases.json"}</code>. Restart the engine to load qualified releases.
           </CardHelp>
         )}
+        {enabled && !selected && (
+          <Notice tone="info">
+            Automatic startup is set for{" "}
+            {target ? (
+              <bdi>
+                {releaseLabel(target)} · {target.account} · {target.tenant} · {target.workspace}
+              </bdi>
+            ) : (
+              "an unavailable release"
+            )}
+            . Turn it off before choosing another release.
+          </Notice>
+        )}
         {selected === null && choices.length > 0 && (
           <Select
             label={hasModes ? "Session, release and model" : "Release and model"}
             value={chosen?.id ?? ""}
-            disabled={busy || !available}
+            disabled={busy || !available || unknownStartup}
             onChange={(e) => setDraft({ revision, id: e.target.value })}
           >
             <option value="">Choose a release…</option>
-            {choices.map((c) => (
-              <option key={c.id} value={c.id} disabled={!ready(c)}>
-                {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
-                {ready(c) ? "" : " (unavailable)"}
-              </option>
-            ))}
+            {choices
+              .filter((c) => !startup || ready(c))
+              .map((c) => (
+                <option key={c.id} value={c.id} disabled={!ready(c) || (enabled && c.id !== startup?.target)}>
+                  {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
+                  {ready(c) ? "" : " (unavailable)"}
+                </option>
+              ))}
           </Select>
         )}
         {chosen && (
@@ -986,17 +1080,21 @@ function NativeReleasePicker({
                 }
               />
             </StatusList>
-            <CopyField label="Installation" value={chosen.installation} />
-            <CopyField label="Build" value={chosen.build} />
+            <Disclosure summary="Release details">
+              <CopyField label="Installation" value={chosen.installation} />
+              <CopyField label="Build" value={chosen.build} />
+            </Disclosure>
             <CopyField label="Workspace" value={chosen.workspace} />
             {chosen.mode && (
               <Notice tone="warning">
                 Each message can incur additional charges.{" "}
-                {chosen.mode === "collaboration"
-                  ? "Approved agents can start billable turns and receive replies."
-                  : chosen.mode === "coding"
-                    ? "Review each file request. The client still has your Windows account’s access."
-                    : "Only you can send messages."}
+                {chosen.mode === "team"
+                  ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
+                  : chosen.mode === "collaboration"
+                    ? "Approved agents can start billable turns and receive replies."
+                    : chosen.mode === "coding"
+                      ? "Review each file request. The client still has your Windows account’s access."
+                      : "Only you can send messages."}
               </Notice>
             )}
           </>
@@ -1011,12 +1109,16 @@ function NativeReleasePicker({
               label="Remove selection"
               danger
               disabled={busy}
-              question="Stop this session and remove the selection? Your billing settings will stay unchanged."
+              question={
+                enabled
+                  ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
+                  : "Stop this session and remove the selection? Your billing settings will stay unchanged."
+              }
               onConfirm={() => apply(null)}
             />
           ) : (
             available && (
-              <Button busy={busy} disabled={!chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
+              <Button busy={busy} disabled={mismatch || !chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
                 Select release
               </Button>
             )
@@ -1024,6 +1126,100 @@ function NativeReleasePicker({
         </Actions>
         {failure && <Notice tone="danger">{failure}</Notice>}
       </CardSection>
+      {children}
+      {startup?.warning && <Notice tone="warning">{startup.warning}</Notice>}
+      {startup && (activeTeam || enabled || unknownStartup) && (
+        <CardSection>
+          <SettingRow
+            id={startup.integration + "-startup"}
+            label="Start with Agent Connector"
+            stack
+            help={
+              unknownStartup
+                ? "Check the saved decision before restarting."
+                : enabled
+                  ? "A fresh session opens on each desktop start. Turn this off to prevent future starts. Closing the current session alone keeps this setting."
+                  : "Enable Provider Managed and trust Team first. Each startup and agent turn may cost money."
+            }
+          >
+            {enabled || unknownStartup ? (
+              <Button variant="secondary" disabled={busy} onClick={toggleStartup}>
+                Turn off automatic startup
+              </Button>
+            ) : (
+              <Confirm
+                key={[revision, consent, startup.binding].join("-")}
+                disabled={busy || !duration || !launcher?.profile?.consented || !consent || !startup.binding}
+                label="Enable automatic startup"
+                confirmLabel="Allow future starts"
+                question={
+                  <>
+                    Allow a new Team session for this installation, account and workspace every time the desktop engine starts until the review expires? Each
+                    session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns. Connector cannot cap charges.
+                    Previous tasks, roles and conversations are never resumed.
+                  </>
+                }
+                onConfirm={toggleStartup}
+              />
+            )}
+          </SettingRow>
+        </CardSection>
+      )}
+    </>
+  );
+  if (details && !startup)
+    return (
+      <AgentCard
+        agent="grok"
+        name={provider}
+        states={<StatusItem tone="neutral" label="Release" value={selected ? "Selected" : "Off"} />}
+        can={["Sessions and usage"]}
+      >
+        {controls}
+      </AgentCard>
+    );
+  if (startup)
+    return (
+      <AgentCard
+        agent={startup.integration}
+        name={provider}
+        can={["Messaging", "Plans", "Team leader, worker and reviewer"]}
+        states={
+          <>
+            <StatusItem
+              label="Hosted session"
+              tone={launcher?.session?.state === "open" ? "success" : "neutral"}
+              value={launcher?.session?.state === "open" ? "Connected" : launcher?.session?.state === "starting" ? "Starting…" : "Not connected"}
+            />
+            <StatusItem
+              label="Team"
+              tone={activeTeam && launcher?.session?.state === "open" ? "success" : "neutral"}
+              value={activeTeam && launcher?.session?.state === "open" ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
+            />
+            <StatusItem
+              label="Automatic startup"
+              tone={unknownStartup ? "warning" : enabled ? "success" : "off"}
+              value={unknownStartup ? "Unknown" : enabled ? "On" : "Off"}
+            />
+          </>
+        }
+        details={
+          <>
+            <p>
+              A fresh session has its own identity. Choose it in Team and grant only the roles it needs. Changes to billing or session limits turn off automatic
+              startup.
+            </p>
+            {details}
+          </>
+        }
+      >
+        {!teamReady && <CardHelp>See Integration details for Team setup. A messaging review alone does not grant access to tasks.</CardHelp>}
+        {controls}
+      </AgentCard>
+    );
+  return (
+    <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
+      {controls}
     </Card>
   );
 }
@@ -1197,7 +1393,7 @@ function ProfileConsent({
   const { capabilities, consented, revision } = profile;
   const [accepted, setAccepted] = useState(false);
   const [peers, setPeers] = useState(false);
-  const collaboration = native?.mode === "collaboration";
+  const collaboration = native?.mode === "collaboration" || native?.mode === "team";
   const eligible =
     (!collaboration || capabilities.collaboration.qualification === "confirmed") &&
     coreCapabilities.every((key) => capabilities[key].qualification === "confirmed") &&
@@ -1243,7 +1439,9 @@ function ProfileConsent({
         <p>
           {native
             ? collaboration
-              ? "Trust applies to one session with approved agents. Recovery stays off. Confirm startup separately."
+              ? native?.mode === "team"
+                ? "Trust covers this Team session. Automatic startup requires separate permission. No prior session or role is restored."
+                : "Trust applies to one session with approved agents. Recovery stays off. Confirm startup separately."
               : "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
             : profile.supervised
               ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
@@ -1345,11 +1543,15 @@ function ProfileConsent({
 
 /** A session this engine can start and own, from the engine's own list: no agent is named here. */
 function LauncherCard({
+  slotBusy,
+  embedded,
   launcher,
   selecting,
   onOpenSession,
   onChanged,
 }: {
+  slotBusy?: boolean;
+  embedded?: boolean;
   launcher: LauncherView;
   selecting: boolean;
   onOpenSession: (key: string) => void;
@@ -1403,7 +1605,7 @@ function LauncherCard({
   }, [currentFolder]);
   const opening = busy === "open" || starting;
   const locked =
-    (native && (selecting || stale || !native.billingReady || !profile?.supervised || !profile.capabilities.billing.enabled)) ||
+    (native && (slotBusy || selecting || stale || !native.billingReady || !profile?.supervised || !profile.capabilities.billing.enabled)) ||
     (profile && (!profile.editable || !profile.revision || !profile.consented || !coreCapabilities.every((key) => profile.capabilities[key].enabled)));
   const status = starting ? (
     <Badge tone="info">Starting…</Badge>
@@ -1414,29 +1616,30 @@ function LauncherCard({
   ) : profile ? (
     <Badge>{profile.consented ? (native ? "Trusted for one session" : "Offline trust on") : "Trust off"}</Badge>
   ) : undefined;
-  return (
-    <Card
-      title={native?.mode && profile ? profile.provider + " · " + nativeModes[native.mode] : launcher.name}
-      mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />}
-      status={status}
-    >
+  const title = native?.mode && profile ? profile.provider + " · " + nativeModes[native.mode] : launcher.name;
+  const controls = (
+    <>
       <CardHelp>{launcher.help}</CardHelp>
       {native && (
         <CardSection>
           <StatusList>
-            <StatusItem tone={stale ? "warning" : "success"} label="Model" value={native.model} />
-            <StatusItem
-              tone="neutral"
-              label="Native account"
-              value={
-                <bdi>
-                  {native.account} · {native.tenant}
-                </bdi>
-              }
-            />
+            {!embedded && (
+              <>
+                <StatusItem tone={stale ? "warning" : "success"} label="Model" value={native.model} />
+                <StatusItem
+                  tone="neutral"
+                  label="Native account"
+                  value={
+                    <bdi>
+                      {native.account} · {native.tenant}
+                    </bdi>
+                  }
+                />
+              </>
+            )}
             <StatusItem tone={native.billingReady ? "success" : "off"} label="Provider Managed" value={native.billingReady ? "Ready" : "Unavailable"} />
           </StatusList>
-          <CopyField label="Workspace" value={native.workspace} />
+          {!embedded && <CopyField label="Workspace" value={native.workspace} />}
           {native.trialPrompt && <CopyField label="Only prompt" value={native.trialPrompt} />}
           {stale ? (
             <FieldMessage tone="warning">The selected setup needs a new check. Refresh agent status or remove the selection.</FieldMessage>
@@ -1537,7 +1740,7 @@ function LauncherCard({
                     {native.mode
                       ? nativeModes[native.mode] +
                         ". " +
-                        (native.mode === "collaboration" ? "Approved agents can initiate billable turns. " : "") +
+                        (native.mode === "collaboration" || native.mode === "team" ? "Approved agents can initiate billable turns. " : "") +
                         "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
                       : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
                     Agent Connector cannot cap charges.
@@ -1577,12 +1780,30 @@ function LauncherCard({
           <LauncherLimits key={String((launcher.duration ?? launcher.limits)?.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
         </CardSection>
       )}
+    </>
+  );
+  if (embedded)
+    return (
+      <section aria-label={title === "Grok Build" ? "Managed helper" : title} className="ui-stack">
+        <CardSection>
+          <Actions>
+            <strong>{native ? "Session controls" : launcher.id === launcher.integration || !launcher.integration ? "Managed helper" : title}</strong>
+            {status}
+          </Actions>
+        </CardSection>
+        {controls}
+      </section>
+    );
+  return (
+    <Card title={title} mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />} status={status}>
+      {controls}
     </Card>
   );
 }
 
 /** One agent: its name and status, its states, approvals where it has a switch, what it can do here, and details on request. */
 function AgentCard({
+  children,
   agent,
   name,
   states,
@@ -1596,6 +1817,7 @@ function AgentCard({
   agent: string;
   name: string;
   states: ReactNode;
+  children?: ReactNode;
   warn?: boolean;
   notice?: ReactNode;
   approvals?: ReactNode;
@@ -1617,6 +1839,7 @@ function AgentCard({
       }
     >
       <StatusList>{states}</StatusList>
+      {children}
       {notice && (
         <Notice tone="warning" live={false}>
           {notice}
