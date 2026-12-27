@@ -1,6 +1,6 @@
 # Session organization
 
-**Session organization is on main and off by default.** [#291](https://github.com/nightwindtilldawn/agent-connector/pull/291) integrated the Workbench and Team views. See [ADR 0008](adr/0008-session-organization.md) for the decision and [compatibility boundaries](adr/0008-session-organization.md#compatibility-boundaries).
+**Session organization is on main and off by default.** [#290](https://github.com/nightwindtilldawn/agent-connector/pull/290) added automatic placement in the Workbench. [#291](https://github.com/nightwindtilldawn/agent-connector/pull/291) refined that view and added the Team room. See [ADR 0008](adr/0008-session-organization.md) for the decision and [compatibility boundaries](adr/0008-session-organization.md#compatibility-boundaries).
 
 Session organization keeps a project's sessions in the right workstreams, so you don't sort them by hand. Agents say what a session is for. Agent Connector decides what happens with that, and steps back wherever you placed something yourself.
 

@@ -985,7 +985,7 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
   };
   try {
     const app = { authorization: APP_BEARER };
-    // Normal composition has the current Organizer, with no legacy initiative writer (ADR 0008).
+    // With no legacy intake service, the optional inbox is absent and accepts no decisions (ADR 0008).
     assert.deepEqual(await send("GET", ROUTE + "/initiative", app), { status: 200, body: null });
     assert.equal((await send("POST", ROUTE + "/initiative", app, {})).status, 404);
     assert.equal(changes, 0);
