@@ -945,6 +945,27 @@ for (const fault of ["audit", "delete"])
       await launcher.shutdown();
     }
   });
+test("Team: HTTP removal revokes an open session even when the startup table cannot be read", windows, async (t) => {
+  const f = await startupFixture(t);
+  const revision = f.controller.view().revision;
+  await f.launcher.open(f.candidate.release.workspace, f.revision());
+  assert.ok(f.integrations.get("grok-acp"));
+  f.db.exec("CREATE TEMP VIEW native_startup AS SELECT * FROM missing_startup");
+  try {
+    await f.request(launch + "/release", { revision, id: null }, 409);
+    assert.equal(f.integrations.get("grok-acp"), undefined);
+    assert.equal(f.controller.status()?.current, false);
+    const listing = await f.request(launch);
+    assert.equal(listing.releases.startup.enabled, null);
+    assert.match(listing.releases.startup.warning, /could not be verified/);
+  } finally {
+    f.db.exec("DROP VIEW temp.native_startup");
+    await f.launcher.shutdown();
+  }
+  await f.select(null);
+  assert.equal(f.controller.view().startup?.enabled, false);
+});
+
 test("Team: explicit desktop opt-in opens one fresh session on restart, with no message, task or role replay", windows, async (t) => {
   const f = await startupFixture(t);
   assert.equal(f.events().length, 0);

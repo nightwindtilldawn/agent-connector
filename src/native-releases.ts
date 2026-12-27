@@ -20,6 +20,8 @@ export interface NativeReleases {
   forgetStartup?(): void;
   startOnDesktop?(): Promise<void>;
   stopStarting?(): void;
+  /** Routing a stop must never require a read of the catalog, startup table or profile. */
+  revision(): string;
   view(): NativeReleaseView;
   change(raw: unknown): Promise<void>;
   active(): SessionLauncher | undefined;
@@ -118,6 +120,7 @@ export function nativeReleases(
     return fingerprint(["team-start/1", id, review, policyRevision, duration.sessionMs, duration.windowMs]);
   }
   const controller: NativeReleases = {
+    revision: () => revision,
     legacy: policy === grokPolicy,
     ...(team && {
       forgetStartup,
@@ -210,9 +213,21 @@ export function nativeReleases(
     },
     view() {
       const same = snapshot();
-      const target = stored()?.selection;
+      let startup: NativeReleaseView["startup"];
+      if (team) {
+        try {
+          const target = stored()?.selection;
+          startup = { integration: policy.integration, enabled: !!target, target, binding: binding(), warning };
+        } catch {
+          startup = {
+            integration: policy.integration,
+            enabled: null,
+            warning: "Automatic startup could not be verified. Turn it off and verify before restarting.",
+          };
+        }
+      }
       return {
-        ...(team && { startup: { integration: policy.integration, enabled: !!target, target, binding: binding(), warning } }),
+        ...(startup && { startup }),
         provider: policy.name,
         catalog: policy.catalog,
         revision,

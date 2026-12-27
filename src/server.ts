@@ -511,7 +511,7 @@ export function startServer({
             try {
               const input = await readBody(req);
               // A revision is random and belongs to one list. An unknown one is stale.
-              const releases = nativeReleases.find((r) => r.view().revision === input?.revision);
+              const releases = nativeReleases.find((r) => r.revision() === input?.revision);
               if (!releases) throw Error();
               await releases.change(input);
               return json(res, 200, { ok: true });
@@ -524,7 +524,7 @@ export function startServer({
           if (method === "POST" && path === "/api/v1/workbench/launchers/startup") {
             if (!desktopOwner) return json(res, 403, { error: "Only the desktop owner can change session startup." });
             const input = await readBody(req);
-            const releases = nativeReleases.find((r) => r.view().revision === input?.revision);
+            const releases = nativeReleases.find((r) => r.revision() === input?.revision);
             if (!releases?.startupDecision) return json(res, 409, { error: "Refresh the selected release." });
             try {
               releases.startupDecision(input);

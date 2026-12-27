@@ -996,15 +996,16 @@ function NativeReleasePicker({
   const duration = launcher?.duration?.values;
   const teamReady = choices.some((c) => c.mode === "team" && ready(c));
   const activeTeam = launcher?.native?.mode === "team";
+  const unknownStartup = startup?.enabled === null;
   const enabled = !!startup?.enabled;
   const target = choices.find((c) => c.id === startup?.target);
-  const mismatch = enabled && chosen?.id !== startup?.target;
+  const mismatch = unknownStartup || (enabled && chosen?.id !== startup?.target);
   const toggleStartup = async () => {
     if (!startup || busy) return;
     setFailure("");
     setBusy(true);
     try {
-      if (enabled) await api.setTeamStartup({ revision, enable: false });
+      if (enabled || unknownStartup) await api.setTeamStartup({ revision, enable: false });
       else if (startup.binding && consent) await api.setTeamStartup({ revision, enable: true, binding: startup.binding, consent, acceptCharges: true });
       await onChanged(true);
     } catch (e) {
@@ -1047,7 +1048,7 @@ function NativeReleasePicker({
           <Select
             label={hasModes ? "Session, release and model" : "Release and model"}
             value={chosen?.id ?? ""}
-            disabled={busy || !available}
+            disabled={busy || !available || unknownStartup}
             onChange={(e) => setDraft({ revision, id: e.target.value })}
           >
             <option value="">Choose a release…</option>
@@ -1127,19 +1128,21 @@ function NativeReleasePicker({
       </CardSection>
       {children}
       {startup?.warning && <Notice tone="warning">{startup.warning}</Notice>}
-      {startup && (activeTeam || enabled) && (
+      {startup && (activeTeam || enabled || unknownStartup) && (
         <CardSection>
           <SettingRow
             id={startup.integration + "-startup"}
             label="Start with Agent Connector"
             stack
             help={
-              enabled
-                ? "A fresh session opens on each desktop start. Turn this off to prevent future starts. Closing the current session alone keeps this setting."
-                : "Enable Provider Managed and trust Team first. Each startup and agent turn may cost money."
+              unknownStartup
+                ? "Check the saved decision before restarting."
+                : enabled
+                  ? "A fresh session opens on each desktop start. Turn this off to prevent future starts. Closing the current session alone keeps this setting."
+                  : "Enable Provider Managed and trust Team first. Each startup and agent turn may cost money."
             }
           >
-            {enabled ? (
+            {enabled || unknownStartup ? (
               <Button variant="secondary" disabled={busy} onClick={toggleStartup}>
                 Turn off automatic startup
               </Button>
@@ -1193,7 +1196,11 @@ function NativeReleasePicker({
               tone={activeTeam && launcher?.session?.state === "open" ? "success" : "neutral"}
               value={activeTeam && launcher?.session?.state === "open" ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
             />
-            <StatusItem label="Automatic startup" tone={enabled ? "success" : "off"} value={enabled ? "On" : "Off"} />
+            <StatusItem
+              label="Automatic startup"
+              tone={unknownStartup ? "warning" : enabled ? "success" : "off"}
+              value={unknownStartup ? "Unknown" : enabled ? "On" : "Off"}
+            />
           </>
         }
         details={

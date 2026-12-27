@@ -137,6 +137,7 @@ let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
 const nativeReleases={
+  revision:()=>"preview",
   view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
   startupDecision(input){if(input.enable!==false) throw Error("Preview cannot authorize startup."); attached=false;},
@@ -146,6 +147,7 @@ const nativeReleases={
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
 const secondReleases={
+  revision:()=>"second-preview",
   view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
     ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
   active:()=>undefined,
