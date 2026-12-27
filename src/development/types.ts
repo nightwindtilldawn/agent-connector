@@ -131,9 +131,10 @@ export interface IntegrationInput {
   resolution: string | null;
 }
 /**
- * Why a check of the combination fails. `target`: it fails there without any of them. `branch`: one of them fails by
- * itself. `together`: these pass by themselves and fail as one. `flaky`: the same tree also passed. `unknown`: not found
- * out within the runs allowed.
+ * Why a check of the combination fails. `target`: it fails there without any of them, and they add nothing to that.
+ * `branch`: one of them fails by itself. `together`: these pass by themselves and fail as one. `flaky`: the same tree
+ * also passed. `unknown`: not found out within the runs allowed. Whose it is says nothing of whether the check passed: only
+ * a flaky one did.
  */
 export const CAUSES = ["target", "branch", "together", "flaky", "unknown"] as const;
 export type Cause = (typeof CAUSES)[number];

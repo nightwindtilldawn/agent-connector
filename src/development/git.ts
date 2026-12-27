@@ -6,8 +6,8 @@
 // project's objects, and has its own refs, index files and worktrees.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 /** A branch as it is now. */
@@ -40,11 +40,15 @@ export interface Change {
   /** Its own commits, newest first. */
   commits: string[];
 }
+/** What lies between two trees. */
+export type Touched = Pick<Change, "files" | "emptied">;
 /** Uncommitted work in a checkout. */
 export interface Working {
   files: FileTouched[];
   /** Those files committed on top of the checkout's commit, in the engine's store. Null: that couldn't be made. */
   commit: string | null;
+  /** Files whose names are all that is known: secrets, those a program of the owner's would have to read, or all of them. */
+  unread: FileTouched[];
 }
 export interface ConflictAt {
   path: string;
@@ -77,8 +81,8 @@ export interface SourceControl {
   combined(tree: string, parents: readonly string[]): Promise<string>;
   /** Whether `commit` has `ancestor` in its history. */
   contains(commit: string, ancestor: string): Promise<boolean>;
-  /** The files that differ between two trees, for each pair. */
-  differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]>;
+  /** What differs between two trees, for each pair. */
+  differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<Touched[]>;
   /** Names a commit in the engine's store, so that it stays there. Null: forgets the name. */
   keep(name: string, commit: string | null): Promise<void>;
   /** A checkout of the engine's own, at a path that isn't there yet. */
@@ -112,18 +116,30 @@ export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...extra };
 }
 
-/** `core.fsmonitor`: a look must not start a program the repository's settings name. */
-const QUIET = ["-c", "core.fsmonitor=false", "-c", "core.quotepath=off", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+/**
+ * Git starts programs that settings name: hooks, filters, merge drivers, a file monitor, a signature's check, a fetch of
+ * what a partial clone lacks. None of them runs for a look or a trial merge. The machine's and the owner's own settings
+ * aren't read, and what the project's could name is off at every command. Attributes that name a filter or a merge
+ * driver then have no program behind them.
+ */
+const NOTHING_ELSE = {
+  ...{ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1" },
+  ...{ GIT_NO_REPLACE_OBJECTS: "1" }, // nor is one object taken for another
+};
+const QUIET = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "core.quotepath=off", "commit.gpgSign=false", "gc.auto=0", "maintenance.auto=false"].flatMap(
+  (setting) => ["-c", setting],
+);
 
+/** `settings`: with the owner's own ones. Only for commands that say what those are, and start nothing. */
 export function git(
   args: readonly string[],
-  { cwd, env, input, ms = GIT_MS }: { cwd?: string; env?: Record<string, string>; input?: string; ms?: number } = {},
+  { cwd, env, input, ms = GIT_MS, settings = false }: { cwd?: string; env?: Record<string, string>; input?: string; ms?: number; settings?: boolean } = {},
 ): Promise<string> {
   return new Promise((done, fail) => {
     const child = execFile(
       "git",
       [...QUIET, ...args],
-      { cwd, env: gitEnv(env), maxBuffer: 256 * 1024 * 1024, timeout: ms, windowsHide: true },
+      { cwd, env: gitEnv({ ...(settings ? {} : NOTHING_ELSE), ...env }), maxBuffer: 256 * 1024 * 1024, timeout: ms, windowsHide: true },
       (error, stdout, stderr) => (error ? fail(new GitError(args, stderr || error.message)) : done(stdout)),
     );
     if (input !== undefined) {
@@ -151,6 +167,9 @@ export async function sideBySide<T, R>(items: readonly T[], width: number, each:
 const key = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
 export const pathDigest = (path: string) => createHash("sha256").update(key(path)).digest("hex").slice(0, 16);
 
+/** The project's own settings that decide how a file on disk and its content in Git correspond. None names a program. */
+const AS_THEIRS = ["autocrlf", "eol", "symlinks", "filemode", "ignorecase", "longpaths", "precomposeunicode", "excludesfile"];
+
 /** Uncommitted files that are never copied out of a checkout: secrets, and what is too big to compare usefully. */
 const PRIVATE = /(^|\/)(\.env(\..*)?|id_rsa[^/]*|[^/]*\.(pem|key|pfx|p12|sqlite(-\w+)?|db(-\w+)?|log|zip|7z|exe|dll|msi|bin))$/i;
 
@@ -159,6 +178,8 @@ export class GitRepository implements SourceControl {
   /** The engine's own bare store for this project. */
   readonly store: string;
   private ready: Promise<string> | null = null;
+  /** The last target's rules: they are its own, so they never change. */
+  private ruled: { target: string; rules: string } | null = null;
 
   constructor(project: string, dataDir: string) {
     this.project = project;
@@ -177,30 +198,22 @@ export class GitRepository implements SourceControl {
   private async make(): Promise<string> {
     const [major = 0, minor = 0] = (await git(["--version"])).match(/\d+/g)?.map(Number) ?? [];
     if (major < OLDEST[0] || (major === OLDEST[0] && minor < OLDEST[1])) throw new Error(`This needs Git ${OLDEST.join(".")} or later.`);
-    const common = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: this.project })).trim();
-    if (!existsSync(join(this.store, "HEAD"))) {
-      mkdirSync(this.store, { recursive: true });
-      await git(["init", "-q", "--bare", this.store]);
-      // Line endings and names are compared as the project's own checkouts have them.
-      const settings = await git(["config", "--get-regexp", "^core\\.(autocrlf|eol|symlinks|filemode|ignorecase|longpaths)$"], { cwd: this.project }).catch(
-        () => "",
-      );
-      for (const line of settings.split("\n").filter(Boolean)) {
-        const at = line.indexOf(" ");
-        await git([`--git-dir=${this.store}`, "config", line.slice(0, at), line.slice(at + 1)]);
-      }
-      // No hook, signature or editor of the owner's runs for the engine's own commits.
-      for (const [name, value] of [
-        ["core.hooksPath", join(this.store, "no-hooks")],
-        ["commit.gpgSign", "false"],
-        ["core.looseCompression", "0"],
-      ])
-        await git([`--git-dir=${this.store}`, "config", name!, value!]);
-    }
-    mkdirSync(join(this.store, "objects", "info"), { recursive: true });
+    const at = { cwd: this.project, settings: true };
+    const [common, format] = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-object-format"], at)).trim().split(/\r?\n/);
+    mkdirSync(this.store, { recursive: true });
+    // Each time an engine first asks, and not only once: what an engine that stopped here left half made is completed.
+    await git(["init", "-q", "--bare", `--object-format=${format}`, this.store]);
+    // Line endings, names and what is ignored are compared as the project's own checkouts have them.
+    const theirs = await git(["config", "-z", "--get-regexp", `^core\\.(${AS_THEIRS.join("|")})$`], at).catch(() => "");
+    const settings = new Map(theirs.split("\0").flatMap((said) => (said.includes("\n") ? [said.split("\n", 2) as [string, string]] : [])));
+    const lines = [...settings].map(([name, value]) => `\t${name.slice("core.".length)} = "${value.replace(/[\\"]/g, "\\$&")}"\n`).join("");
+    const extra = format === "sha1" ? "" : `[extensions]\n\tobjectFormat = ${format}\n`;
+    // The whole file, so nothing else is ever in it.
+    writeFileSync(join(this.store, "config"), `[core]\n\trepositoryFormatVersion = ${extra ? 1 : 0}\n\tbare = true\n\tlooseCompression = 0\n${lines}${extra}`);
     // Written each time: the project's folder may have moved, or been made again.
-    writeFileSync(join(this.store, "objects", "info", "alternates"), `${join(common, "objects").replaceAll("\\", "/")}\n`);
-    return common;
+    mkdirSync(join(this.store, "objects", "info"), { recursive: true });
+    writeFileSync(join(this.store, "objects", "info", "alternates"), `${join(common!, "objects").replaceAll("\\", "/")}\n`);
+    return common!;
   }
 
   /** A git command on the engine's store. It sees the project's objects, and writes only here. */
@@ -245,8 +258,8 @@ export class GitRepository implements SourceControl {
   }
 
   async commit(name: string): Promise<Head | null> {
-    // Named after "--end-of-options", so a name can't be taken for one.
-    const said = await this.read(["log", "-1", "--format=%H%x00%T%x00%ct", "--end-of-options", name, "--"]).catch(() => "");
+    // Named after "--end-of-options", so a name can't be taken for one. Not `git log`: its settings can ask for a program.
+    const said = await this.read(["rev-list", "-1", "--no-commit-header", "--format=%H%x00%T%x00%ct", "--end-of-options", name, "--"]).catch(() => "");
     const [commit, tree, at] = said.trim().split("\0");
     return commit && OID.test(commit) ? { ref: name, commit, tree: tree!, at: Number(at) * 1000 } : null;
   }
@@ -279,15 +292,12 @@ export class GitRepository implements SourceControl {
     const trees = new Map((await this.resolved(names.map((n) => `${n}^{tree}`))).map((tree, i) => [names[i]!, tree!]));
     const pairs = found.map((f, i) => (f.base ? ([trees.get(f.base)!, trees.get(commits[i]!)!] as const) : null));
     const touched = await this.differences(pairs.filter((p) => p !== null));
-    const files = await Promise.all(pairs.map((pair, i) => (pair ? touched.shift()! : this.everything(commits[i]!))));
-    const folders = files.flatMap((list, i) =>
-      [...new Set(list.flatMap((f) => (f.how === "D" ? above(f.path) : [])))].map((folder) => ({ i, folder, name: `${commits[i]}:${folder}` })),
+    return Promise.all(
+      found.map(async (f, i) => {
+        const its = pairs[i] ? touched.shift()! : { files: await this.everything(commits[i]!), emptied: [] };
+        return { ...f, tree: trees.get(commits[i]!)!, ...its };
+      }),
     );
-    const there = await this.resolved(folders.map((f) => f.name));
-    return found.map((f, i) => ({
-      ...{ base: f.base, tree: trees.get(commits[i]!)!, files: files[i]!, commits: f.commits },
-      emptied: folders.flatMap((x, n) => (x.i === i && !there[n] ? [x.folder] : [])),
-    }));
   }
 
   private everything(commit: string): Promise<FileTouched[]> {
@@ -316,7 +326,18 @@ export class GitRepository implements SourceControl {
     return answers;
   }
 
-  async differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]> {
+  async differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<Touched[]> {
+    const files = await this.listed(pairs);
+    const folders = files.flatMap((list, i) =>
+      [...new Set(list.flatMap((f) => (f.how === "D" ? above(f.path) : [])))].map((folder) => ({ i, folder, name: `${pairs[i]![1]}:${folder}` })),
+    );
+    const there = await this.resolved(folders.map((f) => f.name));
+    const emptied = files.map((): string[] => []);
+    for (const [n, { i, folder }] of folders.entries()) if (!there[n]) emptied[i]!.push(folder);
+    return files.map((list, i) => ({ files: list, emptied: emptied[i]! }));
+  }
+
+  private async listed(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]> {
     if (!pairs.length) return [];
     const said = await this.own(["diff-tree", "--stdin", "-r", "--no-renames", "--name-status", "-z"], {
       input: pairs.map((p) => `${p.join(" ")}\n`).join(""),
@@ -339,9 +360,26 @@ export class GitRepository implements SourceControl {
     return lists;
   }
 
+  /**
+   * A checkout under a Git folder of the engine's own, which has its commit and nothing else: so no setting of the
+   * project's or the owner's is in force there. Its own index is read, and never written: optional locks are off.
+   */
+  private async beside(checkout: CheckoutAt): Promise<(args: readonly string[], input?: string) => Promise<string>> {
+    const common = await this.prepare();
+    const at = join(this.store, "looks", pathDigest(checkout.path));
+    mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, "commondir"), "../..\n");
+    writeFileSync(join(at, "HEAD"), `${checkout.commit}\n`);
+    // What the owner has Git ignore in this repository alone.
+    const [theirs, here] = await Promise.all([common, this.store].map((folder) => readFile(join(folder, "info", "exclude"), "utf8").catch(() => "")));
+    if (theirs !== here) await writeFile(join(this.store, "info", "exclude"), theirs!);
+    const env = { GIT_INDEX_FILE: join(gitFolder(checkout.path), "index") };
+    return (args, input) => git([`--git-dir=${at}`, `--work-tree=${checkout.path}`, ...args], { cwd: checkout.path, env, input });
+  }
+
   async working(checkout: CheckoutAt): Promise<Working | null> {
-    // Its own index is read, never refreshed on disk: optional locks are off.
-    const said = await git(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"], { cwd: checkout.path });
+    const its = await this.beside(checkout);
+    const said = await its(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"]);
     // "?" is a file git doesn't know, "1" one that changed (its two letters: in the index, and since), "u" one in the
     // middle of a merge.
     const how = (letters: string): FileTouched["how"] => (letters.includes("D") ? "D" : letters.includes("A") ? "A" : "M");
@@ -351,10 +389,15 @@ export class GitRepository implements SourceControl {
       return line.startsWith("u ") ? [{ path: line.split(" ").slice(10).join(" "), how: "M" }] : [];
     });
     if (!files.length) return null;
-    const shared = files.flatMap((f) => (!PRIVATE.test(f.path) && !f.path.endsWith("/") ? [f.path] : []));
     // Files in the middle of a merge hold its markers: no commit of them says anything.
-    if (!shared.length || shared.length > WORKING_PATHS || said.split("\0").some((l) => l.startsWith("u "))) return { files, commit: null };
-    return { files, commit: await this.copyOf(checkout, shared).catch(() => null) };
+    if (files.length > WORKING_PATHS || said.split("\0").some((l) => l.startsWith("u "))) return { files, commit: null, unread: files };
+    // What a filter turns into what is committed (Git LFS is one) can't be read without running it.
+    const attributes = (await its(["check-attr", "-z", "--stdin", "filter"], `${files.map((f) => f.path).join("\0")}\0`)).split("\0");
+    const filtered = new Set(files.flatMap((f, i) => (["unspecified", "unset"].includes(attributes[i * 3 + 2]!) ? [] : [f.path])));
+    const copied = (f: FileTouched) => !PRIVATE.test(f.path) && !f.path.endsWith("/") && !filtered.has(f.path);
+    const shared = files.filter(copied).map((f) => f.path);
+    const commit = shared.length ? await this.copyOf(checkout, shared).catch(() => null) : null;
+    return { files, commit, unread: commit ? files.filter((f) => !copied(f)) : files };
   }
 
   /** The named files of a checkout, committed on its commit in the engine's store. The same files give the same commit. */
@@ -389,7 +432,12 @@ export class GitRepository implements SourceControl {
   }
 
   async rules(target: string): Promise<string> {
-    return (await this.own(["rev-parse", "--verify", "-q", `${target}:.gitattributes`]).catch(() => "")).trim() || "none";
+    if (this.ruled?.target === target) return this.ruled.rules;
+    // Any folder may have its own.
+    const files = (await this.own(["ls-tree", "-r", "-z", target])).split("\0").filter((line) => /[\t/]\.gitattributes$/.test(line));
+    const rules = files.length ? createHash("sha256").update(files.join("\0")).digest("hex").slice(0, 40) : "none";
+    this.ruled = { target, rules };
+    return rules;
   }
 
   combined(tree: string, parents: readonly string[]): Promise<string> {
@@ -458,6 +506,18 @@ export class GitRepository implements SourceControl {
       return false;
     }
   }
+}
+
+/** The Git folder of a checkout. A linked one's `.git` is a file that names it. */
+export function gitFolder(checkout: string): string {
+  const at = join(checkout, ".git");
+  if (statSync(at).isDirectory()) return at;
+  return resolve(
+    checkout,
+    readFileSync(at, "utf8")
+      .replace(/^gitdir: /, "")
+      .trim(),
+  );
 }
 
 /** Every folder a path is in, the innermost first. */

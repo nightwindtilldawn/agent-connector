@@ -3,8 +3,8 @@
 // answer is `unknown`.
 import type { CiClass } from "./types.ts";
 
-/** The most lines kept of what a failed run names, and how long one may be. */
-export const NAMED = 12;
+/** The most lines kept of what a failed run names, to compare it with another, and how long one may be. */
+export const NAMED = 200;
 const LINE = 240;
 
 /** Steps that aren't the project's own: getting a machine, the code and the tools. */
@@ -23,14 +23,26 @@ const TERMINAL = /\u001b\[[0-9;?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]
 const PREFIX = /^(?:[^\t]*\t[^\t]*\t)?\ufeff?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?/;
 const DURATION = / \(\d+(\.\d+)?m?s\)$/;
 
-/** What a failed run's log names, and whether the machine or the network ended it. All of it is the run's text: data. */
-export function readLog(log: string): { named: string[]; machine: string | null } {
+/** What the log of a failed run says. */
+export interface Log {
+  named: string[];
+  /** The machine's or the network's last words, where one of them ended it. */
+  machine: string | null;
+  /** Its own command was given that another job failed, as that of a job is which only gathers what the others said. */
+  repeats: boolean;
+}
+/** All of it is the run's text: data. */
+export function readLog(log: string): Log {
   const named = new Set<string>();
   let machine: string | null = null;
   let network: string | null = null;
+  let [command, repeats] = [false, false];
   for (const raw of log.split("\n")) {
     const line = raw.replace(PREFIX, "").replace(TERMINAL, "").trim();
     if (!line) continue;
+    if (line.startsWith("##[group]")) command = line.startsWith("##[group]Run ");
+    if (line.startsWith("##[endgroup]")) command = false;
+    if (command && /\bfailure\b/.test(line)) repeats = true;
     if (!machine && MACHINE_GONE.test(line)) machine = line.slice(0, LINE);
     if (!network && NETWORK.test(line)) network = line.slice(0, LINE);
     if (named.size >= NAMED) continue;
@@ -42,7 +54,14 @@ export function readLog(log: string): { named: string[]; machine: string | null 
       /^##\[error\](?!Process completed with exit code)(.+)$/.exec(line)?.[1];
     if (name) named.add(name.trim().slice(0, LINE));
   }
-  return { named: [...named], machine: machine ?? (named.size ? null : network) };
+  return { named: [...named], machine: machine ?? (named.size ? null : network), repeats: repeats && !named.size };
+}
+
+/** What a run names that another one, which failed too, doesn't. Null: neither its name nor the other's says. */
+export function beyond(named: readonly string[], known: readonly string[]): string[] | null {
+  // A list that was cut may leave out the very one that is asked about.
+  if (!named.length || !known.length || named.length >= NAMED || known.length >= NAMED) return null;
+  return named.filter((name) => !known.includes(name));
 }
 
 /** One finished run of one check. */
@@ -74,13 +93,10 @@ export function classify(run: Outcome, known: Known): { class: CiClass; why: str
   if (known.passedAgain) return as("flaky", "Another attempt of the same run passed.");
   const { target } = known;
   if (target && !target.passed) {
-    const theirs = target.evidence ?? [];
-    if (!evidence.length && !theirs.length)
-      return run.step === target.step ? as("pre-existing", "The target fails the same step.") : as("unknown", "The target fails it too, at another step.");
-    const news = evidence.filter((e) => !theirs.includes(e));
-    if (evidence.length && !news.length) return as("pre-existing", "The target fails the same.");
-    // A list that was cut may leave out the very test that is asked about.
-    if (news.length && theirs.length && theirs.length < NAMED) return as("regression", "The target fails others, but not these.", news);
+    // The same step is no evidence of the same failure: only what both of them name is.
+    const news = beyond(evidence, target.evidence ?? []);
+    if (news && !news.length) return as("pre-existing", "The target fails the same.");
+    if (news) return as("regression", "The target fails others, but not these.", news);
     return as("unknown", "The target fails it too, and what they have in common isn't clear.");
   }
   if (run.conclusion === "timed_out") return as("unknown", "It ran out of time, which a slow machine and an endless loop both do.");
@@ -93,9 +109,9 @@ export function classify(run: Outcome, known: Known): { class: CiClass; why: str
 }
 
 /**
- * The checks that failed only because others did: such a job begins when every other failed one of its run has ended,
- * and names nothing of its own. It passes when they do.
+ * A check that failed only because others did: it was told of a failure, names nothing of its own, and began when every
+ * other failed one of its run had ended. It passes when they do. One that was only queued behind them is its own.
  */
-export function follows(run: { startedAt: number | null; evidence: string[] | null }, others: ReadonlyArray<{ endedAt: number | null }>): boolean {
-  return others.length > 0 && run.startedAt !== null && run.evidence?.length === 0 && others.every((o) => o.endedAt !== null && o.endedAt <= run.startedAt!);
+export function follows(run: { startedAt: number | null; repeats: boolean }, others: ReadonlyArray<{ endedAt: number | null }>): boolean {
+  return others.length > 0 && run.repeats && run.startedAt !== null && others.every((o) => o.endedAt !== null && o.endedAt <= run.startedAt!);
 }

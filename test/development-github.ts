@@ -22,6 +22,8 @@ interface Run {
 }
 
 export const REPOSITORY = "example/project";
+/** The id of a run's job, by its attempt and its place there, both from 0. */
+export const jobId = (run: { id: number }, attempt: number, place: number) => run.id * 1e6 + attempt * 1000 + place;
 
 export class FakeGithub {
   readonly calls: string[] = [];
@@ -29,6 +31,8 @@ export class FakeGithub {
   pulls: Array<{ number: number; ref: string; repository?: string }> = [];
   /** Set: every request fails with this. */
   down: string | null = null;
+  /** What it says to one request alone, or null to answer it. */
+  refuses: ((request: string) => string | null) | null = null;
   /** Jobs whose log is gone. */
   readonly lost = new Set<string>();
   /** What a run that is asked for again gives. Unset: the same as before. */
@@ -59,6 +63,8 @@ export class FakeGithub {
   readonly gh: Gh = async (args) => {
     this.calls.push(args.join(" "));
     if (this.down) throw new Error(this.down);
+    const refused = this.refuses?.(args.join(" "));
+    if (refused) throw new Error(refused);
     if (args[0] === "run") return this.log(args[args.indexOf("--job") + 1]!);
     const path = args.at(-1)!;
     const [, rerun] = /actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(path) ?? [];
@@ -68,7 +74,11 @@ export class FakeGithub {
       return "";
     }
     const [, jobsOf] = /actions\/runs\/(\d+)\/jobs/.exec(path) ?? [];
-    if (jobsOf) return JSON.stringify({ jobs: this.jobs(this.runs.find((r) => r.id === Number(jobsOf))!) });
+    if (jobsOf) {
+      const [size, page] = [/per_page=(\d+)/, /[?&]page=(\d+)/].map((p) => Number(p.exec(path)![1])) as [number, number];
+      const all = this.jobs(this.runs.find((r) => r.id === Number(jobsOf))!);
+      return JSON.stringify({ total_count: all.length, jobs: all.slice((page - 1) * size, page * size) });
+    }
     if (path.includes("/pulls?"))
       return JSON.stringify(this.pulls.map((p) => ({ number: p.number, head: { ref: p.ref, repo: { full_name: p.repository ?? REPOSITORY } } })));
     const [, commit] = /head_sha=(\w+)/.exec(path) ?? [];
@@ -102,7 +112,7 @@ export class FakeGithub {
     return r.attempts.flatMap((jobs, n) =>
       jobs.map((j, i) => ({
         ...{
-          id: r.id * 1000 + n * 100 + i,
+          id: jobId(r, n, i),
           name: j.name,
           run_attempt: n + 1,
           status: j.conclusion ? "completed" : "in_progress",
@@ -110,7 +120,7 @@ export class FakeGithub {
         },
         started_at: new Date(r.at + n * 600_000 + (j.from ?? 0) * 1000).toISOString(),
         completed_at: j.conclusion ? new Date(r.at + n * 600_000 + (j.to ?? 60) * 1000).toISOString() : null,
-        html_url: `https://github.com/${REPOSITORY}/actions/runs/${r.id}/job/${r.id * 1000 + n * 100 + i}`,
+        html_url: `https://github.com/${REPOSITORY}/actions/runs/${r.id}/job/${jobId(r, n, i)}`,
         steps: [
           { name: "Set up job", conclusion: j.step === "Set up job" ? j.conclusion : "success" },
           { name: j.step ?? "Tests", conclusion: j.conclusion ?? null },
@@ -119,7 +129,7 @@ export class FakeGithub {
     );
   }
   private log(id: string): string {
-    const [run, attempt, i] = [Math.floor(Number(id) / 1000), Math.floor((Number(id) % 1000) / 100), Number(id) % 100];
+    const [run, attempt, i] = [Math.floor(Number(id) / 1e6), Math.floor((Number(id) % 1e6) / 1000), Number(id) % 1000];
     if (this.lost.has(id)) throw new Error("HTTP 410: Gone");
     const job = this.runs.find((r) => r.id === run)!.attempts[attempt]![i]!;
     const lines = [...(job.log ?? "").split("\n"), "##[error]Process completed with exit code 1."];
@@ -127,6 +137,11 @@ export class FakeGithub {
   }
 }
 
+/** A job that only gathers the others: it begins when they have ended, and its command is given what they said. */
+export const gathers = (name = "check"): Job => ({
+  ...{ name, conclusion: "failure", from: 90, to: 95 },
+  log: '##[group]Run test "failure success" = "success success"\n\u001b[36;1mtest "failure success" = "success success"\u001b[0m\n##[endgroup]',
+});
 export const passes = (name = "tests"): Job => ({ name, conclusion: "success" });
 /** A job that fails naming these tests, as node's own reporter does, colours included. */
 export const fails = (name: string, ...tests: string[]): Job => ({

@@ -3465,6 +3465,7 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["development_notices", "project"],
   ["development_overlaps", "project"],
   ["development_projects", "project"],
+  ["development_reruns", "project"],
   ["development_resolutions", "project"],
   ["development_runs", "project"],
   ["initiative_incarnations", "root"],

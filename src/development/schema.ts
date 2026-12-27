@@ -36,6 +36,7 @@ export function developmentSchema(db: Db): void {
       one_commit TEXT NOT NULL, other_commit TEXT NOT NULL, working INTEGER NOT NULL CHECK (working IN (0, 1)),
       paths TEXT NOT NULL CHECK (json_type(paths) = 'array'), count INTEGER NOT NULL,
       told TEXT NOT NULL DEFAULT '[]', -- the paths its sessions were told of
+      turn INTEGER NOT NULL DEFAULT 0, -- how often it turned from an overlap into a conflict, or back
       first TEXT, why TEXT NOT NULL, opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX development_overlaps_one ON development_overlaps(project, one, coalesce(other, '')) WHERE closed_at IS NULL;
@@ -57,6 +58,7 @@ export function developmentSchema(db: Db): void {
       project TEXT NOT NULL, source TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL CHECK (attempt >= 1), name TEXT NOT NULL,
       commit_id TEXT NOT NULL, job TEXT, state TEXT NOT NULL CHECK (state IN ('pending', 'passed', 'failed', 'skipped')),
       conclusion TEXT, step TEXT, evidence TEXT CHECK (evidence IS NULL OR json_type(evidence) = 'array'), -- what its log names. NULL: not read
+      repeats INTEGER NOT NULL DEFAULT 0 CHECK (repeats IN (0, 1)), -- its own command was given that another job failed
       machine TEXT, url TEXT, started_at INTEGER, ended_at INTEGER, at INTEGER NOT NULL,
       PRIMARY KEY (project, source, run, attempt, name)
     ) WITHOUT ROWID;
@@ -64,21 +66,26 @@ export function developmentSchema(db: Db): void {
     CREATE TRIGGER development_runs_final BEFORE UPDATE ON development_runs WHEN OLD.state <> 'pending' AND NEW.state IS NOT OLD.state
       BEGIN SELECT RAISE(ABORT, 'What a finished run said stays.'); END;
 
+    -- A run that was asked for again, after which of its attempts: written before it is asked, once for all that failed in it.
+    CREATE TABLE development_reruns (
+      project TEXT NOT NULL, source TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL CHECK (attempt >= 1),
+      state TEXT NOT NULL CHECK (state IN ('reserved', 'asked', 'refused')), at INTEGER NOT NULL, PRIMARY KEY (project, source, run, attempt)
+    ) WITHOUT ROWID;
+
     -- One failing check of one branch, through its corrections.
     CREATE TABLE development_failures (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, branch TEXT NOT NULL REFERENCES development_branches(id), source TEXT NOT NULL, name TEXT NOT NULL,
       first_commit TEXT NOT NULL, commit_id TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL,
       class TEXT NOT NULL CHECK (class IN ('infrastructure', 'flaky', 'pre-existing', 'regression', 'unknown')), why TEXT NOT NULL,
       step TEXT, evidence TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'), url TEXT,
-      corrections INTEGER NOT NULL DEFAULT 0 CHECK (corrections >= 0), reruns INTEGER NOT NULL DEFAULT 0 CHECK (reruns BETWEEN 0 AND 2),
-      rerun_at INTEGER, state TEXT NOT NULL CHECK (state IN ('open', 'correcting', 'verified', 'escalated', 'superseded', 'excused')),
+      corrections INTEGER NOT NULL DEFAULT 0 CHECK (corrections >= 0), state TEXT NOT NULL CHECK (state IN ('open', 'correcting', 'verified', 'escalated', 'superseded', 'excused')),
       opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER,
       CHECK ((state IN ('open', 'correcting', 'escalated')) = (closed_at IS NULL))
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX development_failures_one ON development_failures(branch, source, name) WHERE closed_at IS NULL;
     -- What bounds the corrections never goes back, and a settled failure stays settled.
     CREATE TRIGGER development_failures_bounded BEFORE UPDATE ON development_failures
-      WHEN OLD.closed_at IS NOT NULL OR NEW.corrections < OLD.corrections OR (NEW.commit_id IS OLD.commit_id AND NEW.reruns < OLD.reruns)
+      WHEN OLD.closed_at IS NOT NULL OR NEW.corrections < OLD.corrections
       BEGIN SELECT RAISE(ABORT, 'A failure keeps the count of its corrections.'); END;
 
     CREATE TABLE development_integrations (

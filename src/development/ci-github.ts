@@ -3,10 +3,11 @@
 // monitor asks for only as often as the owner's setting allows.
 import { execFile } from "node:child_process";
 import type { CiRun, CiSource } from "./ci.ts";
-import { readLog } from "./ci-rules.ts";
+import { type Log, readLog } from "./ci-rules.ts";
 
 export type Gh = (args: readonly string[]) => Promise<string>;
 const GH_MS = 30_000;
+const PAGE = 100;
 /** Commits that aren't among the repository's latest runs are asked for by name: this many in one pass, */
 const BY_NAME = 5;
 /** and each again only after this long. */
@@ -95,14 +96,15 @@ export class GithubActions implements CiSource {
     const now = this.clock();
     const missing = commits.filter((c) => !runs.some((r) => r.head_sha === c) && now - (this.asked.get(c) ?? -Infinity) > BY_NAME_MS).slice(0, BY_NAME);
     for (const commit of missing) {
-      this.asked.set(commit, now);
       runs.push(...(await this.read<{ workflow_runs: RunData[] }>(`repos/${repository}/actions/runs?head_sha=${commit}&per_page=20`)).workflow_runs);
+      this.asked.set(commit, now);
     }
     const out: CiRun[] = [];
+    const read = new Map<string, string>();
     for (const run of runs) {
       const version = `${run.run_attempt} ${run.status} ${run.conclusion} ${run.updated_at}`;
       if (this.seen.get(String(run.id)) === version) continue;
-      const { jobs } = await this.read<{ jobs: JobData[] }>(`repos/${repository}/actions/runs/${run.id}/jobs?filter=all&per_page=100`);
+      const jobs = await this.jobs(`repos/${repository}/actions/runs/${run.id}/jobs?filter=all`);
       const workflow = run.name ?? "Workflow";
       const about = { run: String(run.id), commit: run.head_sha };
       for (const job of jobs)
@@ -125,13 +127,24 @@ export class GithubActions implements CiSource {
           ...{ attempt: run.run_attempt, name: workflow, job: null, state: stateOf(run.status, run.conclusion), conclusion: run.conclusion, step: null },
           ...{ url: run.html_url, startedAt: time(run.run_started_at), endedAt: time(run.updated_at) },
         });
-      this.seen.set(String(run.id), version);
+      read.set(String(run.id), version);
     }
+    // Only now: after an error in between nobody was given what was read before it, and it is read again.
+    for (const [id, version] of read) this.seen.set(id, version);
     return out;
   }
 
-  async log(project: string, run: CiRun) {
-    if (!run.job) return { named: [], machine: null };
+  private async jobs(path: string): Promise<JobData[]> {
+    const all: JobData[] = [];
+    for (let page = 1; ; page++) {
+      const { jobs } = await this.read<{ jobs: JobData[] }>(`${path}&per_page=${PAGE}&page=${page}`);
+      all.push(...jobs);
+      if (jobs.length < PAGE) return all;
+    }
+  }
+
+  async log(project: string, run: CiRun): Promise<Log> {
+    if (!run.job) return { named: [], machine: null, repeats: false };
     // Not `gh api .../logs`: that refuses a log with terminal codes in it, and most have some.
     return readLog(await this.gh(["run", "view", "--repo", await this.repository(project), "--job", run.job, "--log-failed"]));
   }

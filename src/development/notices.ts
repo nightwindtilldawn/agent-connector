@@ -36,15 +36,29 @@ export class Notices {
     this.clock = clock;
   }
 
-  /** Records it for each session, inside the caller's transaction. A session that was told this key before isn't told again. */
+  /**
+   * Records it for each session, inside the caller's transaction. A session that was told this key before isn't told again.
+   * One that was withdrawn before anybody heard of it told nobody.
+   */
   tell(project: string, sessions: Iterable<string | null>, kind: NoticeKind, about: string, key: string, facts: Record<string, unknown>): number {
     let told = 0;
     const add = this.db.prepare(
       "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, facts, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
     );
-    for (const session of new Set(sessions))
-      if (session) told += Number(add.run(`dn-${randomUUID().slice(0, 12)}`, project, session, kind, about, key, JSON.stringify(facts), this.clock()).changes);
+    const unheard = this.db.prepare("DELETE FROM development_notices WHERE session = ? AND key = ? AND state = 'void' AND message IS NULL");
+    for (const session of new Set(sessions)) {
+      if (!session) continue;
+      unheard.run(session, key);
+      told += Number(add.run(`dn-${randomUUID().slice(0, 12)}`, project, session, kind, about, key, JSON.stringify(facts), this.clock()).changes);
+    }
     return told;
+  }
+
+  /** What is known now of something nobody has read about yet. */
+  renew(about: string, kind: NoticeKind, facts: Record<string, unknown>): void {
+    this.db
+      .prepare("UPDATE development_notices SET facts = $facts WHERE about = $about AND kind = $kind AND settled_at IS NULL AND facts <> $facts")
+      .run({ $facts: JSON.stringify(facts), $about: about, $kind: kind });
   }
 
   /** What a record says no longer holds: nobody is told of it any more. */

@@ -10,7 +10,19 @@ import { AuditLog } from "../messaging/audit.ts";
 import { writeTransaction } from "../transaction.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import { grantedActions } from "../working-roles.ts";
-import { type Ask, type Change, type CheckoutAt, type Head, type Merge, sideBySide, type SourceControl, type Working } from "./git.ts";
+import {
+  type Ask,
+  type Change,
+  type CheckoutAt,
+  type FileTouched,
+  gitFolder,
+  type Head,
+  type Merge,
+  sideBySide,
+  type SourceControl,
+  type Touched,
+  type Working,
+} from "./git.ts";
 import type { Notices } from "./notices.ts";
 import { candidates, type Finding, finding, type Rank, type Side, sooner } from "./overlap.ts";
 import { BRANCH_NAME, DevelopmentError, type DevelopmentProjects } from "./settings.ts";
@@ -74,6 +86,7 @@ interface OverlapRow {
   paths: string;
   count: number;
   told: string;
+  turn: number;
   first: string | null;
   why: string;
   opened_at: number;
@@ -115,8 +128,11 @@ export class Branches {
   private readonly deps: BranchesDeps;
   private readonly clock: () => number;
   private readonly looking = new Map<string, Promise<Look>>();
-  /** Each project's changes by commit, against one target: the same two never differ. Only the last look's are kept. */
-  private readonly changes = new Map<string, { target: string; by: Map<string, Change> }>();
+  /**
+   * Each project's changes by commit, and by the tree a branch gives on the target, against one target: the same two
+   * never differ. Only the last look's are kept.
+   */
+  private readonly changes = new Map<string, { target: string; by: Map<string, Change>; on: Map<string, Touched> }>();
   private readonly looks = new Map<string, { at: number; look: Look | null; trouble: string | null }>();
 
   constructor(db: Db, deps: BranchesDeps) {
@@ -202,7 +218,7 @@ export class Branches {
       const registered = row?.source === "registered";
       const session = registered ? row.session : live.length === 1 ? live[0]! : null;
       // One that had commits of its own and has none now was merged. One that never had any only just began.
-      const over = !change.commits.length && !working && !!row && row.files > 0;
+      const over = !change.commits.length && !working && !!row && (row.files > 0 || row.state === "merged");
       return {
         id: row?.id ?? `db-${randomUUID().slice(0, 12)}`,
         ...{ head, row, checkout, session, change, working },
@@ -221,13 +237,12 @@ export class Branches {
       open.flatMap((s) => s.working?.commit ?? []),
       false,
     );
-    const sides = open.map((s): Side => {
+    const sides = open.map((s) => {
       const work = s.working?.commit;
-      if (work) return { id: s.id, commit: work, change: works.get(work)! };
-      return { id: s.id, commit: s.head.commit, change: s.working ? { ...s.change, files: [...s.change.files, ...s.working.files] } : s.change };
+      return { id: s.id, commit: work ?? s.head.commit, change: work ? works.get(work)! : s.change, unread: s.working?.unread ?? [] };
     });
-    const { found, failed, unmade, pairs, asked } = await this.compared(source, sides, target.commit, rules);
-    const changed = this.record(project, known, seen, found, failed, now);
+    const { found, failed, unmade, pairs, asked } = await this.compared(project, source, sides, target, rules);
+    const changed = this.record(project, known, seen, merged, found, failed, now);
     this.looks.set(project, {
       at: now,
       look: this.looks.get(project)?.look ?? null,
@@ -255,8 +270,18 @@ export class Branches {
     const changes = await source.changes(missing, target);
     const by = new Map(renew ? commits.flatMap((c) => (known.has(c) ? [[c, known.get(c)!] as const] : [])) : known);
     for (const [i, change] of changes.entries()) by.set(missing[i]!, change);
-    this.changes.set(project, { target, by });
+    this.changes.set(project, { target, by, on: before?.target === target ? before.on : new Map() });
     return by;
+  }
+
+  /** What each of these trees has that the target doesn't, from the last look where it asked. The others are forgotten. */
+  private async onTarget(project: string, source: SourceControl, target: Head, trees: readonly string[]): Promise<Map<string, Touched>> {
+    const known = this.changes.get(project)!;
+    const missing = [...new Set(trees)].filter((tree) => !known.on.has(tree));
+    const answers = await source.differences(missing.map((tree) => [target.tree, tree] as const));
+    const on = new Map([...known.on, ...answers.map((touched, i) => [missing[i]!, touched] as const)].filter(([tree]) => trees.includes(tree)));
+    this.changes.set(project, { ...known, on });
+    return on;
   }
 
   /**
@@ -264,9 +289,15 @@ export class Branches {
    * target as it is now. Merged as they are, a branch that is behind would seem to conflict with every newer one, over
    * what the target changed between them.
    */
-  private async compared(source: SourceControl, sides: readonly Side[], target: string, rules: string) {
-    const base: Side = { id: "", commit: target, change: { base: null, tree: "", files: [], emptied: [], commits: [] } };
-    const behind = sides.filter((side) => side.change.base !== target && side.change.files.length > 0);
+  private async compared(
+    project: string,
+    source: SourceControl,
+    known: ReadonlyArray<Omit<Side, "on"> & { unread: readonly FileTouched[] }>,
+    { commit: target, ...at }: Head,
+    rules: string,
+  ) {
+    const base: Side = { id: "", commit: target, change: { base: null, tree: at.tree, files: [], emptied: [], commits: [] }, on: { files: [], emptied: [] } };
+    const behind = known.filter((side) => side.change.base !== target && side.change.files.length > 0);
     const alone = await this.merged(
       source,
       behind.map((side) => ({ one: side.commit, other: target, base: null })),
@@ -274,17 +305,30 @@ export class Branches {
       target,
     );
     // Each side's tree on the target. None: it doesn't merge with the target itself, which is a finding of its own.
-    const placed = new Map<string, string | null>(sides.map((side) => [side.id, side.change.tree]));
+    const placed = new Map<string, string | null>(known.map((side) => [side.id, side.change.tree]));
     const stopped = new Map<string, string[]>();
+    /** What Git makes of each on the target. Where it stopped, that is still where it put every file. */
+    const given = new Map<string, string>();
     for (const [i, side] of behind.entries()) {
       const merge = alone.merges[i]!;
       placed.set(side.id, "clean" in merge && merge.clean ? merge.tree : null);
+      if ("tree" in merge) given.set(side.id, merge.tree);
       if ("conflicts" in merge)
         stopped.set(
           side.id,
           merge.conflicts.map((c) => c.path),
         );
     }
+    const touched = await this.onTarget(project, source, { commit: target, ...at }, [...given.values()]);
+    const sides = known.map(({ unread, ...side }): Side => {
+      const on = touched.get(given.get(side.id) ?? "");
+      const [files, emptied] = [on?.files ?? side.change.files, on?.emptied ?? side.change.emptied];
+      // One that doesn't merge with the target is compared by its own names too.
+      if (placed.get(side.id) !== null) return { ...side, on: { files: [...files, ...unread], emptied } };
+      const names = new Map([...side.change.files, ...files, ...unread].map((f) => [f.path, f]));
+      return { ...side, on: { files: [...names.values()], emptied: [...new Set([...side.change.emptied, ...emptied])] } };
+    });
+    const byId = new Map(sides.map((side) => [side.id, side]));
     const pairs = candidates(sides);
     const joined = new Map<string, Promise<string>>();
     const onTarget = (side: Side) => {
@@ -300,7 +344,7 @@ export class Branches {
     });
     const together = await this.merged(source, asks, rules, target);
     const results = [
-      ...behind.map((a, i) => ({ a, b: base, merge: alone.merges[i]!, known: undefined })),
+      ...behind.map(({ id }, i) => ({ a: byId.get(id)!, b: base, merge: alone.merges[i]!, known: undefined })),
       ...pairs.map(({ a, b }, i) => {
         const raw = !placed.get(a.id) || !placed.get(b.id);
         return { a, b, merge: together.merges[i]!, known: raw ? new Set([a, b].flatMap((side) => stopped.get(side.id) ?? [])) : undefined };
@@ -358,6 +402,7 @@ export class Branches {
     project: string,
     known: ReadonlyMap<string, BranchRow>,
     seen: readonly Seen[],
+    merged: ReadonlySet<string>,
     found: ReadonlyArray<{ a: Side; b: Side; f: Finding }>,
     failed: ReadonlySet<string>,
     now: number,
@@ -398,7 +443,7 @@ export class Branches {
           $commit: s.head.commit,
           $tree: s.head.tree,
           $base: s.change.base,
-          $files: s.change.files.length,
+          $files: state === "merged" ? (row?.files ?? 0) : s.change.files.length,
           $work: work,
           $committed: s.head.at,
           $now: now,
@@ -407,8 +452,9 @@ export class Branches {
       }
       // One that is deleted, or isn't compared any more, keeps its row and its history. One written since this look
       // began was registered meanwhile: the next look sees it.
+      const stays = (row: BranchRow) => row.state === "gone" || (row.state === "merged" && merged.has(row.ref));
       for (const row of before.values())
-        if (!current.has(row.id) && row.state !== "gone" && known.get(row.ref)?.seen_at === row.seen_at) {
+        if (!current.has(row.id) && !stays(row) && known.get(row.ref)?.seen_at === row.seen_at) {
           this.db.prepare("UPDATE development_branches SET state = 'gone', session = NULL, source = 'unknown', completed = NULL WHERE id = ?").run(row.id);
           changed = true;
         }
@@ -425,6 +471,7 @@ export class Branches {
   ): boolean {
     let changed = false;
     const tells = this.deps.projects.of(project).mode === "coordinate";
+    const leaders = this.leaders(project);
     const degree = new Map<string, number>();
     for (const { a, b, f } of found) if (f.kind === "conflict") for (const { id } of [a, b]) degree.set(id, (degree.get(id) ?? 0) + 1);
     const refIds = new Map([...current.values()].map((s) => [s.head.ref, s.id]));
@@ -454,6 +501,8 @@ export class Branches {
       const paths = JSON.stringify(f.paths.slice(0, PATHS_SHOWN));
       const working = Number([s, t].some((x) => x?.working));
       const id = row?.id ?? `do-${randomUUID().slice(0, 12)}`;
+      // Each time it turns from the one into the other is told anew.
+      const turn = !row ? 0 : Number(row.turn) + Number(row.kind !== f.kind);
       const told = new Set<string>(row?.kind === f.kind ? JSON.parse(row.told) : []);
       const news = f.paths.some((p) => !told.has(p.path));
       const allTold = JSON.stringify([...new Set([...told, ...f.paths.map((p) => p.path)])].slice(0, 500));
@@ -467,12 +516,11 @@ export class Branches {
       else
         this.db
           .prepare(
-            "UPDATE development_overlaps SET kind = ?, one_commit = ?, other_commit = ?, working = ?, paths = ?, count = ?, told = ?, first = ?, why = ?, at = ? WHERE id = ?",
+            "UPDATE development_overlaps SET kind = ?, turn = ?, one_commit = ?, other_commit = ?, working = ?, paths = ?, count = ?, told = ?, first = ?, why = ?, at = ? WHERE id = ?",
           )
-          .run(f.kind, one.commit, other.commit, working, paths, f.paths.length, allTold, first, why, now, id);
+          .run(f.kind, turn, one.commit, other.commit, working, paths, f.paths.length, allTold, first, why, now, id);
       if (!row || row.kind !== f.kind || row.paths !== paths) changed = true;
-      if (row?.kind === "conflict" && f.kind === "overlap") this.deps.notices.withdraw(id);
-      if (!tells || !news) continue;
+      if (row && row.kind !== f.kind) this.deps.notices.withdraw(id);
       const refs = [s.head.ref, t?.head.ref ?? null];
       const facts = {
         branches: refs,
@@ -481,10 +529,12 @@ export class Branches {
         count: f.paths.length,
         uncommitted: !!working,
       };
-      const order = { first: first ? current.get(first)!.head.ref : null, why };
-      const key = `${f.kind}:${id}:${told.size}`;
+      const all = { ...facts, order: { first: first ? current.get(first)!.head.ref : null, why } };
+      // One nobody has read yet says what is so now, and not what was when it was written.
+      if (row && row.kind === f.kind) this.deps.notices.renew(id, f.kind, all);
+      if (!tells || !news) continue;
       const sessions = [s.session, t?.session ?? null];
-      this.deps.notices.tell(project, f.kind === "conflict" ? [...sessions, ...this.leaders(project)] : sessions, f.kind, id, key, { ...facts, order });
+      this.deps.notices.tell(project, f.kind === "conflict" ? [...sessions, ...leaders] : sessions, f.kind, id, `${f.kind}:${id}:${turn}:${told.size}`, all);
     }
     for (const [name, row] of open)
       if (!still.has(name)) {
@@ -672,17 +722,7 @@ const pairKey = (a: string, b: string) => (!a || !b ? `${a || b} ` : a < b ? `${
 /** Whether somebody used git in a checkout within a day, by its own index file: two reads, and no command. */
 function indexTouched(checkout: CheckoutAt, now: number): boolean {
   try {
-    const its = join(checkout.path, ".git");
-    // A linked checkout's .git is a file that names its own folder in the repository.
-    const folder = statSync(its).isDirectory()
-      ? its
-      : resolve(
-          checkout.path,
-          readFileSync(its, "utf8")
-            .replace(/^gitdir: /, "")
-            .trim(),
-        );
-    return now - statSync(join(folder, "index")).mtimeMs < AT_WORK_MS;
+    return now - statSync(join(gitFolder(checkout.path), "index")).mtimeMs < AT_WORK_MS;
   } catch {
     return false;
   }

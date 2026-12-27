@@ -6,7 +6,7 @@ import { AGAIN_MS } from "../src/development/ci.ts";
 import { classify, type Known, type Outcome, readLog } from "../src/development/ci-rules.ts";
 import { repositoryOf } from "../src/development/ci-github.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
-import { FakeGithub, fails, type Job, passes } from "./development-github.ts";
+import { FakeGithub, fails, gathers, type Job, jobId, passes } from "./development-github.ts";
 import { development } from "./development-world.ts";
 
 const WORKER = "claude:worker";
@@ -143,10 +143,89 @@ test("a run that is asked for again and never answers holds its failure back for
   await w.pass();
   assert.deepEqual(w.told(), []);
   w.later(AGAIN_MS);
-  // Its second attempt hangs. The first one's failure is still what is known.
-  w.github.now(w.github.runs.at(-1)!, [{ ...fails("tests", "a"), conclusion: "cancelled" }]);
+  // Its second attempt still hangs. The first one's failure is what is known.
   await w.pass();
-  assert.deepEqual(w.told().length, 1);
+  assert.deepEqual(w.told(), [`ci-failed regression ${w.head().slice(0, 7)}`]);
+  await w.pass();
+  assert.deepEqual(w.told(), []);
+  w.github.now(w.github.runs.at(-1)!, [passes()]);
+  await w.pass();
+  assert.deepEqual([w.failure().class, w.failure().state], ["flaky", "excused"], "what it says in the end still counts");
+});
+
+test("a run in which several jobs failed is run again once, whosever branches it is of, and only while the owner still lets it", async (t) => {
+  const w = await world(t, { reruns: 1 });
+  w.repo.git(["branch", "twin", "feature"]);
+  await w.branches.register(w.caller("claude:twin"), { branch: "twin" });
+  w.github.run(w.main(), [passes("a"), passes("b")]);
+  const asked = () => w.github.calls.filter((c) => c.includes("rerun-failed-jobs")).length;
+  const run = w.github.run(w.head(), [fails("a", "one"), fails("b", "two"), { name: "slow" }]);
+  w.github.onAgain = () => [fails("a", "one"), fails("b", "two"), passes("slow")];
+  await w.pass();
+  assert.deepEqual([asked(), w.told()], [0, []], "one that is still running can't be run again");
+  w.github.now(run, [fails("a", "one"), fails("b", "two"), passes("slow")]);
+  for (let i = 0; i < 4; i++) await w.pass();
+  assert.deepEqual([asked(), run.attempts.length, w.told().length, w.told("claude:twin").length], [1, 2, 2, 2]);
+
+  // The owner turns it off between the decision and the request.
+  w.push([fails("a", "one")]);
+  const { project: _, revision, ...settings } = w.projects.of(w.repo.path);
+  const settle = w.ci.settle.bind(w.ci);
+  w.ci.settle = (...args) => {
+    const again = settle(...args);
+    if (again.length) w.projects.save(w.repo.path, { ...settings, reruns: 0 }, revision);
+    return again;
+  };
+  for (let i = 0; i < 3; i++) await w.pass();
+  assert.deepEqual([asked(), w.told().length], [1, 1], "nothing is asked, and the failure is told as it is");
+});
+
+test("where agents only are observed, no run is ever asked for again", async (t) => {
+  const w = await world(t, { reruns: 1 });
+  const { project: _, revision, ...settings } = w.projects.of(w.repo.path);
+  w.projects.save(w.repo.path, { ...settings, mode: "observe" }, revision);
+  w.github.run(w.main(), [passes()]);
+  w.github.run(w.head(), [fails("tests", "a")]);
+  for (let i = 0; i < 3; i++) await w.pass();
+  assert.deepEqual([w.github.calls.filter((c) => c.includes("rerun")).length, w.failure().class, w.told()], [0, "regression", []]);
+});
+
+test("a test that fails now and then, at one commit after another, is told of only so often", async (t) => {
+  const w = await world(t, { corrections: 3 });
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  const said: string[] = [];
+  let leader = 0;
+  for (let i = 0; i < 8; i++) {
+    const { run } = w.push([fails("tests", "sometimes")]);
+    await w.pass();
+    said.push(...w.told().map((s) => s.split(" ")[0]!));
+    // The leader isn't there at first: what was withdrawn before they looked wasn't told to them.
+    if (i > 4) leader += w.told(LEAD).length;
+    w.github.again(run!, [passes()]);
+    await w.pass();
+    w.told();
+  }
+  assert.deepEqual(said, ["ci-failed", "ci-failed", "ci-failed", "ci-escalated"]);
+  assert.equal(leader, 1);
+});
+
+test("a request that fails in the middle loses nothing that was read before it, and every page of the jobs is read", async (t) => {
+  const w = await world(t);
+  w.repo.branch("other", { "two.txt": "2\n" });
+  await w.branches.register(w.caller("claude:other"), { branch: "other" });
+  w.github.run(w.main(), [passes()]);
+  const first = w.github.run(w.head(), [...Array.from({ length: 130 }, (_, i) => passes(`part ${i}`)), fails("tests", "a")]);
+  const second = w.github.run(w.repo.head("other"), [fails("tests", "b")]);
+  // The newest is read first. The one after it is refused once.
+  let refused = 0;
+  w.github.refuses = (request) => (request.includes(`/runs/${first.id}/jobs`) && refused++ === 0 ? "HTTP 502" : null);
+  await w.pass();
+  assert.deepEqual([refused, w.told("claude:other")], [1, []], String(second.id));
+  w.later(60_000);
+  await w.pass();
+  assert.deepEqual([w.told().length, w.told("claude:other").length], [1, 1]);
+  assert.equal(w.ci.summary(w.repo.path, w.head())!.passed, 130);
 });
 
 test("a result of a commit the branch has left tells nobody anything", async (t) => {
@@ -166,10 +245,17 @@ test("a job that only repeats that others failed isn't a failure of its own, and
   w.repo.branch("other", { "two.txt": "2\n" });
   await w.branches.register(w.caller("claude:other"), { branch: "other" });
   w.github.run(w.main(), [passes(), passes("check")]);
-  w.github.run(w.head(), [fails("tests", "a"), { ...fails("check"), from: 90, to: 95 }]);
+  w.github.run(w.head(), [fails("tests", "a"), gathers()]);
   w.github.run(w.repo.head("other"), [passes(), passes("check")]);
   await w.pass();
   assert.deepEqual([w.ci.view(w.repo.path).map((f) => f.check), w.told("claude:other")], [[TESTS], []]);
+  // One that only had to wait for a machine, and says nothing anybody could read, is a failure of its own.
+  w.github.run(w.repo.head("other"), [fails("tests", "b"), { ...fails("package"), from: 90, to: 95 }]);
+  await w.pass();
+  assert.deepEqual(
+    w.told("claude:other").map((s) => s.split(" ")[0]),
+    ["ci-failed", "ci-failed"],
+  );
 });
 
 test("a restart in the middle tells nothing twice and asks for no second run", async (t) => {
@@ -207,7 +293,7 @@ test("a log that is gone holds up no other, and a pull request is linked to its 
   ];
   w.github.run(w.main(), [passes("a"), passes("b")]);
   const run = w.github.run(w.head(), [fails("a", "lost"), fails("b", "kept")]);
-  w.github.lost.add(String(run.id * 1000));
+  w.github.lost.add(String(jobId(run, 0, 0)));
   for (let i = 0; i < 4; i++) await w.pass();
   assert.deepEqual(
     w.ci
@@ -247,6 +333,8 @@ for (const [what, run, known, expected] of [
   ["the target fails the same", {}, { target: target(false) }, "pre-existing"],
   ["the target fails another test", { evidence: ["a", "b"] }, { target: target(false, { evidence: ["b"] }) }, "regression"],
   ["the target fails, and nothing says at what", {}, { target: target(false, { evidence: [] }) }, "unknown"],
+  ["both fail, and neither says at what", { evidence: [] }, { target: target(false, { evidence: [] }) }, "unknown"],
+  ["neither log was read", { evidence: null, step: null }, { target: target(false, { evidence: null, step: null }) }, "unknown"],
   ["the target passes", {}, { target: target(true) }, "regression"],
   ["it ran out of time", { conclusion: "timed_out" }, { target: target(true) }, "unknown"],
   ["the target has no result", {}, {}, "unknown"],
@@ -262,7 +350,13 @@ test("a log gives the names of what failed, without colours, times or the runner
     "2026-12-27T06:36:36.8469007Z src/a.ts(3,4): error TS2322: Type 'string' is not assignable",
     "2026-12-27T06:36:36.8469007Z ##[error]Process completed with exit code 1.",
   ].join("\n");
-  assert.deepEqual(readLog(log), { named: ["adds two numbers", "src/a.ts(3,4): error TS2322: Type 'string' is not assignable"], machine: null });
+  assert.deepEqual(readLog(log), {
+    named: ["adds two numbers", "src/a.ts(3,4): error TS2322: Type 'string' is not assignable"],
+    machine: null,
+    repeats: false,
+  });
+  assert.equal(readLog(gathers().log!).repeats, true);
+  assert.equal(readLog("##[group]Run npm test\n##[endgroup]\nafter a failure").repeats, false);
   assert.equal(readLog("npm error code ECONNRESET\n##[error]Process completed with exit code 1.").machine, "npm error code ECONNRESET");
 });
 

@@ -1,6 +1,7 @@
 // Conflict detection (src/development/branches.ts, overlap.ts, git.ts) on real Git repositories: what is an overlap and
 // what a conflict, whose a branch is, who is told what, and that nothing of the project is ever written.
 import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Branches, RECENT_MS } from "../src/development/branches.ts";
@@ -252,6 +253,140 @@ test("a branch that is behind isn't blamed for what the target changed, nor is t
   // Both changed the file, which is all that is known of the two until the first is brought up to date.
   const found = overlaps.map((o) => [o.kind, ...[ref(o.one), ref(o.other)].sort()].join(" "));
   assert.deepEqual(found.sort(), ["conflict behind main", "overlap behind newer"]);
+});
+
+test("two branches meet in a file the target renamed, one under its old name and one under the new", async (t) => {
+  const w = world(t, { "old/a.txt": lines(), "old/b.txt": lines(), "src/one.txt": lines(), "z.txt": "z\n" });
+  w.repo.branch("before", { "src/one.txt": lines({ 5: "before" }) });
+  w.repo.branch("adds", { "old/new.txt": lines({ 5: "adds" }) });
+  w.repo.git(["mv", "src/one.txt", "src/two.txt"]);
+  w.repo.git(["mv", "old", "moved"]);
+  w.repo.commit({}, "Main renames a file and a folder");
+  w.repo.branch("after", { "src/two.txt": lines({ 5: "after" }) });
+  w.repo.branch("beside", { "src/two.txt": lines({ 18: "beside" }) });
+  w.repo.branch("there", { "moved/new.txt": lines({ 5: "there" }) });
+  await w.branches.observe(w.repo.path);
+  const { branches, overlaps } = w.branches.view(w.repo.path);
+  const ref = (id: string | null) => branches.find((b) => b.id === id)?.ref ?? "main";
+  const found = overlaps.map((o) => [o.kind, ...[ref(o.one), ref(o.other)].sort(), ...paths(o)].join(" ")).sort();
+  assert.deepEqual(found, [
+    "conflict adds main moved/new.txt", // Git leaves it to a person whether the file belongs in the folder's new place
+    "conflict after before src/two.txt",
+    "overlap adds there moved/new.txt",
+    "overlap after beside src/two.txt",
+    "overlap before beside src/two.txt",
+  ]);
+});
+
+test("a branch that was merged stays merged at every later look, also when it was only moved forward", async (t) => {
+  const w = world(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("nobody", { "src/b.txt": lines({ 5: "nobody" }) });
+  await w.branches.register(w.caller(ALPHA), { branch: "one" });
+  await w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  await w.branches.observe(w.repo.path);
+  w.repo.git(["merge", "-q", "--ff-only", "one"]);
+  w.repo.git(["merge", "-q", "--no-ff", "-m", "Merge nobody", "nobody"]);
+  const states = () => ["one", "nobody"].map((ref) => w.branches.row(w.repo.path, ref)!.state);
+  for (const look of [1, 2, 3]) {
+    await w.branches.observe(w.repo.path);
+    assert.deepEqual(states(), ["merged", "merged"], `look ${look}`);
+  }
+  w.repo.commit({ "src/a.txt": lines({ 5: "one", 9: "more" }) }, "More", join(w.repo.root, "worktrees", "one"));
+  await w.branches.observe(w.repo.path);
+  assert.deepEqual(states(), ["active", "merged"], "new commits are new work");
+});
+
+test("an unread notice says what is so now, and a conflict that comes back is told again", async (t) => {
+  const w = world(t);
+  const one = w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await w.branches.register(w.caller(ALPHA), { branch: "one" });
+  await w.branches.observe(w.repo.path);
+  w.repo.commit({ "src/a.txt": lines({ 5: "one again" }) }, "Still in conflict", one);
+  await w.branches.observe(w.repo.path);
+  const [first, ...others] = w.told(ALPHA);
+  assert.deepEqual([first!.kind, others.length], ["conflict", 0]);
+  assert.ok((first!.facts.commits as string[]).includes(w.repo.head("one")), "at the commit it is at now");
+  w.repo.commit({ "src/a.txt": lines({ 18: "one, elsewhere" }) }, "Out of its way", one);
+  await w.branches.observe(w.repo.path);
+  assert.deepEqual(
+    w.told(ALPHA).map((n) => n.kind),
+    ["overlap"],
+  );
+  w.repo.commit({ "src/a.txt": lines({ 5: "one, back" }) }, "In its way again", one);
+  await w.branches.observe(w.repo.path);
+  assert.deepEqual(
+    w.told(ALPHA).map((n) => n.kind),
+    ["conflict"],
+    "it is another conflict than the one that was resolved",
+  );
+  await w.branches.observe(w.repo.path);
+  assert.deepEqual(w.told(ALPHA), []);
+});
+
+test("no program a repository's settings, attributes or hooks name is ever started", async (t) => {
+  const w = world(t, { ".gitattributes": "*.big filter=mark\n*.txt merge=mark\n", "src/a.txt": lines(), "one.big": "a pointer\n" });
+  const one = w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const two = w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  const ran = join(w.data, "ran");
+  mkdirSync(ran);
+  const mark = (name: string) => `echo ran > "${join(ran, name).replaceAll("\\", "/")}"`;
+  for (const [name, command] of Object.entries({
+    ...{ "filter.mark.clean": `${mark("clean")}; cat`, "filter.mark.smudge": `${mark("smudge")}; cat`, "filter.mark.required": "true" },
+    ...{ "merge.mark.driver": `${mark("driver")}; false`, "core.fsmonitor": mark("monitor"), "gpg.program": mark("signature"), "log.showSignature": "true" },
+  }))
+    w.repo.git(["config", name, command]);
+  // As every hook there is, in the project's own folder and where its settings say.
+  for (const hook of ["post-checkout", "post-index-change", "reference-transaction", "post-commit"]) {
+    const path = join(w.repo.path, ".git", "hooks", hook);
+    mkdirSync(join(w.repo.path, ".git", "hooks"), { recursive: true });
+    writeFileSync(path, `#!/bin/sh\n${mark(hook)}\n`);
+    chmodSync(path, 0o755);
+  }
+  w.session(ALPHA, one);
+  w.session(BETA, two);
+  for (const at of [one, two]) w.repo.write({ "one.big": `content of ${at}\n`, "src/a.txt": lines({ 5: at }) }, at);
+  const look = await w.branches.observe(w.repo.path);
+  const place = join(w.data, "checkout");
+  await w.source.checkout(w.repo.head("one"), place);
+  const { overlaps } = w.branches.view(w.repo.path);
+  assert.deepEqual(
+    ["clean", "smudge", "driver", "monitor", "signature", "post-checkout", "post-index-change", "reference-transaction", "post-commit"].filter((n) =>
+      existsSync(join(ran, n)),
+    ),
+    [],
+  );
+  assert.deepEqual([look.conflicts, overlaps.length, paths(overlaps[0]!)], [1, 1, ["src/a.txt"]], "and the evidence is there without them");
+  // What only the filter could read isn't guessed at: both changed that file, and that is all that is said of it.
+  for (const [i, at] of [one, two].entries()) w.repo.write({ "src/a.txt": lines({ [i ? 18 : 3]: at }) }, at);
+  await w.branches.observe(w.repo.path);
+  const [found] = w.branches.view(w.repo.path).overlaps;
+  assert.deepEqual([found!.kind, paths(found!).sort()], ["overlap", ["one.big", "src/a.txt"]]);
+  assert.equal(existsSync(join(ran, "clean")), false);
+});
+
+test("a store that was left half made is completed, and has the project's settings of today and no others", async (t) => {
+  const w = world(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  // As an engine leaves it that is killed between making the folder and writing what belongs in it.
+  mkdirSync(w.source.store, { recursive: true });
+  await w.source.prepare();
+  rmSync(join(w.source.store, "objects", "info", "alternates"));
+  writeFileSync(join(w.source.store, "config"), "[core]\n\tbare = true\n\thooksPath = somewhere\n");
+  w.repo.git(["config", "core.ignorecase", "true"]);
+  const next = new GitRepository(w.repo.path, w.data);
+  assert.equal((await next.changes([w.repo.head("one")], w.repo.head("main")))[0]!.files.length, 1);
+  const settings = await next.own(["config", "--local", "--list", "--name-only"]);
+  assert.doesNotMatch(settings, /hookspath/i);
+  assert.match(settings, /ignorecase/i);
+});
+
+test("the attributes of any folder are part of the rules a merge was made under", async (t) => {
+  const w = world(t);
+  const before = await w.source.rules(w.repo.head("main"));
+  w.repo.commit({ "src/.gitattributes": "a.txt -merge\n" }, "One in a folder");
+  assert.notEqual(await w.source.rules(w.repo.head("main")), before);
 });
 
 test("evidence is kept by commit: a second look, also by a restarted engine, asks Git for no merge", async (t) => {

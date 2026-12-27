@@ -4,15 +4,15 @@
 //
 // A failure is one row for one check of one branch, through all its corrections. Its worker is told once for each commit
 // that failed. A correction counts only once a run of the new commit says so. After as many failed corrections as the
-// owner allows it is escalated, and its worker is told no more: that count goes on if the same check fails again after it
-// was corrected, so two failures can't take turns for ever. A run of a commit the branch has left never tells anybody
-// anything.
+// owner allows it is escalated, and its worker is told no more. That count goes on whenever the same check fails again
+// after its worker was told of it, corrected or not: so neither two failures that take turns nor a test that fails now and
+// then can go on for ever. A run of a commit the branch has left never tells anybody anything.
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
 import { writeTransaction } from "../transaction.ts";
 import type { BranchRow, Branches } from "./branches.ts";
-import { classify, follows, type Known, type Outcome, readLog } from "./ci-rules.ts";
+import { classify, follows, type Known, type Log, type Outcome, readLog } from "./ci-rules.ts";
 import { sideBySide } from "./git.ts";
 import type { Notices } from "./notices.ts";
 import type { DevelopmentProjects } from "./settings.ts";
@@ -38,7 +38,7 @@ export interface CiSource {
   readonly id: string;
   /** The runs of these commits that are new or changed since it was last asked. */
   runs(project: string, commits: readonly string[]): Promise<CiRun[]>;
-  log(project: string, run: CiRun): Promise<{ named: string[]; machine: string | null }>;
+  log(project: string, run: CiRun): Promise<Log>;
   /** Runs what failed of a run again. */
   again?(project: string, run: Pick<CiRun, "run">): Promise<void>;
   /** The open pull requests, by their branches. */
@@ -47,11 +47,11 @@ export interface CiSource {
   forget(): void;
 }
 
-/** A result of the owner's own checks, from an integration. */
+/** A result of one of the owner's own checks, from an integration. */
 export interface LocalResult {
   commit: string;
+  /** The check's id: what it is called may change, and two may be called the same. */
   check: string;
-  label: string;
   passed: boolean;
   tail: string;
 }
@@ -60,7 +60,9 @@ export interface LocalResult {
 const LOGS = 40;
 const AT_ONCE = 5;
 const LOG_TRIES = 3;
-/** A run that was asked for again is waited for this long, and then its failure is told as it is. */
+/** How much of what a failure names is told. */
+const TOLD = 12;
+/** A run that was asked for again, by the engine or by anybody, is waited for this long. Then its failure is told as it is. */
 export const AGAIN_MS = 15 * 60_000;
 /** After an error a source is left alone for a while, twice as long each time. */
 const REST_MS = 60_000;
@@ -78,6 +80,7 @@ interface RunRow {
   conclusion: string | null;
   step: string | null;
   evidence: string | null;
+  repeats: number;
   machine: string | null;
   url: string | null;
   started_at: number | null;
@@ -99,13 +102,11 @@ interface FailureRow {
   evidence: string;
   url: string | null;
   corrections: number;
-  reruns: number;
-  rerun_at: number | null;
   state: FailureView["state"];
   opened_at: number;
   at: number;
 }
-type Again = { source: string; run: string; failure: string };
+type Again = { source: string; run: string; attempt: number; failure: string };
 
 const outcome = (r: RunRow): Outcome => ({
   ...{ name: r.name, commit: r.commit_id, conclusion: r.conclusion, step: r.step, machine: r.machine },
@@ -155,12 +156,29 @@ export class CiMonitor {
     const again = this.settle(project, await this.targetCommit(project));
     for (const ask of again) {
       const source = this.deps.sources.find((s) => s.id === ask.source);
-      await source?.again?.(project, { run: ask.run }).catch((error: Error) => {
-        // It was counted before it was asked, so it is never asked twice. What it was to find out is told as it is.
-        console.error(`[development] couldn't run checks again: ${error.message}`);
-        this.db.prepare("UPDATE development_failures SET rerun_at = 0 WHERE id = ?").run(ask.failure);
-      });
+      let state = "refused";
+      try {
+        // Asked again right before it is done: it changes something at the service, and time has passed.
+        if (this.mayAsk(project, ask)) {
+          await source!.again!(project, { run: ask.run });
+          state = "asked";
+        }
+      } catch (error) {
+        // It was reserved before it was asked, so it is never asked twice. What it was to find out is told as it is.
+        console.error(`[development] couldn't run checks again: ${(error as Error).message}`);
+      }
+      this.db
+        .prepare("UPDATE development_reruns SET state = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ?")
+        .run(state, project, ask.source, ask.run, ask.attempt);
     }
+  }
+
+  /** Whether the owner still lets the engine run failed checks again here, and the branch is still where they failed. */
+  private mayAsk(project: string, ask: Again): boolean {
+    const { mode, github, reruns } = this.deps.projects.of(project);
+    const f = this.failure(ask.failure);
+    const branch = this.open(project).find((r) => r.id === f?.branch);
+    return mode === "coordinate" && github && reruns > 0 && f?.run === ask.run && branch?.commit_id === f.commit_id;
   }
 
   private async targetCommit(project: string): Promise<string | null> {
@@ -206,13 +224,15 @@ export class CiMonitor {
           // The service just answered, so it is this log that is missing: it is asked for a few times, and then done without.
           const tries = (this.unread.get(at) ?? 0) + 1;
           this.unread.set(at, tries);
-          return tries < LOG_TRIES ? null : { named: [], machine: null };
+          return tries < LOG_TRIES ? null : { named: [], machine: null, repeats: false };
         });
         if (!log) return;
         this.unread.delete(at);
         this.db
-          .prepare("UPDATE development_runs SET evidence = ?, machine = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?")
-          .run(JSON.stringify(log.named), log.machine, project, source.id, r.run, r.attempt, r.name);
+          .prepare(
+            "UPDATE development_runs SET evidence = ?, machine = ?, repeats = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?",
+          )
+          .run(JSON.stringify(log.named), log.machine, Number(log.repeats), project, source.id, r.run, r.attempt, r.name);
       });
       const pulls = await source.pulls?.(project);
       if (pulls) {
@@ -235,7 +255,8 @@ export class CiMonitor {
       `INSERT INTO development_runs (project, source, run, attempt, name, commit_id, job, state, conclusion, step, url, started_at, ended_at, at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(project, source, run, attempt, name) DO UPDATE SET state = excluded.state, conclusion = excluded.conclusion, step = excluded.step, job = excluded.job,
-         url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at, at = excluded.at WHERE state = 'pending'`,
+         url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at,
+         at = CASE WHEN state IS excluded.state THEN at ELSE excluded.at END WHERE state = 'pending'`, // since when it is what it is
     );
     writeTransaction(this.db, () => {
       for (const r of runs)
@@ -244,19 +265,20 @@ export class CiMonitor {
     this.deps.onChange?.();
   }
 
-  /** The owner's own checks, as an integration ran them: they count for these very commits, like any other source's. */
+  /**
+   * The owner's own checks, as an integration ran them: they count for these very commits, like any other source's. Inside
+   * the caller's transaction.
+   */
   local(project: string, run: string, results: readonly LocalResult[]): void {
     const now = this.clock();
     const put = this.db.prepare(
       `INSERT OR IGNORE INTO development_runs (project, source, run, attempt, name, commit_id, state, conclusion, evidence, started_at, ended_at, at)
        VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    writeTransaction(this.db, () => {
-      for (const r of results) {
-        const evidence = r.passed ? null : JSON.stringify(readable(r.tail));
-        put.run(...([project, LOCAL, `${run} ${r.commit}`, r.label, r.commit, r.passed ? "passed" : "failed", null, evidence, now, now, now] as const));
-      }
-    });
+    for (const r of results) {
+      const evidence = r.passed ? null : JSON.stringify(readable(r.tail));
+      put.run(...([project, LOCAL, `${run} ${r.commit}`, r.check, r.commit, r.passed ? "passed" : "failed", null, evidence, now, now, now] as const));
+    }
   }
 
   private open(project: string): BranchRow[] {
@@ -276,6 +298,20 @@ export class CiMonitor {
     return by;
   }
 
+  /**
+   * What stands while a check runs again: nothing yet, until that is overdue. Then what the attempt before it said: one
+   * that hangs doesn't take it back.
+   */
+  private standing(project: string, run: RunRow, now: number): RunRow {
+    if (run.state !== "pending" || run.attempt < 2 || now - run.at < AGAIN_MS) return run;
+    const before = this.db
+      .prepare(
+        "SELECT * FROM development_runs WHERE project = ? AND source = ? AND run = ? AND name = ? AND attempt < ? AND state IN ('passed', 'failed') ORDER BY attempt DESC LIMIT 1",
+      )
+      .get(project, run.source, run.run, run.name, run.attempt) as RunRow | undefined;
+    return before ?? run;
+  }
+
   /** Every branch by the runs of the commit it is at. Gives the runs that are to be made again, each counted already. */
   settle(project: string, target: string | null): Again[] {
     let changed = false;
@@ -292,19 +328,17 @@ export class CiMonitor {
         changed = true;
       }
       for (const branch of this.open(project)) {
-        const latest = this.latest(project, branch.commit_id);
+        const latest = new Map([...this.latest(project, branch.commit_id)].map(([name, run]) => [name, this.standing(project, run, now)] as const));
         const failures = new Map(this.failures(project, branch.id).map((f) => [`${f.source}\0${f.name}`, f]));
         for (const [name, f] of failures) {
           const run = latest.get(name);
           if (run?.state === "passed") {
             const same = f.commit_id === branch.commit_id;
-            this.close(
-              f,
-              same ? "excused" : "verified",
-              same ? "The same commit passed when it was run again." : `Commit ${branch.commit_id.slice(0, 8)} passes it.`,
-              same && f.class !== "infrastructure" ? "flaky" : f.class,
-            );
-            this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky: same });
+            // Another run of the same commit may have been on another target: only another attempt is the very same code.
+            const flaky = same && run.run === f.run && f.class !== "infrastructure";
+            const why = flaky ? "The same run passed when it was tried again." : `Commit ${branch.commit_id.slice(0, 8)} passes it${same ? " now" : ""}.`;
+            this.close(f, same ? "excused" : "verified", why, flaky ? "flaky" : f.class);
+            this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky });
             changed = true;
           } else if (run?.state !== "failed" && f.commit_id !== branch.commit_id && f.state === "open") {
             this.db.prepare("UPDATE development_failures SET state = 'correcting', at = ? WHERE id = ?").run(now, f.id);
@@ -334,7 +368,7 @@ export class CiMonitor {
   private only(latest: ReadonlyMap<string, RunRow>, run: RunRow): boolean {
     const others = [...latest.values()].filter((r) => r !== run && r.source === run.source && r.run === run.run && r.state === "failed");
     return follows(
-      { startedAt: run.started_at, evidence: run.evidence === null ? null : JSON.parse(run.evidence) },
+      { startedAt: run.started_at, repeats: run.repeats === 1 },
       others.map((r) => ({ endedAt: r.ended_at })),
     );
   }
@@ -352,16 +386,24 @@ export class CiMonitor {
     const now = this.clock();
     const excused = verdict.class === "flaky" || verdict.class === "pre-existing";
     const id = before?.id ?? `df-${randomUUID().slice(0, 12)}`;
-    const values = [run.commit_id, run.run, run.attempt, verdict.class, verdict.why, run.step, JSON.stringify(verdict.evidence), run.url] as const;
+    const values = [
+      run.commit_id,
+      run.run,
+      run.attempt,
+      verdict.class,
+      verdict.why,
+      run.step,
+      JSON.stringify(verdict.evidence.slice(0, TOLD)),
+      run.url,
+    ] as const;
     if (before) {
       const corrected = before.commit_id !== run.commit_id;
       this.db
         .prepare(
           `UPDATE development_failures SET commit_id = ?, run = ?, attempt = ?, class = ?, why = ?, step = ?, evidence = ?, url = ?,
-             corrections = corrections + ?, reruns = CASE WHEN ? THEN 0 ELSE reruns END, rerun_at = NULL,
-             state = CASE WHEN state = 'escalated' THEN state ELSE 'open' END, at = ? WHERE id = ?`,
+             corrections = corrections + ?, state = CASE WHEN state = 'escalated' THEN state ELSE 'open' END, at = ? WHERE id = ?`,
         )
-        .run(...values, Number(corrected), Number(corrected), now, id);
+        .run(...values, Number(corrected), now, id);
       if (excused) this.close(this.failure(id)!, "excused", verdict.why, verdict.class);
     } else
       this.db
@@ -371,10 +413,19 @@ export class CiMonitor {
         )
         .run(
           ...([id, project, branch.id, run.source, run.name, run.commit_id, ...values] as const),
-          // Corrected before, and failing again: the count goes on, so corrections can't undo each other for ever.
-          ...([prior?.state === "verified" ? Number(prior.corrections) + 1 : 0, excused ? "excused" : "open", now, now, excused ? now : null] as const),
+          ...([this.countedOn(prior), excused ? "excused" : "open", now, now, excused ? now : null] as const),
         );
     return excused ? undefined : this.failure(id);
+  }
+
+  /**
+   * The corrections a check that fails anew begins with: those before it, and one more where its worker was told of the
+   * last failure or corrected it. Whether that passed in the end, or was only flaky, a word each time has to end too.
+   */
+  private countedOn(prior: FailureRow | undefined): number {
+    if (!prior) return 0;
+    const told = this.db.prepare("SELECT 1 FROM development_notices WHERE about = ? AND kind = 'ci-failed'").get(prior.id);
+    return Number(prior.corrections) + Number(prior.state === "verified" || !!told);
   }
 
   /** What a failed run means. Where a machine ended it, an earlier attempt of the same run may have said more. */
@@ -416,22 +467,42 @@ export class CiMonitor {
     now: number,
   ): Again[] {
     if (f.state === "escalated") return [];
-    const source = this.deps.sources.find((s) => s.id === f.source);
     if (f.corrections >= settings.corrections) {
-      this.escalate(project, branch, f, leaders, now, `${f.corrections} corrections didn't hold.`);
+      this.escalate(project, branch, f, leaders, now, `It failed again after its worker was told ${f.corrections} times.`);
       return [];
     }
-    if (settings.github && source?.again && f.rerun_at === null && f.reruns < settings.reruns) {
-      this.db.prepare("UPDATE development_failures SET reruns = reruns + 1, rerun_at = ? WHERE id = ?").run(now, f.id);
-      return [{ source: f.source, run: f.run, failure: f.id }];
-    }
-    if (f.rerun_at !== null && now - f.rerun_at < AGAIN_MS) return []; // it may pass yet
+    const again = this.again(project, f, settings, now);
+    if (again === "wait") return [];
+    if (again) return [again];
     if (f.class === "infrastructure") this.escalate(project, branch, f, leaders, now, "No change of the branch corrects this.");
     else {
       const whose = branch.session ? [branch.session] : leaders;
       this.tell(project, whose, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
     }
     return [];
+  }
+
+  /**
+   * Another try of the run it failed in, where the owner allows one: reserved here, once for the whole run, whichever of
+   * its jobs failed and whosever branch it is of. `wait`: one is on its way. Null: there is none to wait for.
+   */
+  private again(project: string, f: FailureRow, settings: ReturnType<DevelopmentProjects["of"]>, now: number): Again | "wait" | null {
+    const asked = this.db
+      .prepare("SELECT attempt, state, at FROM development_reruns WHERE project = ? AND source = ? AND run = ? ORDER BY attempt")
+      .all(project, f.source, f.run) as Array<{ attempt: number; state: string; at: number }>;
+    const last = asked.at(-1);
+    if (last && last.attempt >= f.attempt) return last.state !== "refused" && now - last.at < AGAIN_MS ? "wait" : null;
+    const source = this.deps.sources.find((s) => s.id === f.source);
+    if (settings.mode !== "coordinate" || !settings.github || !source?.again || asked.length >= settings.reruns) return null;
+    const { attempt, open } = this.db
+      .prepare("SELECT max(attempt) AS attempt, sum(state = 'pending') AS open FROM development_runs WHERE project = ? AND source = ? AND run = ?")
+      .get(project, f.source, f.run) as { attempt: number; open: number };
+    // Only a run that has ended can be run again. One that doesn't end holds nothing back for long.
+    if (open) return now - f.at < AGAIN_MS ? "wait" : null;
+    this.db
+      .prepare("INSERT INTO development_reruns (project, source, run, attempt, state, at) VALUES (?, ?, ?, ?, 'reserved', ?)")
+      .run(project, f.source, f.run, attempt, now);
+    return { source: f.source, run: f.run, attempt, failure: f.id };
   }
 
   private escalate(project: string, branch: BranchRow, f: FailureRow, leaders: readonly string[], now: number, why: string) {
@@ -463,9 +534,14 @@ export class CiMonitor {
     more: object,
   ) {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
-    const about = { branch: branch.ref, commit: branch.commit_id, check: f.name, class: f.class, why: f.why };
+    const about = { branch: branch.ref, commit: branch.commit_id, check: this.called(project, f), class: f.class, why: f.why };
     const facts = kind === "ci-verified" ? { ...about, ...more } : { ...about, step: f.step, evidence: JSON.parse(f.evidence), url: f.url, ...more };
     this.deps.notices.tell(project, sessions, kind, f.id, key, facts);
+  }
+
+  /** What a check is called now: one of the owner's own is known by its id. */
+  private called(project: string, f: Pick<FailureRow, "source" | "name">): string {
+    return (f.source === LOCAL && this.deps.projects.of(project).checks.find((c) => c.id === f.name)?.label) || f.name;
   }
 
   private resting(project: string, source: string): boolean {
@@ -498,7 +574,16 @@ export class CiMonitor {
       .prepare("SELECT * FROM development_failures WHERE project = ? ORDER BY closed_at IS NOT NULL, at DESC, id LIMIT 30")
       .all(project) as unknown as FailureRow[];
     return rows.map((f) => ({
-      ...{ id: f.id, branch: f.branch, commit: f.commit_id, check: f.name, step: f.step, class: f.class, why: f.why, evidence: JSON.parse(f.evidence) },
+      ...{
+        id: f.id,
+        branch: f.branch,
+        commit: f.commit_id,
+        check: this.called(project, f),
+        step: f.step,
+        class: f.class,
+        why: f.why,
+        evidence: JSON.parse(f.evidence),
+      },
       ...{ url: f.url, attempt: Number(f.attempt), corrections: Number(f.corrections), state: f.state, at: Number(f.at) },
     }));
   }

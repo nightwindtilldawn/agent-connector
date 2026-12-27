@@ -15,6 +15,7 @@ import { writeTransaction } from "../transaction.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import type { BranchRow, Branches } from "./branches.ts";
 import type { LocalResult } from "./ci.ts";
+import { beyond, readLog } from "./ci-rules.ts";
 import type { Runner } from "./command.ts";
 import type { Ask, Head, Merge, SourceControl } from "./git.ts";
 import type { Notices } from "./notices.ts";
@@ -42,7 +43,10 @@ export interface IntegrationDeps {
   /** This run of the engine. What another run left unfinished is interrupted. */
   engine: string;
   run: Runner;
-  /** What the checks said of single branches' own commits: they count like any other source's (src/development/ci.ts). */
+  /**
+   * What the checks said of single commits by themselves: they count like any other source's (src/development/ci.ts).
+   * Recorded inside the transaction that finishes the integration, so neither is there without the other.
+   */
   checked(project: string, id: string, results: LocalResult[]): void;
   /** The tasks a task waits for. */
   taskNeeds(task: string): readonly string[];
@@ -78,11 +82,39 @@ interface ResolutionRow {
   state: ResolutionView["state"];
   at: number;
 }
+/** Who started one, and whether they still may: asked where it is accepted, and before each command it runs. */
+interface Starter {
+  principal: Principal;
+  session: string | null;
+  /** Throws when they may not, or no longer. */
+  allowed(): void;
+}
 /** A combination of some of the branches on the target. */
 interface Combined {
   refs: string[];
   commit: string;
   tree: string;
+}
+
+/** What an integration works with from its start to its end, as it was when it was accepted. */
+interface Work {
+  /** Each one's outcome is filled in as it goes. */
+  inputs: IntegrationInput[];
+  needs: ReadonlyMap<string, readonly string[]>;
+  checks: readonly CheckCommand[];
+  setup: CheckCommand | null;
+  approved: readonly ResolutionView[];
+}
+const CHANGED = "the checks, an approved resolution or what a branch builds on changed";
+
+/** What a branch builds on, directly or not. */
+function under(needs: ReadonlyMap<string, readonly string[]>, ref: string, found = new Set<string>()): Set<string> {
+  for (const need of needs.get(ref) ?? [])
+    if (!found.has(need)) {
+      found.add(need);
+      under(needs, need, found);
+    }
+  return found;
 }
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -105,31 +137,44 @@ export class IntegrationManager {
 
   /** The owner's own start. Answers at once: the work goes on by itself. */
   start(project: string, refs: unknown = null): Promise<IntegrationView> {
-    return this.begin(project, refs, { kind: "user" }, null);
+    const allowed = () => {
+      if (this.deps.projects.of(project).mode === "off") throw new DevelopmentError("refused", "Development coordination is off in this project.");
+    };
+    return this.begin(project, refs, { principal: { kind: "user" }, session: null, allowed });
   }
 
   /** A start by a session: one the owner designated to lead, or where nobody leads, one whose branch is in it. */
   async startAs(caller: AgentCaller, refs: unknown = null): Promise<IntegrationView> {
     const { project, session } = this.deps.branches.admitted(caller);
-    const leaders = this.deps.branches.leaders(project);
-    const its = this.deps.branches.rows(project).filter((r) => r.session === session && r.source === "registered");
-    // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
-    const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
-    if (!alone && !leaders.includes(session) && (leaders.length || !its.some((r) => r.state === "complete")))
-      throw new DevelopmentError(
-        "refused",
-        leaders.length ? "Only the session that leads here integrates several branches. You can check your own." : "Report your own branch complete first.",
-      );
+    const allowed = (asked: AgentCaller) => {
+      this.deps.branches.admitted(asked);
+      const leaders = this.deps.branches.leaders(project);
+      const its = this.deps.branches.rows(project).filter((r) => r.session === session && r.source === "registered");
+      // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
+      const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
+      if (!alone && !leaders.includes(session) && (leaders.length || !its.some((r) => r.state === "complete")))
+        throw new DevelopmentError(
+          "refused",
+          leaders.length ? "Only the session that leads here integrates several branches. You can check your own." : "Report your own branch complete first.",
+        );
+    };
+    allowed(caller);
     const recent = this.db
       .prepare("SELECT count(*) AS n FROM development_integrations WHERE project = ? AND by_session IS NOT NULL AND at > ?")
       .get(project, this.clock() - 60 * 60_000);
     if (Number(recent?.n) >= PER_HOUR) throw new DevelopmentError("refused", `Sessions start at most ${PER_HOUR} integrations an hour here.`);
-    return this.begin(project, refs, caller.principal, session);
+    // Its request is answered before the checks run: from then on its access is asked about, and not the request's.
+    let asked = caller;
+    const view = await this.begin(project, refs, { principal: caller.principal, session, allowed: () => allowed(asked) }, () => {
+      asked = { principal: caller.principal, integration: caller.integration, request: caller.request };
+    });
+    return view;
   }
 
-  private async begin(project: string, refs: unknown, principal: Principal, session: string | null): Promise<IntegrationView> {
+  private async begin(project: string, refs: unknown, by: Starter, accepted = () => {}): Promise<IntegrationView> {
     if (refs !== null && (!Array.isArray(refs) || !refs.length || !refs.every((r) => typeof r === "string" && BRANCH_NAME.test(r))))
       throw new DevelopmentError("invalid", "Name the branches to integrate.");
+    by.allowed();
     // As they are now, not as the last look saw them.
     await this.deps.branches.observe(project);
     const target = await this.deps.branches.target(project);
@@ -137,14 +182,18 @@ export class IntegrationManager {
     if (!chosen.length) throw new DevelopmentError("refused", "No branch is reported complete.");
     if (chosen.length > MOST_INPUTS) throw new DevelopmentError("invalid", `An integration takes at most ${MOST_INPUTS} branches.`);
     const { inputs, needs } = await this.order(project, target, chosen);
-    const key = this.key(project, target.commit, inputs);
-    // The same commits, checks and resolutions give the same answer: it is there already.
-    const same = this.db
-      .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
-      .get(project, key) as Row | undefined;
-    if (same) return this.shown(same);
+    const terms = this.terms(project, target, inputs);
     const id = `di-${randomUUID().slice(0, 12)}`;
-    writeTransaction(this.db, () => {
+    const same = writeTransaction(this.db, () => {
+      // All of it took a while, and is asked again where it counts: who starts it, and what it was made from.
+      by.allowed();
+      if (this.terms(project, target, inputs).key !== terms.key)
+        throw new DevelopmentError("stale", "The checks, a resolution or what a branch builds on changed just now. Start it again.");
+      // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
+      const same = this.db
+        .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
+        .get(project, terms.key) as Row | undefined;
+      if (same) return same;
       if (this.db.prepare("SELECT 1 FROM development_integrations WHERE project = ? AND ended_at IS NULL").get(project))
         throw new DevelopmentError("refused", "An integration is running in this project.");
       const at = this.clock();
@@ -153,15 +202,24 @@ export class IntegrationManager {
           `INSERT INTO development_integrations (id, project, key, state, target, target_commit, inputs, engine, by_session, at)
            VALUES (?, ?, ?, 'merging', ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, project, key, target.ref, target.commit, JSON.stringify(inputs), this.deps.engine, session, at);
-      new AuditLog(this.db).record(principal, "development-integrate", project, "started", id, at);
+        .run(id, project, terms.key, target.ref, target.commit, JSON.stringify(inputs), this.deps.engine, by.session, at);
+      new AuditLog(this.db).record(by.principal, "development-integrate", project, "started", id, at);
+      return undefined;
     });
+    if (same) return this.shown(same);
+    accepted();
     const stop = new AbortController();
-    const done = this.work(id, project, target, inputs, needs, stop.signal)
+    const still = () => {
+      stop.signal.throwIfAborted();
+      by.allowed();
+      if (this.terms(project, target, inputs).key !== terms.key) throw new DevelopmentError("stale", CHANGED);
+    };
+    const done = this.work(id, project, target, { inputs, needs, ...terms }, stop.signal, still)
       .catch((error: Error) => {
         // Stopped, or something here failed: either way it has no result.
-        if (!stop.signal.aborted) console.error(`[development] integration ${id} failed: ${error.message}`);
-        this.finish(id, "interrupted");
+        const refused = error instanceof DevelopmentError;
+        if (!stop.signal.aborted && !refused) console.error(`[development] integration ${id} failed: ${error.message}`);
+        this.update(id, { state: "interrupted", ended_at: this.clock(), ...(refused ? { stale: error.message } : {}) });
       })
       .finally(() => this.running.delete(project));
     this.running.set(project, { id, stop, done });
@@ -197,15 +255,11 @@ export class IntegrationManager {
       chosen.map((r) => r.commit_id),
       target.commit,
     );
-    const byTask = new Map(rows.flatMap((r) => (r.task ? [[r.task, r] as const] : [])));
     const needs = new Map<string, string[]>();
     for (const [i, row] of chosen.entries()) {
       const own = new Set(changes[i]!.commits);
-      const said = [...(JSON.parse(row.needs) as string[]), ...(row.task ? this.deps.taskNeeds(row.task).flatMap((task) => byTask.get(task)?.ref ?? []) : [])];
       const built = chosen.filter((r) => r !== row && own.has(r.commit_id)).map((r) => r.ref);
-      // What was merged into the target is there already.
-      const open = said.filter((ref) => ref !== row.ref && rows.find((r) => r.ref === ref)?.state !== "merged" && ref !== target.ref);
-      needs.set(row.ref, [...new Set([...open, ...built])]);
+      needs.set(row.ref, [...new Set([...this.said(row, rows, target.ref), ...built])]);
     }
     const conflicts = this.deps.branches.overlaps(project).filter((o) => o.kind === "conflict" && o.other);
     const ids = new Set(chosen.map((r) => r.id));
@@ -231,22 +285,36 @@ export class IntegrationManager {
     return { inputs, needs };
   }
 
-  /** Everything the result depends on. The order follows from it. */
-  private key(project: string, target: string, inputs: ReadonlyArray<{ ref: string; commit: string }>): string {
+  /** What a branch builds on by its session's word, and by the tasks its own task waits for. What was merged is there already. */
+  private said(row: BranchRow, rows: readonly BranchRow[], target: string): string[] {
+    const tasks = new Set(row.task ? this.deps.taskNeeds(row.task) : []);
+    const refs = [...(JSON.parse(row.needs) as string[]), ...rows.flatMap((r) => (r.task && tasks.has(r.task) ? [r.ref] : []))];
+    return [...new Set(refs)].filter((ref) => ref !== row.ref && ref !== target && rows.find((r) => r.ref === ref)?.state !== "merged");
+  }
+
+  /**
+   * What a result goes by, as it is now, and all of it as one key: the target, the commits in their order, what each is
+   * said to build on, the checks, and the resolutions the owner approved for them. What a commit contains follows from it.
+   */
+  private terms(project: string, target: { ref: string; commit: string }, inputs: ReadonlyArray<{ ref: string; commit: string }>) {
     const { checks, setup } = this.deps.projects.of(project);
     const at = new Map(inputs.map((i) => [i.ref, i.commit]));
-    const approved = this.resolutions(project)
-      .filter((r) => r.state === "approved" && r.parts.every((p) => at.get(p.ref) === p.commit))
-      .map((r) => r.commit)
-      .sort();
-    return digest([target, [...at].sort(), checks, setup, approved]);
+    const approved = this.resolutions(project).filter((r) => r.state === "approved" && r.parts.every((p) => at.get(p.ref) === p.commit));
+    const rows = this.deps.branches.rows(project);
+    const needs = inputs.map(({ ref }) => {
+      const row = rows.find((r) => r.ref === ref);
+      return row ? this.said(row, rows, target.ref).sort() : [];
+    });
+    const key = digest([target.commit, [...at], needs, checks, setup, approved.map((r) => r.commit).sort()]);
+    return { checks, setup, approved, key };
   }
 
   // ---- the work ----
 
-  private async work(id: string, project: string, target: Head, inputs: IntegrationInput[], needs: ReadonlyMap<string, string[]>, signal: AbortSignal) {
+  private async work(id: string, project: string, target: Head, on: Work, signal: AbortSignal, still: () => void) {
     const source = this.deps.source(project);
-    const approved = this.resolutions(project).filter((r) => r.state === "approved");
+    // The checks are those its key was made from, to its end: others are another integration's.
+    const { inputs, needs, checks, setup, approved } = on;
     const combined = await this.combine(source, target, inputs, needs, approved, () => {
       signal.throwIfAborted();
       this.update(id, { inputs: JSON.stringify(inputs) });
@@ -254,46 +322,66 @@ export class IntegrationManager {
     await source.keep(`integration/${id}`, combined.commit);
     this.update(id, { inputs: JSON.stringify(inputs), commit_id: combined.commit, tree: combined.tree, state: "checking" });
     signal.throwIfAborted();
-    const { checks, setup } = this.deps.projects.of(project);
     const failures: CheckFailure[] = [];
     if (checks.length && combined.refs.length) {
-      const lab = new Lab(this, { id, source, folder: this.deps.folder, run: this.deps.run, setup, signal });
-      for (const { check, passed } of await lab.all(checks, combined)) {
-        if (passed) continue;
-        for (const cause of await this.causes(lab, source, target, check, combined, needs)) failures.push({ check: check.id, ...cause });
+      const lab = new Lab(this, { id, source, folder: this.deps.folder, run: this.deps.run, setup, signal, still });
+      const some = new Parts(this, source, target, on, combined, lab);
+      for (const { check, passed } of await lab.all(checks, combined))
+        if (!passed) for (const cause of await this.causes(lab, target, check, combined, some)) failures.push({ check: check.id, ...cause });
+      // One whose own failure is still open is tried by itself too. That the whole passes may be another's doing.
+      for (const { ref, name } of this.failing(project)) {
+        const check = checks.find((c) => c.id === name);
+        if (!check || !combined.refs.includes(ref)) continue;
+        const alone = await some.of((r) => r === ref || some.under(ref).has(r));
+        if (alone) await lab.result(check, alone).catch(unlessSpent);
       }
     }
-    signal.throwIfAborted();
+    still();
     const left = inputs.some((i) => i.outcome === "conflict" || i.outcome === "waiting");
-    // A check that also passed on the same tree, or that the target fails without any of them, isn't a failure of theirs.
-    const theirs = failures.filter((f) => f.cause !== "flaky" && f.cause !== "target");
-    // Before it counts as finished: an engine that stops in between finds it interrupted, and records these again.
-    this.deps.checked(project, id, this.ofEach(id, checks, failures, inputs));
-    this.finish(id, theirs.length ? "failed" : left ? "conflict" : "passed", failures, () => this.tell(project, id, theirs, inputs));
-  }
-
-  /** What is known of each branch by itself: all of them pass what the whole passes, and a failure of one's own is its. */
-  private ofEach(id: string, checks: readonly CheckCommand[], failures: readonly CheckFailure[], inputs: readonly IntegrationInput[]): LocalResult[] {
-    const { results } = this.view(id)!;
-    return checks.flatMap(({ id: check, label }): LocalResult[] => {
-      const its = failures.filter((f) => f.check === check);
-      const inside = inputs.filter((i) => i.outcome === "merged" || i.outcome === "resolved");
-      if (!results.some((r) => r.check === check)) return [];
-      if (!its.length) return inside.map(({ commit }) => ({ commit, check, label, passed: true, tail: "" }));
-      return its.flatMap((f) => {
-        const input = f.cause === "branch" && inside.find((i) => i.ref === f.refs[0]);
-        const failed = input && results.findLast((r) => r.check === check && r.passed === false && r.of.includes(input.ref));
-        return failed ? [{ commit: input.commit, check, label, passed: false, tail: failed.tail }] : [];
-      });
+    // Whose it is and whether it passed are two things: a check the target fails too hasn't passed here either.
+    const state = failures.some((f) => f.cause !== "flaky") ? "failed" : left ? "conflict" : "passed";
+    this.update(id, { state, failures: JSON.stringify(failures), ended_at: this.clock() }, () => {
+      // Nothing may have changed since it was asked last, a line ago. Still, it is this transaction that everyone goes by.
+      still();
+      this.deps.checked(project, id, this.ofEach(id, target, on));
+      this.tell(project, id, failures, inputs);
     });
   }
 
+  /** The checks of the owner's that single branches still fail by themselves. */
+  private failing(project: string): Array<{ ref: string; name: string }> {
+    return this.db
+      .prepare(
+        "SELECT b.ref, f.name FROM development_failures f JOIN development_branches b ON b.id = f.branch WHERE f.project = ? AND f.source = 'local' AND f.closed_at IS NULL",
+      )
+      .all(project) as Array<{ ref: string; name: string }>;
+  }
+
+  /**
+   * What was seen of single commits: the target as it is, and a branch on it with what it builds on and nothing else.
+   * What a combination does says nothing of one that is in it: another may have brought what it lacks, or broken it.
+   */
+  private ofEach(id: string, target: Head, { checks, inputs, needs }: Work): LocalResult[] {
+    const { results } = this.view(id)!;
+    const seen = (check: string, refs: ReadonlySet<string>) =>
+      results.findLast((r) => r.check === check && r.passed !== null && r.of.length === refs.size && r.of.every((ref) => refs.has(ref)));
+    return checks.flatMap((check): LocalResult[] =>
+      [
+        { commit: target.commit, refs: new Set<string>() },
+        ...inputs.map((i) => ({ commit: i.commit, refs: new Set([i.ref, ...under(needs, i.ref)]) })),
+      ].flatMap(({ commit, refs }) => {
+        const result = seen(check.id, refs);
+        return result ? [{ commit, check: check.id, passed: result.passed!, tail: result.tail }] : [];
+      }),
+    );
+  }
+
   /** Puts them in one by one. One that can't go in is left out with what needs it, and the others go on. */
-  private async combine(
+  async combine(
     source: SourceControl,
     target: Head,
     inputs: IntegrationInput[],
-    needs: ReadonlyMap<string, string[]>,
+    needs: ReadonlyMap<string, readonly string[]>,
     approved: readonly ResolutionView[],
     step: () => void,
   ): Promise<Combined> {
@@ -359,58 +447,51 @@ export class IntegrationManager {
    * Whose failure it is. Run again on the same tree first: one that passes now is flaky. Then the target without any of
    * them. Then with ever smaller parts left out (delta debugging, by halves), until none can be: what remains fails as
    * one. The others are tried without it, since a second failure may hide behind the first. Every tree is tried once.
+   *
+   * Where the target fails the check too, only what a combination names beyond that is theirs. What a run that couldn't
+   * be made would have said is never assumed: then it isn't known whose it is.
    */
-  private async causes(
-    lab: Lab,
-    source: SourceControl,
-    target: Head,
-    check: CheckCommand,
-    all: Combined,
-    needs: ReadonlyMap<string, string[]>,
-  ): Promise<Array<Omit<CheckFailure, "check">>> {
-    if (await lab.passes(check, all, true)) return [{ cause: "flaky", refs: [] }];
-    if ((await lab.passes(check, { refs: [], commit: target.commit, tree: target.tree })) === false) return [{ cause: "target", refs: [] }];
-    const inputs = this.view(lab.id)!.inputs.filter((i) => all.refs.includes(i.ref));
-    const approved = this.resolutions(this.row(lab.id)!.project).filter((r) => r.state === "approved");
-    /** What a branch builds on, directly or not. */
-    const under = (ref: string, found = new Set<string>()): Set<string> => {
-      for (const need of needs.get(ref) ?? [])
-        if (!found.has(need)) {
-          found.add(need);
-          under(need, found);
-        }
-      return found;
-    };
-    /** Those of `from` that can go in without `without`: not what builds on one of them. */
-    const less = async (from: readonly string[], without: ReadonlySet<string>): Promise<Combined | null> => {
-      const refs = from.filter((ref) => !without.has(ref) && ![...under(ref)].some((need) => without.has(need)));
-      if (!refs.length) return null;
-      const some = inputs.filter((i) => refs.includes(i.ref)).map((i): IntegrationInput => ({ ...i, outcome: "pending" }));
-      const combined = await this.combine(source, target, some, needs, approved, () => lab.signal.throwIfAborted());
-      return combined.refs.length === refs.length ? combined : null;
-    };
+  private async causes(lab: Lab, target: Head, check: CheckCommand, all: Combined, parts: Parts): Promise<Array<Omit<CheckFailure, "check">>> {
     const found: Array<Omit<CheckFailure, "check">> = [];
-    for (let rest: Combined | null = all; rest; ) {
-      let failing = rest.refs;
-      let sure = true;
-      for (let size = Math.ceil(failing.length / 2); failing.length > 1; size = Math.ceil(size / 2)) {
-        for (let at = 0; at < failing.length && failing.length > 1; ) {
-          const part = await less(failing, new Set(failing.slice(at, at + size)));
-          const passes = part && (await lab.passes(check, part));
-          if (part && passes === null) sure = false;
-          if (part && passes === false) failing = part.refs;
-          else at += size;
+    let rest = all;
+    try {
+      if ((await lab.result(check, all, true)).passed) return [{ cause: "flaky", refs: [] }];
+      const own = await lab.result(check, { refs: [], commit: target.commit, tree: target.tree });
+      /** Whether a combination fails at anything the target doesn't. Null: their output doesn't say. */
+      const worse = async (part: Combined): Promise<boolean | null> => {
+        const { passed, named } = await lab.result(check, part);
+        if (passed || own.passed) return !passed;
+        const more = beyond(named, own.named);
+        return more && more.length > 0;
+      };
+      const first = await worse(all);
+      if (!first) return [{ cause: first === null ? "unknown" : "target", refs: [] }];
+      for (;;) {
+        let failing = rest.refs;
+        let sure = true;
+        for (let size = Math.ceil(failing.length / 2); failing.length > 1; size = Math.ceil(size / 2)) {
+          sure = true; // only what was tried of the last and smallest parts says that none can be left out
+          for (let at = 0; at < failing.length && failing.length > 1; ) {
+            const part = await parts.without(failing, new Set(failing.slice(at, at + size)));
+            const fails = part && part.refs.length > 0 ? await worse(part) : part && false;
+            if (fails === null) sure = false;
+            if (fails) failing = part!.refs;
+            else at += size;
+          }
+          if (size === 1) break;
         }
-        if (size === 1) break;
+        // Of one and what it builds on, it is the one's.
+        const tops = failing.filter((ref) => !failing.some((other) => parts.under(other).has(ref)));
+        if (!sure && tops.length > 1) return [...found, { cause: "unknown", refs: failing }];
+        found.push({ cause: tops.length > 1 ? "together" : "branch", refs: tops });
+        const next = await parts.without(rest.refs, new Set(tops));
+        if (!next?.refs.length || !(await worse(next))) return found;
+        rest = next;
       }
-      // Of one and what it builds on, it is the one's.
-      const tops = failing.filter((ref) => !failing.some((other) => under(other).has(ref)));
-      found.push(sure ? { cause: tops.length > 1 ? "together" : "branch", refs: tops } : { cause: "unknown", refs: failing });
-      if (!sure) break;
-      rest = await less(rest.refs, new Set(tops));
-      if (!rest || (await lab.passes(check, rest)) !== false) break;
+    } catch (error) {
+      unlessSpent(error);
+      return [...found, { cause: "unknown", refs: rest.refs }];
     }
-    return found;
   }
 
   /** One line of what an integration ran. */
@@ -442,11 +523,12 @@ export class IntegrationManager {
     const session = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r.session]));
     const leaders = this.deps.branches.leaders(project);
     for (const f of failures) {
-      // One branch's own failure reaches its worker as any failed check does. This is for the workers and the leader of
-      // what only fails together, or isn't known: somebody has to divide it.
-      if (f.cause === "branch") continue;
+      // One branch's own failure reaches its worker as any failed check does.
+      if (f.cause === "flaky" || f.cause === "branch") continue;
+      // What only fails together is its workers' to divide. Where nobody knows whose it is, whoever leads finds out.
       const whose = f.refs.map((ref) => session.get(ref) ?? null);
-      this.deps.notices.tell(project, [...whose, ...leaders], "integration-failed", id, `integration:${key}:${f.check}`, { integration: id, ...f });
+      const told = f.cause === "together" || !leaders.length ? [...whose, ...leaders] : leaders;
+      this.deps.notices.tell(project, told, "integration-failed", id, `integration:${key}:${f.check}`, { integration: id, ...f });
     }
     for (const i of inputs.filter((i) => i.outcome === "conflict")) {
       const whose = [i.ref, ...(i.against ? [i.against] : [])].map((ref) => session.get(ref) ?? null);
@@ -464,9 +546,6 @@ export class IntegrationManager {
       if (Number(changes)) also?.();
     });
     this.deps.onChange?.();
-  }
-  private finish(id: string, state: IntegrationState, failures: readonly CheckFailure[] = [], also?: () => void) {
-    this.update(id, { state, failures: JSON.stringify(failures), ended_at: this.clock() }, also);
   }
 
   // ---- whether it still counts ----
@@ -501,8 +580,8 @@ export class IntegrationManager {
               ? typeof said === "string"
                 ? said
                 : `${which.ref} moved on`
-              : this.key(project, target.commit, inputs) !== row.key
-                ? "the checks or the approved resolutions changed"
+              : this.terms(project, { ref: row.target, commit: target.commit }, inputs).key !== row.key
+                ? CHANGED
                 : null;
         if (!why) continue;
         this.db.prepare("UPDATE development_integrations SET stale = ? WHERE id = ?").run(why, row.id);
@@ -575,7 +654,7 @@ export class IntegrationManager {
     if (!merge || "failed" in merge) throw new DevelopmentError("stale", "Git can no longer merge the two.");
     const [changed] = await source.differences([[merge.tree, named.tree]]);
     const asked = new Set("conflicts" in merge ? merge.conflicts.map((c) => c.path) : []);
-    const files = changed!.map(({ path }) => ({ path, asked: asked.has(path) }));
+    const files = changed!.files.map(({ path }) => ({ path, asked: asked.has(path) }));
     const id = `dr-${randomUUID().slice(0, 12)}`;
     await source.keep(`resolution/${id}`, named.commit);
     const made = writeTransaction(this.db, () => {
@@ -660,6 +739,32 @@ export class IntegrationManager {
   }
 }
 
+/** Smaller combinations of the branches that went in, on the same target and under the same approvals. */
+class Parts {
+  private readonly o: { manager: IntegrationManager; source: SourceControl; target: Head; on: Work; all: Combined; lab: Lab };
+
+  constructor(manager: IntegrationManager, source: SourceControl, target: Head, on: Work, all: Combined, lab: Lab) {
+    this.o = { manager, source, target, on, all, lab };
+  }
+
+  under(ref: string): Set<string> {
+    return under(this.o.on.needs, ref);
+  }
+
+  /** The named ones alone. Null: they can't be put together without others. */
+  async of(wanted: (ref: string) => boolean): Promise<Combined | null> {
+    const { manager, source, target, on, all, lab } = this.o;
+    const some = on.inputs.filter((i) => all.refs.includes(i.ref) && wanted(i.ref)).map((i): IntegrationInput => ({ ...i, outcome: "pending" }));
+    const combined = await manager.combine(source, target, some, on.needs, on.approved, lab.still);
+    return combined.refs.length === some.length ? combined : null;
+  }
+
+  /** Those of `from` that can go in without `without`: not what builds on one of them. */
+  without(from: readonly string[], without: ReadonlySet<string>): Promise<Combined | null> {
+    return this.of((ref) => from.includes(ref) && !without.has(ref) && ![...this.under(ref)].some((need) => without.has(need)));
+  }
+}
+
 interface LabOptions {
   id: string;
   source: SourceControl;
@@ -667,22 +772,38 @@ interface LabOptions {
   run: Runner;
   setup: CheckCommand | null;
   signal: AbortSignal;
+  /** Throws when nothing more may be started. */
+  still(): void;
+}
+/** An integration ran as often as it may. What it didn't find out isn't known. */
+class Spent extends Error {}
+const unlessSpent = (error: unknown): void => {
+  if (!(error instanceof Spent)) throw error;
+};
+const who = (check: CheckCommand, { refs }: Pick<Combined, "refs">) => [check.id, ...[...refs].sort()].join("\0");
+interface Seen {
+  passed: boolean;
+  /** What its output names. */
+  named: string[];
+  tail: string;
 }
 /** Runs checks on trees, each in a new checkout that is gone afterwards, so nothing of one run is left for the next. */
 class Lab {
-  readonly id: string;
-  readonly signal: AbortSignal;
+  readonly still: () => void;
+  private readonly id: string;
   private readonly manager: IntegrationManager;
   private readonly o: LabOptions;
   private runs = 0;
   /** Of this integration: a check that failed on a tree isn't run on it again to find out who is to blame. */
-  private readonly known = new Map<string, boolean>();
+  private readonly known = new Map<string, Seen>();
+  /** Which branches there is a line for already, by check. */
+  private readonly said = new Set<string>();
 
   constructor(manager: IntegrationManager, options: LabOptions) {
     this.manager = manager;
     this.o = options;
     this.id = options.id;
-    this.signal = options.signal;
+    this.still = options.still;
   }
 
   /** Every check of the combination, in one checkout. */
@@ -694,18 +815,30 @@ class Lab {
     });
   }
 
-  /** Whether a check passes on a combination. Null: this integration has run as many as it may. */
-  async passes(check: CheckCommand, of: Combined, again = false): Promise<boolean | null> {
+  /** What a check says of a combination. Throws `Spent` when this integration has run as many as it may. */
+  async result(check: CheckCommand, of: Combined, again = false): Promise<Seen> {
     const known = this.known.get(`${check.id} ${of.tree}`);
-    if (known !== undefined && !again) return known;
-    if (this.runs++ >= MOST_RUNS) return null;
-    return this.within(of, [check], (at) => this.one(check, of, at));
+    if (known && !again) {
+      // Other branches, and the same files: it is said of these too.
+      const about = { tree: of.tree, of: of.refs, passed: known.passed, exit: null, ms: null, tail: known.tail, reused: true };
+      if (!this.said.has(who(check, of))) this.ran(about, check);
+      return known;
+    }
+    if (this.runs++ >= MOST_RUNS) throw new Spent();
+    await this.within(of, [check], (at) => this.one(check, of, at));
+    return this.known.get(`${check.id} ${of.tree}`)!;
+  }
+
+  private ran(result: Omit<CheckResult, "check" | "label">, check: CheckCommand): void {
+    this.said.add(who(check, { refs: result.of }));
+    this.known.set(`${check.id} ${result.tree}`, { passed: !!result.passed, named: readLog(result.tail).named, tail: result.tail });
+    this.manager.ran(this.id, result, check, this.command(check));
   }
 
   private command = (check: CheckCommand) => digest([this.o.setup?.command ?? null, check.command]);
 
   private async within<T>(of: Combined, checks: readonly CheckCommand[], work: (at: Checkout) => Promise<T>): Promise<T> {
-    this.signal.throwIfAborted();
+    this.still();
     const needed = checks.some((c) => !this.manager.passedBefore(of.tree, this.command(c)));
     const at: Checkout = { path: join(this.o.folder, `${this.id}-${randomUUID().slice(0, 8)}`), ready: true };
     if (!needed) return work(at);
@@ -733,21 +866,19 @@ class Lab {
     const command = this.command(check);
     const about = { tree: of.tree, of: of.refs };
     if (this.manager.passedBefore(of.tree, command)) {
-      this.manager.ran(this.id, { ...about, passed: true, exit: 0, ms: null, tail: "", reused: true }, check, command);
-      this.known.set(`${check.id} ${of.tree}`, true);
+      this.ran({ ...about, passed: true, exit: 0, ms: null, tail: "", reused: true }, check);
       return true;
     }
     // Without its setup a check says nothing, but the combination isn't fit to be integrated either.
     const { passed, exit, ms, tail } = at.ready ? await this.run(check, at) : { passed: false, exit: null, ms: null, tail: "Its setup failed." };
-    this.manager.ran(this.id, { ...about, passed, exit, ms, tail, reused: false }, check, command);
-    this.known.set(`${check.id} ${of.tree}`, passed);
+    this.ran({ ...about, passed, exit, ms, tail, reused: false }, check);
     return passed;
   }
 
   private async run(check: CheckCommand, at: Checkout) {
-    this.signal.throwIfAborted();
-    const ran = await this.o.run(check.command, { cwd: at.path, ms: check.minutes * 60_000, signal: this.signal });
-    this.signal.throwIfAborted();
+    this.still();
+    const ran = await this.o.run(check.command, { cwd: at.path, ms: check.minutes * 60_000, signal: this.o.signal });
+    this.o.signal.throwIfAborted();
     return ran;
   }
 }

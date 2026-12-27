@@ -21,6 +21,12 @@ if (read("broken.flag")) { console.error("not ok 1 - broken by itself"); process
 if (a && b) { console.error("not ok 2 - a and b don't go together"); process.exit(1); }
 console.log("ok");
 `;
+/** Fails for old.flag and for new.flag, and names which. */
+const BOTH = `import { existsSync } from "node:fs";
+const broken = ["old", "new"].filter((f) => existsSync(f + ".flag"));
+for (const [i, f] of broken.entries()) console.log("not ok " + (i + 1) + " - " + f + " breaks");
+process.exit(broken.length ? 1 : 0);
+`;
 const check = (command = "node check.mjs", id = "test"): CheckCommand => ({ id, label: "Tests", command, minutes: 2 });
 
 async function world(t: TestContext, settings: { checks?: CheckCommand[]; setup?: CheckCommand | null } = {}, run?: Runner) {
@@ -99,7 +105,33 @@ test("whose failure it is: the target's, one branch's, or two that only fail tog
     w.repo.commit({ "broken.flag": "x\n" }, "Main breaks");
     await w.finished("one", { "one.txt": "1\n" });
     const v = await w.integrate();
-    assert.deepEqual([v.state, v.failures], ["passed", [{ check: "test", cause: "target", refs: [] }]], "none of them is to blame");
+    assert.deepEqual([v.state, v.failures], ["failed", [{ check: "test", cause: "target", refs: [] }]], "none of them is to blame, and it hasn't passed");
+    await w.look();
+    assert.deepEqual(w.told("claude:one"), [], "the target fails the same, so it isn't for the worker");
+  });
+  await t.test("what a branch adds to the target's own", async (t) => {
+    const w = await world(t, { checks: [check("node both.mjs")] });
+    w.repo.commit({ "both.mjs": BOTH, "old.flag": "x\n" }, "Main breaks");
+    await w.finished("adds", { "new.flag": "x\n" }, BETA);
+    await w.finished("fine", { "fine.txt": "x\n" });
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.failures], ["failed", [{ check: "test", cause: "branch", refs: ["adds"] }]]);
+    await w.look();
+    const [notice, ...more] = w.told(BETA);
+    assert.deepEqual([notice!.kind, notice!.facts.class, notice!.facts.evidence, more.length], ["ci-failed", "regression", ["new breaks"], 0]);
+    assert.deepEqual(w.told("claude:fine"), []);
+  });
+  await t.test("a target whose failure names nothing leaves it unknown, and only the leader hears of it", async (t) => {
+    const w = await world(t, { checks: [check("node -e process.exit(1)")] });
+    w.leads(LEAD);
+    await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+    await w.finished("two", { "two.txt": "1\n" }, BETA);
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.failures], ["failed", [{ check: "test", cause: "unknown", refs: [] }]]);
+    assert.deepEqual(
+      [ALPHA, BETA, LEAD].map((s) => w.notices.waiting(w.repo.path, s)),
+      [0, 0, 1],
+    );
   });
   await t.test("one branch's own", async (t) => {
     const w = await world(t);
@@ -144,6 +176,99 @@ test("a check that fails once and passes on the same tree is flaky, and nobody's
   await w.finished("one", { "one.txt": "1\n" });
   const v = await w.integrate();
   assert.deepEqual([v.state, v.failures, v.results.map((r) => r.passed)], ["passed", [{ check: "test", cause: "flaky", refs: [] }], [false, true]]);
+});
+
+test("a combination that passes says nothing of one branch by itself, and one that failed by itself is tried by itself", async (t) => {
+  // It passes with mended.flag there, whoever brings it.
+  const command =
+    "node -e \"const f = require('node:fs').existsSync; if (f('b.flag') && !f('mended.flag')) { console.log('not ok 1 - b'); process.exit(1); }\"";
+  const w = await world(t, { checks: [check(command)] });
+  await w.finished("breaks", { "b.flag": "x\n" }, BETA);
+  await w.finished("mends", { "mended.flag": "x\n" });
+  const both = await w.integrate();
+  assert.equal(both.state, "passed");
+  const summary = (ref: string) => w.ci.summary(w.repo.path, w.repo.head(ref));
+  assert.deepEqual([summary("breaks"), summary("mends")], [null, null]);
+  const alone = await w.integrate(["breaks"]);
+  await w.look();
+  assert.deepEqual([alone.state, summary("breaks")!.state, w.told(BETA).map((n) => n.kind)], ["failed", "failed", ["ci-failed"]]);
+  // It moves on without mending it. With the other one all is well, and it still fails by itself.
+  w.repo.commit({ "more.txt": "x\n" }, "More", join(w.repo.root, "worktrees", "breaks"));
+  const again = await w.integrate(["breaks", "mends"]);
+  await w.look();
+  assert.deepEqual([again.state, summary("breaks")!.state, w.told(BETA).map((n) => n.kind)], ["passed", "failed", ["ci-failed"]]);
+  w.repo.commit({ "mended.flag": "x\n" }, "Mended", join(w.repo.root, "worktrees", "breaks"));
+  assert.equal((await w.integrate(["breaks", "mends"])).state, "passed");
+  await w.look();
+  assert.deepEqual([summary("breaks")!.state, w.told(BETA).map((n) => n.kind)], ["passed", ["ci-verified", "overlap"]]);
+});
+
+test("a result and what it says of each commit are recorded together or not at all", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "one.txt": "1\n" });
+  w.db.exec("CREATE TRIGGER fails BEFORE UPDATE ON development_integrations WHEN NEW.state = 'passed' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+  const v = await w.integrate();
+  assert.deepEqual([v.state, w.ci.summary(w.repo.path, w.repo.head("one"))], ["interrupted", null]);
+});
+
+test("nobody's authority outlasts its withdrawal: not while a start is prepared, and not between two commands", async (t) => {
+  let ran = 0;
+  let meanwhile = () => {};
+  const w = await world(t, { checks: [check("one", "one"), check("two", "two")] }, async () => {
+    ran++;
+    meanwhile();
+    return { passed: true, exit: 0, ms: 1, tail: "" };
+  });
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  await t.test("the terms change between two commands", async () => {
+    meanwhile = () => w.projects.save(w.repo.path, { ...w.projects.of(w.repo.path), checks: [check("three", "one")] }, w.projects.of(w.repo.path).revision);
+    const { id } = await w.integrations.startAs(w.caller(ALPHA), ["one"]);
+    await w.integrations.settled(w.repo.path);
+    const v = w.integrations.view(id)!;
+    assert.deepEqual([ran, v.state], [1, "interrupted"], "the second of the old commands isn't run, nor any new one under the old key");
+    assert.match(v.stale!, /the checks/);
+    assert.equal(w.ci.summary(w.repo.path, w.repo.head("one")), null);
+  });
+  await t.test("access is taken away while the start looks at the project", async () => {
+    meanwhile = () => {};
+    const observe = w.branches.observe.bind(w.branches);
+    w.branches.observe = async (project) => {
+      const look = await observe(project);
+      w.revoke();
+      return look;
+    };
+    const before = ran;
+    await assert.rejects(w.integrations.startAs(w.caller(ALPHA), ["one"]), /isn't on for agents/);
+    assert.deepEqual([ran - before, w.integrations.list(w.repo.path).length], [0, 1]);
+  });
+});
+
+test("a result is stale once what a branch builds on is said differently, and another order is another integration", async (t) => {
+  const w = await world(t);
+  await w.finished("api", { "api.txt": "1\n" }, ALPHA);
+  await w.finished("ui", { "ui.txt": "1\n" }, BETA);
+  const first = await w.integrate();
+  assert.equal(first.state, "passed");
+  await w.branches.register(w.caller(BETA), { branch: "ui", needs: ["api", "not-there"] });
+  await w.look();
+  assert.match(w.integrations.view(first.id)!.stale!, /what a branch builds on changed/);
+  const second = await w.integrate(["api", "ui"]);
+  assert.deepEqual([second.state, outcomes(second)], ["conflict", ["api merged", "ui waiting"]]);
+});
+
+test("once it has run as often as it may, whose the failure is stays unknown", async (t) => {
+  let ran = 0;
+  const w = await world(t, {}, async (_, { cwd }) => {
+    ran++;
+    const flags = readdirSync(cwd).filter((f) => f.endsWith(".flag")).length;
+    return { passed: flags < 11, exit: flags < 11 ? 0 : 1, ms: 1, tail: flags < 11 ? "" : "not ok 1 - too many" };
+  });
+  w.leads(LEAD);
+  for (let i = 0; i < 14; i++) await w.finished(`b${i}`, { [`f${i}.flag`]: "x\n" });
+  const v = await w.integrate();
+  assert.ok(ran <= 26, `${ran} runs`);
+  assert.deepEqual([v.state, v.failures.map((f) => f.cause)], ["failed", ["unknown"]]);
+  assert.deepEqual([w.told("claude:b0").length, w.told(LEAD).length], [0, 1]);
 });
 
 test("a result is stale once a branch, the target or a check changes, and the same commits aren't checked twice", async (t) => {
@@ -205,7 +330,7 @@ test("a conflict is settled by a commit the owner approved, for these commits on
   await w.integrations.settled(w.repo.path);
   const [again] = w.integrations.list(w.repo.path);
   assert.deepEqual([again!.state, outcomes(again!)], ["passed", ["one merged", "two resolved"]]);
-  assert.match(w.integrations.view(v.id)!.stale!, /resolutions changed/);
+  assert.match(w.integrations.view(v.id)!.stale!, /an approved resolution .* changed/);
   // One of the two moves: the approval was for another commit.
   w.repo.commit({ "src/a.txt": lines({ 5: "one, later" }) }, "More", one);
   await w.look();

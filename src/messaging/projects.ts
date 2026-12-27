@@ -172,7 +172,22 @@ export function gitBoundary(folder: string, deps: FsDeps = {}, strict = false): 
   }
 }
 
-const NAMED = PROJECT_COLUMNS.map(([table, column, key]) => `SELECT ${key ? `json_extract(${column}, '${key}')` : column} AS id FROM ${table}`).join(" UNION ");
+/** Every project the ledger names. One that was opened at an earlier version lacks the tables made since: it names none in them. */
+function named(db: Db): string[] {
+  const there = new Set(
+    db
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+      .all()
+      .map((t) => String(t.name)),
+  );
+  const each = PROJECT_COLUMNS.flatMap(([table, column, key]) =>
+    there.has(table) ? [`SELECT ${key ? `json_extract(${column}, '${key}')` : column} AS id FROM ${table}`] : [],
+  );
+  return db
+    .prepare(`SELECT id FROM (${each.join(" UNION ")}) WHERE id <> ''`)
+    .all()
+    .map((r) => String(r.id));
+}
 
 /** Whether nothing is at a path any more, on a drive that is there. A drive or share that isn't says nothing about it. */
 function isGone(path: string): boolean {
@@ -419,8 +434,7 @@ export class Projects {
     // A .git that names another project's own repository makes its folder a project apart, as git has it. It may also be
     // that project's worktree with its path cut off, and here that is enough not to tell.
     const itsOwn = (id: string) => found.names !== undefined && this.canonical(join(id, ".git")) === found.names;
-    const known = this.db.prepare(`SELECT id FROM (${NAMED}) WHERE id <> ''`).all() as Array<{ id: string }>;
-    return known.some(({ id }) => id !== project && isFullPath(id) && (itsOwn(id) || where.claimedBy(id))) ? undefined : { project, root };
+    return named(this.db).some((id) => id !== project && isFullPath(id) && (itsOwn(id) || where.claimedBy(id))) ? undefined : { project, root };
   }
 
   /**
