@@ -2841,6 +2841,29 @@ test("everything the engine lists a task for has the page's own words, and a con
       assert.match(stop.says, /It is offered by itself once .* You can also name another session\.$/);
       assert.ok(!(await drawn(as)).needs.includes("Offer it again"), reason);
     }
+    // Where the engine says what stopped the look, the owner reads that, with the folder and what to do about it.
+    const folder = { code: "too-many-entries" as const, limit: 100_000, nested: 310, most: { path: "reports", entries: 16_109 }, folder: "C:\\work\\project" };
+    const full = told(s, data, "reset", { ...listed("folder-unread"), folder, can: ["offer-again", "name-worker"] });
+    const stop = stoppedAs(full, s.task(full, "reset"))!;
+    assert.deepEqual(
+      [stop.label, stop.settles, s.label(full, "reset")],
+      ["Its folder holds too much to look through", [], "Its folder holds too much to look through"],
+    );
+    assert.match(
+      stop.says,
+      /It couldn't: C:\\work\\project holds more than 100,000 files and folders, .* most is under reports \(16,109\)\. Move what fills the folder out of it, or open a session for this task in a checkout of its own, such as a new Git worktree, and name that session here\. The task is offered by itself once the folder can be looked at\.$/,
+    );
+    const shown = (await drawn(full)).needs;
+    assert.ok(shown.includes("holds more than 100,000 files and folders") && shown.includes("new Git worktree") && !shown.includes("Offer it again"), shown);
+    // Before it is listed, the same is said beside what it waits for.
+    const early = told(s, data, "reset", {
+      waits: "folder-unread",
+      folder: { code: "unreadable", path: "reports/locked", error: "EPERM", folder: "C:\\work\\project" },
+    });
+    assert.match(
+      waitsAs(early, s.task(early, "reset"))!,
+      /^It is offered once its session's folders have been looked at\. The last look couldn't be made: reports\/locked in C:\\work\\project couldn't be read \(EPERM\)\. Check that it is there/,
+    );
     // The task that depends in a circle. The engine names its record as what settles it, and nothing was set aside there.
     const circle = told(s, data, "reset", { ...listed("waits-in-circle"), can: ["name-worker", "offer-again", "edit-task"] });
     assert.equal(asideAs(circle, s.task(circle, "reset")), null);

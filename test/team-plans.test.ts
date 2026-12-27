@@ -2227,6 +2227,65 @@ test("a refused plan is told where it is wrong and never what it said, and the s
 
 // ---- the card ----
 
+test("the card says of a session named to do a task that its folder can't be looked at, and of a reviewer nothing", async () => {
+  const { s, run } = await lane();
+  const asked: string[] = [];
+  const said: Record<string, string | null | undefined> = { "alpha:a4": null, "beta:b2": "Its folder is full." };
+  type Asks = { deps: { workFolder?: (session: string, listed: string | null) => Promise<string | null | undefined> } };
+  (s.plans as unknown as Asks).deps.workFolder = async (session, listed) => {
+    asked.push(`${session} in ${listed}`);
+    return said[session];
+  };
+  const facts = async () => (await s.plans.card(s.waiting(run.id).id)).sessions;
+  const of = (all: Awaited<ReturnType<typeof facts>>, session: string) => all.find((f) => f.session === session)!.cannotActYet;
+  let all = await facts();
+  // Only the session that is to do a task is asked about, with the folder its client lists it in: no review waits for a look.
+  assert.deepEqual([asked, of(all, "alpha:a4"), of(all, "beta:b2")], [[`alpha:a4 in ${P1}`], [], []]);
+  // The worker's folder holds too much: the owner reads that before approving, with what to do.
+  said["alpha:a4"] = "Team couldn't look at its folder, so no task would be offered to it there: it holds too much. Open a session in a worktree.";
+  all = await facts();
+  assert.deepEqual(of(all, "alpha:a4"), [said["alpha:a4"]]);
+  // It doesn't stand in the way of approving: the owner can name another session afterwards, and the task waits.
+  assert.equal((await s.plans.card(s.waiting(run.id).id)).approvable, true);
+  // Where it can't be told, or the check itself fails, nothing is said of the folder.
+  said["alpha:a4"] = undefined;
+  assert.deepEqual(of(await facts(), "alpha:a4"), []);
+  (s.plans as unknown as { deps: { workFolder?: unknown } }).deps.workFolder = async () => {
+    throw new Error("no look");
+  };
+  assert.deepEqual(of(await facts(), "alpha:a4"), []);
+});
+
+test("a plan replaced while its sessions are asked for: the folder of the session it now names to do the task is looked at too", async () => {
+  const { s, run, id } = await lane();
+  const looked: string[] = [];
+  type Asks = { deps: { workFolder?: (session: string, listed: string | null) => Promise<string | null | undefined> } };
+  (s.plans as unknown as Asks).deps.workFolder = async (session, listed) => {
+    looked.push(`${session} in ${listed}`);
+    return session === "beta:b2" ? "Its folder is full." : null;
+  };
+  // The leader swaps who does the task and who reviews it while the first session is asked for.
+  let swapped = false;
+  s.world.asked = async () => {
+    if (swapped) return;
+    swapped = true;
+    const swap = plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "beta:b2", reviewer: "alpha:a4" })] });
+    assert.deepEqual(await s.propose(A2, swap), { ok: true, state: "received" });
+  };
+  const { card } = await s.plans.ofRun(run.id);
+  s.world.asked = undefined;
+  assert.ok(swapped && card);
+  const of = (session: string) => card.sessions.find((f) => f.session === session)!;
+  assert.deepEqual([of("beta:b2").does.length, of("alpha:a4").does.length], [1, 0]);
+  // Both were listed before the swap was read, the new worker as a reviewer: its folder is asked about once it is one.
+  assert.deepEqual(looked.sort(), [`alpha:a4 in ${P1}`, `beta:b2 in ${P1}`]);
+  assert.deepEqual([of("beta:b2").cannotActYet.includes("Its folder is full."), of("alpha:a4").cannotActYet.includes("Its folder is full.")], [true, false]);
+  // Each reading asks anew: nothing is kept from this one for a card that is read later.
+  looked.length = 0;
+  await s.plans.ofRun(run.id);
+  assert.deepEqual(looked, [`beta:b2 in ${P1}`]);
+});
+
 test("the card asks the review's own check whether a named reviewer's designation can be used from where the session is", async () => {
   const { s, id, reviewer, run } = await lane();
   const fact = async () => (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "beta:b2")!;
