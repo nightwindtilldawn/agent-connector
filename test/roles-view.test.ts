@@ -105,9 +105,12 @@ test("an applied role or exclusive replacement clears only its submitted draft a
 
 test("a role ending explains lost work by action and distinguishes replacement from removal", () => {
   const lead = [{ actions: [{ action: "offer" }, { action: "oversee" }, { action: "propose" }] }];
-  assert.match(roleEndEffects(lead, false), /Open offers.*cancelled.*claims stay.*loses its leader/);
-  assert.match(roleEndEffects(lead, true), /Open offers.*transfers to the new assignment/);
-  const review = roleEndEffects([{ actions: [{ action: "review" }] }], false);
+  assert.match(roleEndEffects(lead), /Open offers.*cancelled.*claims stay.*loses its leader/);
+  assert.match(roleEndEffects(lead, ["offer", "propose"]), /Open offers.*transfers only if.*Before plan approval.*Otherwise the run loses its leader/);
+  const withoutLeadership = roleEndEffects(lead, ["offer"]);
+  assert.match(withoutLeadership, /loses its leader/);
+  assert.doesNotMatch(withoutLeadership, /transfers/);
+  const review = roleEndEffects([{ actions: [{ action: "review" }] }]);
   assert.match(review, /Reviews in progress.*end.*verdicts stand/);
   assert.doesNotMatch(review, /leader|offers/);
 });

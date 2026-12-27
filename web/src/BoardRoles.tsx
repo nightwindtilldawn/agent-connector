@@ -308,7 +308,7 @@ export function BoardRoles({
               This session loses the actions granted by its {removing.label} role across this project ({removing.actions.map((a) => a.action).join(", ")}).
               Other grants are unchanged.
             </p>
-            <p>{roleEndEffects([removing], false)}</p>
+            <p>{roleEndEffects([removing])}</p>
             {!exact && <Notice tone="warning">This assignment changed or ended. Close this dialog and check the current roles.</Notice>}
             {notice}
           </Dialog>
@@ -410,7 +410,7 @@ export function BoardRoles({
               )}
             </>
           )}
-          {replaced.length > 0 && (!review || canGive) && <Notice tone="warning">{roleEndEffects(replaced, true)}</Notice>}
+          {replaced.length > 0 && (!review || canGive) && <Notice tone="warning">{roleEndEffects(replaced, chosenRole?.actions)}</Notice>}
           {assign && notice}
         </Dialog>
       </Dialog>
