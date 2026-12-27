@@ -3435,11 +3435,17 @@ export function noteFilesRead(db: Db) {
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));
 
-/** Applies the migrations a database hasn't had yet; returns the versions applied. */
-export function migrate(db: Db, migrations: Migration[] = MIGRATIONS): number[] {
+/** Refuse a newer ledger before openDb sets its journal mode or creates any baseline objects. */
+export function supportedVersion(db: Db, migrations: Migration[] = MIGRATIONS): number {
   const current = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version) || 1;
   const latest = Math.max(1, ...migrations.map((m) => m.version));
   if (current > latest) throw new Error(`The ledger is schema version ${current}, newer than this Agent Connector (${latest}). Update Agent Connector.`);
+  return current;
+}
+
+/** Applies the migrations a database hasn't had yet; returns the versions applied. */
+export function migrate(db: Db, migrations: Migration[] = MIGRATIONS): number[] {
+  const current = supportedVersion(db, migrations);
   const applied: number[] = [];
   for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
     if (m.version <= current) continue;
