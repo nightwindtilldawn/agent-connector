@@ -1,0 +1,45 @@
+{
+  "experiment": "deployments-cost",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "a start is on record within half a second, after the engine already answers",
+      "held": true,
+      "measured": {
+        "n": 20,
+        "median": 85.2,
+        "p95": 94.1,
+        "max": 94.1
+      }
+    },
+    {
+      "what": "a sign of life costs the engine a few milliseconds a minute",
+      "held": true,
+      "measured": {
+        "n": 200,
+        "median": 7,
+        "p95": 7.5,
+        "max": 8.1
+      }
+    }
+  ],
+  "results": {
+    "startMs": {
+      "n": 20,
+      "median": 85.2,
+      "p95": 94.1,
+      "max": 94.1
+    },
+    "seenMs": {
+      "n": 200,
+      "median": 7,
+      "p95": 7.5,
+      "max": 8.1
+    }
+  }
+}

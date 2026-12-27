@@ -1,0 +1,230 @@
+{
+  "experiment": "deployments-together",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "of two commands exactly one acts, and the other says why it doesn't",
+      "held": true,
+      "measured": [
+        "the same plan twice: Another command is carrying a deployment out. / done",
+        "the same plan twice: Another command is carrying a deployment out. / done",
+        "the same plan twice: Another command is carrying a deployment out. / done",
+        "the same plan twice: done / Another command is carrying a deployment out.",
+        "two plans: done / Another command is carrying a deployment out.",
+        "two plans: done / Another command is carrying a deployment out.",
+        "two plans: done / Another command is carrying a deployment out.",
+        "two plans: Another command is carrying a deployment out. / done",
+        "carry and recover: done / done",
+        "carry and recover: done / Another command is carrying a deployment out.",
+        "carry and recover: done / Another command is carrying a deployment out.",
+        "carry and recover: done / Another command is carrying a deployment out."
+      ]
+    },
+    {
+      "what": "and what is installed is whole",
+      "held": true,
+      "measured": []
+    }
+  ],
+  "results": {
+    "each": [
+      {
+        "which": "the same plan twice",
+        "ended": [
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          },
+          {
+            "code": 0,
+            "said": ""
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "the same plan twice",
+        "ended": [
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          },
+          {
+            "code": 0,
+            "said": ""
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "the same plan twice",
+        "ended": [
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          },
+          {
+            "code": 0,
+            "said": ""
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "the same plan twice",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "two plans",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "two plans",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "two plans",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "two plans",
+        "ended": [
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          },
+          {
+            "code": 0,
+            "said": ""
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "carry and recover",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 0,
+            "said": ""
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "carry and recover",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "carry and recover",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      },
+      {
+        "which": "carry and recover",
+        "ended": [
+          {
+            "code": 0,
+            "said": ""
+          },
+          {
+            "code": 1,
+            "said": "Another command is carrying a deployment out."
+          }
+        ],
+        "deployments": 1,
+        "state": "done",
+        "whole": true
+      }
+    ]
+  }
+}

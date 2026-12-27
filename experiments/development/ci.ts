@@ -12,7 +12,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } fro
 import { join } from "node:path";
 import { openDb } from "../../src/db.ts";
 import { type Gh, GithubActions, gh, repositoryOf } from "../../src/development/ci-github.ts";
-import { readLog } from "../../src/development/ci-rules.ts";
+import { follows, readLog } from "../../src/development/ci-rules.ts";
 import { sideBySide } from "../../src/development/git.ts";
 import { FakeGithub, fails, type Job, passes, REPOSITORY } from "../../test/development-github.ts";
 import { Repo } from "../../test/development-repo.ts";
@@ -278,9 +278,10 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         for (const j of failed) {
           const log = await gh(["run", "view", "--repo", repository, "--job", String(j.id), "--log-failed"]).catch(() => null);
           if (log === null) continue;
-          const { named, machine } = readLog(log);
-          const follows = failed.length > 1 && !named.length && failed.every((o) => o === j || o.completed_at <= j.started_at);
-          seen.push({ run: id, job: j.name, step: j.steps.find((s) => s.conclusion === "failure")?.name ?? null, named: named.length, machine: !!machine, follows });
+          const { named, machine, repeats } = readLog(log);
+          const others = failed.filter((o) => o !== j).map((o) => ({ endedAt: Date.parse(o.completed_at) }));
+          const only = follows({ startedAt: Date.parse(j.started_at), repeats }, others);
+          seen.push({ run: id, job: j.name, step: j.steps.find((s) => s.conclusion === "failure")?.name ?? null, named: named.length, machine: !!machine, follows: only });
         }
       }),
     );

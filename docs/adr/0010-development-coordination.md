@@ -46,29 +46,50 @@ answer is `unknown`. Corrections are bounded by a count that only grows. It goes
 ledger with an earlier one, and a history kept inside would lose the record of that very restoration.
 
 **8. A deployment nobody recorded is recorded as that.** At each start the engine compares the commit it runs with the last one on record. A
-difference becomes an entry with unknown attribution. Whose it was is never inferred. The owner can state it later, and it is shown as their statement.
+difference becomes an entry with unknown attribution. Whose it was is never inferred. The owner can state it later, and it is shown as their statement. What no engine ever ran can't be seen: a version that was installed and
+replaced again between two starts leaves nothing. A history that can't be read stops no engine: that run just isn't on record, and the page says why.
 
-**9. The engine plans, and a command outside it carries out.** The engine works out a plan from what it reads itself: both versions, their ledger schemas, the pull requests in between, the checkpoint
-and what would be lost. A session or the owner can ask for a plan, and none is carried out before the owner approves that exact plan in the desktop app. The
-command that does it copies itself out of the installation first (`src/deployment/` uses nothing but Node), because it replaces the installation's code, and an earlier version may not have this feature.
+**9. The engine plans, and a command outside it carries out.** A plan is worked out from what is read there and then: both versions, their ledger schemas, the pull requests
+in between, the checkpoint and what would be lost. It changes nothing. The command that carries one out (`src/deployment/run.ts`) first copies itself out of the installation, because it
+replaces the installation's code, and an earlier version may not have it. It uses nothing but Node.
 
-**10. The order makes every interruption safe.**
+An approval is for one plan, by its digest, and is used once. A request comes from a program that holds only the hook key, so the engine finds the plan in the history itself and refuses one it
+doesn't know, one that says something else, and one with something in its way. The page shows that plan, and not the requester's words. The approval is spent in the ledger, and again in the history:
+a restoration brings an earlier ledger back, and an approval spent since must not be good a second time.
 
-| Step | Deployment | Restoration |
+**10. No engine starts before everything belongs together.** Every version since 5 December 2026 takes the lock `engine-lock.sqlite` before it opens the ledger, and ends if it can't. While a run isn't
+finished, that file holds words instead of a database. So whichever version is started, by whatever way, from whichever folder, it ends there. This needs no running program: a killed command or a power
+cut leaves the gate closed. This version shows the words, which name the command that settles it. A version from before that day can't be kept out, so nothing goes back to one.
+
+| Step | What it does | Cut short after it |
 |---|---|---|
-| 1 | Check, and rehearse the ledger's upgrade on a copy with the new version's own code | Check, and open a copy of the checkpoint's ledger with the former version's own code |
-| 2 | Stop, take the engine's lock, make a checkpoint of everything and verify it | The same: what is there now is kept too |
-| 3 | Move the code | Move the code |
-| 4 | Start: the new version upgrades the ledger | Replace the ledger, in one rename, and the settings. Then start |
+| `prepare` | Installs the packages in a folder beside, if they change | Undone |
+| `stop` | Ends the engine, and closes the gate. Then what was approved is checked again: the versions, and the checkpoint | Undone |
+| `checkpoint` | Copies the ledger, the settings, the keys and the clients' helpers, and names the digest of each | Undone |
+| `stage` | Restoration with data: prepares the ledger to go back to, beside the present one, and counts the loss again | Undone |
+| `packages`, `code` | Two renames, and Git's own checkout | Undone |
+| `data` | Restoration with data: replaces the ledger in one rename, then the settings that were asked for | Undone before the rename, finished after it |
+| `start` | Opens the gate and starts the version. It is recorded first | Finished |
+| `verify` | Looks at the version, the schema, the ledger and that it answers | Finished |
 
-- An earlier version refuses a newer ledger. So stopping between steps 3 and 4 of a restoration leaves something that won't start, never something that damages data.
-- The ledger is replaced by renaming a finished, verified copy over it, so there is no moment without a whole ledger.
-- Until the new version has opened the ledger, or the ledger was replaced, an interrupted run is undone. After that it is finished. Nothing else is ever done by itself:
-  a deployment whose checks fail afterwards stays as it is and offers the restoration, which needs its own approval.
-- The engine doesn't start while a run is unfinished. It names the command that settles it.
+- Each step is recorded before and after it. The next command reads where the last one came to, and checks that against what it finds. Where the two don't agree, somebody else changed something: then nothing
+  is done, and the owner looks first (`recover --as-it-is`).
+- What is recorded between the plan and the stop would be lost too. After the stop nothing writes any more, so the loss is counted once more. If it is another one, the owner is asked again about exactly that. Without a yes, everything goes back to how it was.
+- A deployment whose checks fail afterwards stays as it is and offers the restoration, which needs its own approval. Nothing is ever restored by itself.
 
-**11. A restoration without data loss comes first.** If the former version can read the ledger as it is now, only the code goes back. Otherwise the plan counts, table by table, what was
-added and changed since the checkpoint, and the owner sees that before they decide.
+**11. A restoration without data loss comes first.** If the former version can read the ledger as it is now, only the code goes back. Otherwise the plan counts what was added, changed and deleted since the checkpoint,
+by kind of record, and names what is read again by itself. Settings files stay as they are, unless the owner names one. Keys never go back: an earlier one would let in who was shut out since.
+
+**12. An earlier ledger brings content back, and no authority.** A plain copy of an earlier ledger would revive a revoked permission, a spent approval, a paid charge and a message that was sent. So the ledger that is put
+in place is made from both, table by table (`src/deployment/reconcile.ts`):
+
+| Rule | What it means | Examples |
+|---|---|---|
+| `stays` | Exactly the rows there are now | Approvals of operations and their steps, billing, the audit log, revoked access, receipts, every id that was given once |
+| `as now` | Rows that were there then and still are, in their present state | Permissions, messages and their delivery, tasks, claims and reviews, team runs, Shared Memory, branches |
+| `as then` | The checkpoint's | Sessions, turns and usage, which are read again from the agents' logs, and workstreams |
+
+What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table without a rule fails a test. Team is paused after such a restoration, until the owner goes on.
 
 ## Consequences
 
@@ -77,4 +98,5 @@ added and changed since the checkpoint, and the owner sees that before they deci
 - Off by default, for each project. With it off, a pass is one read of the settings.
 - The engine's store grows with trial merges. It is made of objects that can be recreated, and can be deleted whole.
 - The store borrows objects, so a `git gc` in the project can remove a commit nobody references any more. An integration that needs one says so and is stale.
+- A dead virtual machine or disk isn't covered: the checkpoints are on the same computer.
 - Same limits as the rest: [everything runs as one Windows user](../operation-authorization.md#what-this-doesnt-protect-against), so this prevents mistakes, not an attack.

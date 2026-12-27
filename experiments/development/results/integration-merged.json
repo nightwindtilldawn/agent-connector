@@ -13,7 +13,7 @@
       "measured": [
         {
           "seed": 3,
-          "ms": 4240.6,
+          "ms": 7486,
           "merged": 7,
           "waiting": 0,
           "leftOut": 5,
@@ -22,7 +22,7 @@
         },
         {
           "seed": 5,
-          "ms": 5150.9,
+          "ms": 8786.4,
           "merged": 5,
           "waiting": 1,
           "leftOut": 7,
@@ -31,7 +31,7 @@
         },
         {
           "seed": 8,
-          "ms": 3447.6,
+          "ms": 6926.9,
           "merged": 9,
           "waiting": 0,
           "leftOut": 3,
@@ -40,7 +40,7 @@
         },
         {
           "seed": 13,
-          "ms": 4502,
+          "ms": 6717.7,
           "merged": 9,
           "waiting": 0,
           "leftOut": 3,
@@ -76,7 +76,7 @@
     "merged": [
       {
         "seed": 3,
-        "ms": 4240.6,
+        "ms": 7486,
         "merged": 7,
         "waiting": 0,
         "leftOut": 5,
@@ -85,7 +85,7 @@
       },
       {
         "seed": 5,
-        "ms": 5150.9,
+        "ms": 8786.4,
         "merged": 5,
         "waiting": 1,
         "leftOut": 7,
@@ -94,7 +94,7 @@
       },
       {
         "seed": 8,
-        "ms": 3447.6,
+        "ms": 6926.9,
         "merged": 9,
         "waiting": 0,
         "leftOut": 3,
@@ -103,7 +103,7 @@
       },
       {
         "seed": 13,
-        "ms": 4502,
+        "ms": 6717.7,
         "merged": 9,
         "waiting": 0,
         "leftOut": 3,

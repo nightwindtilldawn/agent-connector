@@ -81,6 +81,21 @@ name several probes of one harness. The owner sees the whole list, which is fixe
 one after another, each once, and the first failure ends the request. Until the owner agrees, a request names exactly
 one use. A case attempt always has its own approval.
 
+### Deployments and restorations
+
+Two entries of [development coordination](development-coordination.md), in development on `claude/devops-coordination`:
+
+| | `deployment` | `restoration` |
+|---|---|---|
+| Uses in one request | One plan | One plan |
+| Steps | `deployment` | `restoration` |
+| Also in the scope | The commit it goes to, its tree, the digest of the plan | The same |
+| Length | 5 minutes: it is used at once by the command that waits for it | The same |
+
+**The engine vouches for the scope.** Before a request is shown, and again when it is approved, the engine finds the plan in the deployment history. It refuses one that isn't there, one whose commit or digest is
+another, and one with something in its way. So here the owner doesn't rely on what the requester says it will do: the page shows the engine's own plan. The use is spent a second time in the deployment history,
+which a restoration doesn't replace.
+
 ## The runner
 
 - It finds the engine as the hooks do, through `server.json`, waits in the same process for the decision, and keeps its

@@ -21,7 +21,7 @@
       "measured": {
         "told": "50 of 50",
         "passes": {
-          "n": 67,
+          "n": 74,
           "median": 3,
           "p95": 5,
           "max": 5
@@ -34,7 +34,7 @@
       "measured": {
         "monitor": {
           "right": 50,
-          "wrong": 15
+          "wrong": 24
         },
         "everyFailure": {
           "right": 50,
@@ -50,24 +50,24 @@
       "what": "what is told for nothing is a flaky test whose second attempt didn't pass either, or a log that names nothing, and that is told as unknown",
       "held": true,
       "measured": {
-        "wrong": 15,
-        "twice": 13,
-        "unnamed": 2
+        "wrong": 24,
+        "twice": 17,
+        "unnamed": 7
       }
     }
   ],
   "results": {
     "truthThenClass": {
       "infrastructure": {
-        "infrastructure": 37
+        "infrastructure": 36
       },
       "pre-existing": {
-        "pre-existing": 165,
-        "unknown": 2
+        "pre-existing": 159,
+        "unknown": 7
       },
       "flaky": {
-        "flaky": 32,
-        "regression": 13
+        "flaky": 30,
+        "regression": 17
       },
       "regression": {
         "regression": 50
@@ -76,7 +76,7 @@
     "workersTold": {
       "monitor": {
         "right": 50,
-        "wrong": 15
+        "wrong": 24
       },
       "everyFailure": {
         "right": 50,
@@ -88,9 +88,9 @@
       }
     },
     "regressions": 50,
-    "flakyTwice": 13,
+    "flakyTwice": 17,
     "passesUntilTold": {
-      "n": 67,
+      "n": 74,
       "median": 3,
       "p95": 5,
       "max": 5

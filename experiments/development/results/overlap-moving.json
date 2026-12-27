@@ -11,8 +11,8 @@
       "what": "every look answers while branches move",
       "held": true,
       "measured": {
-        "looks": 3,
-        "commits": 267,
+        "looks": 6,
+        "commits": 586,
         "failed": 0
       }
     },
@@ -21,8 +21,8 @@
       "held": true,
       "measured": {
         "refused": [],
-        "commits": 267,
-        "made": 267
+        "commits": 586,
+        "made": 586
       }
     },
     {
@@ -30,8 +30,8 @@
       "held": true,
       "measured": {
         "all": 45,
-        "truth": 10,
-        "said": 10,
+        "truth": 17,
+        "said": 17,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
@@ -41,25 +41,25 @@
     {
       "what": "the history has both answers in it (between 15% and 85% conflict)",
       "held": true,
-      "measured": "10 of 45"
+      "measured": "17 of 45"
     }
   ],
   "results": {
     "moving": {
-      "commits": 267,
-      "commitsInTheRepository": 267,
+      "commits": 586,
+      "commitsInTheRepository": 586,
       "looks": {
-        "n": 3,
-        "median": 3476,
-        "p95": 3525.9,
-        "max": 3525.9
+        "n": 6,
+        "median": 2014.3,
+        "p95": 2225.1,
+        "max": 2225.1
       },
       "failed": 0,
       "refused": [],
       "after": {
         "all": 45,
-        "truth": 10,
-        "said": 10,
+        "truth": 17,
+        "said": 17,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
