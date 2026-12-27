@@ -152,8 +152,11 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await click(refresh);
     await wait("!"+report+".innerText.includes('Refresh failed.')&&"+chart);
     await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'");
+    await run(back+".focus()");
     await run(chart+".querySelector('rect').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));void 0");
     await wait(report+".querySelector('.usage-tip')");
+    key("Escape");
+    await wait(report+"&&!document.querySelector('.usage-tip')");
     await run(chart+".querySelector('rect').dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));void 0");
     await click(button("Input incl."));
     await click(button("Output"));
@@ -232,6 +235,8 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
           if(agent==="claude")await wait(report+".innerText.includes('$0.00 USD confirmed') && "+report+".innerText.includes('1 pending')");
           if(agent==="grok")await wait(report+".innerText.includes('$1.23 USD confirmed')");
           if(agent==="deepseek"){
+            const wallet=await run(report+".querySelector('.usage-account').innerText");
+            if(!wallet.includes("Account balance")||!wallet.includes("0.00 CNY")||wallet.includes("USD")||wallet.includes("%"))throw Error("Incorrect selected balance: "+wallet);
             await click(report+".querySelector('.usage-account summary')");
             await wait(report+".innerText.includes('0 CNY')");
             await shot(theme+"-balances");

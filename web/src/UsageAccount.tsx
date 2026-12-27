@@ -27,7 +27,7 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
   const limit = state.kind === "limit" ? state.window : null;
   const stale = failed || !!q.error || q.windows.some((w) => w.resetAt != null && w.resetAt <= Date.now());
   const earlier = q.observedAt != null && new Date(q.observedAt).toDateString() !== new Date().toDateString();
-  const balance = state.kind === "balance" ? state.balance : null;
+  const balance = state.kind === "limit" ? undefined : state.balance;
   return (
     <div className="usage-reading">
       {state.kind !== "unmeasured" && (
@@ -47,17 +47,16 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
             <strong>{ringPercent(state)} remaining</strong> · {limit.usedPercent}% used
             {stale ? " at last reading" : ""}
           </>
+        ) : balance?.missing ? (
+          <strong>{balance.currency} unreported</strong>
         ) : balance ? (
           <>
             <strong>
               {formatMoney(balance.amount, balance.currency)} {balance.currency}
-            </strong>{" "}
-            · {ringPercent(state)} of reference{balance.unreported > 0 ? " (partial)" : ""}
+            </strong>
+            {state.kind === "balance" && <> · {ringPercent(state)} of reference</>}
+            {balance.unreported > 0 ? " (partial)" : ""}
           </>
-        ) : q.balances?.length && !(state.kind === "unmeasured" && state.balance?.missing) ? (
-          <strong>
-            {q.balances[0].amount} {q.balances[0].currency} remaining
-          </strong>
         ) : (
           <strong>Unavailable</strong>
         )}

@@ -117,6 +117,18 @@ function Plot({ edges, labels, values, title }: { edges: number[]; labels: strin
     observer.observe(box.current!);
     return () => observer.disconnect();
   }, []);
+  // Hover can show a reading while focus is on a different control.
+  const showing = active !== undefined;
+  useLayoutEffect(() => {
+    if (!showing) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !box.current?.getClientRects().length || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      set(undefined);
+    };
+    document.addEventListener("keydown", dismiss, true);
+    return () => document.removeEventListener("keydown", dismiss, true);
+  }, [showing]);
   const step = axis(Math.max(0, ...values.map((n) => n ?? 0)));
   const left = width < 320 ? 45 : 56,
     right = width < 320 ? 26 : 38;
@@ -142,10 +154,6 @@ function Plot({ edges, labels, values, title }: { edges: number[]; labels: strin
         onKeyDown={(e) => {
           const index = point ?? 0;
           switch (e.key) {
-            case "Escape":
-              if (point === null) return;
-              set(undefined);
-              break;
             case "Home":
               set(0);
               break;

@@ -312,6 +312,8 @@ const quotas = new Quotas(
 );
 quotas.on("reading", (reading) => observeReading(registry, reading));
 await quotas.refresh();
+// A reported zero in a nonfirst currency has no reference for a ring.
+if(args["agents-only"] && quotas.balances.setToolbarCurrency("deepseek","","CNY"))throw Error("Fixture balance not available");
 const server = startServer({
   db,
   quotas,
