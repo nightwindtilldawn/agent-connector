@@ -890,6 +890,35 @@ test("a turn of the run's sessions that didn't finish stays shown, after the nex
   }
 });
 
+test("a future Team task or active claim status fails the read before Ready can be shown", async () => {
+  try {
+    const read = (work: object | null, task = { status: "open", column: "ready" }) => {
+      const run = { id: "r", state: "running", tasks: [{ task: "t" }], ...(work && { work: [work] }) };
+      const answers: Record<string, unknown> = {
+        [RUNS]: { runs: [run] },
+        [PLANS]: { workstreams: [] },
+        "/api/v1/messaging/policy": { policy: { enabled: true } },
+        "/api/v1/working-state/board": { projects: [], designations: [], tasks: [{ id: "t", ...task }] },
+      };
+      globalThis.fetch = async (url) => Response.json(answers[String(url).split("?")[0]] ?? {});
+      return loadTeam("p", undefined, "");
+    };
+    for (const status of ["future", "ready", "waiting", "constructor", ""]) {
+      assert.equal((await read({ status })).state, "failed", status);
+      assert.equal((await read({ status: "open", claim: { state: "active", progress: status } })).state, "failed", status);
+    }
+    assert.equal((await read({ status: "open", claim: { state: "future", progress: "blocked" } })).state, "failed");
+    assert.equal((await read(null, { status: "future", column: "ready" })).state, "failed");
+    assert.equal((await read(null, { status: "open", column: "future" })).state, "failed");
+    assert.equal((await read(null)).state, "ready", "an earlier engine without run work");
+    for (const status of ["open", "in_progress", "blocked", "done", "cancelled"]) assert.equal((await read({ status })).state, "ready", status);
+    for (const progress of ["blocked", "in_progress"]) assert.equal((await read({ status: "open", claim: { state: "active", progress } })).state, "ready");
+    assert.equal((await read({ status: "open", claim: { state: "completed" } })).state, "ready", "old claim, no longer active");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("Team only reports a write as made on a positive acknowledgement, with no automatic retry", async () => {
   try {
     const resume: TeamAction = { to: "runs", change: { action: "resume-all" } };
