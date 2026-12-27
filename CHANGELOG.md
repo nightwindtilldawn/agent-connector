@@ -1004,6 +1004,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   uncertain after an hour, with ten extra minutes for plugin channels. Confirmed active waits can continue.
   Connector checks for late evidence for up to 24 hours from that transition and never resends automatically.
   The existing text and metadata retention settings still apply.
+- **Team wake-ups** keep their 30-minute answer deadline across sleep. If delivery becomes uncertain after a
+  workstream wake-up settles, the owner can check the client and confirm that the queue has drained.
+  The ledger moves to version 48. See [upgrade and rollback](docs/team-workstreams.md#upgrade-restart-and-rollback).
 - **DeepSeek fork usage** excludes the parent's calls even when the first line arrives separately or Connector
   restarts mid-read. Historical totals haven't been recalculated. Claude history and run plans now preserve a
   user's quoted interruption notice as a prompt.
