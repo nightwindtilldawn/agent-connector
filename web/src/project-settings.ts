@@ -68,7 +68,8 @@ function runEnds(run: OpenRun): string | null {
     return run.active.length
       ? `This ends ${counted(run.active.length, "workstream run")} permanently. Their tasks stay as they are. ${run.active.map((r) => `“${goalOf(r.goal)}” (${r.id})`).join(", ")}.`
       : null;
-  const which = run === "unread" ? "A team run that is open here" : `The team run “${goalOf(run.goal)}”`;
+  const which =
+    run === "unread" ? "You can turn this off once Agent Connector checks for open runs. A team run that is open here" : `The team run “${goalOf(run.goal)}”`;
   return `${which} ends, and can't be started again. Its tasks stay as they are.`;
 }
 
