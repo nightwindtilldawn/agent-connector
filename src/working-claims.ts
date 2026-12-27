@@ -2809,7 +2809,7 @@ export class WorkClaims {
     const cutLoops = waiting.filter((w) => w.more).map((w) => w.project);
     return {
       ...board,
-      ...(withContext && { planRuns: this.planRuns() }),
+      ...(withContext && { planRuns: this.planRuns(tasks) }),
       tasks,
       counts,
       projects,
@@ -3424,7 +3424,8 @@ export class WorkClaims {
    * and the owner declined the proposal. Keep Team's current marks for that claim.
    * Keep the approved location even when the last task moves away. Never guess from a name.
    * Use Team's current listings (including withdrawn stalls), not another inactivity clock. */
-  private planRuns(): PlanRun[] {
+  private planRuns(tasks: readonly BoardTask[]): PlanRun[] {
+    const disputed = new Set(tasks.filter((t) => t.reviewDisagreement).map((t) => t.id));
     const runs = this.rows<Pick<PlanRun, "project" | "stream" | "state"> & { id: string; proposal: string | null }>(
       `SELECT r.id, r.project, r.state, p.state AS proposal,
          coalesce(nullif(r.leader_scope,''), p.workstream, json_extract(p.proposal,'$.workstream.existing')) AS stream
@@ -3459,6 +3460,10 @@ export class WorkClaims {
               queued: open && t.queued,
               listed,
               needsOwner: t.needsOwner,
+              ...(!open &&
+                disputed.has(t.task) &&
+                t.claim?.state === "active" &&
+                this.team.clearedDisagreement({ run: id, task: t.task }, t.claim.id) && { disagreementCleared: true as const }),
               ...(verdict && { verdict }),
               ...(pending && t.proposal?.confirmNeeds === "evidence-full" && { evidenceFull: true as const }),
             },

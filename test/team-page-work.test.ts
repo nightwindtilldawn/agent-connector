@@ -155,9 +155,9 @@ async function started(
       },
     });
   };
-  const review = async (key: string, verdict: "approved" | "changes-requested") => {
+  const review = async (key: string, verdict: "approved" | "changes-requested", proposal?: string) => {
     const designation = (await world.call("docs", "list_tasks")).designations[0].id;
-    const taken = await world.call("docs", "review_task", { designation, proposal: (await page()).taskStates![id(key)].proposal!.id });
+    const taken = await world.call("docs", "review_task", { designation, proposal: proposal ?? (await page()).taskStates![id(key)].proposal!.id });
     const findings = verdict === "approved" ? [] : [{ blocking: true, criterion: 0, text: "It fails for an old account." }];
     await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary: "Looked." });
   };
@@ -1598,6 +1598,23 @@ test("work a review sent back is its session's in a run that ended too: letting 
     assert.equal(planNeedsOwner(continuing), false, "declining a proposal does not restore the cleared Team mark");
     assert.equal(planStatus(continuing), "Claimed");
     assert.deepEqual(await kinds(), []);
+    // The run can no longer create marks. A later disagreement on the same claim
+    // belongs to Shared Working State and is distinct from the one just cleared.
+    for (let i = 0; i < 2; i++) {
+      await s.propose("auth", "reset", claim);
+      const proposal = (await s.board()).tasks.find((t) => t.id === raw.id)!.proposal!.id;
+      await s.review("reset", "changes-requested", proposal);
+    }
+    const latest = await s.board();
+    const current = latest.tasks.find((t) => t.id === raw.id)!;
+    assert.ok(current.reviewDisagreement && current.proposal?.reviews.some((r) => r.counts && r.state === "changes-requested"));
+    const fresh = workspace(latest, [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(fresh), true, "a cleared Team mark cannot hide a new disagreement after stop");
+    assert.equal(planStatus(fresh), "Review disagreement");
+    assert.deepEqual(await act({ to: "proposal", proposal: current.proposal.id, decision: "decline" }, ""), { ok: true });
+    const declined = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(declined), true, "declining the proposal must leave the new owner decision visible");
+    assert.equal(planStatus(declined), "Review disagreement");
   } finally {
     await s.world.stop();
   }

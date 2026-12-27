@@ -887,9 +887,9 @@ export function Workspace({
   const ordering = useRef<{ id: string; token: string; revision: number; settled: boolean } | null>(null);
   const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
   const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
-  // Moving between the project and Closed work remounts both navigation buttons.
-  // Follow only the focused button, never a selected stream the user has left.
-  const navFocus = useRef<{ id: string; closed: boolean; toggle: boolean } | null>(null);
+  // Regrouping remounts the whole subtree. Follow the focused control by its
+  // identity within this stream, never by row position or the current selection.
+  const navFocus = useRef<{ id: string; closed: boolean; key?: string } | null>(null);
   useLayoutEffect(() => {
     const prior = navFocus.current;
     if (!prior || prior.closed === settled(prior.id)) return;
@@ -905,7 +905,9 @@ export function Workspace({
       }
       navFocus.current = null;
       const row = rail.current.querySelector<HTMLElement>(`[data-stream-row="${CSS.escape(st.id)}"]`);
-      row?.querySelector<HTMLButtonElement>(prior.toggle ? ".streamToggle" : ".streamLink")?.focus();
+      const control = prior.key ? row?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(prior.key)}"]`) : null;
+      if (control?.getClientRects().length) control.focus();
+      if (document.activeElement === document.body) row?.querySelector<HTMLButtonElement>(".streamLink")?.focus();
     } else navFocus.current = null;
   });
   const [hovered, hover] = useState<string | null>(null);
@@ -1042,7 +1044,7 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary {...(destination !== undefined && dropTarget(destination, key))}>
+        <summary data-nav-key={"details:" + key} {...(destination !== undefined && dropTarget(destination, key))}>
           <span className="navChevron">
             <I name="next" size={14} />
           </span>
@@ -1077,6 +1079,7 @@ export function Workspace({
         type="button"
         key={id}
         data-id={id}
+        data-nav-key={"session:" + id}
         draggable={movable}
         onDragStart={(e) => {
           const placement = movable && joinPlacement(id);
@@ -1112,6 +1115,7 @@ export function Workspace({
       <button
         type="button"
         className={"wb-btn archiveAction" + (row ? " square" : "")}
+        data-nav-key={"archive:" + id}
         aria-label={hint}
         title={hint + (tree.children.has(target) ? " and its subagents" : "") + " on this device. Conversation history is kept." + note}
         onClick={(event) => {
@@ -1152,6 +1156,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn square branchToggle"
+            data-nav-key={"children:" + id}
             aria-expanded={open}
             aria-label={"Toggle children of " + titleOf(id)}
             title={(open ? "Collapse" : "Expand") + " native subagents"}
@@ -1178,6 +1183,7 @@ export function Workspace({
       <button
         type="button"
         data-reviewer={v.reviewer}
+        data-nav-key={"review:" + v.id}
         className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")}
         key={v.id}
         onClick={() => pick(taskById(v.task), v)}
@@ -1243,20 +1249,22 @@ export function Workspace({
     const key = "reviewGroup" + id,
       open = expanded.includes(key),
       n = all.filter(active).length;
-    const trackFocus = (toggle: boolean) => ({
-      onFocus() {
-        navFocus.current = { id, closed: settled(id), toggle };
-      },
-      onBlur() {
-        const prior = navFocus.current;
-        // A detached button also blurs. Let the layout effect transfer that focus first.
-        queueMicrotask(() => {
-          if (navFocus.current === prior) navFocus.current = null;
-        });
-      },
-    });
     return (
-      <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
+      <div
+        className="streamNav"
+        key={id}
+        {...orderTarget(id, st.project)}
+        onFocusCapture={(e) => {
+          navFocus.current = { id, closed: settled(id), key: e.target.dataset.navKey };
+        }}
+        onBlurCapture={() => {
+          const prior = navFocus.current;
+          // A detached button also blurs. Let the layout effect transfer that focus first.
+          queueMicrotask(() => {
+            if (navFocus.current === prior) navFocus.current = null;
+          });
+        }}
+      >
         <div
           data-reveal={collapsed(id) && !st.archived ? id : undefined}
           {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
@@ -1265,7 +1273,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn square streamToggle"
-            {...trackFocus(true)}
+            data-nav-key="toggle"
             aria-expanded={!collapsed(id)}
             aria-label={"Toggle " + st.name}
             onClick={() => toggle(folded, fold, id)}
@@ -1275,7 +1283,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn streamLink"
-            {...trackFocus(false)}
+            data-nav-key="stream"
             onClick={() => visit(id)}
             draggable={shared && !locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
             onDragStart={(e) => {

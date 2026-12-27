@@ -218,9 +218,12 @@ export function workspace(
     const decision = !!team?.work.listed || confirm || marks.some((r) => r === "late-change" || r === "unassignable" || r === "disagreement");
     return {
       ...t,
-      // The board remembers two successive change requests after Team cleared the
-      // disagreement. Retain their reviews but use the live mark for the prompt.
-      ...(team && { planWork: { ...team, decision }, reviewDisagreement: marks.includes("disagreement") }),
+      // After a stop Team no longer raises marks. Keep new board disagreements
+      // and suppress only the exact one the owner cleared.
+      ...(team && {
+        planWork: { ...team, decision },
+        reviewDisagreement: marks.includes("disagreement") || (team.run.state === "ended" && t.reviewDisagreement && !team.work.disagreementCleared),
+      }),
       ...(!team && member?.run.state !== "ended" && member?.work.listed?.reason === "task-moved" && { movedFrom: member.run }),
       stream,
       milestone: link?.milestone || "Tasks",

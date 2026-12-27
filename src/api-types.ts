@@ -1355,6 +1355,8 @@ export interface PlanRun {
     queued: boolean;
     /** Team's counting verdict on the pending proposal, including after a stop. */
     verdict?: string;
+    /** The owner cleared the precise verdict behind the board's disagreement. */
+    disagreementCleared?: true;
     evidenceFull?: true;
     listed: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last"> | null;
     needsOwner: NeedsOwnerReason[];
