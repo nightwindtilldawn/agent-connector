@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { Board, RequestView, SessionView, WorkstreamsSnapshot } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
+import type { StopStatus } from "../src/messaging/integration.ts";
+import { api, type StopStatus as PageStopStatus } from "../web/src/api.ts";
 import { emptyDraft } from "../web/src/taskForms.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
 import { workspace } from "../web/src/workspace.ts";
@@ -331,6 +333,32 @@ test("responsibilities follow claims and exact reviews, with project grants sepa
   assert.match(render({}), /Roles unavailable/);
   assert.match(render({ roles: [], designations: [] }), /No live project roles/);
   assert.doesNotMatch(render({}, ""), /Project-wide roles/);
+});
+
+test("the workbench reads every integration Stop result, including older replies without the optional note", async () => {
+  const real = globalThis.fetch;
+  const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "0".repeat(64) } });
+  try {
+    const results: StopStatus[] = [
+      { state: "waiting" },
+      { state: "refused", reason: "No active turn" },
+      { state: "stopped" },
+      { state: "stopped", holdsInput: true, note: "Type in the session first." },
+    ];
+    for (const result of results) {
+      globalThis.fetch = async (url) => {
+        assert.equal(url, "/api/v1/sessions/fixture%3As/stop/id");
+        return Response.json(result);
+      };
+      const answer: PageStopStatus = await api.stopStatus("fixture:s", "id");
+      assert.deepEqual(answer, result);
+    }
+  } finally {
+    globalThis.fetch = real;
+    if (kept) Object.defineProperty(globalThis, "localStorage", kept);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("the reply footer blocks unverifiable composers while retaining offline notes and supported controls", async () => {

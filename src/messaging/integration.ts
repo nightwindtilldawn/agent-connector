@@ -5,7 +5,7 @@
 // changing the ones below.
 import type { Billing, BillingCapability } from "../billing.ts";
 import type { AgentSessionPrincipal, Principal } from "./principal.ts";
-import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
+import type { LiveState, ReplyFooter, SessionView, StopStatus } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
 import type { TurnEvidence } from "../turn-records.ts";
@@ -186,13 +186,7 @@ export interface Interrupt {
   status(sessionId: string, id: string): StopStatus | undefined;
 }
 
-export interface StopStatus {
-  state: "waiting" | "stopped" | "refused";
-  reason?: string;
-  /** Set when the agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
-  holdsInput?: boolean;
-  note?: string;
-}
+export type { StopStatus } from "../api-types.ts";
 
 /** What the ledger holds of a session's log: the time of its last line. */
 export type SessionLog = (sessionId: string) => { at: number | null } | undefined;

@@ -4,6 +4,7 @@ import type {
   HeldMessageView as HeldMessage,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
@@ -17,6 +18,7 @@ export type {
   Question,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 
@@ -603,14 +605,6 @@ export const AGENTS: Record<string, AgentInfo> = {
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
-
-export interface StopStatus {
-  state: "waiting" | "stopped" | "refused";
-  reason?: string;
-  /** The agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
-  holdsInput?: boolean;
-  note?: string;
-}
 
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";

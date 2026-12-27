@@ -167,6 +167,15 @@ export type ReplyFooter =
   | { kind: "ended"; title: string; resumeCli: string }
   | { kind: "offline" | "readonly"; title: string; help?: Array<string | { code: string }> };
 
+/** The integration's answer to a request to stop one turn. */
+export interface StopStatus {
+  state: "waiting" | "stopped" | "refused";
+  reason?: string;
+  /** The agent now refuses messages from Agent Connector until the user acts in it. The note says how. */
+  holdsInput?: boolean;
+  note?: string;
+}
+
 export interface TokenTotals {
   input: number;
   output: number;
