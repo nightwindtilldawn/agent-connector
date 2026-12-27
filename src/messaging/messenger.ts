@@ -149,6 +149,7 @@ export type EngineSender = (notice: EngineNotice, now?: number) => Promise<Engin
 /** How long the follower keeps looking for evidence of an uncertain message. */
 export const UNCERTAIN_WATCH_MS = 24 * 60 * 60_000;
 const DAY = 24 * 60 * 60_000;
+const PENDING_TIMEOUT_MS = 60 * 60_000;
 
 type Endpoint = { agent: string; sessionId: string };
 
@@ -353,8 +354,8 @@ export class Messenger extends EventEmitter {
     this.emit("exchange", event);
   }
 
-  private settle(id: string, state: MessageState, extra: Parameters<Journal["setState"]>[2] = {}) {
-    if (this.journal.setState(id, state, extra)) {
+  private settle(id: string, state: MessageState, extra: Parameters<Journal["setState"]>[2] = {}, now = Date.now()) {
+    if (this.journal.setState(id, state, extra, now)) {
       const m = this.journal.get(id);
       if (m) this.emitState(m);
     }
@@ -690,7 +691,7 @@ export class Messenger extends EventEmitter {
       parent.to.agent === req.from.agent &&
       parent.to.sessionId === req.from.sessionId
     )
-      this.followOne(parent);
+      this.followOne(parent, now);
 
     // 1. Facts that need waiting.
     if (original && req.from.kind === "agent-session") {
@@ -1700,7 +1701,7 @@ export class Messenger extends EventEmitter {
   // ---- the follower ----
 
   /** Asks a message's delivery for evidence and settles what it can; returns whether it settled. */
-  private followOne(m: JournalMessage): boolean {
+  private followOne(m: JournalMessage, now: number): boolean {
     if (this.dispatching.has(m.id)) return false;
     const delivery = this.integrations.get(m.to.agent)?.delivery;
     let seen: Observation;
@@ -1710,20 +1711,38 @@ export class Messenger extends EventEmitter {
       seen = "unknown";
     }
     const from = [m.state];
-    if (seen === "observed") this.settle(m.id, "observed", { from });
+    if (seen === "observed") this.settle(m.id, "observed", { from }, now);
     // A definite refusal, also of a message its client had taken: what the limiters reserved for it is given back.
     else if (typeof seen === "object") this.settleHandoff(m.id, "failed", "refused", { reason: seen.failed, from });
     else if (seen === "pending") {
-      if (m.state !== "accepted") return false;
-      this.settle(m.id, "queued", { from });
+      const limit = delivery?.pendingTimeoutMs;
+      const timeout = limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.min(limit, DAY) : PENDING_TIMEOUT_MS;
+      // A held or pull reply may have been created long before this native handoff.
+      let waiting = now - m.updatedAt < timeout;
+      if (!waiting) {
+        try {
+          waiting = delivery?.pendingActive?.(m.to.sessionId, m.id, now) === true;
+        } catch {} // No positive evidence of an active operation.
+      }
+      if (waiting) {
+        if (m.state !== "accepted") return false;
+        this.settle(m.id, "queued", { from }, now);
+      } else {
+        this.settle(m.id, "uncertain", { reason: "The recipient hasn't confirmed this message in time. It may still arrive.", from }, now);
+      }
     } else {
-      this.settle(m.id, "uncertain", {
-        reason:
-          m.state === "accepted"
-            ? "Agent Connector stopped while handing this message over, and the recipient shows no sign of it. It may or may not have arrived."
-            : "The recipient's evidence of this message is gone. It may or may not have arrived.",
-        from,
-      });
+      this.settle(
+        m.id,
+        "uncertain",
+        {
+          reason:
+            m.state === "accepted"
+              ? "Agent Connector stopped while handing this message over, and the recipient shows no sign of it. It may or may not have arrived."
+              : "The recipient's evidence of this message is gone. It may or may not have arrived.",
+          from,
+        },
+        now,
+      );
     }
     return true;
   }
@@ -1743,17 +1762,19 @@ export class Messenger extends EventEmitter {
         this.expire(m, now);
         settled++;
       }
-    for (const m of this.journal.inFlight()) if (its(m) && this.followOne(m)) settled++;
+    // Only recheck messages already uncertain before this pass. A new uncertainty just had its observation.
+    const late = this.journal.uncertainSince(now - UNCERTAIN_WATCH_MS);
+    for (const m of this.journal.inFlight()) if (its(m) && this.followOne(m, now)) settled++;
     // Evidence of an uncertain message can still appear (a Codex thread that ran later): upgrade it, never resend.
     // So can its client's definite refusal: then it never arrived, and whatever counted on it learns that. The limiters
     // aren't told: for them a refusal never comes after `uncertain`, and what they hold for it stays held.
-    for (const m of this.journal.uncertainSince(now - UNCERTAIN_WATCH_MS)) {
+    for (const m of late) {
       if (!its(m)) continue;
       const delivery = this.integrations.get(m.to.agent)?.delivery;
       try {
         const seen = delivery?.observe(m.to.sessionId, { id: m.id, receipt: m.receipt ?? undefined, sentAt: m.acceptedAt ?? m.createdAt });
-        if (seen === "observed") this.settle(m.id, "observed", { clearReason: true, from: ["uncertain"] });
-        else if (typeof seen === "object") this.settle(m.id, "failed", { reason: seen.failed, from: ["uncertain"] });
+        if (seen === "observed") this.settle(m.id, "observed", { clearReason: true, from: ["uncertain"] }, now);
+        else if (typeof seen === "object") this.settle(m.id, "failed", { reason: seen.failed, from: ["uncertain"] }, now);
         else continue;
         settled++;
       } catch {} // try again next pass
