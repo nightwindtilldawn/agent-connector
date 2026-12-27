@@ -13,6 +13,7 @@ import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, ty
 import { api } from "../web/src/api.ts";
 import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
+import { workspace, planStatus, planBlocked, needsOwner as planNeedsOwner } from "../web/src/workspace.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
@@ -1872,13 +1873,23 @@ test("a task the owner set aside keeps its run open: the page says what they did
       const acts = () => taskActs(data, s.task(data, "reset")).map((a) => a.act);
       assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset"), acts()], [label, ["aside"], ["stop-run"]], label);
       assert.match(asideAs(data, s.task(data, "reset"))!.says, says);
+      const board = await s.board();
+      assert.equal(s.world.claims.board().planRuns, undefined, "only the owner's workspace requests this context");
+      const view = workspace(board, [], [], s.world.streams.snapshot());
+      const scope = board.planRuns!.find((r) => r.id === s.run.id)!.stream!;
+      assert.equal(view.plan(scope).active.length, 1, "the original run stays visible even after moving the task");
+      assert.equal(view.settled(scope), false);
       assert.equal(stoppedAs(data, s.task(data, "reset")), null);
       if (label === "Cancelled") {
+        assert.equal(view.plan(scope).total, 0);
+        assert.equal(view.plan(scope).cancelled, 1);
+        assert.match(planStatus(view.taskById(s.id("reset"))), /Team still needs/);
         const stop = taskActs(data, s.task(data, "reset"))[0];
         assert.ok(stop.danger && /can't be started again/.test(stop.question ?? ""), "asked first");
         assert.deepEqual(await s.press(data, "reset", "stop-run"), [posted(RUNS, { action: "stop", run: s.run.id })]);
         data = await s.page();
         assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
+        assert.equal(workspace(await s.board(), [], [], s.world.streams.snapshot()).settled(scope), true);
       } else {
         // Set back as it was: it is another revision, so what is left is to approve it.
         edit(s, "reset", { status: "open", blocker: null, project: s.world.project });
@@ -2941,6 +2952,9 @@ test('a task that comes after a cancelled one outside the run is under "Needs yo
     for (let i = 0; i < 3; i++) await s.world.housekeeping();
     const data = await s.page();
     assert.deepEqual([data.run?.state, s.label(data, "stay"), s.needsOf(data, "stay")], ["running", "Comes after a cancelled task", ["stopped"]]);
+    const waiting = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("stay"));
+    assert.equal(planBlocked(waiting), true);
+    assert.match(planStatus(waiting), /cancelled task/);
     assert.notEqual(pageState(data), "nothing", JSON.stringify(notices(data).map((n) => n.text)));
     assert.equal(needs(data, null).length, 1);
     // The engine names its record as what settles it, and the owner set nothing aside there.
@@ -3298,6 +3312,10 @@ test("accepting a late change says what is left of the task as it stands: done, 
     assert.equal(await leaves(), "the task stays cancelled.");
     s.world.runs.stop(s.run.id);
     assert.equal(await leaves(), "the task stays cancelled.");
+    const view = workspace(await s.board(), [], [], s.world.streams.snapshot());
+    const cancelled = view.taskById(s.id("reset"));
+    assert.ok(planNeedsOwner(cancelled));
+    assert.equal(view.settled(cancelled.stream), false, "an ended run's late change survives cancellation");
   } finally {
     await s.world.stop();
   }
