@@ -1499,7 +1499,7 @@ export function NewStream({
 function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow[]; seeTask: (task: string) => void }) {
   const [all, ...streams] = rows;
   const loose = data.tasks.filter((t) => t.workstream === null);
-  const unplaced = runProgress(loose);
+  const unplaced = runProgress(data.run, loose);
   const list = (tasks: TeamTask[]) => (
     <ul className="team-progress-tasks">
       {tasks.map((t) => {
@@ -1538,7 +1538,11 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
             </span>
           </div>
           <ProgressBar value={all.done} max={all.total} label={`Tasks done: ${all.done} of ${all.total}`} tone={all.done === all.total ? "success" : "info"} />
-          {all.exceptions && <p className="team-meta">{all.exceptions}. Only tasks done at their approved revision in this project count toward completion.</p>}
+          {all.exceptions && (
+            <p className="team-meta">
+              {all.exceptions}.{runOpen(data) && " Only tasks done at their approved revision in this project count toward completion."}
+            </p>
+          )}
           {streams
             .filter((r) => r.total > 0)
             .map((r) => (
@@ -2309,7 +2313,7 @@ function TaskRow({
         <p className="team-meta">No criteria.</p>
       )}
       <ProposalChecks data={data} task={task} />
-      {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
+      {runOpen(data) && changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
       {adrift && !stopped && !aside && <FieldMessage tone="warning">{adrift}</FieldMessage>}
       {reasons.length > 0 && (
         <div>

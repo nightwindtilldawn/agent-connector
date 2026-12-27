@@ -673,7 +673,10 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
             if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
           }
           if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
-          if (scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) || (latest && latest.state !== "ended" && runProgress(scopeTasks).exceptions))
+          if (
+            scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) ||
+            (latest && latest.state !== "ended" && runProgress(latest, scopeTasks).exceptions)
+          )
             attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })

@@ -1571,16 +1571,16 @@ export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
  * These are still members of the run, even though nobody is working on them. */
 const setAside = (t: TeamTask) => t.moved || t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"));
 
-/** As in TeamRuns.endIfComplete, the run counts a task only at the approved
- * revision in its project. The board can show it as Done before then. */
-export function runProgress(tasks: readonly TeamTask[]) {
+/** TeamRuns.endIfComplete requires the approved revision for an open run.
+ * A later Plan edit cannot undo the completion of a run that has ended. */
+export function runProgress(run: TeamPageData["run"], tasks: readonly TeamTask[]) {
   const total = tasks.length;
   const active = tasks.filter((t) => !setAside(t));
   const aside = total - active.length;
   const open = active.filter((t) => t.column !== "done");
-  const changed = active.filter(changedAfterApproval);
+  const changed = runOpen({ run }) ? active.filter(changedAfterApproval) : [];
   const changedDone = changed.filter((t) => t.column === "done").length;
-  const done = active.filter((t) => t.column === "done" && !changedAfterApproval(t)).length;
+  const done = active.length - open.length - changedDone;
   const blocked = open.filter((t) => t.column === "blocked").length;
   const review = open.filter((t) => t.proposal).length;
   const exceptions = [aside ? `${aside} set aside` : "", changed.length ? `${changed.length} changed after approval` : ""].filter(Boolean).join(", ");
@@ -1604,7 +1604,7 @@ export function streamRows(data: TeamPageData): StreamRow[] {
   const waiting = data.card ? planStream(data.card.plan) : null;
   const planned = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   const row = (id: Filter, name: string): StreamRow => {
-    const progress = runProgress(tasksIn(data, id));
+    const progress = runProgress(data.run, tasksIn(data, id));
     const note = !progress.total ? (id !== null && !planned.has(id) ? "No tasks in this run" : "No tasks yet") : progress.note;
     return { id, name, note, done: progress.done, total: progress.total, exceptions: progress.exceptions, needs: needs(data, id).length };
   };
@@ -1644,11 +1644,12 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
   const aside = runOpen(data) ? asideAs(data, task) : null;
   if (aside) return { label: aside.label, tone: "warning" };
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
-  if (task.column === "done" && changedAfterApproval(task)) return { label: "Done, changed after approval", tone: "warning" };
+  const changed = runOpen(data) && changedAfterApproval(task);
+  if (task.column === "done" && changed) return { label: "Done, changed after approval", tone: "warning" };
   const work = workOf(data, task);
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
-    if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
+    if (changed) return { label: "Changed after approval", tone: "warning" };
     if (marksOf(data, task).includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
     if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
     // Until its part is there again nothing that is said of its work can be acted on.
