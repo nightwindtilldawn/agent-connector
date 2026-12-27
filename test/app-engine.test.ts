@@ -8,11 +8,11 @@ import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer as httpServer, request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
+import { answers, appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { needsBillingUpgrade, openDb } from "../src/db.ts";
 import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
@@ -231,6 +231,64 @@ test("when the app that started it is gone, the engine stops cleanly too", async
   engine.child.disconnect(); // what the engine sees when the app crashes or is ended
   assert.equal(await engine.exit, 0);
   assert.ok(!existsSync(join(dataDir, "server.json")));
+});
+
+test("readiness needs a complete matching response and stops waiting even if data keeps arriving", { timeout: 5000 }, async (t) => {
+  const identity = { pid: 7, instance: "current" };
+  const json = JSON.stringify(identity);
+  let mode = "normal";
+  const server = httpServer((_, res) => {
+    if (mode === "silent") return;
+    if (mode === "trickle") {
+      const writing = setInterval(() => res.write(" "), 10);
+      res.on("close", () => clearInterval(writing));
+      return;
+    }
+    if (mode === "headers" || mode === "partial") {
+      res.writeHead(200, { "content-length": json.length + 1 });
+      // Even a parseable body isn't an answer when the response ended prematurely.
+      res.write(mode === "headers" ? "" : json, () => res.destroy());
+      return;
+    }
+    res.statusCode = mode === "error" ? 500 : 200;
+    res.end(mode === "invalid" ? "{" : json);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const { port } = server.address() as AddressInfo;
+  const info = { port, ...identity };
+  assert.equal(await answers(info), true);
+  assert.equal(await answers({ port, pid: identity.pid }), true, "legacy server file");
+  assert.equal(await answers({ ...info, pid: 8 }), false);
+  assert.equal(await answers({ ...info, instance: "other" }), false);
+  for (mode of ["invalid", "error", "headers", "partial", "silent", "trickle"]) {
+    assert.equal(await answers(info, 150), false, mode);
+  }
+});
+
+test("a child that exits while answering readiness reports its own failure", { timeout: 8000 }, async () => {
+  const projectDir = join(root, "interrupted");
+  mkdirSync(join(projectDir, "src"), { recursive: true });
+  writeFileSync(
+    join(projectDir, "src", "main.ts"),
+    `import { createServer } from "node:http";
+     import { writeFileSync } from "node:fs";
+     const server = createServer((_, response) => {
+       response.write('{"pid":', () => {
+         console.error("Interrupted startup");
+         process.exit(3);
+       });
+     });
+     server.listen(0, "127.0.0.1", () => {
+       writeFileSync("server.json", JSON.stringify({ port: server.address().port, pid: process.pid }));
+     });
+     setTimeout(() => process.exit(4), 5000).unref();`,
+  );
+  await assert.rejects(startEngine({ projectDir, node, env: envFor(projectDir, 0), timeoutMs: 4000 }), /Interrupted startup/);
 });
 
 test("a stale server.json is no running engine, and the new engine replaces it", async () => {

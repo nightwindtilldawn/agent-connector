@@ -117,26 +117,37 @@ export async function pairingLink(info, key, pagePort = info.port) {
   return `http://127.0.0.1:${pagePort}/?pair=${body.code}`;
 }
 
+const PROBE_MS = 2000;
+
 /** Whether the engine on `info.port` is the run server.json names (its pid, and its instance id when the file has one). */
-export function answers(info, timeoutMs = 2000) {
+export function answers(info, timeoutMs = PROBE_MS) {
   return new Promise((resolve) => {
-    const req = request(
-      { host: "127.0.0.1", port: info.port, path: "/api/v1/engine", headers: { host: `127.0.0.1:${info.port}` }, timeout: timeoutMs },
-      (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () => {
-          try {
-            const v = JSON.parse(body);
-            resolve(res.statusCode === 200 && v.pid === info.pid && (info.instance === undefined || v.instance === info.instance));
-          } catch {
-            resolve(false);
-          }
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve(false));
+    let settled = false;
+    function finish(ready) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (!ready) req.destroy();
+      resolve(ready);
+    }
+    const failed = () => finish(false);
+    const req = request({ host: "127.0.0.1", port: info.port, path: "/api/v1/engine", headers: { host: `127.0.0.1:${info.port}` } }, (res) => {
+      let body = "";
+      res.on("error", failed);
+      res.on("close", failed); // A close before end means the response was interrupted.
+      res.on("data", (c) => (body += c));
+      res.on("end", () => {
+        try {
+          const v = JSON.parse(body);
+          finish(res.complete && res.statusCode === 200 && v.pid === info.pid && (info.instance === undefined || v.instance === info.instance));
+        } catch {
+          failed();
+        }
+      });
+    });
+    // A socket's inactivity timeout restarts with each byte. Bound the whole probe instead.
+    const deadline = setTimeout(failed, timeoutMs);
+    req.on("error", failed);
     req.end();
   });
 }
@@ -171,7 +182,7 @@ export async function startEngine({ projectDir, node, env = process.env, timeout
   };
   child.stdout.on("data", keep);
   child.stderr.on("data", keep);
-  let exited = null;
+  let exited; // A signal gives a null exit code.
   const exit = new Promise((resolve) =>
     child.on("exit", (code) => {
       exited = code;
@@ -193,9 +204,13 @@ export async function startEngine({ projectDir, node, env = process.env, timeout
       if (child.connected) child.send(accepted ? "install-subscription-only" : "defer");
     }
   });
-  while (exited === null) {
+  while (exited === undefined) {
     const info = readServerFile(dataDir);
-    if (info?.pid === child.pid && (await answers(info))) return { child, info, exit, output: () => lines.slice() };
+    if (info && info.pid === child.pid) {
+      const ready = await answers(info, Math.min(PROBE_MS, Math.max(1, end - Date.now())));
+      if (exited !== undefined) break;
+      if (ready) return { child, info, exit, output: () => lines.slice() };
+    }
     if (Date.now() > end) {
       await stopEngine({ child, dataDir, exit });
       throw new Error(`The engine didn't start within ${Math.round(timeoutMs / 1000)} s.${lines.length ? `\n\n${lines.slice(-5).join("\n")}` : ""}`);
