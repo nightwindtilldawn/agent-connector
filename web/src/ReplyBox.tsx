@@ -10,7 +10,7 @@ import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./
 import { CopyButton } from "./markdown.tsx";
 import { OpenInApp } from "./OpenInApp.tsx";
 import { replyDrafts } from "./reply-drafts.ts";
-import { IconButton } from "./ui/index.ts";
+import { FieldMessage, IconButton } from "./ui/index.ts";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
   waiting: "Sent. Waiting for the session to pick it up…",
@@ -89,8 +89,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const composing = session.reply?.kind === "composer" || (!session.reply && session.reachable);
   const current = () => drafts.get(session.key);
   const draft = useSyncExternalStore(drafts.subscribe, current, current);
-  const { text, busy } = draft;
-  const [error, setError] = useState<string | null>(null);
+  const { text, busy, error } = draft;
   const [sent, setSent] = useState<ReplyStatus | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   // The field grows with its text, then scrolls inside: measured again when the
@@ -203,17 +202,12 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
 
   const send = async () => {
     if (!text.trim() || busy || held) return;
-    setError(null);
-    try {
-      const id = await drafts.send(session.key, draft);
-      if (!id) return;
-      misses.current = 0;
-      setLost(false);
-      setSent({ id, state: "waiting" });
-      if (!current().text) field.current?.focus();
-    } catch (e) {
-      setError((e as Error).message);
-    }
+    const id = await drafts.send(session.key, draft);
+    if (!id) return;
+    misses.current = 0;
+    setLost(false);
+    setSent({ id, state: "waiting" });
+    if (!current().text) field.current?.focus();
   };
 
   const agent = AGENTS[session.agent];
@@ -247,9 +241,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const status =
     stopNote ??
     (error ? (
-      <span className="composer-note error" role="alert">
-        {error}
-      </span>
+      <FieldMessage urgent>{error}</FieldMessage>
     ) : sent && lost ? (
       <span className="composer-note error" role="status">
         Can't check on this reply: the engine isn't answering.

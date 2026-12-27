@@ -70,8 +70,10 @@ test("a refused, lost or unreadable reply receipt preserves the current draft", 
       drafts.edit(key, "first");
       const sending = drafts.send(key, drafts.get(key));
       if (edited) drafts.edit(key, "next");
-      await assert.rejects(sending, refused ? /Refused/ : /may have gone through/);
-      assert.deepEqual(drafts.get(key), { text: edited ? "next" : "first", busy: false });
+      assert.equal(await sending, null);
+      const { error, ...draft } = drafts.get(key);
+      assert.match(error ?? "", refused ? /Refused/ : /may have gone through/);
+      assert.deepEqual(draft, { text: edited ? "next" : "first", busy: false });
     }
   }
 });
@@ -84,4 +86,27 @@ test("blocked storage only prevents reload when there is a draft to keep", () =>
   drafts.edit(key, "first");
   assert.equal(drafts.keepForReload(), false);
   assert.equal(drafts.get(key).text, "first");
+});
+
+test("an uncertain send is still visible when returning to that session, until a fresh send", async () => {
+  const { drafts, memory } = windowDrafts();
+  const late = Promise.withResolvers<Response>();
+  globalThis.fetch = async () => late.promise;
+  drafts.edit(key, "first");
+  const sending = drafts.send(key, drafts.get(key));
+  drafts.edit("sample:two", "elsewhere");
+  late.reject(new TypeError("disconnected"));
+  assert.equal(await sending, null);
+  const warning = drafts.get(key).error;
+  assert.match(warning ?? "", /may have gone through/);
+  assert.equal(drafts.get("sample:two").error, undefined);
+  drafts.edit(key, "new reply");
+  assert.equal(drafts.get(key).error, warning);
+  globalThis.fetch = async () => Response.json({ id: "reply-2" });
+  const another = drafts.send(key, drafts.get(key));
+  assert.equal(drafts.get(key).error, undefined);
+  assert.equal(await another, "reply-2");
+  assert.equal(drafts.get(key).error, undefined);
+  drafts.keepForReload();
+  assert.deepEqual(JSON.parse(memory.get("agent-connector.reload-drafts")!), { "sample:two": "elsewhere" });
 });
