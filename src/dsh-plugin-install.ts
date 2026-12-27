@@ -12,9 +12,10 @@
 //
 //   npm run dsh-plugin:install | dsh-plugin:remove | dsh-plugin:status
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { config } from "./config.ts";
+import { publishInstallFile, readInstallFile } from "./install-file.ts";
 
 export const DSH_PLUGIN_SOURCE = resolve(import.meta.dirname, "..", "deepseek-plugin", "agent-connector.mjs");
 export const dshChannelDir = () => join(config.dataDir, "deepseek-channel");
@@ -30,7 +31,7 @@ const ROW = "agent-connector-plugin";
 const script = () => readFileSync(DSH_PLUGIN_SOURCE, "utf8").replace(/\r\n/g, "\n");
 const hash = (s: string, n: number) => createHash("sha256").update(s).digest("hex").slice(0, n);
 export const pluginVersion = () => hash(script(), 12);
-const pluginFile = () => join(pluginDir(), `agent-connector-${pluginVersion()}.mjs`);
+const pluginFile = (version = pluginVersion()) => join(pluginDir(), `agent-connector-${version}.mjs`);
 /** JSON's double quotes, which YAML reads the same, backslashes included. */
 const quoted = (s: string) => JSON.stringify(s);
 
@@ -50,7 +51,8 @@ function strip(text: string): { rest: string; found: boolean } {
   let found = false;
   for (const line of text.split(/(?<=\n)/)) {
     const bare = line.trimEnd();
-    if (!inside && bare === START) inside = found = true;
+    if ((bare === START && found) || (bare === END && !inside)) throw new Error("Ambiguous Agent Connector markers in cordis.patch.yml. Fix it by hand.");
+    if (bare === START) inside = found = true;
     else if (inside && bare === END) inside = false;
     else if (!inside) rest += line;
   }
@@ -85,13 +87,17 @@ export function editPatch(original: string | null, add: string | null): string |
   throw new Error("cordis.patch.yml isn't a list Agent Connector can add to safely; add the row by hand.");
 }
 
-const readPatch = () => (existsSync(patchFile()) ? readFileSync(patchFile(), "utf8") : null);
-function writePatch(text: string | null) {
-  if (text === null) return rmSync(patchFile(), { force: true });
-  mkdirSync(config.dshHome, { recursive: true });
-  const temp = `${patchFile()}.agent-connector.tmp`;
-  writeFileSync(temp, text);
-  renameSync(temp, patchFile());
+/** Take the candidate list before publication. Never sweep up a later update's newly staged copy. */
+function previousCopies(next: string | null) {
+  const referenced = next?.toLowerCase();
+  return readdirSync(pluginDir()).filter((name) => /^agent-connector-[a-f0-9]{12}\.mjs$/.test(name) && !referenced?.includes(name));
+}
+
+function prune(published: string | null, copies: string[]) {
+  for (const name of copies) {
+    if (readInstallFile(patchFile()) !== published) throw new Error("cordis.patch.yml changed during cleanup. Check it and try again.");
+    rmSync(join(pluginDir(), name), { force: true });
+  }
 }
 
 /** Where the row that loads the plugin goes, for Settings to show. */
@@ -170,31 +176,33 @@ export function dshPluginInstalled(): boolean {
 
 export function installDshPlugin(): string[] {
   if (!existsSync(config.dshHome)) throw new Error(`DeepSeek Harness's folder ${config.dshHome} isn't there; install and open the Harness first.`);
+  const source = script();
+  const version = hash(source, 12);
+  const file = pluginFile(version);
+  const before = readInstallFile(patchFile());
+  const after = editPatch(before, managedBlock(file, dshChannelDir(), version));
   mkdirSync(pluginDir(), { recursive: true });
   mkdirSync(dshChannelDir(), { recursive: true });
-  writeFileSync(pluginFile(), script());
-  for (const name of readdirSync(pluginDir())) {
-    if (name.startsWith("agent-connector-") && name.endsWith(".mjs") && join(pluginDir(), name) !== pluginFile())
-      rmSync(join(pluginDir(), name), { force: true });
-  }
-  const before = readPatch();
-  const after = editPatch(before, block());
-  if (after !== before) writePatch(after);
-  return [`Plugin: ${pluginFile()}`, `Shared folder: ${dshChannelDir()}`, `${before === after ? "Already listed in" : "Added to"} ${patchFile()}`];
+  const copies = previousCopies(after);
+  publishInstallFile(file, readInstallFile(file), source);
+  publishInstallFile(patchFile(), before, after);
+  prune(after, copies);
+  return [`Plugin: ${file}`, `Shared folder: ${dshChannelDir()}`, `${before === after ? "Already listed in" : "Added to"} ${patchFile()}`];
 }
 
 export function removeDshPlugin(): string[] {
-  const before = readPatch();
+  const before = readInstallFile(patchFile());
   const after = editPatch(before, null);
-  if (after !== before) writePatch(after);
-  rmSync(pluginDir(), { recursive: true, force: true });
+  const copies = existsSync(pluginDir()) ? previousCopies(after) : [];
+  publishInstallFile(patchFile(), before, after);
+  prune(after, copies);
   return [
     before === after
       ? "cordis.patch.yml had no Agent Connector row."
       : after === null
         ? `Removed ${patchFile()} (it held only Agent Connector's row).`
         : `Took Agent Connector's row out of ${patchFile()}.`,
-    "Plugin file removed.",
+    "Unreferenced plugin copies removed.",
   ];
 }
 

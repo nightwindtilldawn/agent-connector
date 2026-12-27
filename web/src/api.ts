@@ -1,10 +1,13 @@
 import type {
+  AgentWriteMode,
   BackgroundEvent,
+  TeamMode,
   Decision,
   DesignationCandidate,
   HeldMessageView as HeldMessage,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
@@ -18,6 +21,7 @@ export type {
   Question,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 
@@ -334,11 +338,14 @@ export const api = {
   changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
     post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
-  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode, expectedRuns?: string[]) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, expectedRuns }),
+  setProjectMode: (
+    project: string,
+    mode: AgentWriteMode,
+    expected: { expectedMode: AgentWriteMode; expectedTeam?: TeamMode; expectedRuns?: string[]; expectedClaims?: string[] },
+  ) => post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, ...expected }),
   /** Team for a project: off, or ask (docs/team.md). */
-  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode, expectedRuns?: string[]) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedRuns }),
+  setProjectTeam: (project: string, team: TeamMode, expectedTeam: TeamMode, expectedRuns?: string[]) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedTeam, expectedRuns }),
   /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
   setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),
@@ -488,7 +495,7 @@ export const api = {
     post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token, revision }),
   discardLaunched: (id: string, token: string) => post<object>("/api/v1/workbench/launchers", { id, action: "discard", token }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
-  sessions: () => get<Session[]>("/api/sessions"),
+  sessions: (signal?: AbortSignal) => get<Session[]>("/api/sessions", signal),
   session: async (key: string, signal: AbortSignal, nativeRoot?: string): Promise<Session | null> => {
     const suffix = nativeRoot ? "?nativeRoot=" + encodeURIComponent(nativeRoot) : "";
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}${suffix}`, { signal, headers: authHeaders() });
@@ -519,7 +526,7 @@ export const api = {
     // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
     return Array.isArray(result) ? { items: result, unreadable: false } : result;
   },
-  requests: () => get<PendingRequest[]>("/api/requests"),
+  requests: (signal?: AbortSignal) => get<PendingRequest[]>("/api/requests", signal),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
@@ -606,14 +613,6 @@ export const AGENTS: Record<string, AgentInfo> = {
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
-
-export interface StopStatus {
-  state: "waiting" | "stopped" | "refused";
-  reason?: string;
-  /** The agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
-  holdsInput?: boolean;
-  note?: string;
-}
 
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";

@@ -6,6 +6,7 @@
 // version than this list knows) is refused rather than written to.
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -3332,6 +3333,34 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description: "Team worker delegations, launch receipts and request history",
     up: teamWorkerSchema,
   },
+  {
+    version: 48,
+    description: "Team: let the owner reconcile an uncertain delivery after its workstream wake settled",
+    up(db) {
+      // A settled wake cannot be dismissed. Its delivery can still become uncertain and hold the
+      // session after journal retention. Expose only that bound hold through the same owner decision
+      // as an ordinary delivery. An outstanding wake keeps its own dismissal path.
+      db.exec(`
+        DROP VIEW team_unresolved_deliveries;
+        CREATE VIEW team_unresolved_deliveries AS
+          SELECT 'delivery:'||d.message AS id,d.message,d.session,d.run,r.project,coalesce(t.handed_at,t.reserved_at) AS sent_at
+          FROM team_delivery_draining d JOIN team_turns t ON t.message=d.message AND t.run=d.run
+          JOIN team_runs r ON r.id=d.run LEFT JOIN agent_messages m ON m.id=d.message
+          LEFT JOIN team_wakes w ON w.message=d.message
+          WHERE (m.id IS NULL OR m.state='uncertain') AND t.state IN ('uncertain','used')
+            AND (w.id IS NULL OR (w.run=d.run AND w.recipient=d.session AND w.recipient_epoch IS NOT NULL
+              AND w.state IN ('answered','unanswered') AND w.settled_at IS NOT NULL))
+          UNION ALL
+          SELECT 'delivery:'||d.message,d.message,d.session,NULL,coalesce(l.project,r.project),coalesce(m.accepted_at,m.created_at)
+          FROM team_delivery_draining d JOIN agent_messages m ON m.id=d.message
+          LEFT JOIN team_unbound_places l ON l.message=d.message
+          LEFT JOIN team_membership p ON p.session=d.session
+          LEFT JOIN team_runs r ON r.id=coalesce(p.run,p.previous)
+          WHERE d.run IS NULL AND m.state='uncertain' AND coalesce(l.project,r.project) IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM team_wakes w WHERE w.message=d.message);
+      `);
+    },
+  },
 ];
 
 /**
@@ -3435,24 +3464,25 @@ export function noteFilesRead(db: Db) {
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));
 
-/** Applies the migrations a database hasn't had yet; returns the versions applied. */
-export function migrate(db: Db, migrations: Migration[] = MIGRATIONS): number[] {
+/** Refuse a newer ledger before openDb sets its journal mode or creates any baseline objects. */
+export function supportedVersion(db: Db, migrations: Migration[] = MIGRATIONS): number {
   const current = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version) || 1;
   const latest = Math.max(1, ...migrations.map((m) => m.version));
   if (current > latest) throw new Error(`The ledger is schema version ${current}, newer than this Agent Connector (${latest}). Update Agent Connector.`);
+  return current;
+}
+
+/** Applies the migrations a database hasn't had yet; returns the versions applied. */
+export function migrate(db: Db, migrations: Migration[] = MIGRATIONS): number[] {
+  const current = supportedVersion(db, migrations);
   const applied: number[] = [];
   for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
     if (m.version <= current) continue;
-    db.exec("BEGIN IMMEDIATE");
-    try {
+    writeTransaction(db, () => {
       m.up(db);
       db.exec(`PRAGMA user_version = ${m.version}`);
-      db.exec("COMMIT");
-      applied.push(m.version);
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    });
+    applied.push(m.version);
   }
   return applied;
 }

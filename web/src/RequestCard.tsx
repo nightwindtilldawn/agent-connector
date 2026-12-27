@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
 import { Markdown } from "./markdown.tsx";
-import { Actions, Button, Checkbox, Disclosure, FieldMessage, TextField } from "./ui/index.ts";
+import { Actions, Button, Checkbox, Disclosure, FieldMessage, Notice, TextField } from "./ui/index.ts";
 
 /** Agents whose answer can carry the user's words back with a denial. */
 const DENY_WITH_WORDS = new Set(["claude", "codex"]);
@@ -13,6 +13,10 @@ export function RequestCard({ request }: { request: PendingRequest }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submitting = useRef(false);
+  // A provider may report the status of a permission or question without an answer transcript.
+  // A receipt is never an invitation to submit the same decision again.
+  const { delivery } = request;
+  const receipt = delivery && !delivery.retryable && (request.kind !== "question" || Object.keys(delivery.answers).length === 0) ? delivery : null;
   const send = async (decision: Decision) => {
     if (submitting.current) return;
     submitting.current = true;
@@ -41,9 +45,13 @@ export function RequestCard({ request }: { request: PendingRequest }) {
       <div className="card-head">
         <AgentLogo agent={request.agent} size={16} />
         <span className="card-kind">{request.kind === "question" ? "Question" : request.kind === "plan" ? "Plan" : request.toolName}</span>
-        <span className="card-title">{request.delivery ? "Your answers" : request.summary}</span>
+        <span className="card-title">{delivery && !receipt ? "Your answers" : request.summary}</span>
       </div>
-      {request.kind === "question" ? (
+      {receipt ? (
+        <Notice tone={receipt.state === "uncertain" || receipt.state === "failed" ? "warning" : receipt.state === "delivered" ? "success" : "info"}>
+          {receipt.reason ?? "This request is no longer awaiting a decision here."}
+        </Notice>
+      ) : request.kind === "question" ? (
         <Questions request={request} busy={busy} action={action} />
       ) : request.kind === "plan" ? (
         <Plan request={request} busy={busy} action={action} />

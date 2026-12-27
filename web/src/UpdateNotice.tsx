@@ -1,6 +1,6 @@
 // "A new version is ready · Reload": shown once the engine serves a newer build
 // than this page runs (update.ts). Reloading keeps the open conversation (it's
-// in the address) and every unsent draft (ReplyBox's keepDraftsForReload).
+// in the address) and session reply drafts (ReplyBox's keepDraftsForReload).
 // "Later" hides it until the page is next opened; nothing reloads on its own.
 import { useState } from "react";
 import { keepDraftsForReload } from "./ReplyBox.tsx";
@@ -15,7 +15,10 @@ export function UpdateNotice() {
     <div className="update-toast" role="status" aria-live="polite">
       <span className="undo-text">
         <strong>A new version of Agent Connector is ready</strong>
-        <span>{problem ? "Your drafts couldn't be kept: send or copy them first." : "Reload to use it. Your drafts and this conversation stay."}</span>
+        <span>
+          {problem ? "Reply drafts couldn't be saved. Copy them before reloading." : "Reload keeps session reply drafts."} Copy Team drafts and other unsaved
+          edits first.
+        </span>
       </span>
       <button
         type="button"

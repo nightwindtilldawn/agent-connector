@@ -5,7 +5,8 @@
 // Modeled on agent-hud-open's deepseek_plugin/agent-hud.mjs.
 //
 // It shares one folder with the engine, `config.channel`:
-// - sessions/<session>.json: every open session checks in every 5 seconds;
+// - sessions/<session>.json: every open session checks in every 5 seconds.
+//   Each plugin instance lists its exact outstanding asks and recent answer receipts;
 // - prompts/<session>/<id>.json: words the page leaves for a session, which
 //   this plugin queues as the session's next message;
 // - asks/<id>.json: an approval or a question a session waits on. The page
@@ -24,6 +25,7 @@ export const name = "agent-connector";
 export const inject = ["agents"];
 
 const CHECK_IN_MS = 5_000;
+const RECEIPT_MS = 30_000;
 const PROMPT_POLL_MS = 1_000;
 const ANSWER_POLL_MS = 250;
 /** The engine writes app.json while it watches asks; older than this, it is gone. */
@@ -43,11 +45,14 @@ export function apply(ctx, config) {
 export function start(ctx, channel, options = {}) {
   const now = options.now ?? Date.now;
   const host = options.host ?? process.pid;
+  const instance = crypto.randomUUID();
   const folder = (...parts) => path.join(channel, ...parts);
   const timers = new Set();
   const checkedIn = new Set();
   const queues = new Map();
+  const submitting = new Map();
   const asks = new Map();
+  const received = new Map();
   const calls = new Map();
   let answerTimer = null;
   let stopped = false;
@@ -111,12 +116,29 @@ export function start(ctx, channel, options = {}) {
     }
   };
   const checkIn = (id) => {
-    write(folder("sessions", `${id}.json`), { at: now(), host, client: "deepseek-harness" });
+    if (stopped) return;
+    // An old timer can run once more during reload. It must not reclaim the new instance's session.
+    const owner = checkedIn.has(id) && read(folder("sessions", `${id}.json`))?.instance;
+    if (owner && owner !== instance) return;
+    const pending = [...submitting].filter(([, session]) => session === id).map(([prompt]) => prompt);
+    const at = now();
+    const waiting = {};
+    const consumed = [];
+    for (const [key, ask] of asks) if (ask.sessionId === id) waiting[key] = ask.digest;
+    for (const [key, receipt] of received) {
+      if (at - receipt.at > RECEIPT_MS) received.delete(key);
+      else if (receipt.sessionId === id) consumed.push(key);
+    }
+    write(folder("sessions", `${id}.json`), { at, host, client: "deepseek-harness", pending, instance, waiting, consumed });
     checkedIn.add(id);
   };
+  const current = (id) => read(folder("sessions", `${id}.json`))?.instance === instance;
+  const refresh = (id) => {
+    if (!stopped && checkedIn.has(id) && current(id)) checkIn(id);
+  };
   const end = (id) => {
-    if (!checkedIn.delete(id)) return;
-    quietly(() => write(folder("sessions", `${id}.json`), { ended: now() }));
+    if (!checkedIn.delete(id) || !current(id)) return;
+    quietly(() => write(folder("sessions", `${id}.json`), { ended: now(), instance }));
   };
   const checkIns = () => {
     const open = new Set();
@@ -135,6 +157,7 @@ export function start(ctx, channel, options = {}) {
     // Claimed before it is submitted, so a reload never submits it twice.
     const receipt = { id: prompt.id, at: prompt.at, expiresAt: prompt.expiresAt, takenAt };
     write(file, receipt);
+    submitting.set(prompt.id, sessionId);
     const became = (what) => quietly(() => write(file, { ...receipt, ...what }));
     const previous = queues.get(sessionId) ?? Promise.resolve();
     const next = previous
@@ -150,6 +173,7 @@ export function start(ctx, channel, options = {}) {
       );
     queues.set(sessionId, next);
     next.then(() => {
+      submitting.delete(prompt.id);
       if (queues.get(sessionId) === next) queues.delete(sessionId);
     });
   };
@@ -208,13 +232,26 @@ export function start(ctx, channel, options = {}) {
     }
     return { answers: items.map(({ id, selected, custom }) => ({ id, selected, ...(custom === undefined ? {} : { custom }) })) };
   };
+  const digest = (record) => crypto.createHash("sha256").update(JSON.stringify(record)).digest("hex");
+  // The original UI may stay unresolved after a cancellation. Stop advertising the ask immediately.
+  const dismiss = (id) => {
+    const ask = asks.get(id);
+    if (!ask) return;
+    asks.delete(id);
+    ask.settle(undefined);
+    quietly(() => refresh(ask.sessionId));
+    remove(folder("asks", `${id}.json`));
+    remove(folder("asks", `${id}.answer`));
+  };
   const pollAnswers = () => {
     for (const [id, ask] of asks) {
       const file = folder("asks", `${id}.answer`);
       if (!fs.existsSync(file)) continue;
+      const record = read(folder("asks", `${id}.json`));
+      if (!record || digest(record) !== ask.digest || !current(ask.sessionId)) continue;
       const value = answer(ask, read(file));
-      remove(file);
       if (value !== undefined) ask.settle(value);
+      else remove(file);
     }
     if (asks.size === 0 && answerTimer) {
       clearInterval(answerTimer);
@@ -239,15 +276,18 @@ export function start(ctx, channel, options = {}) {
     const fromPage = new Promise((resolve) => {
       settle = resolve;
     });
+    const record = { id, kind, sessionId, host, at: now(), protocol: 2, instance, ...body };
     try {
-      write(file, { id, kind, sessionId, host, at: now(), ...body });
+      write(file, record);
     } catch {
       return next();
     }
-    asks.set(id, { kind, sessionId, questions: (body.questions ?? []).map((q) => q.id), settle });
+    asks.set(id, { kind, sessionId, digest: digest(record), questions: (body.questions ?? []).map((q) => q.id), settle });
+    quietly(() => refresh(sessionId));
     if (!answerTimer) answerTimer = every(ANSWER_POLL_MS, pollAnswers);
-    const onAbort = () => settle(undefined);
+    const onAbort = () => dismiss(id);
     original?.addEventListener?.("abort", onAbort, { once: true });
+    let consumed = false;
     try {
       const fromHarness = Promise.resolve().then(next);
       const first = await Promise.race([
@@ -258,6 +298,7 @@ export function start(ctx, channel, options = {}) {
         fromPage.then((value) => (value === undefined ? new Promise(() => {}) : { value, page: true })),
       ]);
       if (first.page) {
+        consumed = true;
         ours.abort(new Error("Answered in Agent Connector"));
         return first.value;
       }
@@ -267,10 +308,14 @@ export function start(ctx, channel, options = {}) {
       if (!nobody || original?.aborted || !appWatching()) throw first.error;
       const value = await fromPage;
       if (value === undefined) throw first.error;
+      consumed = true;
       return value;
     } finally {
       original?.removeEventListener?.("abort", onAbort);
       asks.delete(id);
+      // Only the winner can confirm consumption. An answer file alone says nothing about the race.
+      if (consumed) received.set(id, { sessionId, at: now() });
+      quietly(() => refresh(sessionId));
       remove(file);
       remove(folder("asks", `${id}.answer`));
     }
@@ -342,7 +387,10 @@ export function start(ctx, channel, options = {}) {
     return undefined;
   });
   ctx.on?.("agent/disposed", (event) => {
-    if (typeof event?.agent?.id === "string") end(event.agent.id);
+    const sessionId = event?.agent?.id;
+    if (typeof sessionId !== "string") return;
+    for (const [id, ask] of asks) if (ask.sessionId === sessionId) dismiss(id);
+    end(sessionId);
   });
 
   quietly(checkIns);
@@ -355,11 +403,12 @@ export function start(ctx, channel, options = {}) {
       stopped = true;
       for (const timer of timers) clearInterval(timer);
       timers.clear();
-      for (const ask of asks.values()) ask.settle(undefined);
+      for (const id of asks.keys()) dismiss(id);
       for (const id of [...checkedIn]) end(id);
     },
     /** One round of each timer, for tests. */
     tick() {
+      if (stopped) return;
       quietly(checkIns);
       quietly(prompts);
       quietly(pollAnswers);

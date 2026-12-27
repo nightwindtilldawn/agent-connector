@@ -60,13 +60,14 @@ export function TeamChange({
   change: () => void;
   keep: () => void;
 }) {
+  const reading = next === "off" && run === "unread";
   return (
     <Notice
       tone={next === "off" ? "warning" : "info"}
       title={`Not changed yet · ${setting ? `${setting}: ` : ""}${TEAM_SETTING[team].label} to ${TEAM_SETTING[next].label}`}
       actions={
         <Actions>
-          <Button variant="primary" busy={busy} subject={JSON.stringify([project, team, next, run])} onClick={change}>
+          <Button variant="primary" busy={busy} disabled={reading} subject={JSON.stringify([project, team, next, run])} onClick={change}>
             Change to {TEAM_SETTING[next].label}
           </Button>
           <Button subject={`${project}:${team}`} disabled={busy} onClick={keep}>
@@ -155,7 +156,7 @@ export function TeamSetting({
           next={next}
           mode={settings?.mode ?? "off"}
           run={run}
-          change={() => act(() => api.setProjectTeam(project, next, next === "off" ? expectedRuns(run) : undefined))}
+          change={() => act(() => api.setProjectTeam(project, next, team, next === "off" ? expectedRuns(run) : undefined))}
           keep={() => choose(team)}
         />
       )}

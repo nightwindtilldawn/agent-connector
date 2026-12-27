@@ -168,6 +168,15 @@ export type ReplyFooter =
   | { kind: "ended"; title: string; resumeCli: string }
   | { kind: "offline" | "readonly"; title: string; help?: Array<string | { code: string }> };
 
+/** The integration's answer to a request to stop one turn. */
+export interface StopStatus {
+  state: "waiting" | "stopped" | "refused";
+  reason?: string;
+  /** The agent now refuses messages from Agent Connector until the user acts in it. The note says how. */
+  holdsInput?: boolean;
+  note?: string;
+}
+
 export interface TokenTotals {
   input: number;
   output: number;
@@ -321,7 +330,7 @@ export interface RequestView {
   answerBlocked?: string;
   /** A provider can require an answer and have no native skip action. */
   canSkip?: boolean;
-  /** A submitted question stays visible while the native queue owns delivery. Only a definite failure permits a new decision. */
+  /** A provider may show a read-only status without answers, even for a permission. Only a definite retryable failure permits a new decision. */
   delivery?: {
     state: "submitting" | "queued" | "delivered" | "uncertain" | "failed";
     retryable?: boolean;
@@ -1159,8 +1168,8 @@ export interface OfferView {
 
 /**
  * A structured report (docs/working-state-teams.md §6, src/working-reports.ts): what an agent may attach to a progress
- * note or a completion proposal. It is the agent's own account. Nothing in it is verified, and nothing reads it to
- * make a decision. It names the task revision it was written against, and a criterion by its position, counted from
+ * note or a completion proposal. It is the agent's own account. A failed check can hold automatic completion. The report remains unverified.
+ * It names the task revision it was written against, and a criterion by its position, counted from
  * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
  */
 export const REPORT_SCHEMA = "report/1";
@@ -1188,8 +1197,8 @@ export interface CompletionReport {
   schema: typeof REPORT_SCHEMA;
   revision: number;
   criteria: CompletionCriterion[];
-  /** What the agent says it ran. Agent Connector ran none of it. */
-  verification?: Array<{ what: string; result: (typeof VERIFICATION_RESULTS)[number] }>;
+  /** A worker's check. Older reports have no criterion. Only explicit exploratory checks are outside acceptance. */
+  verification?: Array<{ what: string; result: (typeof VERIFICATION_RESULTS)[number]; criterion?: number; exploratory?: true }>;
   limitations?: string;
   summary?: string;
 }
@@ -1887,6 +1896,8 @@ export interface TeamTaskView {
     revision: number;
     at: number;
     confirmNeeds: string | null;
+    /** Present for matching proposal revisions on engines that show the worker's verification separately. */
+    verification?: CompletionReport["verification"] | null;
     openTurn?: { session: string; ended: boolean };
     shown: string;
   } | null;
@@ -1908,7 +1919,16 @@ export interface TeamTaskView {
    * project's reviews counted from then. The owner has let such verdicts count since, and it is still advice for the
    * rule: only a verdict given after that counts for it.
    */
-  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; beforeSetting: boolean; at: number }>;
+  reviews: Array<{
+    id: string;
+    reviewer: string;
+    verdict: string;
+    counts: boolean;
+    countsForOwner: boolean;
+    beforeSetting: boolean;
+    at: number;
+    summary?: string | null;
+  }>;
   /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */

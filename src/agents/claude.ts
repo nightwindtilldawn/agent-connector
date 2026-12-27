@@ -33,7 +33,10 @@ export function claudePrompt(v: any): boolean {
   );
 }
 
-const interrupted = (v: any) => (firstText(v.message?.content) ?? "").startsWith("[Request interrupted");
+// A sourced quote is a prompt, even when it reproduces the entire notice. Older unsourced notices are ambiguous.
+const interrupted = (v: any) =>
+  (firstText(v.message?.content) ?? "").startsWith("[Request interrupted") &&
+  (typeof v.interruptedMessageId === "string" || (v.origin === undefined && v.promptSource === undefined));
 /**
  * A background task's result: a turn Claude Code starts itself to continue the same work, whether or not the
  * record is marked as metadata (the plan reader below reads it the same way).
@@ -191,9 +194,9 @@ export const claude: Agent = {
       // carry the same one, and prompts that arrive together have each their own and are answered in one turn.
       const notice = interrupted(v);
       if (notice && typeof v.interruptedMessageId === "string") sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
-      else if (!notice || v.origin !== undefined || v.promptSource !== undefined) {
+      else if (!notice) {
         sink.turn?.({ sessionId, phase: "start", at });
-        const words = claudePrompt(v) && !notice ? promptWords(v) : undefined;
+        const words = claudePrompt(v) ? promptWords(v) : undefined;
         const title = words && titleFrom(words);
         if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
       }

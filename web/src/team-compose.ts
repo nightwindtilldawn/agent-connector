@@ -11,10 +11,22 @@
 import { lastSeen } from "./team-activity.ts";
 import { readThread } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
-import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
+import {
+  TASK_STATUSES,
+  type Board,
+  type BoardColumn,
+  type BoardTask,
+  type ClaimState,
+  type DesignationView,
+  type RequestView,
+  type ReviewView,
+  type TeamRunTask,
+  type TeamTaskView,
+  type TeamUpdate,
+} from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, runProgress, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -73,7 +85,7 @@ function notedOf(t: BoardTask): Map<number, CriterionClaim> {
 }
 
 /** The run's latest verdict that counts now, by the engine's own word: one given before the owner changed the reviewer doesn't. */
-const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
+export const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
 const pendingOf = (w: TeamTaskView) => (w.proposal?.state === "pending" ? w.proposal : null);
 const claimOf = (w: TeamTaskView) => (w.claim?.state === "active" ? w.claim : null);
 
@@ -84,12 +96,17 @@ const agrees = (t: BoardTask, w: TeamTaskView): boolean =>
   (t.claim?.id ?? null) === (claimOf(w)?.id ?? null) &&
   (t.proposal?.id ?? null) === (pendingOf(w)?.id ?? null);
 
-/** Where a task stands by the run's answer. What it waits on is the board's to say, while nobody holds it. */
-function columnOf(t: BoardTask | undefined, w: TeamTaskView): BoardColumn {
-  if (w.status !== "open") return w.status as BoardColumn;
-  const claim = claimOf(w);
-  if (claim) return claim.progress as BoardColumn;
-  return t && t.status === "open" && !t.claim ? t.column : "ready";
+const ENDED_CLAIMS = new Set<string>(["released", "lapsed", "revoked", "policy-ended", "superseded", "completed"] satisfies ClaimState[]);
+
+/** A task status and a claim's progress have narrower vocabularies than a
+ * board column. Only a known open, unclaimed task defers to the board. */
+export function runColumn(w: TeamTaskView): BoardColumn | null {
+  const status = TASK_STATUSES.find((s) => s === w.status);
+  if (!status) throw new Error("Unknown Team task status");
+  if (status !== "open") return status;
+  if (!w.claim || ENDED_CLAIMS.has(w.claim.state)) return null;
+  if (w.claim.state === "active" && (w.claim.progress === "in_progress" || w.claim.progress === "blocked")) return w.claim.progress;
+  throw new Error("Unknown Team claim status");
 }
 
 /** Each criterion of a run's task with the worker's claim and the finding of the verdict that counts, by the run's answer. */
@@ -379,7 +396,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const [claim, proposal] = [claimOf(w), pendingOf(w)];
     const verdict = standingVerdict(w)?.verdict;
     return {
-      column: columnOf(t, w),
+      column: runColumn(w) ?? (t && t.status === "open" && !t.claim ? t.column : "ready"),
       holder: claim?.session ?? null,
       // Its words are the board's, and only the claim's own.
       blocker: claim && t?.claim?.id === claim.id ? t.claim.blocker : null,
@@ -656,7 +673,11 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
             if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
           }
           if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
-          if (scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks)) attention.push("Task decision");
+          if (
+            scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) ||
+            (latest && latest.state !== "ended" && runProgress(latest, scopeTasks).exceptions)
+          )
+            attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })
       : undefined,

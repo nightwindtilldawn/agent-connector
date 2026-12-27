@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { composeTeam, runsFor } from "../web/src/team-compose.ts";
 import type { TeamAnswers, TeamTarget } from "../web/src/team-contract.ts";
 import { againAs, feed, NO_FILTER, outgoingAs, recipient, roster, sendAgain, sendOn, sentStep } from "../web/src/team-room.ts";
-import { leaderChange, pressOn, startLeaders } from "../web/src/team-view.ts";
+import { leaderChange, pressOn, startLeaders, streamRows } from "../web/src/team-view.ts";
 import { expectedRuns, modeEffects, openRunOf } from "../web/src/project-settings.ts";
 import { threadIndex, threadMessage } from "../web/src/team-thread.ts";
 
@@ -124,6 +124,43 @@ test("All is never an address. Each workstream has its own immutable run, leader
   const open = openRunOf(initial.runs);
   assert.deepEqual(expectedRuns(open), ["r-a", "r-b", "r-c"]);
   for (const scope of streams) assert.match(modeEffects(initial.board, project, "off", open).join(" "), new RegExp("goal-" + scope));
+});
+
+test("each workstream counts every run member and only the approved revision, even from All", () => {
+  const initial = fixture(null);
+  const run = initial.runs.runs[0];
+  run.latestPlan = { revision: 1, state: "approved" };
+  const records = ["done", "cancelled", "changed", "moved"];
+  run.tasks = records.map((task) => ({ run: run.id, task, key: task, revision: 1, agent: null, reviewer: null, reviewCutoff: null, needsOwner: [] }));
+  initial.board.tasks = records.map((id) => ({
+    id,
+    project: id === "moved" ? "other" : project,
+    revision: id === "done" ? 1 : 2,
+    column: id === "cancelled" ? "cancelled" : "done",
+    requests: [],
+    offers: [],
+    notes: [],
+    acceptance: [],
+  })) as unknown as TeamAnswers["board"]["tasks"];
+  const note = "1 of 4 done, 2 set aside, 1 changed after approval";
+  for (const scope of [null, "a", "b"]) {
+    const data = composeTeam({ ...initial, scope }, context);
+    const first = roster(data).workstreams.find((w) => w.id === "a")!;
+    assert.deepEqual([first.tasks.done, first.tasks.total, first.note, first.needs], [1, 4, note, 1]);
+    if (scope === "a")
+      assert.deepEqual(
+        streamRows(data).map((r) => r.note),
+        [note, note],
+      );
+    else assert.equal(streamRows(data)[0].total, 0, "no tasks of another run leak into the selected one");
+  }
+  run.state = "ended";
+  for (const scope of [null, "a", "b"]) {
+    const data = composeTeam({ ...initial, scope }, context);
+    const first = roster(data).workstreams.find((w) => w.id === "a")!;
+    assert.deepEqual([first.tasks.done, first.tasks.total, first.needs], [2, 4, 0], "use the task's own run, even when another is selected");
+    if (scope === "a") assert.equal(streamRows(data)[0].note, "2 of 4 done, 2 set aside");
+  }
 });
 
 test("scope and epoch changes invalidate held presses and persisted retries even when the session is unchanged", () => {

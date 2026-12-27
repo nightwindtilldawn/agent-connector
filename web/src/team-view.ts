@@ -656,6 +656,8 @@ const ASIDE: Record<string, { label: string; says: string }> = {
 };
 /** Why a review that approved the work doesn't complete it, and never will as things stand, by the engine's code for it. */
 const RULE_CANNOT: Record<string, string> = {
+  "verification-failed":
+    "The reviewer approved this proposal, but the worker reported a failed check. Confirm it, or decline it and ask for a corrected proposal.",
   "needs-report": "A review approved it, but its worker proposed it without a completion report, so the review doesn't complete it. Confirm it, or decline it.",
   "criterion-not-met":
     "A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.",
@@ -1565,11 +1567,37 @@ export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
 
 // ---- workstreams ----
 
+/** Cancelled or moved, or put on hold by its owner (no session holds it).
+ * These are still members of the run, even though nobody is working on them. */
+export function setAsideLabel(t: TeamTask): string | null {
+  if (t.moved) return ASIDE["task-moved"].label;
+  if (t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"))) return ASIDE[`task-${t.column}`].label;
+  return null;
+}
+
+/** TeamRuns.endIfComplete requires the approved revision for an open run.
+ * A later Plan edit cannot undo the completion of a run that has ended. */
+export function runProgress(run: TeamPageData["run"], tasks: readonly TeamTask[]) {
+  const total = tasks.length;
+  const active = tasks.filter((t) => !setAsideLabel(t));
+  const aside = total - active.length;
+  const open = active.filter((t) => t.column !== "done");
+  const changed = runOpen({ run }) ? active.filter(changedAfterApproval) : [];
+  const changedDone = changed.filter((t) => t.column === "done").length;
+  const done = active.length - open.length - changedDone;
+  const blocked = open.filter((t) => t.column === "blocked").length;
+  const review = open.filter((t) => t.proposal).length;
+  const exceptions = [aside ? `${aside} set aside` : "", changed.length ? `${changed.length} changed after approval` : ""].filter(Boolean).join(", ");
+  const note = [`${done} of ${total} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : "", exceptions].filter(Boolean).join(", ");
+  return { done, total, blocked, review, aside, changedDone, open, exceptions, note };
+}
+
 export interface StreamRow {
   id: Filter;
   name: string;
   /** "3 of 5 done", with what stands out after it. */
   note: string;
+  exceptions: string;
   done: number;
   total: number;
   needs: number;
@@ -1580,16 +1608,9 @@ export function streamRows(data: TeamPageData): StreamRow[] {
   const waiting = data.card ? planStream(data.card.plan) : null;
   const planned = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   const row = (id: Filter, name: string): StreamRow => {
-    const tasks = data.tasks.filter((t) => !t.moved && t.column !== "cancelled" && (id === null || t.workstream === id));
-    const done = tasks.filter((t) => t.column === "done").length;
-    const blocked = tasks.filter((t) => t.column === "blocked").length;
-    const review = tasks.filter((t) => t.proposal && t.column !== "done").length;
-    const note = !tasks.length
-      ? id !== null && !planned.has(id)
-        ? "No tasks in this run"
-        : "No tasks yet"
-      : [`${done} of ${tasks.length} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : ""].filter(Boolean).join(", ");
-    return { id, name, note, done, total: tasks.length, needs: needs(data, id).length };
+    const progress = runProgress(data.run, tasksIn(data, id));
+    const note = !progress.total ? (id !== null && !planned.has(id) ? "No tasks in this run" : "No tasks yet") : progress.note;
+    return { id, name, note, done: progress.done, total: progress.total, exceptions: progress.exceptions, needs: needs(data, id).length };
   };
   const used = new Set<Filter>([...planned, ...needs(data, null).map((n) => n.workstream)]);
   return [row(null, "All workstreams"), ...data.workstreams.filter((w) => used.has(w.id)).map((w) => row(w.id, w.name))];
@@ -1627,11 +1648,12 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
   const aside = runOpen(data) ? asideAs(data, task) : null;
   if (aside) return { label: aside.label, tone: "warning" };
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
-  if (task.column === "done" && toApprove(data, task)) return { label: "Done, changed after approval", tone: "warning" };
+  const changed = runOpen(data) && changedAfterApproval(task);
+  if (task.column === "done" && changed) return { label: "Done, changed after approval", tone: "warning" };
   const work = workOf(data, task);
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
-    if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
+    if (changed) return { label: "Changed after approval", tone: "warning" };
     if (marksOf(data, task).includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
     if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
     // Until its part is there again nothing that is said of its work can be acted on.

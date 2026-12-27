@@ -1,6 +1,6 @@
 # Team
 
-**Status: being built, switched off, not merged.** The decision is [ADR 0007](adr/0007-team-coordination-loop.md), which the owner accepted on 25 December 2026, to be merged switched off. This page says what the code does today, and grows with each milestone.
+**Team is on main and off by default.** [#280](https://github.com/nightwindtilldawn/agent-connector/pull/280) integrated [ADR 0007](adr/0007-team-coordination-loop.md). [#300](https://github.com/nightwindtilldawn/agent-connector/pull/300) added opt-in independent workstreams. Each project keeps its own settings.
 
 Team gives each run one goal and one approved plan. The owner can opt into [independent workstreams](team-workstreams.md) with a leader, plan history and turn budget per workstream. The default single-run behavior is described below. The run's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
 
@@ -492,6 +492,8 @@ While a wake-up is outstanding, each pass reads its message's state in the messa
 
 This goes on after the last run has ended, for as long as a wake-up is outstanding.
 
+If the computer sleeps through the 30-minute answer window, the journal's timestamp matters. A sent wake-up becomes `unanswered` if the journal first recorded uncertainty after that window. Uncertainty recorded within the window still holds the wake-up. The message can still gain evidence in either case, without another send.
+
 An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its message turns out `failed`, the causes no read has shown wait again.
 
 #### Before the decision
@@ -913,7 +915,7 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `no-reviewer` | Its proposal waits for a review, and it names no reviewer, so nobody is asked |
 | `scope-unavailable` | Its part of the project was suspended or can't be verified, so no call about it is let through. This is said before whatever else the task is listed for. When it was suspended, delegating it again settles it (`delegate-task`), once its offer or claim has ended. When it can't be verified, restoring the workstream or making the folder readable does |
 | `completion-waiting` | It is approved, and what its completion waits for has lasted as long as a review may stay open. `listed.last` says what, in the words of `waits` below |
-| `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |
+| `rule-cannot-complete` | The approved proposal cannot complete automatically. `listed.last` gives the reason (`needs-report`, `criterion-not-met`, `verification-failed`, `reviewer-revoked`, `separation` or `evidence-full`). |
 
 A named reviewer that can't take a proposal isn't woken for it. Naming another reviewer settles every row but `scope-unavailable`:
 
@@ -974,7 +976,7 @@ It completes the task only when each of these is shown. Where the proof of one i
 
 - the proposal is pending, its claim live, and made for the approved revision;
 - every dependency is done;
-- the report marks every criterion `met`, each with evidence, by every check a report passes when it is sent;
+- the report marks every criterion `met` with evidence and passes the same checks as when it was sent. A reported failure holds completion unless explicitly marked [exploratory](working-state-teams.md#verification-scope). The owner can decide or the worker can replace the proposal for fresh review.
 - the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
 - the task isn't marked as needing the owner;
 - every turn of every session that held the task or was offered it, in that time, has ended, was measured in full from before it began, and changed nothing that needs the owner ([below](#which-changes-are-assessed));

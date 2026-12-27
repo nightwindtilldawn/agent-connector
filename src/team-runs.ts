@@ -46,7 +46,8 @@ import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";
 import { lastTurn, unfinishedTurns } from "./turn-records.ts";
-import { type DesignationRow, grantedActions } from "./working-claims.ts";
+import type { DesignationRow } from "./working-claims.ts";
+import { grantedActions } from "./working-roles.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -399,8 +400,20 @@ export class TeamRuns {
         .all(project, project, project, project, project)
         // Apply the same live veto to the view and both resolution checks, including
         // the one inside the final transaction. Only durable receipts survive restart.
-        .filter((row) => !this.deps.replyPending?.(String(row.id)))
+        .filter((row) => !this.deps.replyPending?.(String(row.id)) && !this.deliveryPending(String(row.id), String(row.session)))
     );
+  }
+
+  /** A client can reconnect with the submission still in progress after the journal became uncertain. */
+  private deliveryPending(id: string, session: string): boolean {
+    if (!id.startsWith("delivery:") && !id.startsWith("retained:")) return false;
+    const split = session.indexOf(":");
+    const delivery = this.deps.integrations?.get(session.slice(0, split))?.delivery;
+    try {
+      return delivery?.pendingActive?.(session.slice(split + 1), id.slice(id.indexOf(":") + 1), this.clock()) === true;
+    } catch {
+      return false; // No positive evidence. The owner's ordinary checks still apply.
+    }
   }
 
   async resolveHandoff(project: unknown, id: unknown) {

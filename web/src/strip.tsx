@@ -24,7 +24,8 @@ import { createRoot } from "react-dom/client";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { activityHeight, limitItems, MAX_WORKING_ROWS, resetsIn, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
 import { clearFinished, finishedRows, getFinished, noteFinished, setFinished, useFinished, type FinishedRow } from "./finished.ts";
-import { AGENTS, api, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
+import { AGENTS, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
+import { stripReads } from "./strip-reads.ts";
 import { setStripPrefs, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
 import { fitRows, keepOrder, shortAge, stripView, waitingRows, waitingSummary, type WaitingRow } from "./waiting.ts";
 import "./styles.css";
@@ -236,40 +237,29 @@ function Strip() {
   const finishedAt = useFinished();
 
   useEffect(() => {
-    let timer: number | undefined;
-    let stale = false;
-    const load = async () => {
-      try {
-        // Limits are optional: a failed read leaves the rest drawn.
-        const [s, r, q] = await Promise.all([api.sessions(), api.requests(), api.quotas().catch(() => null)]);
-        if (stale) return;
-        // Finished: a session seen running last time that stopped. The first look only records.
-        if (seen.current) setFinished(noteFinished(seen.current, s, getFinished()));
-        seen.current = new Map(s.map((x) => [x.key, x.state]));
-        setSessions(s);
-        setRequests(r);
-        if (q) setQuotas(q);
-      } catch {
+    const reads = stripReads((data) => {
+      if (!data) {
         // the engine isn't answering: show nothing rather than an old list
         setSessions([]);
         setRequests([]);
+        return;
       }
-    };
-    load();
-    // A burst of changes (twenty sessions at once) is one reload and one redraw, not twenty.
-    const unsubscribe = subscribe(() => {
-      clearTimeout(timer);
-      timer = window.setTimeout(load, 250);
+      // Finished: a session seen running last time that stopped. The first look only records.
+      if (seen.current) setFinished(noteFinished(seen.current, data.sessions, getFinished()));
+      seen.current = new Map(data.sessions.map((x) => [x.key, x.state]));
+      setSessions(data.sessions);
+      setRequests(data.requests);
+      if (data.quotas) setQuotas(data.quotas);
     });
+    const unsubscribe = subscribe(reads.load);
     // Ages are in minutes: a redraw every 30 s is enough, and it changes no sizes.
     const clock = window.setInterval(() => setNow(Date.now()), 30_000);
     applyTheme();
     window.addEventListener("storage", applyTheme);
     window.strip?.onRoom((h) => Number.isFinite(h) && h > 0 && setRoom(h));
     return () => {
-      stale = true;
+      reads.close();
       unsubscribe();
-      clearTimeout(timer);
       clearInterval(clock);
       window.removeEventListener("storage", applyTheme);
     };

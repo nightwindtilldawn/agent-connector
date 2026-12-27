@@ -3,7 +3,7 @@
 // /assets/ (Vite gives each build new ones), read from the page's own tags and
 // from a fresh copy of index.html. Only /assets/ counts, so a browser
 // extension adding its own scripts never looks like an update. The page isn't
-// reloaded on its own: the person chooses when, and their drafts go with it
+// reloaded on its own: the person chooses when, and their reply drafts go with it
 // (ReplyBox's keepDraftsForReload). No JSX: tested with plain Node.
 import { useEffect, useState } from "react";
 

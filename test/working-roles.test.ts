@@ -16,7 +16,7 @@ import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/princip
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
-import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
+import { actionTrust, exclusivityConflict, grantedActions, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
@@ -158,6 +158,15 @@ const refused = (run: Promise<unknown>): Promise<Refusal | null> => run.then(() 
 const codeOf = (r: Refusal | null) => r?.code ?? null;
 
 // ---- the registries ----
+
+test("a role grant decodes the stored action list only under its known schema", () => {
+  const recorded = { schema: ROLE_SCHEMA, actions: '["offer","propose"]' };
+  assert.deepEqual(grantedActions(recorded), ["offer", "propose"]);
+  assert.equal(grantedActions({ ...recorded, schema: "role/future" }), null);
+  for (const actions of ['["offer"', '"offer"', "[1]", '["offer",""]', "null"]) {
+    assert.equal(grantedActions({ ...recorded, actions }), null, actions);
+  }
+});
 
 test("the registries: role templates are role/1 data, an action names the trust it needs, and callers get copies", () => {
   const roles = roleTemplates();
@@ -1849,6 +1858,83 @@ test("an owner's approval still treats a requester it can't confirm as not eligi
 });
 
 // ---- retention ----
+
+test("housekeeping reads run history once for all expired designations and only when a task doesn't already keep them", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "ask" });
+    s.ws.create([task("a")]);
+    const event = s.db.prepare("INSERT INTO main.team_run_events(run, action, actor, detail, at) VALUES ('run', ?, 'owner', ?, ?)");
+    for (let i = 0; i < 40; i++) event.run("pause", "{}", s.now());
+    let visits = 0;
+    s.db.function("read_action", (action) => {
+      visits++;
+      return action;
+    });
+    // Count visits to the actual run events, independently of the query plan or the time a sweep takes.
+    s.db.exec("CREATE TEMP VIEW team_run_events AS SELECT seq, run, read_action(action) AS action, actor, detail, at FROM main.team_run_events");
+    const sweep = () => {
+      visits = 0;
+      s.claims.sweep();
+      return visits;
+    };
+    assert.equal(sweep(), 0);
+    const first = await s.designate("first", "leader");
+    event.run("start", JSON.stringify({ leader: first }), s.now());
+    const second = await s.designate("second", "leader");
+    const unused = await s.designate("unused", "leader");
+    const live = await s.designate("live", "leader");
+    s.tick(UNLINKED_RETENTION_MS - 1);
+    assert.equal(sweep(), 0, "no ended designation has reached the retention limit");
+    const link = s.db.prepare("INSERT INTO work_events(at, action, outcome, actor, task, designation) VALUES (?, 'offer', 'pending', '{}', 'a', ?)");
+    for (const id of [first, second, unused]) link.run(s.now(), id);
+    s.tick(1);
+    assert.equal(sweep(), 0, "the task still keeps every ended designation");
+    // The later replacement and the removal of the last task reference must count even at the same clock reading.
+    event.run("set-leader", JSON.stringify({ from: first, to: second }), s.now());
+    s.db.prepare("DELETE FROM work_tasks WHERE id = 'a'").run();
+    assert.equal(sweep(), 42);
+    assert.deepEqual(
+      [first, second, unused, live].map((id) => s.row(id).state),
+      ["ended", "ended", undefined, "live"],
+    );
+    assert.deepEqual(
+      [first, second, unused, live].map((id) => s.events(id).length),
+      [2, 2, 0, 1],
+    );
+    assert.equal(s.count("SELECT count(*) AS n FROM main.team_run_events"), 42);
+  } finally {
+    s.done();
+  }
+});
+
+test("run history keeps the original SQLite comparisons of leader and to on both leadership events", () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "ask" });
+    const ids = ["Exact", "exact", "Other", "42", "042", "1", "0", "null", "ignored", '{"a":7}', '["item"]'];
+    for (const id of ids) {
+      rawDesignation(s, { id, session: "claude:one", role: "reviewer", label: "Reviewer", actions: '["review"]', exclusive: 0 });
+      s.claims.removeDesignation(id);
+    }
+    const event = s.db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES ('run', ?, 'owner', ?, ?)");
+    assert.throws(() => event.run("start", "{", s.now()), /CHECK constraint/);
+    event.run("start", '{"leader":"Exact","to":"Other"}', s.now());
+    event.run("set-leader", '{"leader":42,"to":false}', s.now());
+    event.run("start", '{"leader":true,"to":null}', s.now());
+    event.run("set-leader", '{"leader":{"a":7},"to":["item"]}', s.now());
+    event.run("set-leader", "{}", s.now());
+    event.run("pause", '{"leader":"ignored"}', s.now());
+    s.tick(UNLINKED_RETENTION_MS);
+    s.claims.sweep();
+    assert.deepEqual(
+      ids.filter((id) => s.row(id).state),
+      ["Exact", "Other", "42", "1", "0", '{"a":7}', '["item"]'],
+    );
+  } finally {
+    s.done();
+  }
+});
 
 test("housekeeping never removes a live designation; an ended one stays while a kept task's event refers to it, and otherwise for 90 days", async () => {
   const s = setup();

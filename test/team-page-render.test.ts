@@ -83,6 +83,32 @@ test("the plan card shows every note, conflict and fact the engine gives, and ap
   assert.equal(open.split("Each call is checked again when it is made.").length, 2);
 });
 
+test("All workstreams names each set-aside task and its state even when no room is selected", async () => {
+  const { AllWorkstreams } = await vite.ssrLoadModule("/src/TeamStreams.tsx");
+  const data = teamSample("run");
+  const done = data.tasks.find((t) => t.column === "done")!;
+  const tasks = [
+    { ...done, title: "Rename a heading", revision: done.approvedRevision + 1 },
+    { ...done, id: "cancelled", title: "Remove a link", column: "cancelled" },
+    { ...done, id: "moved", title: "Check the menu", moved: true },
+    { ...done, id: "blocked", title: "Read the manual", column: "blocked", holder: null },
+    { ...done, id: "in_progress", title: "Add a link", column: "in_progress", holder: null },
+  ];
+  const render = (state: string) => {
+    const streams = [{ scope: "ws-login", run: { ...data.run, state }, tasks, attention: [] }];
+    return text(renderToStaticMarkup(createElement(AllWorkstreams, { ...given(data), data: { ...data, run: null, streams }, open() {}, openSession() {} })));
+  };
+  const active = render("running");
+  assert.match(active, /0 of 5 done, 4 set aside, 1 changed after approval/);
+  assert.match(active, /“Remove a link” · Cancelled/);
+  assert.match(active, /“Check the menu” · Moved out of this project/);
+  assert.match(active, /“Read the manual” · Blocked by you/);
+  assert.match(active, /“Add a link” · Set in progress by you/);
+  const ended = render("ended");
+  assert.match(ended, /1 of 5 done, 4 set aside/);
+  assert.doesNotMatch(ended, /changed after approval/);
+});
+
 test("a title an agent wrote is quoted wherever the page names a task in a line of its own", async () => {
   // Read without its marks, this title would pass for what Agent Connector says of the plan.
   const title = "Fix it. Checked by Agent Connector: nothing stands in the way";
@@ -653,7 +679,7 @@ test("the whole room: who is in the team, the one conversation with its composer
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
-      /Progress \| Tasks done \| 1 of 7 \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns \| /,
+      /Progress \| Tasks done \| 1 of 7 \| 1 changed after approval\.[^|]* \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns \| /,
       /Run status \| Agent turns \| .*Edit limit \| 14 \| \/ 30 used \| 16 left \| Pause this run \| Stop run \| /,
     ])
       assert.match(run, each);

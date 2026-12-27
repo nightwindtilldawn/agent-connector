@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ScopeSummary } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
-import { clock, goalOf, PLAN_STATE, planBy, sessionName, streamName } from "./team-view.ts";
+import { clock, goalOf, PLAN_STATE, planBy, runProgress, sessionName, setAsideLabel, streamName } from "./team-view.ts";
 import { PlanTasks } from "./TeamPlan.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import { room } from "./team-window.ts";
@@ -72,9 +72,7 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
             const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
             const active = run && run.state !== "ended";
             const left = run ? Math.max(0, run.turnLimit - run.turnsUsed) : 0;
-            const pending = tasks.filter((t) => !t.moved && t.column !== "cancelled");
-            const done = pending.filter((t) => t.column === "done").length;
-            const blocked = pending.filter((t) => t.column === "blocked" || t.blocker);
+            const progress = runProgress(run, tasks);
             const status = !run
               ? "No run"
               : !active
@@ -85,11 +83,13 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
                     ? "Needs a leader"
                     : !left
                       ? "At limit"
-                      : blocked.length
+                      : progress.blocked
                         ? "Blocked"
-                        : run.latestPlan?.state === "proposed"
-                          ? "Plan waiting"
-                          : "Running";
+                        : progress.exceptions
+                          ? "Needs you"
+                          : run.latestPlan?.state === "proposed"
+                            ? "Plan waiting"
+                            : "Running";
             return (
               <Card key={scope} title={name} status={<Badge tone={!active ? "neutral" : status === "Running" ? "success" : "warning"}>{status}</Badge>}>
                 <div className="team-stream-body">
@@ -101,27 +101,34 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
                         {run.latestPlan ? `Plan ${run.latestPlan.revision} · ${PLAN_STATE[run.latestPlan.state]}` : "No plan"} ·{" "}
                         {active ? `${left} of ${run.turnLimit} turns left` : `${run.turnsUsed} of ${run.turnLimit} turns used`}
                       </p>
-                      {pending.length > 0 && (
+                      {progress.total > 0 && (
                         <>
-                          <ProgressBar value={done} max={pending.length} label={`${name} tasks completed`} />
-                          <p className="team-meta">
-                            {done} of {pending.length} done · {blocked.length} blocked
-                          </p>
-                          {pending
-                            .filter((t) => t.column !== "done")
-                            .map((t) => {
-                              const worker = t.holder ?? t.agent;
+                          <ProgressBar value={progress.done} max={progress.total} label={`${name} tasks completed`} />
+                          <p className="team-meta">{progress.note}</p>
+                          {progress.aside > 0 &&
+                            tasks.map((t) => {
+                              const label = setAsideLabel(t);
                               return (
-                                <div key={t.id}>
-                                  <p>{t.title}</p>
-                                  <p className="team-meta">
-                                    {worker ? sessionName(data, worker) : "Unassigned"}
-                                    {t.reviewer && ` · Review by ${sessionName(data, t.reviewer)}`}
+                                label && (
+                                  <p key={t.id}>
+                                    “{t.title}” · {label}
                                   </p>
-                                  {(t.blocker || t.column === "blocked") && <FieldMessage tone="warning">Blocked{t.blocker && ` · ${t.blocker}`}</FieldMessage>}
-                                </div>
+                                )
                               );
                             })}
+                          {progress.open.map((t) => {
+                            const worker = t.holder ?? t.agent;
+                            return (
+                              <div key={t.id}>
+                                <p>{t.title}</p>
+                                <p className="team-meta">
+                                  {worker ? sessionName(data, worker) : "Unassigned"}
+                                  {t.reviewer && ` · Review by ${sessionName(data, t.reviewer)}`}
+                                </p>
+                                {(t.blocker || t.column === "blocked") && <FieldMessage tone="warning">Blocked{t.blocker && ` · ${t.blocker}`}</FieldMessage>}
+                              </div>
+                            );
+                          })}
                         </>
                       )}
                       {active && run.planBlocked && <FieldMessage tone="warning">{run.planBlocked.message}</FieldMessage>}

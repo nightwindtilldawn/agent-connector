@@ -12,6 +12,17 @@ import type { TrustLevel } from "./messaging/principal.ts";
 
 export { ROLE_SCHEMA, type RoleTemplate };
 
+/** Decode only the recorded actions. Callers still check that the designation is live and usable. */
+export function grantedActions(d: { schema: string; actions: string }): string[] | null {
+  if (d.schema !== ROLE_SCHEMA) return null;
+  try {
+    const actions: unknown = JSON.parse(d.actions);
+    return Array.isArray(actions) && actions.every((a) => typeof a === "string" && a !== "") ? (actions as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One working-state action a designation can grant. */
 export interface DesignatedAction {
   id: string;

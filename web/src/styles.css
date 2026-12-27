@@ -873,12 +873,12 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .composer.ready .send:active { opacity: 0.75; transform: scale(0.94); }
 .composer .send:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .composer.sending .send { background: var(--send-off); color: var(--text); }
-/* Stop: shown while the session's turn runs (where its agent can stop one); always looks pressable. */
-.composer .send.stop { background: var(--send-on); color: var(--send-on-fg); cursor: pointer; margin-right: 6px; }
+/* Keep the composer's filled Stop through the shared icon button's hover and press states. */
+.composer .ui-icon-button.send.stop { background: var(--send-on); color: var(--send-on-fg); cursor: pointer; margin-right: 6px; }
 .composer .send.stop:hover { opacity: 0.86; }
 .composer .send.stop:active { opacity: 0.75; transform: scale(0.94); }
-.composer .send.stop:disabled { background: var(--send-off); color: var(--text); }
-.composer .send.stop:has(+ .hidden-send) { margin-right: 0; }
+.composer .send.stop[aria-disabled="true"] { background: var(--send-off); color: var(--text); cursor: progress; }
+.composer .send.stop:has(~ .hidden-send) { margin-right: 0; }
 .composer .send.hidden-send { display: none; }
 .send-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
 @media (prefers-reduced-motion: no-preference) { .send-spinner { animation: spin 0.8s linear infinite; } }
@@ -911,6 +911,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .bar-action.quiet { color: var(--muted); }
 .bar-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .state-detail { padding: 0 8px 10px 18px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.state-detail .composer-note { white-space: normal; overflow-wrap: anywhere; }
 .state-detail code, .state-code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--code); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; user-select: all; }
 
 /* Settings: stacked controls */
@@ -1340,7 +1341,7 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .msg-detail-body { font-size: 13px; overflow-wrap: anywhere; }
 .msg-detail-body section, .msg-technical { padding: 16px; border-bottom: 1px solid var(--color-border-subtle); }
 .msg-detail-body section:first-of-type { display: flow-root; padding-top: 0; }
-.msg-detail-body h2, .msg-reader h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+.msg-detail-body h2:not(.ui-dialog h2) { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .msg-parties { display: grid; flex: none; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 16px 16px 6px; font-size: 13px; }
 .msg-parties > div { display: flex; align-items: flex-start; gap: 8px; }
 .msg-parties > div > div { min-width: 0; }
@@ -1352,13 +1353,6 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 /* The inspector is narrow: code wraps in it instead of scrolling sideways. */
 .msg-body .md-code pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg-layout a:not(.msg-session-name), .msg-link { color: var(--color-accent-fg); }
-.msg-reading-actions { gap: 4px; }
-.msg-reader { width: min(76ch,90vw); max-height: 82vh; padding: 0; border: 1px solid var(--color-border-control); border-radius: 8px; color: var(--color-fg-primary); background: var(--color-bg-raised); }
-.msg-reader[open] { display: flex; flex-direction: column; }
-.msg-reader::backdrop { background: var(--color-overlay); }
-.msg-reader header { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--color-border-subtle); }
-.msg-reader h2 { margin: 0; }
-.msg-reader > .msg-body { overflow-y: auto; padding: 6px 16px 12px; }
 .msg-note, .msg-relation { color: var(--color-fg-secondary); font-size: 12px; line-height: 1.45; margin: 6px 0; }
 .msg-relation { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .msg-link { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }

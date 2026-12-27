@@ -266,6 +266,16 @@ test("the workbench route: the owner sets team with the project's other settings
     assert.deepEqual([set.status, set.body.result?.mode, set.body.result?.team], [200, "ask", "ask"]);
     const kept = await post({ project: P, mode: "allow" });
     assert.deepEqual([kept.status, kept.body.result?.mode, kept.body.result?.team], [200, "allow", "ask"]);
+    for (const stale of [{ mode: "ask", expectedMode: "off" }, { mode: "ask" }, { team: "off" }, { team: "off", expectedTeam: "off", expectedRuns: [] }]) {
+      const conflict = await post({ project: P, ...stale });
+      assert.equal(conflict.status, 409);
+      assert.match(conflict.body.error ?? "", /review/i);
+      assert.equal(s.claims.settings(P).mode, "allow");
+      assert.equal(s.claims.settings(P).team, "ask");
+    }
+    const confirmed = await post({ project: P, mode: "ask", expectedMode: "allow", expectedClaims: [] });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.body.result?.mode, "ask");
     const refused = await post({ project: P, team: "auto" });
     assert.equal(refused.status, 409);
     assert.match(refused.body.error ?? "", /can't be set to auto yet/);

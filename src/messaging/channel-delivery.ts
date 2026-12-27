@@ -14,6 +14,8 @@ export function channelReplies(channel: ClaudeChannel): WorkbenchReplies {
 /** The same channel with journal ids and runtime evidence for the delivery follower. */
 export function channelDelivery(channel: ClaudeChannel, name: string): Delivery {
   return {
+    pendingTimeoutMs: channel.pendingTimeoutMs,
+    pendingActive: (session, id, now) => channel.submitting(session, id, now),
     availability(sessionId) {
       return channel.canReach(sessionId)
         ? { ok: true, needsWake: false }

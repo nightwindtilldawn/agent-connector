@@ -16,6 +16,8 @@ import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
 import { workspace, planStatus, planBlocked, needsOwner as planNeedsOwner } from "../web/src/workspace.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
+import { assignments } from "../web/src/team-activity.ts";
+import { rosterInput } from "../web/src/team-room.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
 import {
@@ -1936,6 +1938,12 @@ test("a task the owner set aside keeps its run open: the page says what they did
       let data = await s.page();
       const acts = () => taskActs(data, s.task(data, "reset")).map((a) => a.act);
       assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset"), acts()], [label, ["aside"], ["stop-run"]], label);
+      const progress = () => streamRows(data).map((row) => row.note);
+      assert.equal(progress()[0], "0 of 1 done, 1 set aside");
+      assert.ok(progress().every((note) => note === progress()[0]));
+      assert.equal(rosterInput(data).all.note, progress()[0]);
+      assert.equal(assignments(data, []).says, "1 set aside");
+      assert.deepEqual(assignments(data, []).open, []);
       assert.match(asideAs(data, s.task(data, "reset"))!.says, says);
       const board = await s.board();
       assert.equal(s.world.claims.board().planRuns, undefined, "only the owner's workspace requests this context");
@@ -1962,6 +1970,10 @@ test("a task the owner set aside keeps its run open: the page says what they did
         assert.equal(workspace(await s.board(), [], [], s.world.streams.snapshot()).settled(scope), true);
         data = await s.page();
         assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
+        assert.equal(progress()[0], "0 of 1 done, 1 set aside");
+        next(s);
+        data = await s.page();
+        assert.equal(progress()[0], "No tasks yet", "a later run starts with its own plan");
       } else {
         // Set back as it was: it is another revision, so what is left is to approve it.
         edit(s, "reset", { status: "open", blocker: null, project: s.world.project });
@@ -1971,6 +1983,10 @@ test("a task the owner set aside keeps its run open: the page says what they did
           ["Changed after approval", ["changed"], true],
           label,
         );
+        assert.equal(progress()[0], "0 of 1 done, 1 changed after approval");
+        await s.press(data, "reset", "approve-task");
+        data = await s.page();
+        assert.equal(progress()[0], "0 of 1 done");
       }
     } finally {
       await s.world.stop();
@@ -2020,9 +2036,34 @@ test("a finished task that was edited holds its run open until the owner approve
       ["running", "Done, after its review", "Done, changed after approval", ["changed"], []],
     );
     assert.match(changedText(data, s.task(data, "reset")), /It is done, but the run can't end until you approve it as it now stands\.$/);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["1 of 2 done, 1 changed after approval", "1 of 2 done, 1 changed after approval"],
+    );
+    assert.equal(rosterInput(data).workstreams.find((w) => w.tasks.total)?.tasks.done, 1);
+    assert.equal(assignments(data, []).says, "1 done but changed after approval, 1 complete");
     await s.press(data, "reset", "approve-task");
     data = await s.page();
     assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["2 of 2 done", "2 of 2 done"],
+    );
+    // Once the run ends, a title change in Plan cannot reopen the run or require a new approval.
+    edit(s, "reset", { title: "Corrected reset email title" });
+    data = await s.page();
+    const edited = s.task(data, "reset");
+    assert.ok(edited.revision > edited.approvedRevision);
+    assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["2 of 2 done", "2 of 2 done"],
+    );
+    assert.equal(rosterInput(data).workstreams.find((w) => w.tasks.total)?.tasks.done, 2);
+    assert.equal(taskState(data, edited).tone, "success");
+    const { tasks } = await drawn(data);
+    assert.match(tasks, /Corrected reset email title/);
+    assert.doesNotMatch(tasks, /changed after approval|You approved revision/i);
   } finally {
     await s.world.stop();
   }
@@ -2093,6 +2134,58 @@ test("setting a run's task to Done in Plan says first that its run found somethi
     // Not where nothing was found, nor for a change that leaves the finding for the owner.
     assert.doesNotMatch(says("stay", "done"), found);
     assert.doesNotMatch(says("reset", "open"), found);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an approved proposal with a failed check shows both accounts at the owner's decision", async () => {
+  const s = await started("failed", one());
+  try {
+    const at = Date.now();
+    const claim = await s.accept("auth", "reset");
+    const verification = [{ criterion: 0, what: "Delivery test", result: "failed" }];
+    const criteria = [0, 1].map((index) => ({ index, status: "met", evidence: [0] }));
+    const sent = await s.world.call("auth", "report_progress", {
+      claim,
+      proposal: {
+        revision: 1,
+        evidence: [{ label: "tests", ref: "delivery" }],
+        report: { revision: 1, criteria, verification },
+      },
+    });
+    assert.equal(sent.ok, true);
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    const data = await s.page();
+    const task = s.task(data, "reset");
+    const work = data.taskStates![s.id("reset")];
+    assert.deepEqual(s.needsOf(data, "reset"), ["confirm"]);
+    assert.match(whyYours(data, task).join(" "), /failed check/);
+    assert.deepEqual(work.proposal?.verification, verification);
+    assert.equal(work.reviews.find((r) => r.counts)?.summary, "Looked.");
+    assert.equal(work.completed, null);
+    const { NeedCard, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+    const given = {
+      data,
+      send: async () => true,
+      control: () => ({ busy: false, disabled: false }),
+      outcome: () => null,
+      openTask() {},
+      inPlan: () => false,
+      seeTask() {},
+      seePlan() {},
+      seeLeader() {},
+      openMessaging() {},
+    };
+    const need = needs(data, null).find((n) => n.kind === "confirm")!;
+    for (const html of [
+      renderToStaticMarkup(createElement(NeedCard, { ...given, need })),
+      renderToStaticMarkup(createElement(Tasks, { ...given, filter: null, open: task.id })),
+    ]) {
+      assert.match(html, /Worker verification.*Criterion 1.*Delivery test.*Failed/s);
+      assert.match(html, /Reviewer approved the proposal.*Looked\./s);
+    }
   } finally {
     await s.world.stop();
   }

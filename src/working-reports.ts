@@ -6,7 +6,7 @@
 //
 // Pure functions: no database and no clock. WorkClaims calls them inside the write's transaction, after increment 2's
 // own checks and before anything is written, and stores what they return as it is. A report is the agent's own
-// account: nothing here records anything as verified, and nothing reads a report to make a decision. A refusal's text
+// account. Team can hold a contradictory proposal, but nothing here records anything as verified. A refusal's text
 // never repeats what the agent sent.
 import {
   COMPLETION_CRITERION_STATUSES,
@@ -226,11 +226,15 @@ export function completionReport(
     if (!Array.isArray(r.verification) || r.verification.length > REPORT_LIMITS.verification)
       throw invalid(`Verification is a list of at most ${REPORT_LIMITS.verification} entries.`);
     verification = entriesOf(r.verification, (entry) => {
-      const refusal = `Each verification entry has what was run, as one line of 1 to ${REPORT_LIMITS.verificationWhat} characters, and a result: ${VERIFICATION_RESULTS.join(", ")}. It has no other field.`;
-      const v = fieldsOf(entry, ["what", "result"], refusal);
+      const refusal = `Each verification entry needs what (one line of up to ${REPORT_LIMITS.verificationWhat} characters), result (${VERIFICATION_RESULTS.join(", ")}), optionally criterion or exploratory and no other field.`;
+      const v = fieldsOf(entry, ["what", "result", "criterion", "exploratory"], refusal);
       const what = reportText(v.what, REPORT_LIMITS.verificationWhat, true);
       if (what === null || !among(VERIFICATION_RESULTS, v.result)) throw invalid(refusal);
-      return { what, result: v.result };
+      const criterion = Object.hasOwn(v, "criterion") ? criterionIndex(v.criterion, acceptance.length) : undefined;
+      const exploratory = Object.hasOwn(v, "exploratory") ? v.exploratory : undefined;
+      if (exploratory !== undefined && exploratory !== true) throw invalid("For an unrelated check set exploratory to true. Otherwise leave it out.");
+      if (exploratory && criterion !== undefined) throw invalid("An exploratory check cannot name an acceptance criterion.");
+      return { what, result: v.result, ...(criterion !== undefined && { criterion }), ...(exploratory && { exploratory: true as const }) };
     });
   }
   const limitations = optionalText(r.limitations, REPORT_LIMITS.limitations, false, `Limitations are text of 1 to ${REPORT_LIMITS.limitations} characters.`);
@@ -244,6 +248,9 @@ export function completionReport(
     ...(summary !== undefined && { summary }),
   });
 }
+
+/** A pass in the same proposal cannot cancel a reported failure, including an old unscoped one. */
+export const failedAcceptance = (report: CompletionReport) => report.verification?.some((v) => v.result === "failed" && v.exploratory !== true) ?? false;
 
 /** What supports a met criterion: one or more positions in the proposal's own evidence list, each once. */
 function evidencePositions(value: unknown, links: number): number[] {
@@ -293,7 +300,12 @@ function isCompletionCriterion(c: unknown): c is CompletionCriterion {
 }
 
 const isVerification = (v: unknown): v is NonNullable<CompletionReport["verification"]>[number] =>
-  isObject(v) && onlyFields(v, ["what", "result"]) && isText(v.what) && among(VERIFICATION_RESULTS, v.result);
+  isObject(v) &&
+  onlyFields(v, ["what", "result", "criterion", "exploratory"]) &&
+  isText(v.what) &&
+  among(VERIFICATION_RESULTS, v.result) &&
+  (v.exploratory === undefined || v.exploratory === true) &&
+  (v.criterion === undefined || (!v.exploratory && isCount(v.criterion, 0)));
 
 /** Whether a value is a progress report as this version writes one. */
 export function isProgressReport(value: unknown): value is ProgressReport {

@@ -461,6 +461,21 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
   assert.throws(() => s.db.prepare("DELETE FROM team_pause").run(), /kept/);
 });
 
+test("a single run started after the settings preview needs a new confirmation before either switch can end it", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const project = s.ids.P1;
+  const { mode, team } = s.claims.settings(project);
+  const shown = { mode, team, claims: [] };
+  for (const expectedRuns of [undefined, [], ["old"]])
+    for (const change of [{ mode: "off" }, { team: "off" }]) {
+      assert.throws(() => s.claims.setSettings(project, { ...change, expectedRuns, shown }), { code: "stale" });
+      assert.equal(s.runs.run(run.id)?.state, "running");
+    }
+  s.claims.setSettings(project, { team: "off", expectedRuns: [run.id], shown });
+  assert.equal(s.runs.run(run.id)?.state, "ended");
+});
+
 test("a run ends in the settings decision that turns Team or agent claims off, and storage ends it however the setting is written", async () => {
   const s = setup();
   const { run, leader } = await s.started();
@@ -1425,6 +1440,11 @@ test("workstream delivery has one lasting owner decision across Off before and a
       const held = s.runs.execution(p).unresolved!;
       assert.equal(held.length, 1);
       assert.equal(held[0].run, source === "bound" ? s.b.id : null);
+      // A reconnect can prove this submission is still active even after a switch-off snapshot.
+      s.beta.integration.delivery!.pendingActive = (session, id) => session === to.sessionId && id === sent.id;
+      assert.equal(s.runs.execution(p).unresolved, undefined);
+      await assert.rejects(s.runs.resolveHandoff(p, held[0].id), { code: "stale" });
+      s.beta.integration.delivery!.pendingActive = () => false;
       await s.runs.resolveHandoff(p, held[0].id);
       assert.equal(s.runs.execution(p).unresolved, undefined);
       assert.equal(s.count("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff'"), 1);
@@ -2689,13 +2709,61 @@ process.stdin.on("data", (d) => {
 });`,
   );
   const asked = () => (existsSync(methods) ? readFileSync(methods, "utf8").trim().split("\n") : []);
-  return { command: [process.execPath, fake], go, asked };
+  // The delivery observes the child's exit or spawn error. Stop polling if it settles before the marker,
+  // and always release a waiting child, even if a check throws or the marker never comes.
+  async function duringStart<T extends { state: string; reason?: string }>(sending: Promise<T>, check: () => void, timeoutMs = 10_000) {
+    let ended: Error | undefined;
+    sending.then(
+      (result) => {
+        ended = new Error(`${name} ended before initialize: ${result.reason ?? result.state}`);
+      },
+      (error) => {
+        ended = error instanceof Error ? error : new Error(String(error));
+      },
+    );
+    const deadline = performance.now() + timeoutMs;
+    try {
+      while (performance.now() < deadline) {
+        if (ended) throw ended;
+        if (asked().includes("initialize")) {
+          check();
+          return sending;
+        }
+        await new Promise((done) => setTimeout(done, 10));
+      }
+      throw new Error(`${name} timed out waiting for initialize after ${timeoutMs} ms. Methods: ${asked().join(", ")}`);
+    } finally {
+      writeFileSync(go, "");
+    }
+  }
+  return { command: [process.execPath, fake], duringStart, asked };
 }
+
+test("Codex fixture stops on early exit and releases a pending start on timeout or a failed check", async () => {
+  const s = setup();
+  for (const mode of ["exit", "timeout", "check"] as const) {
+    const { command, duringStart, asked } = heldCodex(`codex-${mode}`);
+    if (mode === "exit") writeFileSync(command[1], "process.exit(17);");
+    const delivery = codexDelivery(s.db, { enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, command, undefined, opts) });
+    const sending = delivery.dispatch("01a225f8-4741-7b73-8ac1-9409658f1793", { id: "m-1", text: "x" }, { mayWake: false, lastLook: () => "Stop." });
+    const check = () => assert.fail("synthetic failure at the marker");
+    if (mode === "exit") {
+      await assert.rejects(duringStart(sending, check), /ended before initialize: Codex could not initialize its queue/);
+      assert.deepEqual(asked(), []);
+    } else {
+      if (mode === "timeout") await assert.rejects(duringStart(sending, check, 0), /timed out waiting for initialize/);
+      else await assert.rejects(duringStart(sending, check), /synthetic failure at the marker/);
+      assert.deepEqual(await sending, { state: "refused", reason: "Stop." });
+      assert.ok(asked().includes("initialize"));
+    }
+  }
+  s.db.close();
+});
 
 test("Codex: a pause while its app-server starts is honoured: nothing is queued in the thread, and the turn is given back", async () => {
   const THREAD = "01a225f8-4741-7b73-8ac1-9409658f1793";
   for (const pause of ["none", "run", "all"] as const) {
-    const { command, go, asked } = heldCodex(`codex-${pause}`);
+    const { command, duringStart, asked } = heldCodex(`codex-${pause}`);
     const s = setup();
     s.beta.sessions[THREAD] = P1;
     s.beta.integration.delivery = {
@@ -2708,12 +2776,11 @@ test("Codex: a pause while its app-server starts is honoured: nothing is queued 
     };
     const { run } = await s.started(5);
     const sending = s.send(A2, { agent: "beta", sessionId: THREAD }, "for the Codex thread");
-    for (let i = 0; i < 1000 && !asked().includes("initialize"); i++) await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual([asked(), s.runs.run(run.id)!.turnsUsed], [["initialize"], 1], "Codex is starting; the turn is reserved");
-    if (pause === "run") s.runs.pause(run.id);
-    if (pause === "all") s.runs.pauseAll();
-    writeFileSync(go, "");
-    const result = await sending;
+    const result = await duringStart(sending, () => {
+      assert.deepEqual([asked(), s.runs.run(run.id)!.turnsUsed], [["initialize"], 1], "Codex is starting; the turn is reserved");
+      if (pause === "run") s.runs.pause(run.id);
+      if (pause === "all") s.runs.pauseAll();
+    });
     if (pause === "none") {
       assert.deepEqual([result.state, asked()], ["queued", ["initialize", "initialized", "thread/queue/add"]]);
       assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [1, { [result.id!]: "used" }]);
@@ -2728,7 +2795,7 @@ test("Codex: a pause while its app-server starts is honoured: nothing is queued 
 test("Codex: what the last look goes by is read again once Codex has started, right before it", async () => {
   const s = setup();
   const said: string[] = [];
-  const { command, go, asked } = heldCodex("codex-reads");
+  const { command, duringStart, asked } = heldCodex("codex-reads");
   const delivery = codexDelivery(s.db, { enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, command, undefined, opts) });
   const sending = delivery.dispatch(
     "01a225f8-4741-7b73-8ac1-9409658f1793",
@@ -2742,10 +2809,7 @@ test("Codex: what the last look goes by is read again once Codex has started, ri
       lastLook: () => (said.push("last look"), "Not now."),
     },
   );
-  while (!asked().length) await new Promise((done) => setTimeout(done, 10));
-  assert.deepEqual(said, []);
-  writeFileSync(go, "");
-  assert.deepEqual(await sending, { state: "refused", reason: "Not now." });
+  assert.deepEqual(await duringStart(sending, () => assert.deepEqual(said, [])), { state: "refused", reason: "Not now." });
   assert.deepEqual([said.length, said[1], asked().includes("thread/queue/add")], [2, "last look", false]);
   assert.match(said[0]!, /^read after initialized?$/);
 });
