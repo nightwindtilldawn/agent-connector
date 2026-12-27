@@ -5,12 +5,13 @@
 //
 // `subject` names what the question is about, where that can change behind it (a plan's revision, a run). A question
 // opened about one never confirms another: when the subject changes, it closes and says so.
-import { useEffect, useReducer, useRef, type ReactNode } from "react";
+import { useEffect, useReducer, useRef, type ReactNode, type Ref } from "react";
 import { Button } from "./Button.tsx";
 import { confirmStep, RESTING } from "./confirm-state.ts";
 import { FieldMessage } from "./fields.tsx";
 
 export function Confirm({
+  trigger,
   label,
   question,
   confirmLabel,
@@ -20,6 +21,8 @@ export function Confirm({
   size,
   subject,
 }: {
+  /** A setting can ask in place of its entire row. Attach the ref to the control to restore focus. */
+  trigger?: (ask: () => void, ref: Ref<HTMLButtonElement>) => ReactNode;
   /** The button that asks. */
   label: string;
   /** What confirming will do, in a sentence. */
@@ -49,19 +52,17 @@ export function Confirm({
     else if (wasAsking.current) opener.current?.focus();
     wasAsking.current = asking;
   }, [asking]);
+  const ask = () => step({ type: "ask", subject });
   if (!asking)
     return (
       <>
-        <Button
-          {...over}
-          ref={opener}
-          size={size}
-          variant={danger ? "danger-quiet" : "secondary"}
-          disabled={disabled}
-          onClick={() => step({ type: "ask", subject })}
-        >
-          {label}
-        </Button>
+        {trigger ? (
+          trigger(ask, opener)
+        ) : (
+          <Button {...over} ref={opener} size={size} variant={danger ? "danger-quiet" : "secondary"} disabled={disabled} onClick={ask}>
+            {label}
+          </Button>
+        )}
         {moved && (
           <FieldMessage tone="info" urgent>
             What you were asked about changed meanwhile, so the question was closed. Nothing was done.

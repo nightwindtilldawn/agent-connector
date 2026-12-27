@@ -104,7 +104,7 @@ The session takes one prompt at a time. A reply to a request Grok itself sent wa
 
 ### Review limits and qualification on December 12
 
-In **Settings → Agents → Grok Build → Review limits**, the desktop owner can change the following values while the session is closed. The engine validates and saves whole numbers per launcher in `session-limits.json` and audits the change. A paired browser can inspect the values. Closing and reopening applies a new snapshot.
+In **Settings → Agents → Grok Build → Integration details → Offline sessions → Review limits**, the desktop owner can change the following values while the session is closed. The engine validates and saves whole numbers per launcher in `session-limits.json` and audits the change. A paired browser can inspect the values. Closing and reopening applies a new snapshot.
 
 | Per-message setting | Default | Range |
 | --- | ---: | ---: |

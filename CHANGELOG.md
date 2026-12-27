@@ -18,6 +18,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Grok Build now uses the compact Agents card even while its offline helper is running. **Start with Agent Connector** stays visible. Release selection and session controls are under **Integration details**.
 - Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
 
 - Claude Code and Codex receive startup advice for tasks, independent reviews, plans, memory and organization within the relay’s existing 1,000-character limit.
