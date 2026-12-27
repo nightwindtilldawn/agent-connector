@@ -160,7 +160,7 @@ export function SessionInfo() {
   const [open, set] = useState(false);
   return (
     <>
-      <IconButton label="About session types" icon={<InfoIcon />} size="sm" onClick={() => set(true)} />
+      <IconButton className="agent-session-info" label="About session types" icon={<InfoIcon />} size="sm" onClick={() => set(true)} />
       <Dialog title="Session types" open={open} onClose={() => set(false)} footer={<Button onClick={() => set(false)}>Got it</Button>}>
         <div className="agent-report">
           <strong>Personal</strong>Only you interact directly with this session.

@@ -154,6 +154,23 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) 
         );
         if (!(await run("document.querySelector('.modal.settings').getBoundingClientRect().bottom<=innerHeight+1")))
           failures.push(label + " bottom outside viewport");
+        const layout = await run(`(() => {
+          const pane=${active}, field=pane.querySelector(".agent-fields");
+          const details=pane.querySelector(".agent-details"), row=[...pane.querySelectorAll(".agent-body > .ui-row")].at(-1);
+          const border=e=>e ? parseFloat(getComputedStyle(e).borderBottomWidth) : 0;
+          const dividers=Number(parseFloat(getComputedStyle(details).borderTopWidth)>0)+Number(border(row)>0);
+          if(!field) return {dividers};
+          const controls=[...field.querySelectorAll(".ui-picker,.agent-read")].map(e=>e.getBoundingClientRect());
+          const labels=[...field.querySelectorAll("strong")].map(e=>e.getBoundingClientRect().top);
+          const [a,b]=controls;
+          const btn=field.querySelector(".agent-session-info"), icon=btn.querySelector("svg").getBoundingClientRect(), target=btn.getBoundingClientRect();
+          return {dividers,offset:icon.top+icon.height/2-target.top-target.height/2,
+            width:a.width-b.width, height:a.height-b.height,
+            aligned:a.left===b.left ? a.bottom<=b.top : Math.abs(a.top-b.top)<=1 && Math.abs(labels[0]-labels[1])<=1};
+        })()`);
+        if(layout.dividers!==1 || (layout.offset!==undefined && (!layout.aligned || Math.abs(layout.offset-1)>0.51 || Math.abs(layout.width)>1 || Math.abs(layout.height)>1)))
+          failures.push([label,layout]);
+        console.log("layout",label,JSON.stringify(layout));
         if (bad.length) failures.push([label, bad]);
         if (zoom === 1 || agent === "grok") await shot(label);
       }
