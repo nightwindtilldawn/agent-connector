@@ -289,6 +289,7 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
   Settings page draws without `./ui`.
 - **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
   `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices. Provider questions that must start unanswered keep their native radio groups and use the shared `ui-checkbox` label. Multiple answers use `Checkbox`.
+- **Markdown task lists.** Their native checkboxes are disabled and read-only. They display the author's words.
 - **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
   badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96),
   the tooltip's widest line (280), a dialog's widths (520, 760 wide, 560 as a drawer) and tallest (86vh), a menu's
@@ -305,7 +306,9 @@ observations). A few older Messaging and Knowledge class names that markup still
 in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
-only shrink. The test counts references per file, including in files that already use a class.
+only shrink. The test counts references per file, including in files that already use a class. It also counts
+native buttons, inputs, text areas, selects and disclosures in every TSX directory outside `web/src/ui/`.
+Reduce the corresponding count when migrating a control. Keep the keyboard behavior of the exceptions above.
 
 | Class | Files | Moves to | Owner |
 | --- | --- | --- | --- |
