@@ -168,8 +168,8 @@ function fixture(t: TestContext) {
       registry.observe({ ...q, value: enabled, source: { kind: q.field === "entitlement" ? "reader" : "qualification", id: "scripted" } });
     registry.promote("synthetic");
   }
-  function authorize() {
-    const change = { provider: sampleRoute, revision: billing.view([]).revision, rule: budget.rule, acceptOvershoot: true };
+  function authorize(rule = budget.rule) {
+    const change = { provider: sampleRoute, revision: billing.view([]).revision, rule, acceptOvershoot: true };
     assert.equal(billing.change({ kind: "user" }, change, [{ id: sampleRoute }]), undefined);
   }
   let allowed = true,
@@ -178,8 +178,8 @@ function fixture(t: TestContext) {
     calls++;
     report({ input: 100, output: 50 });
   };
-  function launch(version = "v1", account = "sample-account") {
-    return offlineSession(db, version, account, () => allowed, transport);
+  function launch(version = "v1", account = "sample-account", exchange = transport) {
+    return offlineSession(db, version, account, () => allowed, exchange);
   }
   return {
     launch,
@@ -205,7 +205,7 @@ test("qualification, billing, owner and account must match before the synthetic 
   assert.ok("error" in (await f.launch().open()));
   assert.equal(f.calls(), 0);
 });
-test("Billing.guard holds one parent reservation, records the evidence and never settles an estimate", async (t) => {
+test("a completely metered prompt releases the parent provisionally and permits the next prompt", async (t) => {
   const f = fixture(t);
   f.authorize();
   f.qualify();
@@ -231,10 +231,85 @@ test("Billing.guard holds one parent reservation, records the evidence and never
   s.close();
   t.mock.timers.tick(1000);
   await setImmediate();
-  assert.equal(s.state().billing.pending, 1);
+  assert.equal(s.state().billing.pending, 0);
+  assert.equal(s.state().billing.reserved, 0);
   assert.equal(s.state().billing.charged, 0);
-  assert.ok("error" in (await f.launch().open()));
+  assert.deepEqual(s.state().billing.gateway, { estimatedMicros: 40000, providerCents: null, adjustmentMicros: 0, budgetCents: 4, paused: false });
+  const next = f.launch();
+  assert.ok("id" in (await next.open()));
+  assert.equal(next.state().billing.pending, 1);
+  assert.equal(next.state().billing.gateway?.budgetCents, 4);
 });
+test("a short allowance never strands the prompt or offers an unaffordable follow-up", async (t) => {
+  const f = fixture(t);
+  f.qualify();
+  f.authorize({ ...budget.rule, taskCents: 3 });
+  assert.ok("error" in (await f.launch().open()));
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM billing_tasks").get()?.n, 0);
+  f.authorize({ ...budget.rule, taskCents: 4 });
+  const s = f.launch("v1", "sample-account", (_, report) => {
+    report({ input: 100, output: 100 });
+  });
+  assert.ok("id" in (await s.open()));
+  assert.equal(s.state().approval, undefined);
+  assert.equal(s.state().billing.pending, 0);
+  assert.equal(s.state().billing.gateway?.budgetCents, 3);
+});
+test("offline gateway reports close successive prompts and feed the scheduled provider comparison", async (t) => {
+  const f = fixture(t);
+  f.authorize();
+  f.qualify();
+  let through = 0;
+  const s = offlineSession(
+    f.db,
+    "v1",
+    "sample-account",
+    () => true,
+    (_, report) => {
+      report({ input: 100, output: 50 });
+    },
+    {
+      intervalMs: 1000,
+      async read() {
+        return through ? [{ provider: sampleRoute, account: "sample-account", month: "2026-01", through, currency: "USD", cents: 8 }] : [];
+      },
+    },
+  );
+  const first = await s.open();
+  assert.ok("id" in first);
+  assert.ok("error" in (await s.next()));
+  const approval = s.state().approval!;
+  assert.equal(await s.decide(approval, true), true);
+  const second = await s.next();
+  assert.ok("id" in second);
+  assert.notEqual(first.id, second.id);
+  assert.equal(await s.decide(approval, true), false);
+  assert.equal(await s.decide(s.state().approval!, false), false);
+  through = Date.now();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.deepEqual(s.state().billing.gateway, { estimatedMicros: 60000, providerCents: 8, adjustmentMicros: 20000, budgetCents: 8, paused: false });
+  assert.equal(s.state().billing.charged, 0);
+  assert.ok("id" in (await s.next()));
+  s.close();
+  assert.ok("error" in (await s.next()));
+});
+
+for (const reason of ["missing", "uncertain", "extra usage"])
+  test("no provisional settlement after " + reason, async (t) => {
+    const f = fixture(t);
+    f.authorize();
+    f.qualify();
+    const s = f.launch("v1", "sample-account", (_, report) => {
+      if (reason === "missing") return;
+      report({ input: reason === "extra usage" ? 101 : 100, output: 50 });
+      if (reason === "uncertain") throw Error("uncertain");
+    });
+    assert.ok("error" in (await s.open()));
+    assert.equal(s.state().billing.reserved, 10);
+    assert.equal(s.state().billing.gateway?.budgetCents, 0);
+    assert.equal(s.state().billing.blocked, true);
+  });
 test("a fresh helper report cannot revive another attempt whose usage was lost", async () => {
   let clock = Date.UTC(2026, 0, 1);
   const g = promptGateway(
@@ -323,7 +398,7 @@ test("an approval that expires while the loopback connection opens cannot dispat
   s.close();
 });
 
-test("denying before the first poll keeps the last estimate and leaves the entire reservation unsettled", async (t) => {
+test("declining the optional follow-up settles only the completed first request", async (t) => {
   const f = fixture(t);
   f.authorize();
   f.qualify();
@@ -336,7 +411,9 @@ test("denying before the first poll keeps the last estimate and leaves the entir
     await setImmediate();
   }
   const row = f.db.prepare("SELECT estimate,observed,reserved,charged,stopping FROM billing_tasks WHERE id=?").get(usage!.id)!;
-  assert.deepEqual({ ...row }, { estimate: 2, observed: usage!.at, reserved: 10, charged: null, stopping: 1 });
+  assert.deepEqual({ ...row }, { estimate: 2, observed: usage!.at, reserved: 10, charged: null, stopping: 0 });
+  assert.equal(s.state().billing.reserved, 0);
+  assert.equal(s.state().billing.gateway?.budgetCents, 2);
   s.close();
 });
 
@@ -357,6 +434,6 @@ for (const cause of ["expire", "close", "deny", "owner", "billing", "registry"])
     if (cause === "registry") f.qualify(false);
     assert.equal(await s.decide(id, true), false);
     assert.equal(f.calls(), 1);
-    assert.equal(s.state().billing.reserved, 10);
+    assert.equal(s.state().billing.reserved, cause === "deny" ? 0 : 10);
   });
 }
