@@ -16,6 +16,10 @@ npm start          # builds the page, starts the engine, serves http://127.0.0.1
 npm run open       # opens the workbench in your browser with a one-time sign-in link
 ```
 
+After updating a checkout, run `npm ci` if `package-lock.json` changed. This replaces `node_modules` with
+the locked dependencies. If Electron is already installed, `start.cmd` builds without refreshing packages.
+If the build fails, check the error above the launcher's recovery message.
+
 **As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
 by the clock; Windows may tuck the icon into the overflow (^). Closing the window hides it to the tray; **Quit** is
 in the tray icon's menu. Opening it again brings the window forward. The app uses the engine if one is running
