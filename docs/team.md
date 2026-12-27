@@ -894,7 +894,7 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task`. If that session claims the task by itself later, the mark ends with the claim |
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute, listed once and kept until something can be done with it. Or the session it waits for ended its turns without doing its part: `last` is then the reason it was woken for ("Unfinished work" above) |
 | `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there, or which project its folder is in. It is offered, and listed no more, once that can be told |
-| `folder-unread` | It would be offered, but for 10 minutes no look at its session's folders could be made. It is offered, and listed no more, right after one is |
+| `folder-unread` | It would be offered, but for 10 minutes no look at its session's folders could be made. Listed at the next pass where the folder holds more than a look may read, since waiting changes nothing there. The task's `folder` says what stopped the look. It is offered, and listed no more, right after one is made |
 | `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion, or another session is known only now to have been at work beside one of its turns |
 
 Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
@@ -935,7 +935,7 @@ An open run always has something an agent can do, something here for the owner, 
 | `dependency-not-done` | A task it depends on, also one that was done and was reopened. For a cancelled one the task is listed as well (`dependency-cancelled`), since that wait never ends |
 | `room` | Its session holds as many tasks as it may |
 | `session-unread` | A word on whether its session is there |
-| `folder-unread` | A look at its session's folders, before it is offered. The last one tried failed |
+| `folder-unread` | A look at its session's folders, before it is offered. The last one tried failed, and the task's `folder` says why |
 | `turn-open`, `changes-pending` | A turn of one of its sessions to end, or to be measured |
 | `history`, `folder` | A log to be read to its end, or a folder to be looked at |
 | `completion` | The attempt itself, which hasn't been made yet |
@@ -998,7 +998,62 @@ Its folder is the whole checkout around each folder a session worked in while it
 
 **Every path is judged from the repository's root**, wherever the session stood and whoever measured the change, and it is shown that way. `ledger.ts` changed by a session in `project/billing` is `billing/ledger.ts`, which needs the owner. Without a repository the path starts at the project's folder. Inside a registered folder it still starts at the repository's root, so in a project registered at `repo/billing` every change needs the owner. The folder each turn ran in is stored with the turn's check (`team_turn_checks.place`).
 
-Each look at a checkout is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer, whatever made the task Ready: the one it waited for was confirmed, by the owner or the rule, the owner took a dependency out, approved the task as it stands or named another session, or its session has room again. An offer waits until each of its session's folders was looked at right before, and is then made at once. Where a completion makes the task Ready, that look is made together with the one at the completed task's own folders, so the transaction that completes the one offers the other. A look counts for one decision, for 15 seconds, and not once a later one failed. Where one of the folders takes long, the others are looked at again after it. What changes in the moments between the look and the offer still counts as the task's. Where the session works in the same checkout as the one whose task was just completed, that is the few milliseconds from the look to the commit. Where it works in another checkout, its look can be over up to 5 seconds before the last one, and a look made once more has 5 seconds to finish, so the gap can be that long. A look that failed is no look: it is tried once more, then again at each pass and each decision about tasks, and after 10 minutes the task is listed as `folder-unread`. A folder where nothing can ever be looked at, because it is gone, holds more than 20,000 files or is in a project with Team off, holds no offer back: nothing there is compared, and the completion is the owner's (`folder-unread`). The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
+Each look at a checkout is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer, whatever made the task Ready: the one it waited for was confirmed, by the owner or the rule, the owner took a dependency out, approved the task as it stands or named another session, or its session has room again. An offer waits until each of its session's folders was looked at right before, and is then made at once. Where a completion makes the task Ready, that look is made together with the one at the completed task's own folders, so the transaction that completes the one offers the other. A look counts for one decision, for 15 seconds, and not once a later one failed. Where one of the folders takes long, the others are looked at again after it. What changes in the moments between the look and the offer still counts as the task's. Where the session works in the same checkout as the one whose task was just completed, that is the few milliseconds from the look to the commit. Where it works in another checkout, its look can be over up to 5 seconds before the last one, and a look made once more has 5 seconds to finish, so the gap can be that long. A look that failed is no look: it is tried once more, then again at each pass and each decision about tasks, and after 10 minutes the task is listed as `folder-unread`. [Why a look fails](#why-a-look-at-a-folder-fails) is said with the task. A folder where nothing can ever be looked at, because it is gone, holds more than 20,000 files or is in a project with Team off, holds no offer back: nothing there is compared, and the completion is the owner's (`folder-unread`). The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
+
+#### Checkouts inside a folder
+
+A project's main checkout often holds other checkouts: linked worktrees, each with sessions of its own, or a repository cloned there. A look at a folder passes them by, with everything in them. Their files belong to those checkouts, and a look at each of them shows what changed there, for the sessions that work there.
+
+Git says which folders they are, not their names. A folder is a checkout of its own in three cases:
+
+- Its `.git` is a Git folder: a `HEAD` that names a branch or a commit, with `objects` and `refs`.
+- It is a linked worktree: its `.git` is a file that names the record Git keeps of it, and that record names this folder's `.git` back and the repository it belongs to.
+- Its repository is kept elsewhere, as a submodule's is: its `.git` is a file that names a repository, and that repository's `core.worktree` is this folder.
+
+Each needs something written in a Git folder that names this very folder. A `.git` file that points at nothing, at a folder with a file called `HEAD`, at the repository of the folder around it or at another worktree's record makes no checkout. Such a folder is read as a part of the folder around it.
+
+Each of these files is read as Git reads it, from its first byte. A `HEAD` or a `.git` file that starts with an empty line or a space makes no checkout, and neither does a `.git` file that goes on after its one line. Team never takes more for a checkout than Git does. It takes less where a repository kept elsewhere doesn't plainly name the folder in its own `config`: `git init --separate-git-dir` writes no `core.worktree`, and Git also reads one from `config.worktree` or with a comment after it. Such a folder is read as a part of the one around it.
+
+Submodules don't depend on that reading. Git itself is asked what each checked-out submodule holds, so a submodule is looked through however its repository is set up.
+
+| What is in the folder | The look through its files | Its snapshot |
+| --- | --- | --- |
+| A linked worktree of the same repository | Passed by | Left out, and what an earlier snapshot held at that place is taken out. A commit there changes nothing in the folder around it |
+| A worktree Git still lists, removed by hand, with the project's own files there again | Looked through | Its files |
+| A worktree Git still lists, with a clone, a submodule or another repository's worktree in its place | As the row for what stands there | As the row for what stands there: it isn't this repository's worktree |
+| A repository cloned there, or a worktree of another repository | Passed by | One entry, its commit, as before |
+| A submodule, also one inside another submodule | Looked through, whatever is in it: Git records it in the index of the checkout it belongs to, and each is read | One entry, its commit, as before |
+| A folder Git tracks a file in, though a checkout now stands there | Looked through | As the rows above say of what stands there |
+| A folder with a `.git` that names nothing | Looked through | Its files, as before |
+
+What is the folder's own is looked at as before: the files git tracks there, wherever they are, any file that is deleted, and every file that always needs the owner.
+
+A look holds no file of a checkout it passed by, so two looks never differ in one. Where a folder is made a repository or a worktree between two looks, the files seen in it before read as deleted, which asks the owner: neither hides what was seen there. That holds for a file the snapshot held (it is taken out, and so reads as deleted) and for one the look through the folder found. A checkout that is one no longer has its files read as the folder's own from then on. The first look after an engine that didn't pass checkouts by is the same case: a task under way then, in a folder with worktrees inside, is shown once that their entries are gone, and asks the owner about files in them that always need the owner. The entries are taken out of the snapshot's own index whatever has happened in the worktrees since. No file of a worktree is touched.
+
+A session at work in the folder around a checkout can still write into that checkout. A look at the folder doesn't show that. A look at the checkout does, and one is made for every session that works there.
+
+#### Why a look at a folder fails
+
+The limits are as they were, and the time counts for every folder that is opened, also one that is then passed by: 100,000 files and folders and 10 seconds for the look through a folder, 30 seconds for each git command of its snapshot, and 5 seconds that an offer waits for a look. With the checkouts inside passed by, a main checkout with 285 worktrees and 217,000 files and folders in it reads as the 22,000 that are its own, in under 2 seconds, and its snapshot takes under a second where it took 12.
+
+A look that fails says which it was. The task's state has it as `folder`, while the task waits for a look or is listed for one:
+
+| `folder.code` | What stopped the look | What the owner is told to do |
+| --- | --- | --- |
+| `too-many-entries` | The folder holds more than `limit` files and folders outside dependency folders, build output, caches and the checkouts inside it. `most` names the folder right inside it that held the most of what was read | Move what fills it out of the folder, or open a session in a checkout of its own and name that session |
+| `too-slow` | A step took longer than it may (`ms`): reading the folder (`files`), the snapshot's git command (`snapshot`) or git's list of tracked files (`git`). With `wait` nothing failed: the last offer waited for a look that wasn't over, and none has been made on a look there since | Nothing at first: Team tries again. If it stays so, a checkout of its own |
+| `unreadable` | A folder inside it couldn't be read (`path`, with the system's `error` code) | Check that it is there and can be read |
+| `snapshot-failed` | Git couldn't take the snapshot, for another reason than time (`error`, what git said) | Nothing at first: Team tries again |
+| `failed` | The look failed for another reason (`error`) | Nothing at first: Team tries again |
+| `unplaced` | Which project the folder is in couldn't be read | Check that the folder is in one of the projects |
+
+Each names the folder that was looked at, since a session can be at work in more than one. The Team page says it in words on the task's card, in place of "Its folder can't be looked at".
+
+Where a session works in several folders, the task shows the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an offer only waited too long for.
+
+A plan's card says the same before anybody is named: for each session the plan names to do a task, the folders it is at work in, the one its client lists it in among them, are looked at when the card is read, at most once a minute, and a look that failed is listed with what that session can't do yet. A look that takes long and ends well is not: an offer can wait for it. No folder is looked at for a session that only reviews. Each reading of the card asks anew, also of a session that a plan replaced meanwhile now names to do a task. What the card asks is tried and not kept: the snapshot and the look through the folder are made as a look makes them, but no look is counted, stored, compared with the one before or held against anybody's turn, and a folder that turns out to hold too many files isn't noted as one Team skips. Sessions that work in the same folder share one try. The card waits a second and a half for such a look. One that takes longer is said once it is over. That doesn't stand in the way of approving. The owner can open a session elsewhere and name it on the task afterwards.
+
+A look that is made is used by every offer and completion that waits for that folder at the same moment, and two looks at one folder never run at once. A snapshot reads only the files whose size or time changed since the last. The look through the folder's files reads every folder each time; it isn't kept between looks, because a file that needs the owner is found by what is there now.
 
 A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. What named a session says nobody once it is known that another was at work there too. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
 
@@ -1321,7 +1376,7 @@ A task is under "Needs you" when the engine does nothing more with it by itself.
 | Its session was told twice and ended both turns without answering the offer, doing the work or making the changes a review asked for | "Open its worker's conversation" and ask it there. Or "End its claim" and name another session |
 | Its reviewer was told twice and ended both turns without a verdict | "Open its reviewer's conversation", name another reviewer, or "Confirm it's done" |
 | Its session couldn't be offered it (`unassignable`) | Open that session and "Offer it again", or name another |
-| For some time nothing has said whether its session is there (`session-unread`), or no look at that session's folders could be made (`folder-unread`) | It is offered by itself once that can be done, so "Offer it again" isn't shown. Or name another session |
+| For some time nothing has said whether its session is there (`session-unread`), or no look at that session's folders could be made (`folder-unread`) | It is offered by itself once that can be done, so "Offer it again" isn't shown. Or name another session. For a folder the card says what stopped the look, which folder it is, and what to do |
 | Its worker is blocked | "Open its worker's conversation". While its leader is asked first, the card says so. Once nobody else will act (`worker-blocked`), it says why and also offers "End its claim" |
 | Its worker waits for a task that waits for it (`worker-blocked` with `circular`), or it depends on such a task (`waits-in-circle`) | Answer that worker in its conversation, or "Open in Plan" and change what the task comes after |
 | It comes after a task that was cancelled, in the run or outside it (`dependency-cancelled`) | "Open in Plan" and change what it comes after, then approve it as it stands. Or reopen the cancelled one |

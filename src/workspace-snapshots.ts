@@ -16,9 +16,14 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, parse, resolve } from "node:path";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
+/** How long one git command of a snapshot may take. */
+export const SNAPSHOT_MS = 30_000;
+/** How long git may take to say which worktrees a repository has. Past that a snapshot is taken as before, with none left out. */
+const WORKTREES_MS = 5_000;
 /** Per file and in all, how much diff text a turn keeps for the page. */
 const PATCH_FILE_LIMIT = 30_000;
 const PATCH_TOTAL_LIMIT = 300_000;
@@ -127,16 +132,68 @@ export function untrackable(cwd: string | null | undefined): string | undefined 
   return undefined;
 }
 
-function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024): Promise<string> {
-  return new Promise((ok, fail) =>
-    execFile(
+function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024, input?: string): Promise<string> {
+  return new Promise((ok, fail) => {
+    const child = execFile(
       "git",
       ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=off", ...args],
-      { env: { ...process.env, ...env }, maxBuffer, timeout: 30_000, windowsHide: true },
+      { env: { ...process.env, ...env }, maxBuffer, timeout: SNAPSHOT_MS, windowsHide: true },
       (error, stdout) => (error ? fail(error) : ok(stdout)),
-    ),
+    );
+    if (input !== undefined) {
+      // Git may be gone before it has read it all: the command's own failure says so.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
+  });
+}
+
+/**
+ * The linked worktrees of a folder's own repository that lie inside the folder, each by its path from it. Git's own
+ * list says which they are (`git worktree list`), whatever they are called and wherever in the folder they stand. Their
+ * files are those of another checkout, which has snapshots of its own.
+ *
+ * One counts only while it is there: git keeps the record of a worktree whose folder was removed by hand (it calls
+ * it prunable, unless something with a .git stands there), and the folder may hold the project's own files again, or
+ * a submodule or a clone. So a record git doubts is left out, and so is a place that isn't a linked worktree of this
+ * very repository now (`linkedWorktreeOf`). None where the folder is in no repository, git can't say (one from
+ * before 2.36 has no way to name a path as it is), or that takes too long: the snapshot is then taken as it always was.
+ */
+export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[]> {
+  const root = resolve(cwd);
+  // The folder's own repository, never the store a snapshot is taken into.
+  const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined };
+  return new Promise((done) =>
+    execFile("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root, env, timeout: ms, windowsHide: true }, (error, out) => {
+      if (error) return done([]);
+      // One record for each worktree, its lines ended by a NUL and the record by one more. The first is the main one.
+      const records = out
+        .split("\0\0")
+        .map((record) => record.split("\0").filter(Boolean))
+        .flatMap((lines) => {
+          const at = lines.find((line) => line.startsWith("worktree "))?.slice(9);
+          return at ? [{ at: resolve(at), lines }] : [];
+        });
+      const main = records[0];
+      // Git names the main one by its repository's folder, less a last ".git": a checkout's root, or, for a bare
+      // repository and for one kept elsewhere (a submodule's), the repository's own folder.
+      const own = main ? (main.lines.includes("bare") ? main.at : (repositoryOf(main.at) ?? repositoryAt(main.at))) : null;
+      if (!own) return done([]);
+      const inside = records.flatMap(({ at, lines }) => {
+        if (lines.some((line) => line === "prunable" || line.startsWith("prunable "))) return [];
+        const path = relative(root, at);
+        if (!path || path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return [];
+        // What stands there is this repository's worktree: git keeps a record while any checkout's .git is there.
+        const of = linkedWorktreeOf(at);
+        return of && sameFile(of, own) ? [path.replaceAll("\\", "/")] : [];
+      });
+      done([...new Set(inside)].sort());
+    }),
   );
 }
+
+/** A path named exactly, from the top of the folder. Where the system finds a file by any case, so does this. */
+const exactly = (path: string, how = "") => `:(top${how}${process.platform === "win32" || process.platform === "darwin" ? ",icase" : ""},literal)${path}`;
 
 type Named = Pick<FileChange, "status" | "path" | "old">;
 
@@ -160,6 +217,8 @@ export class WorkspaceSnapshots {
   private queues = new Map<string, Promise<unknown>>();
   /** Workspaces found too large, with why: not tried again this run. */
   private tooLarge = new Map<string, string>();
+  /** How many files a workspace may hold and still be tracked. A field so that a test needn't write that many. */
+  private maxFiles = MAX_FILES;
   private lastGc = new Map<string, number>();
   /** Per workspace: earlier states something still compares with (keep). */
   private kept = new Map<string, readonly string[]>();
@@ -192,9 +251,10 @@ export class WorkspaceSnapshots {
   /**
    * The workspace's files now, as a tree id in its shadow store. Files git can't take in (locked, or a nested
    * repository with no commit) stay as they were in the last one. `whole`: that is a failure instead, for whoever
-   * may not take an unread file for an unchanged one.
+   * may not take an unread file for an unchanged one. `trial`: a workspace that turns out to hold too many files
+   * isn't noted as one that is skipped from then on: whoever only tries decides nothing for those who measure.
    */
-  snapshot(cwd: string, { whole = false } = {}): Promise<string> {
+  snapshot(cwd: string, { whole = false, trial = false } = {}): Promise<string> {
     return this.serial(cwd, async () => {
       const why = this.skipReason(cwd);
       if (why) throw new Error(`not tracked: ${why}`);
@@ -205,13 +265,26 @@ export class WorkspaceSnapshots {
         mkdirSync(join(gitDir, "info"), { recursive: true });
         writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
       }
-      await run(["add", "-A", "--ignore-errors"], env).catch((error) => {
+      // Another checkout inside this one is left out: git would take it in as one entry that changes whenever
+      // somebody commits there, and has to open each of them to do so. Named from the top (":(top)" alone is all of
+      // the folder), since git reads a path from wherever it was started, and that is not the folder.
+      const nested = await nestedWorktrees(cwd);
+      const names = (how?: string) => `${nested.map((path) => exactly(path, how)).join("\0")}\0`;
+      const added = nested.length
+        ? run(["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, `:(top)\0${names(",exclude")}`)
+            // And what an earlier snapshot held there is taken out, so it reads as gone: the project's own files that
+            // stood where the worktree now is were deleted, and a worktree is no entry of this folder. Out of the
+            // store's index only (--cached): no file of the folder is touched. -f, since git otherwise refuses an
+            // entry that differs from what stands there now, as a worktree that was committed to since does.
+            .then(() => run(["rm", "--cached", "-f", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, names()))
+        : run(["add", "-A", "--ignore-errors"], env);
+      await added.catch((error) => {
         if (whole) throw error;
       });
       const files = Number((await run(["ls-files", "--cached", "-z"], env)).split("\0").filter(Boolean).length);
-      if (files > MAX_FILES) {
-        this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${MAX_FILES.toLocaleString()} files`);
-        throw new Error(`not tracked: over ${MAX_FILES} files`);
+      if (files > this.maxFiles) {
+        if (!trial) this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${this.maxFiles.toLocaleString()} files`);
+        throw new Error(`not tracked: over ${this.maxFiles} files`);
       }
       return (await run(["write-tree"], env)).trim();
     });

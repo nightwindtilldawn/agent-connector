@@ -248,6 +248,7 @@ function workFor(t: TeamTask, open: boolean): TeamTaskView {
     phase: t.holder ? "claimed" : "waiting",
     queued: live && !t.holder && t.agent !== null,
     waits: null,
+    folder: null,
     listed: null,
     offer: null,
     claim: t.holder ? { id: `claim-${t.key}`, session: t.holder, state: "active", progress: t.blocker ? "blocked" : "in_progress", basis: "plan-offer" } : null,
