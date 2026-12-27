@@ -1348,7 +1348,7 @@ test("Messages offers Send Again only where the engine takes it: for a wake-up i
   const notice = t.messenger.engineSender("development");
   const says = {
     engine: /for a team run\. .*Needs you.* on the project(&#x27;|')s Team page\./,
-    development: /about a branch or its checks\. .*Development on the project/,
+    development: /about a branch or its checks\. .*under Development, on the project/,
   };
   const senders = {
     session: (key: string) => t.send(A1, toB2, "Please review it.", { key }),

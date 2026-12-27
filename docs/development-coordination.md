@@ -8,7 +8,7 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
 | Mode of a project | What happens |
 |---|---|
 | **Off** (the default) | Nothing. A pass is one read of the settings |
-| **Observe** | Agent Connector looks at the project's branches and checks, and shows the owner what it found. No agent hears of it |
+| **Watch** | Agent Connector looks at the project's branches and checks, and shows the owner what it found. No agent hears of it |
 | **Coordinate** | The same, and the sessions concerned and the leader are told. They can register branches and start integrations |
 
 - **Conflicts.** Every 20 seconds it reads the project's branches and worktrees, uncommitted work included, and asks Git whether each pair can be merged on the
@@ -70,6 +70,20 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 | Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | the same |
 | Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | built. Pictures in `docs/screenshots/development-*.png` |
 | Acceptance rehearsal | `test/development-rehearsal.test.ts` | built. 17 steps, with the engine started again after each |
+
+## Reviews and checks
+
+As of 27 December 2026, 14:50 EST. **No part has an approval yet.** All reviews are by one Codex session, read-only.
+
+| Reviewed commit | Verdict | What followed |
+|---|---|---|
+| `dce795be` | Changes needed, 18 findings | Corrected by `9db65c21` |
+| `b41f297f`, all parts but the page and the rehearsal | Changes needed: B1, B2, C1 to C4, D1 (high), E1 to E3 (medium). It would not close all 18 earlier ones because of these | Corrected in `ca68fd84` to `201b56da`, each with a test or a repeated experiment |
+| `201b56da`, with the page and the rehearsal | Asked for, not answered yet | |
+| The final combined commit, by a session that hasn't seen it before | Not asked for yet | |
+
+- **Hosted CI at `201b56da`:** the source checks and 7 of 8 parts of the tests passed. One test failed, which expected the page's former wording. It is corrected in the commit after it.
+- **Here:** both type checks, the format check and the web build pass, and so do the tests of every part above, the Team rehearsals and the acceptance rehearsal.
 
 ## Experiments
 

@@ -352,6 +352,8 @@ Small shared helpers in `src/` have no row.
 | `src/knowledge/` | Shared Memory and project evidence |
 | `src/working-*.ts`, `src/workstreams.ts` | Tasks, claims, offers, reviews and guidelines; the owner's workstreams |
 | `src/operations.ts`, `src/operation-registry.ts` | Operations only the owner can start |
+| `src/development/` | [Development coordination](docs/development-coordination.md): conflicts between branches, trying finished ones together, and following their checks |
+| `src/deployment/` | Which versions ran here, checkpoints, and moving to another version or back with the owner's approval. `run.ts` is its command |
 | `src/billing.ts`, `src/billing-meter.ts` | Whether a turn may start under the owner's billing settings, and metering it |
 | `src/quotas.ts`, `src/balances.ts` | Plan limits: pacing and keeping readings; balances in the provider's own currency |
 | `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Capabilities** |
