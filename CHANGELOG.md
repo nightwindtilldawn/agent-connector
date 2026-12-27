@@ -41,6 +41,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Offline API billing** can settle a fully measured prompt at its estimated cost. The session compares
+  aggregate spending with scripted provider statements, adjusts small differences and pauses on large ones.
+  Try the [monthly comparison](docs/api-funded-routes.md) in Usage & Billing. Live spending remains disabled.
+
 - The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.
   Concurrent requests share synchronized commits. Restarting preserves outstanding amounts, and repeated
   attempts and usage reports do not count twice. Live API billing remains disabled.

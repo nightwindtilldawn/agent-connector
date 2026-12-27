@@ -527,7 +527,17 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
                 {p.usage.map((w) => w.name + " " + w.usedPercent + "% used · ")}${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved ·{" "}
                 {p.pending} pending
               </p>
-              {p.blocked && <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>}
+              {p.gateway && (
+                <p className="billing-usage ui-row-help">
+                  Gateway estimate ${(p.gateway.estimatedMicros / 1_000_000).toFixed(2)} · Provider statement{" "}
+                  {p.gateway.providerCents === null ? "pending" : "$" + dollars(p.gateway.providerCents)} · Applied to budget ${dollars(p.gateway.budgetCents)}
+                </p>
+              )}
+              {p.gateway?.paused ? (
+                <Notice tone="warning">New spending is paused. Check the provider total or conflicting usage records.</Notice>
+              ) : (
+                p.blocked && <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>
+              )}
               {editor(draft)}
             </Disclosure>
           );

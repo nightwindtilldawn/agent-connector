@@ -6,9 +6,11 @@ import { Billing } from "../../src/billing.ts";
 import type { Meter } from "../../src/billing-meter.ts";
 import type { Db } from "../../src/db.ts";
 import { dimensionState, Registry } from "../../src/registry/registry.ts";
-import { loopbackRequest } from "./loopback.ts";
+import { loopbackRequest, sampleCeiling } from "./loopback.ts";
 import { claudeAgent, type SampleTransport } from "../../src/api-routes/claude-agent.ts";
 import { promptGateway, type PromptGateway } from "../../src/api-routes/gateway.ts";
+import { sampleTariff, type Tolerance } from "../../src/api-routes/pricing.ts";
+import type { Statement } from "../../src/billing-statements.ts";
 
 const launching = new WeakSet<Db>();
 export const sampleRoute = "claude-agent-offline";
@@ -22,11 +24,53 @@ export function dimensions(version: string, account: string) {
   ];
 }
 
-export function offlineSession(db: Db, version: string, account: string, owner: () => boolean, transport: SampleTransport) {
+interface OfflineReports {
+  read(): Promise<readonly Statement[]>;
+  intervalMs?: number;
+  tolerance?: Tolerance;
+}
+
+export function offlineSession(db: Db, version: string, account: string, owner: () => boolean, transport: SampleTransport, reports?: OfflineReports) {
   if (db.location() !== null) throw Error("The offline route requires an in-memory database.");
+  const session = randomUUID();
+  const create = () => offlinePrompt(db, session, version, account, owner, transport);
+  let active = create();
+  let cancel: (() => void) | undefined;
+  let closed = false;
+  return {
+    async open() {
+      if (closed) return { error: "Session closed." };
+      if (reports && !cancel && active.eligible()) {
+        cancel = new Billing(db).statements.schedule(async () => {
+          if (closed || !active.eligible()) return [];
+          const batch = await reports.read();
+          if (closed || !active.eligible()) return [];
+          return batch.filter((s) => s.provider === sampleRoute && s.account === account);
+        }, reports);
+      }
+      return active.open();
+    },
+    // A new prompt gets a fresh guard, registry reference, approval and reservation.
+    async next() {
+      if (closed || !active.state().finished || owner() !== true) return { error: "Unavailable." };
+      active.close();
+      active = create();
+      return active.open();
+    },
+    state: () => active.state(),
+    decide: (id: string, allow: boolean) => active.decide(id, allow),
+    close() {
+      closed = true;
+      cancel?.();
+      active.close();
+    },
+  };
+}
+
+function offlinePrompt(db: Db, session: string, version: string, account: string, owner: () => boolean, transport: SampleTransport) {
   const registry = new Registry(db);
   const billing = new Billing(db);
-  const session = randomUUID();
+  let finished = false;
   const queries = dimensions(version, account);
   let prompt: PromptGateway | undefined;
   let reference: string | undefined;
@@ -71,6 +115,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
       workbench: { desktopOnly: true },
       billing: {
         requestMetered: true,
+        offlinePricing: { account, tariff: sampleTariff },
         meter,
         verify(key, id) {
           if (key !== session || prompt || !eligible()) return { source: "unknown" };
@@ -87,7 +132,8 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
               return dimensionState(resolved) === "confirmed" && JSON.stringify(resolved.seqs) === JSON.stringify(item.resolved.seqs);
             });
           };
-          prompt = promptGateway(id, { rule, charged: row.charged, acceptOvershoot: true }, () => {
+          const spent = row.charged + (row.gateway?.budgetCents ?? 0);
+          prompt = promptGateway(id, { rule, charged: spent, acceptOvershoot: true }, () => {
             if (!unchanged()) return false;
             if (opening) return true;
             const current = view().providers[0];
@@ -102,6 +148,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
               (dispatchUntil === undefined || Date.now() < dispatchUntil)
             );
           });
+          if (prompt.snapshot().stopAt < sampleCeiling) return { source: "unknown" };
           return { source: "api", currency: "USD" };
         },
       },
@@ -111,7 +158,10 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
           opening = false;
           if (!prompt || prompt.snapshot().id !== id || key !== session || text !== "sample" || !ownerCurrent?.(key))
             return { error: "Owner request required." };
-          if (!(await request("initial")) || !eligible() || prompt.snapshot().stopped) return { error: "Stopped before approval." };
+          if (!(await request("initial")) || !eligible()) return { error: "Stopped before approval." };
+          const state = prompt.snapshot();
+          if (state.estimate + sampleCeiling > state.stopAt) return (await finish()) ? { id } : { error: "Could not close the prompt." };
+          if (state.stopped) return { error: "Stopped before approval." };
           approval = { id: randomUUID(), expires: Date.now() + 5000 };
           return { id };
         },
@@ -121,6 +171,13 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     if (!prompt) return false;
     return loopbackRequest(billing.requests, prompt, attempt, transport);
   }
+  async function finish() {
+    if (!prompt || !eligible()) return false;
+    const state = prompt.snapshot();
+    if (state.pending || state.unreliable || (!state.atLimit && !prompt.current())) return false;
+    finished = (await billing.requests.complete(state.id, state.requests)) === "provisional";
+    return finished;
+  }
   function expire() {
     if (approval && (Date.now() >= approval.expires || !eligible() || prompt?.snapshot().stopped)) {
       approval = undefined;
@@ -128,6 +185,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     }
   }
   return {
+    eligible,
     async open() {
       if (opening || launching.has(db) || prompt || !eligible() || view().providers[0].pending) return { error: "Unavailable." };
       launching.add(db);
@@ -141,7 +199,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     },
     state() {
       expire();
-      return { reference, approval: approval?.id, closed, usage: prompt?.snapshot(), billing: view().providers[0] };
+      return { reference, approval: approval?.id, closed, finished, usage: prompt?.snapshot(), billing: view().providers[0] };
     },
     async decide(id: string, allow: boolean) {
       expire();
@@ -149,6 +207,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
       const { expires } = approval;
       approval = undefined;
       if (allow !== true) {
+        await finish();
         prompt?.stop("Declined.");
         return false;
       }
@@ -156,7 +215,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
       // the gateway's final synchronous permission check after that wait.
       dispatchUntil = expires;
       try {
-        return await request("follow-up");
+        return (await request("follow-up")) && (await finish());
       } finally {
         dispatchUntil = undefined;
       }

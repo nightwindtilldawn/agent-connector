@@ -1,6 +1,7 @@
 // Engine-only request accounting. One queue per Engine connection, including when different
 // integrations use different Billing instances. The data-directory lock excludes another Engine.
 import { createHash } from "node:crypto";
+import { price, type Tokens } from "./api-routes/pricing.ts";
 import { fresh } from "./billing-meter.ts";
 import { threshold, type Rule } from "./billing-types.ts";
 import type { Db } from "./db.ts";
@@ -26,10 +27,18 @@ interface Item {
   fail(): void;
 }
 const queues = new WeakMap<Db, Item[]>();
+const dispatches = new WeakMap<Db, Map<string, number>>();
 // A failed write cannot be our only record of cancellation. Keep the intent across every
 // wrapper until the monitor sees a committed stop or settlement. On restart, recovery stops
 // all unfinished prompts before the first admission, including any whose stop rolled back.
 const stops = new WeakMap<Db, Set<string>>();
+const reportedIntent = new WeakMap<Db, Map<string, string>>();
+// Completed tasks have no running monitor to retry a rolled-back dispute.
+// A normal stop or a new Billing wrapper must never clear that evidence.
+const disputes = new WeakMap<Db, Map<string, string>>();
+export function disputePending(db: Db, provider: string) {
+  return Array.from(disputes.get(db)?.values() ?? []).includes(provider);
+}
 export function pendingStops(db: Db) {
   let pending = stops.get(db);
   if (!pending) {
@@ -71,7 +80,8 @@ function drain(db: Db, queue: Item[]) {
 
 /** Run once at Engine startup, even for an integration no longer installed. Never resume a prompt. */
 export function recoverBillingRequests(db: Db) {
-  const pending = "SELECT id FROM billing_tasks WHERE request_metered=1 AND charged IS NULL AND stopping=0";
+  const pending =
+    "SELECT id FROM billing_tasks WHERE request_metered=1 AND charged IS NULL AND stopping=0 AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)";
   if (!db.prepare(pending).get()) return;
   requireSync(db);
   writeTransaction(db, () => {
@@ -90,6 +100,8 @@ interface Policy {
   blocked: boolean;
 }
 interface Parent {
+  tariff: string | null;
+  completed: number | null;
   provider: string;
   month: string;
   observed: number;
@@ -105,6 +117,7 @@ export interface Attempt {
   ceiling: number;
 }
 export interface RequestUsage {
+  tokens?: Tokens;
   /** Stable external request identity, unique in the provider's billing scope. */
   receipt: string;
   cents: number;
@@ -125,7 +138,10 @@ export class BillingRequests {
     this.policy = policy;
   }
   private parent(task: string) {
-    return this.db.prepare("SELECT * FROM billing_tasks WHERE id=? AND request_metered=1").get(task) as Parent | undefined;
+    return this.db
+      .prepare(`SELECT t.*,g.tariff,g.completed FROM billing_tasks t LEFT JOIN billing_gateway_prompts g ON g.task=t.id
+      WHERE t.id=? AND t.request_metered=1`)
+      .get(task) as Parent | undefined;
   }
   stopPending(provider: string) {
     for (const task of pendingStops(this.db)) {
@@ -152,9 +168,23 @@ export class BillingRequests {
       oldest: row.oldest === null ? null : Number(row.oldest),
     };
   }
+  private flagDispute(task: string, provider: string) {
+    const pending = disputes.get(this.db) ?? new Map<string, string>();
+    disputes.set(this.db, pending);
+    pending.set(task, provider);
+  }
   private pause(task: string, reason: string) {
+    const parent = this.parent(task);
+    if (parent?.completed != null) {
+      if (reason === "conflicting usage" || reason === "invalid usage") {
+        this.flagDispute(task, parent.provider);
+        this.db.prepare("UPDATE billing_gateway_prompts SET disputed=1 WHERE task=?").run(task);
+        this.audit.record(system, "billing-request", task, "disputed", reason);
+      }
+      return "blocked" as const;
+    }
     // The entire batch can still roll back, even after this UPDATE succeeds.
-    if (this.parent(task)?.charged === null) pendingStops(this.db).add(task);
+    if (parent?.charged === null) pendingStops(this.db).add(task);
     const result = this.db.prepare("UPDATE billing_tasks SET stopping=1 WHERE id=? AND request_metered=1 AND charged IS NULL").run(task);
     if (result.changes) this.audit.record(system, "billing-request", task, "stopped", reason);
     else if (this.parent(task)?.charged != null) this.audit.record(system, "billing-request", task, "after-settlement", reason);
@@ -176,7 +206,7 @@ export class BillingRequests {
     }
   }
   private fits(task: string, parent: Parent, additional: number) {
-    if (parent.stopping || parent.charged !== null || parent.month !== new Date().toISOString().slice(0, 7)) return false;
+    if (parent.stopping || parent.completed !== null || parent.charged !== null || parent.month !== new Date().toISOString().slice(0, 7)) return false;
     const { rule, charged, estimated, blocked } = this.policy(parent.provider, parent.month);
     if (blocked || rule.mode !== "monitored" || rule.sources.length !== 1 || rule.sources[0] !== "api") return false;
     const open = this.db
@@ -213,7 +243,21 @@ export class BillingRequests {
 
   /** The send callback initiates dispatch synchronously. A lost answer never authorizes a second send. */
   async forward(input: Attempt, current: () => boolean, send: (report: RequestReport) => void | Promise<void>) {
+    const active = dispatches.get(this.db) ?? new Map<string, number>();
+    dispatches.set(this.db, active);
     const request = { ...input };
+    const task = request.task;
+    active.set(task, (active.get(task) ?? 0) + 1);
+    try {
+      return await this.dispatch(request, current, send);
+    } finally {
+      const left = active.get(task)! - 1;
+      if (left) active.set(task, left);
+      else active.delete(task);
+    }
+  }
+
+  private async dispatch(request: Attempt, current: () => boolean, send: (report: RequestReport) => void | Promise<void>) {
     const { task, attempt } = request;
     if (!key(task)) return "blocked";
     let authorized = false;
@@ -251,24 +295,67 @@ export class BillingRequests {
   /** Trusted late reports use the original binding, even after cancellation or restart. */
   report(task: string, attempt: string, usage: RequestUsage): Promise<ReportResult> {
     const { receipt, cents, evidence } = usage ?? {};
+    const tokens = usage?.tokens && { ...usage.tokens };
+    const validate = (parent: Parent) => {
+      const priced = tokens && price(tokens);
+      if (
+        !key(receipt) ||
+        !key(evidence) ||
+        !amount(cents) ||
+        (parent.tariff !== null ? !priced || tokens?.tariff !== parent.tariff || priced.cents !== cents : tokens !== undefined)
+      ) {
+        return;
+      }
+      const ref = digest(parent.provider, receipt);
+      const details = tokens ? digest(evidence, tokens.tariff, String(tokens.input), String(tokens.output)) : digest(evidence);
+      return { ref, details, priced };
+    };
+    // Bind evidence to a committed, priced hold before queue admission.
+    // The writer can be full or roll back before this item runs. A conflicting
+    // delivery must also veto a completion queued behind the original report.
+    // Keep one digest per uncommitted hold. An identical retry can still commit.
+    let binding: string | undefined;
+    if (key(task) && key(attempt) && this.db.isOpen) {
+      const parent = this.parent(task);
+      if (parent?.tariff) {
+        const id = digest(attempt);
+        const prior = this.db.prepare("SELECT state,receipt,cents,evidence FROM billing_request_holds WHERE task=? AND attempt=?").get(task, id);
+        if (prior) {
+          const checked = validate(parent);
+          binding = digest(task, id);
+          const intent = reportedIntent.get(this.db) ?? new Map<string, string>();
+          reportedIntent.set(this.db, intent);
+          const signature = checked && digest(checked.ref, String(cents), checked.details);
+          const mismatch =
+            !checked ||
+            (prior.state === "reported"
+              ? prior.receipt !== checked.ref || prior.cents !== cents || prior.evidence !== checked.details
+              : intent.has(binding) && intent.get(binding) !== signature);
+          if (mismatch) {
+            if (parent.completed !== null) this.flagDispute(task, parent.provider);
+            else pendingStops(this.db).add(task);
+          } else if (prior.state !== "reported" && signature) intent.set(binding, signature);
+        }
+      }
+    }
     return enqueue<ReportResult>(this.db, () => {
       if (!key(task) || !key(attempt)) return "invalid";
       const id = digest(attempt);
       const parent = this.parent(task);
       const prior = this.db.prepare("SELECT * FROM billing_request_holds WHERE task=? AND attempt=?").get(task, id);
       if (!parent || !prior) return "invalid";
-      if (!key(receipt) || !key(evidence) || !amount(cents)) {
+      const checked = validate(parent);
+      if (!checked) {
         this.pause(task, "invalid usage");
         return "invalid";
       }
-      const ref = digest(parent.provider, receipt);
-      const details = digest(evidence);
+      const { ref, details, priced } = checked;
       if (prior.state === "reported" || this.db.prepare("SELECT 1 FROM billing_request_holds WHERE receipt=?").get(ref)) {
         if (prior.receipt === ref && prior.cents === cents && prior.evidence === details) return "replay";
         this.pause(task, "conflicting usage");
         return "conflict";
       }
-      if (parent.charged !== null) return "invalid";
+      if (parent.charged !== null || parent.completed !== null) return "invalid";
       const now = Date.now();
       const estimate = parent.estimate + cents;
       if (!Number.isSafeInteger(estimate)) throw Error("Unrepresentable usage.");
@@ -276,22 +363,66 @@ export class BillingRequests {
         .prepare(`UPDATE billing_request_holds SET state='reported',receipt=?,evidence=?,cents=?
         WHERE task=? AND attempt=?`)
         .run(ref, details, cents, task, id);
+      if (tokens && priced)
+        this.db
+          .prepare("INSERT INTO billing_gateway_usage(task,attempt,input,output,micros) VALUES(?,?,?,?,?)")
+          .run(task, id, tokens.input, tokens.output, priced.micros);
       this.db.prepare("UPDATE billing_tasks SET estimate=?, observed=MAX(observed,?) WHERE id=?").run(estimate, now, task);
       this.audit.record(system, "billing-request", task, "reported", "cents=" + cents);
       const { rule, charged, estimated } = this.policy(parent.provider, parent.month);
       if (!fresh(parent.observed) || !fresh(Number(prior.opened))) this.pause(task, "stale usage");
       else if (cents > Number(prior.ceiling)) this.pause(task, "allowance exceeded");
-      else if (estimate >= parent.stop_at || charged + estimated >= threshold(rule.monthlyCents, rule.stopPercent)) this.pause(task, "stop threshold");
+      // At the limit fits() already refuses every positive ceiling. A priced gateway
+      // can still close a fully measured prompt before the next monitor tick.
+      else if (!parent.tariff && (estimate >= parent.stop_at || charged + estimated >= threshold(rule.monthlyCents, rule.stopPercent)))
+        this.pause(task, "stop threshold");
       return "counted";
+    }).then((result) => {
+      if (binding && (result === "counted" || result === "replay")) reportedIntent.get(this.db)?.delete(binding);
+      if (
+        (result === "conflict" || result === "invalid") &&
+        disputes.get(this.db)?.has(task) &&
+        this.db.prepare("SELECT 1 FROM billing_gateway_prompts WHERE task=? AND disputed=1").get(task)
+      )
+        disputes.get(this.db)?.delete(task);
+      return result;
     });
   }
 
-  /** Read-only comparison. A statement never authorizes dispatch or releases a reservation. */
+  /** Only the trusted gateway knows when the prompt is over. Never infer this from silence or a polling sample. */
+  complete(task: string, requests: number) {
+    return enqueue(this.db, () => {
+      const parent = this.parent(task);
+      if (!parent?.tariff || parent.charged !== null || !Number.isSafeInteger(requests) || requests <= 0) return "blocked";
+      const rows = this.snapshot(task);
+      if (requests !== rows.requests || rows.pending) return "blocked";
+      if (parent.completed !== null) return "replay";
+      const completed = Date.now();
+      if (parent.month !== new Date(completed).toISOString().slice(0, 7)) return this.pause(task, "month ended");
+      if (
+        dispatches.get(this.db)?.has(task) ||
+        parent.stopping ||
+        pendingStops(this.db).has(task) ||
+        !fresh(parent.observed) ||
+        !fresh(rows.latest!) ||
+        parent.estimate !== rows.reported
+      )
+        return "blocked";
+      const totals = this.db.prepare("SELECT COUNT(*) AS n,SUM(micros) AS cost FROM billing_gateway_usage WHERE task=?").get(task)!;
+      if (totals.n !== requests || !Number.isSafeInteger(totals.cost)) return "blocked";
+      this.db.prepare("UPDATE billing_gateway_prompts SET completed=?,micros=? WHERE task=? AND completed IS NULL").run(completed, totals.cost, task);
+      this.audit.record(system, "billing-request", task, "provisional", JSON.stringify({ tariff: parent.tariff, requests, estimatedMicros: totals.cost }));
+      return "provisional";
+    });
+  }
+
+  /** Read-only comparison for legacy definitive-charge adapters. */
   reconcile(provider: string, period: string, statementCents: number) {
     if (!key(provider) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period) || !amount(statementCents)) throw Error("Invalid statement.");
     const row = this.db
       .prepare(`WITH prompts AS (
         SELECT id,charged FROM billing_tasks WHERE request_metered=1 AND provider=? AND month=?
+        AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id)
       ) SELECT COALESCE(SUM(charged),0) AS charged, COUNT(*) FILTER(WHERE charged IS NULL) AS pending,
         (SELECT COALESCE(SUM(cents),0) FROM billing_request_holds WHERE task IN (SELECT id FROM prompts)) AS reported,
         (SELECT COUNT(*) FROM billing_request_holds WHERE task IN (SELECT id FROM prompts) AND state<>'reported') AS outstanding

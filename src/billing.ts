@@ -9,6 +9,8 @@ import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
 import { BillingRequests, pendingStops, requireSync } from "./billing-requests.ts";
+import { BillingStatements, gatewayBalance, gatewayScope } from "./billing-statements.ts";
+import { sampleTariff } from "./api-routes/pricing.ts";
 
 // Only the trusted adapter supplies proof. Its maximum must cover the entire
 // operation (including retries and fallback), never a plan window or balance.
@@ -19,6 +21,8 @@ export interface BillingCapability {
   provider?: string;
   /** Trusted API gateway. Each attempt also needs its own committed hold. */
   requestMetered?: true;
+  /** Internal opt-in for the offline gateway. Ordinary meter estimates cannot settle. */
+  offlinePricing?: { account: string; tariff: string };
   note?: string;
   /** A restriction, never proof. These routes cannot submit remote or billed requests. */
   localOnly?: true;
@@ -110,11 +114,13 @@ interface Task {
 
 export class Billing {
   readonly requests: BillingRequests;
+  readonly statements: BillingStatements;
   private readonly db: Db;
   private readonly audit: AuditLog;
   constructor(db: Db) {
     this.db = db;
     this.audit = new AuditLog(db);
+    this.statements = new BillingStatements(db);
     this.requests = new BillingRequests(db, (provider, period) => ({ rule: this.effective(provider), ...this.totals(provider, period) }));
   }
   private atomic<T>(fn: () => T): T {
@@ -146,16 +152,22 @@ export class Billing {
     COALESCE(SUM(charged) FILTER(WHERE month=?),0) charged, COUNT(*) FILTER(WHERE charged IS NULL) pending,
     MIN(observed) FILTER(WHERE charged IS NULL) oldest, MAX(observed) FILTER(WHERE charged IS NULL) latest,
     COUNT(*) FILTER(WHERE (charged IS NULL AND (month<>? OR stopping=1)) OR (mode='strict' AND charged>reserved)) blocked
-    FROM billing_tasks WHERE provider=? AND (month=? OR charged IS NULL OR (mode='strict' AND charged>reserved))`)
+    FROM billing_tasks WHERE provider=? AND (month=? OR charged IS NULL OR (mode='strict' AND charged>reserved))
+    AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
       .get(period, period, provider, period)!;
     const included = this.db.prepare("SELECT 1 FROM billing_included_pending WHERE provider=?").get(provider);
+    const gateway = gatewayBalance(this.db, provider, period);
     return {
+      gateway,
       charged: Number(row.charged),
-      estimated: Number(row.estimated),
+      estimated: Number(row.estimated) + (gateway?.budgetCents ?? 0),
       reserved: Number(row.reserved),
       pending: Number(row.pending) + Number(!!included),
       blocked:
-        !!included || !!row.blocked || (!!row.pending && (this.requests.stopPending(provider) || !fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
+        !!gateway?.paused ||
+        !!included ||
+        !!row.blocked ||
+        (!!row.pending && (this.requests.stopPending(provider) || !fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
     };
   }
   view(integrations: AgentIntegration[], readings: QuotaReading[] = [], editable = false): BillingView {
@@ -163,7 +175,7 @@ export class Billing {
       providers = new Map<string, BillingView["providers"][number]>();
     for (const i of integrations) {
       const id = i.billing?.provider ?? i.id;
-      const { charged, reserved, pending, blocked } = this.totals(id, period);
+      const { charged, reserved, pending, blocked, gateway } = this.totals(id, period);
       const entry: BillingView["providers"][number] = providers.get(id) ?? {
         id,
         name: i.name ?? id,
@@ -173,6 +185,7 @@ export class Billing {
         strict: [],
         monitored: [],
         charged,
+        ...(gateway && { gateway }),
         reserved,
         pending,
         blocked,
@@ -247,8 +260,10 @@ export class Billing {
       this.db.prepare("UPDATE billing_policy SET revision=? WHERE provider=''").run(revision);
       // An edit withdraws outstanding work under the affected rule, including a
       // rapid Off/On change between polls. Keep reservations until settled.
-      if (provider) this.db.prepare("UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND provider=?").run(provider);
-      else this.db.exec("UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND provider NOT IN (SELECT provider FROM billing_policy)");
+      const withdraw =
+        "UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)";
+      if (provider) this.db.prepare(withdraw + " AND provider=?").run(provider);
+      else this.db.exec(withdraw + " AND provider NOT IN (SELECT provider FROM billing_policy)");
       this.audit.record(
         actor,
         "billing-policy",
@@ -396,6 +411,7 @@ export class Billing {
     meter: Meter | undefined,
     start: Reading | undefined,
     requestMetered: boolean,
+    pricing?: BillingCapability["offlinePricing"],
   ) {
     if (requestMetered) requireSync(this.db);
     return this.atomic(() => {
@@ -424,7 +440,7 @@ export class Billing {
       const period = month(),
         totals = this.totals(provider, period);
       if (totals.blocked) return decide("Usage is stale or unresolved. Paid turns are paused.");
-      const available = r.monthlyCents - totals.charged - totals.reserved;
+      const available = r.monthlyCents - totals.charged - totals.reserved - (totals.gateway?.budgetCents ?? 0);
       const strict = r.mode === "strict";
       if (strict && (!meter.guaranteed?.includes(p.source) || !cents(p.enforcedMaximumCents) || !p.enforcedMaximumCents))
         return decide("Strict Budget requires a provider-guaranteed maximum.");
@@ -436,12 +452,19 @@ export class Billing {
         .prepare(`INSERT INTO billing_tasks (id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,request_metered)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, provider, integration, p.source, period, r.mode, amount, stop, start.at, start.at, Number(requestMetered));
+      if (pricing)
+        this.db
+          .prepare("INSERT INTO billing_gateway_prompts(task,scope,tariff) VALUES(?,?,?)")
+          .run(id, gatewayScope(provider, pricing.account), pricing.tariff);
       return decide(undefined, id + " reserved USD cents=" + amount);
     });
   }
   private observe(id: string, sample?: Reading, beforeRead?: ReturnType<BillingRequests["snapshot"]>): "continue" | "stop" | "done" {
     return this.atomic(() => {
-      const t = this.db.prepare("SELECT * FROM billing_tasks WHERE id=? AND charged IS NULL").get(id) as Task | undefined;
+      const t = this.db
+        .prepare(`SELECT * FROM billing_tasks WHERE id=? AND charged IS NULL
+        AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
+        .get(id) as Task | undefined;
       if (!t) return "done";
       const audit = (result: string, reason: string) => this.audit.record(system, "billing-meter", t.provider, result, id + " / " + t.source + " / " + reason);
       // A final, task-bound receipt supersedes estimates, even following a
@@ -537,13 +560,17 @@ export class Billing {
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
     const requestMetered = i.billing?.requestMetered === true;
+    const pricing = i.billing?.offlinePricing && { ...i.billing.offlinePricing };
+    if (pricing && (!requestMetered || pricing.tariff !== sampleTariff || this.db.location() !== null))
+      throw Error("Offline pricing requires an isolated in-memory gateway.");
     if (requestMetered && (localOnly || i.billing?.providerManaged)) throw Error("Request metering requires a dedicated API route.");
     if (localOnly && (i.billing?.providerManaged || i.billing?.meter)) throw Error("Local-only routes cannot declare a paid transport.");
     const meter = i.billing?.meter;
     // Only one workbench owns a ledger. A restarted engine never resumes a turn.
     if (usable(meter)) {
       const pending = this.db
-        .prepare("SELECT id,source,request_metered FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL")
+        .prepare(`SELECT id,source,request_metered FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL
+          AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
         .all(i.id, provider) as Pick<Task, "id" | "source" | "request_metered">[];
       for (const t of pending) {
         if (t.request_metered && (!requestMetered || requestMonitors.get(this.db)?.has(t.id))) continue;
@@ -611,7 +638,7 @@ export class Billing {
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
-        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start, requestMetered);
+        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start, requestMetered, pricing);
       } catch {
         return deny(unavailable);
       }

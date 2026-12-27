@@ -36,6 +36,25 @@ module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, pa
     key("Space");
     await see("follow-up finished");
     await see("$0.04");
+    const comparison = card + ".querySelector('[aria-label=\"Example result\"] details')";
+    if (await run("!!" + comparison)) {
+      await run(comparison + ".querySelector('summary').click()");
+      await see("Budget adjusted automatically");
+      const enter = (value) => run(`(() => {
+        const field = ${comparison}.querySelector('input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(value)});
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+      await enter("0.54");
+      await see("Budget adjusted automatically");
+      await enter("0.55");
+      await see("Spending paused for review");
+      await run(comparison+".scrollIntoView({block:'center'});void 0");
+      await shot(prefix+"-api-statement");
+      if (await run(card+".scrollWidth>"+card+".clientWidth+1")) throw Error(prefix+" statement overflow");
+      await enter("0.04");
+      await see("Totals match");
+    }
     await click("Run example");
     await click("Deny");
     await see("Edit declined");

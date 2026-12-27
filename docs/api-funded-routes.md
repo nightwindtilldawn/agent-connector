@@ -5,6 +5,10 @@ future qualified Claude Agent session opened by the desktop owner. This narrows 
 Live execution remains off. No key, real account, hosted request, deployment or spending was authorized.
 Existing subscriptions and the Provider Managed queues keep their own rules.
 
+The owner also approved **provisional settlement for offline qualification**. A complete gateway measurement
+can release a prompt reservation. Provider confirmation is tracked at the monthly account level. This policy
+does not enable the route or change the definitive receipt rule for other adapters.
+
 ## Try the offline example
 
 In Settings → Agents, expand Claude Agent to see the prerequisites. In Settings → Usage & Billing → API billing,
@@ -22,11 +26,20 @@ The sample tariff is fictional. The page uses the same request accounting as the
 clock and direct test replies so you can take your time reading the approval. Page inputs never supply billing
 evidence, actual charges or owner consent. No cost is inferred from subscription usage.
 
+After a completed example, open **Compare a sample monthly statement**. With the default $0.04 estimate,
+enter $0.54 to see an automatic adjustment or $0.55 to see the pause. Edit the percentage or minimum to try
+another tolerance. Settings here are local to the example.
+
+Run `node experiments/api-route-offline/demo.ts` for the Engine rehearsal. It uses an in-memory ledger,
+two prompts, three synthetic statements and a one-second comparison interval. The first adjustment brings
+the $0.06 estimate to $0.08. A $0.60 report pauses spending. A corrected $0.06 report clears that pause.
+No key, subscription profile, real file edit, model call or payment is involved.
+
 ## Qualification path
 
 - [The adapter](../experiments/api-route-offline/session.ts) requires an in-memory ledger and a synthetic owner.
   It uses the engine's Billing guard with a desktop-only reply path, no message delivery and no Team role.
-  One session runs one sample prompt. Each run checks the Capability Registry for account entitlement and for
+  Each successive sample prompt gets a fresh approval and reservation. Each run checks the Capability Registry for account entitlement and for
   compatibility and qualification of the exact harness version. It retains the reference and rechecks permission,
   evidence and the parent reservation before dispatch. A permission change, cancellation or expired decision stops
   the follow-up. A new build needs its own evidence.
@@ -38,9 +51,8 @@ evidence, actual charges or owner consent. No cost is inferred from subscription
   The request holds are inside the parent reservation. Exact repeats do not dispatch again. A conflicting replay,
   uncertain delivery, stale usage, revoked permission or an unknown price blocks further work. Late reports still
   count after a stop. A stop threshold cannot guarantee a maximum charge.
-- The loopback adapter also uses [the Engine ledger](../src/billing-requests.ts). The Settings example keeps
-  its own in-memory map and never writes the ledger. The sample meter emits estimates only, so the synthetic
-  parent stays pending until the disposable ledger is discarded.
+- The loopback adapter uses [the Engine ledger](../src/billing-requests.ts). The Settings example keeps
+  its own in-memory map and never writes the ledger. The sample meter emits estimates only.
 
 ## Request accounting in the Engine
 
@@ -70,24 +82,48 @@ Migration 50 preserves earlier reservations and leaves them outside this path. N
    connection honors the stop while the monitor retries it. The provider stays paused while stopped prompts
    await a definitive charge, including across a month boundary.
 
-Settlement requires a trusted final charge for that prompt, with no outstanding requests before or after
-the meter read and no intervening admissions. Estimates never release the parent. For a provider and UTC
-month, `Billing.requests.reconcile` compares a statement covering just these prompts against definitive
-charges. It also returns reported estimates and outstanding counts. A match requires an exact total and
-no unfinished prompts. The comparison is read-only and cannot restore permission or change charges.
+## Provisional settlement and monthly spending
+
+Migration 51 keeps metered usage, prompt estimates and provider statements separate. Only the explicitly
+priced, in-memory qualification route can opt in. The [sample tariff](../src/api-routes/pricing.ts)
+`sample-usd-v1` prices each input token at 100 millionths of a dollar and each output token at 200.
+Use a new version for a price change. The gateway reserves whole cents conservatively and retains fractional
+costs across requests and prompts before rounding the total up for budget checks.
+
+The trusted adapter calls `Billing.requests.complete` at the end of a prompt. The writer checks the number
+of requests, all usage reports and their prices, the absence of in-flight sends and the state of the prompt.
+A clean decline ends the prompt with just the work already metered. Unknown pricing, missing usage, stale
+telemetry, uncertain delivery and conflicting evidence cannot create a provisional settlement. An ordinary
+meter estimate, timeout or cancellation cannot release funds. A provisional cost never populates the
+provider-confirmed task charge. The original definitive-charge adapters and their exact, read-only
+`Billing.requests.reconcile` diagnostic are unchanged.
+
+The [statement reader](../src/billing-statements.ts) accepts cumulative USD amounts for a specific provider,
+dedicated account and UTC month, with an inclusive coverage time. It runs immediately and every 15 minutes
+by default when a source is supplied. The offline session accepts scripted reports only for its own account.
+No live source is configured. An incomplete prompt or one spanning the cutoff defers comparison. A duplicate
+report has no effect. A newer total replaces the earlier correction, leaving subsequent prompts estimated.
+A provider can explicitly revise the same cutoff using an increasing revision.
+
+Compare the reported cents with the covered total rounded to the nearest cent. The default tolerance is
+the larger of 5% of that estimate or $0.50. Set `tolerance: { percent, minimumCents }` on the reader to change it.
+Differences within that amount, including equality, adjust the monthly balance automatically. Larger differences
+raise an audit entry and pause new spending for the provider, even across a month boundary. A disputed reduction
+does not free funds. A corrected report within tolerance clears that discrepancy only. The original budget and
+stop percentage still apply to adjusted spending, open estimates and outstanding holds. Tolerance adds no capacity.
 
 ## Verification
 
-Run `node --test test/billing-requests.test.ts test/api-route.test.ts test/billing.test.ts test/registry.test.ts experiments/api-route-offline/requests.test.mjs`.
+Run `node --test test/billing-statements.test.ts test/billing-requests.test.ts test/api-route.test.ts test/billing.test.ts test/registry.test.ts experiments/api-route-offline/requests.test.mjs`.
 The writer tests use disposable file ledgers and interrupt a child process on both sides of the hold and
 usage commits. They check integrity, restart behavior, duplicate prevention, late reports and reconciliation.
 Use [the Settings capture](ui-components.md#review-checklist) for the keyboard, theme, refresh and layout checks.
-The additional captures end in `api-agent`, `api-budget`, `api-decision` and `api-pending`.
+The additional captures end in `api-agent`, `api-budget`, `api-decision`, `api-statement` and `api-pending`.
 
 ## Before live use
 
 A separate review must establish client and destination qualification, isolated credential handling, complete
-gateway coverage including retries and helpers, trusted pricing, interruption, late usage, settlement authority
+gateway coverage including retries and helpers, trusted provider pricing and reporting, interruption, late usage
 and how to resolve missing receipts with the provider. The [offline ledger study](https://github.com/nightwindtilldawn/agent-connector/pull/232)
 is evidence for design review. An estimate must never become a final charge simply because the session ended.
 Funding, the account and destination, access to real data and a supervised paid trial still require the owner.
