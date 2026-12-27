@@ -1101,10 +1101,9 @@ test("with Team on, the review settings say that a review they count completes a
     assert.deepEqual([s.label(data, "reset"), data.taskStates![s.id("reset")].listed?.reason], ["Yours to confirm", "advisory-review"]);
     assert.match((await drawn(data)).tasks, /Reviewer: no verdict that counts/, "it was given, and doesn't count here");
 
-    const { ReviewSettings } = await vite.ssrLoadModule("/src/BoardReviews.tsx");
+    const { reviewConsequences } = await vite.ssrLoadModule("/src/BoardReviews.tsx");
     const settings = (await s.board()).projects.find((p) => p.project === project)!;
-    const says = (change: object) =>
-      renderToStaticMarkup(createElement(ReviewSettings, { project, settings: { ...settings, ...change }, act() {} })).replaceAll("&#x27;", "'");
+    const says = (change: object) => Object.values(reviewConsequences({ ...settings, ...change }.team !== "off")).join(" ");
     assert.equal(settings.acceptance, "owner");
     // Before the owner lets such reviews count, whatever a proposal outside a run needs.
     for (const acceptance of ["owner", "owner-after-review"]) {
@@ -1119,8 +1118,8 @@ test("with Team on, the review settings say that a review they count completes a
     }
     // With Team off they say what they always did.
     const off = says({ team: "off" });
-    assert.match(off, /Either way only you confirm, you can always decline/);
-    assert.match(off, /\(used when done needs an approving review\)/);
+    assert.match(off, /Only you confirm/);
+    assert.match(off, /completion requires an approving review/);
     assert.doesNotMatch(off, /team run/);
 
     // The owner lets such reviews count. The one given before that completes nothing; the same reviewer's next does.

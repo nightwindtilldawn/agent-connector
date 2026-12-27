@@ -1,13 +1,12 @@
-// Team for one project, in Project details under Edit policies: Off or Ask. Choosing one changes nothing: it says what
+// Team for one project, in Project details in Collaboration: Off or Ask. Choosing one changes nothing: it says what
 // the change does, with the button that makes it, as the agent claims setting beside it does. Ask is the most Team can
 // be set to now: the engine keeps a word for plans that start without the owner's approval, and refuses to set it.
 import { useEffect, useState } from "react";
-import type { AgentWriteMode, Board, ProjectWorkSettings, TeamMode } from "../../src/api-types.ts";
+import type { AgentWriteMode, Board, TeamMode } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { CLAIMS_IN_A_RUN, expectedRuns, MODES, modeEffects, type OpenRun, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "./project-settings.ts";
-import { Actions, Button, Notice, Select } from "./ui/index.ts";
+import { CLAIMS_IN_A_RUN, MODES, modeEffects, type OpenRun, openRunOf, TEAM_SETTING, teamEffects } from "./project-settings.ts";
+import { Actions, Button, Notice } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { useDraft } from "./Workstreams.tsx";
 
 /**
  * Whether the running engine keeps the Team setting. A page newer than a still-running engine gets projects without
@@ -83,7 +82,7 @@ export function TeamChange({
 
 /**
  * What setting a project's agent claims from Off to Ask would do, before it is done: the confirmation of the Team
- * destination, in a project's setup and in its room, with the words Project details uses under "Edit policies".
+ * destination, in a project's setup and in its room, with the words Project details uses in Collaboration.
  * `team`: Team is on there, so what Ask doesn't ask about in a run is said too. `on`: what a press on each button is a
  * press on, where the room says more than the project (the open run and the request, `pressOn`).
  */
@@ -122,44 +121,5 @@ export function ClaimsChange({
     >
       {[MODES.ask.says, ...(team ? [CLAIMS_IN_A_RUN] : []), ...modeEffects(board, project, "ask")].join(" ")}
     </Notice>
-  );
-}
-
-export function TeamSetting({
-  project,
-  settings,
-  changes,
-  act,
-}: {
-  project: string;
-  settings: ProjectWorkSettings | undefined;
-  changes: EventTarget;
-  act: (run: () => Promise<unknown>) => void;
-}) {
-  const team = settings?.team ?? "off";
-  const [draft, choose] = useDraft(team);
-  const next = draft as TeamMode;
-  const run = useOpenRun(project, next === "off" && team !== "off", changes);
-  return (
-    <>
-      <Select label="Team" value={next} help={next === team ? TEAM_SETTING[team].says : undefined} onChange={(e) => choose(e.target.value)}>
-        {[...new Set([...TEAM_CHOICES, team])].map((m) => (
-          <option key={m} value={m}>
-            {TEAM_SETTING[m].label}
-          </option>
-        ))}
-      </Select>
-      {next !== team && (
-        <TeamChange
-          project={project}
-          team={team}
-          next={next}
-          mode={settings?.mode ?? "off"}
-          run={run}
-          change={() => act(() => api.setProjectTeam(project, next, team, next === "off" ? expectedRuns(run) : undefined))}
-          keep={() => choose(team)}
-        />
-      )}
-    </>
   );
 }

@@ -362,6 +362,11 @@ app
     nativeTheme.themeSource = "light";
     const a = await browser("owner");
     const { c, wait, click, choose, open, capture, net } = a;
+    const expandBinding = (root) => c((path) => {
+      const button = [...document.querySelectorAll("[data-binding] button")].find(el => el.getAttribute("aria-label") === "Rebind " + path);
+      const details = button.closest("details");
+      if (!details.open) details.querySelector("summary").click();
+    },root);
     const visit = async (name) => {
       await click(".streamLink", name);
       await wait(title, name + " is open", name);
@@ -441,7 +446,7 @@ app
 
     // ---- checkouts ----
     await page("Checkouts");
-    await click(".inspection button", "Bind another checkout");
+    await click(".inspection .checkout-add");
     await choose("dialog[open] input[name=path]", tree);
     const { revision } = await ledger();
     await submit("Preview");
@@ -459,6 +464,7 @@ app
     await close();
 
     await wait((path) => [...document.querySelectorAll("[data-suggestion]")].some((e) => e.dataset.suggestion === path), "a verified checkout is suggested", docs);
+    await c(path=>[...document.querySelectorAll("[data-suggestion]")].find(x=>x.dataset.suggestion===path).querySelector("summary").click(),docs);
     await click("[data-suggestion] button", "", "Bind " + docs);
     await submit("Preview");
     await wait(step, "the suggestion is previewed", "ready");
@@ -479,6 +485,7 @@ app
     const bound = now.bindings.find((b) => b.root === docs);
     check(matchOf(now, parent)?.workstream === one && matchOf(now, parent).applies && !matchOf(now, author), "the session shows through its checkout");
 
+    await expandBinding(docs);
     await click("[data-binding] button", "", "Rebind " + docs);
     await choose("dialog[open] select[name=workstream]", two);
     await submit("Preview");
@@ -582,12 +589,14 @@ app
     await page("Checkouts");
     await wait(() => document.querySelector('[data-binding][data-state="inactive"]')?.innerText.includes("gone or can't be verified"), "and the conflict is shown");
     await capture("workstream-restored");
+    await expandBinding(tree);
     await click("[data-binding] button", "", "Rebind " + tree);
     await submit("Preview");
     await wait(step, "the checkout is verified again", "ready");
     await submit("Rebind checkout");
     await wait(step, "and bound again", "done");
     await close();
+    await expandBinding(tree);
     await click("[data-binding] button", "", "Unbind " + tree);
     await submit("Preview");
     await wait(step, "the unbind is previewed", "ready");
@@ -611,6 +620,7 @@ app
     await wait(() => !!document.querySelector(".workspaceRoot .wb"), "the workspace is back");
     await visit("Second");
     await page("Checkouts");
+    await expandBinding(docs);
     await click("[data-binding] button", "", "Unbind " + docs);
     await submit("Preview");
     await wait(step, "the unbind of both is previewed", "ready");

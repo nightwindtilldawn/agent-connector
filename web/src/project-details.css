@@ -1,0 +1,56 @@
+.projectDetails,.decision-sheet,.stream-inspector,.grouping-preview {
+ --step:var(--space-4);
+ --edge:var(--space-5);
+ overflow-wrap:anywhere;
+}
+.wb .detailScroll:has(> .projectDetails){container-type:inline-size;padding:var(--space-5)}
+.wb .projectDetails > section{margin-block-start:var(--space-4);padding-block-start:var(--space-4)}
+.projectDetails .projectPath input{user-select:all}
+.wb .projectDetails h3 {margin:0 0 var(--space-2);font-size:var(--font-size-lg);font-weight:var(--font-weight-semibold)}
+.projectDetails .project-row,.wb .projectDetails .board-guidelines > summary.project-row,.projectDetails .project-history > summary {
+ display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1fr) var(--space-4);gap:var(--space-1);
+ width:100%;min-width:0;min-height:var(--control-height-lg);height:auto;
+ padding:var(--space-1-5) 0 var(--space-1-5) var(--step);
+ margin:0;text-align:left;line-height:var(--line-height-normal);font-size:var(--font-size-md);font-weight:var(--font-weight-medium);
+ color:var(--color-fg-secondary);border:0
+}
+.projectDetails .project-row > strong,.projectDetails .project-history .ui-disclosure-meta{justify-self:end;text-align:right;font-size:inherit;color:var(--color-fg-primary);font-weight:var(--font-weight-semibold)}
+.projectDetails .project-row > svg{width:var(--space-4);height:var(--space-4);color:var(--color-fg-muted)}
+.projectDetails .project-row > *{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.projectDetails .board-guidelines > summary::after,.projectDetails .board-guidelines > summary::before{display:none}
+.projectDetails .board-guidelines[open] > summary svg {transform:rotate(90deg)}
+.projectDetails .review-suggestions{width:calc(100% - var(--step));margin:var(--space-3) 0 0 var(--step)}
+.projectDetails .organized:empty{display:none}
+.projectDetails .project-history{border:0;padding:0}
+.projectDetails .project-row:disabled{color:var(--color-fg-muted)}
+.decision-sheet .ui-dialog-body > *{flex-shrink:0}
+.decision-sheet .ui-dialog-body {padding:var(--step) var(--edge)}
+.decision-sheet .ui-dialog-head,.decision-sheet .ui-dialog-foot {padding-inline:var(--edge)}
+.decision-sheet .ui-dialog-head > .ui-icon-button {margin-inline-start:auto}
+.decision-context,.policy-effects{font-size:var(--font-size-sm);color:var(--color-fg-secondary)}
+.decision-sheet code,.decision-sheet dd,.decision-context{user-select:text;white-space:normal;overflow-wrap:anywhere}
+.policy-effects p,.decision-sheet p{margin:0}
+.policy-effects p+p{margin-block-start:var(--space-2)}
+.decision-sheet.project-roles{width:min(615px,calc(100vw - var(--space-6)))}
+.project-assignment+.project-assignment{border-top:1px solid var(--color-border-subtle);margin-top:var(--step);padding-top:var(--step)}
+.assignment-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.assignment-head .assignment-more.ui-button{width:34px;min-width:34px;height:34px;padding:0;font-size:var(--font-size-xl)}
+.assignment-info{padding-inline-start:var(--step);display:grid;gap:var(--space-1);margin-top:var(--space-1);min-width:0;grid-template-columns:minmax(0,1fr)}
+.assignment-meta.ui-disclosure{border:0;padding:0;margin-top:var(--space-1)}
+.assignment-meta.ui-disclosure > summary{padding-inline:0;justify-content:flex-start}
+.assignment-meta dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2);border-inline-start:1px solid var(--color-border-subtle);padding-inline-start:calc(var(--step) - 1px);font-size:var(--font-size-sm)}
+.assignment-meta dd{margin:0}
+.assignment-meta dt{color:var(--color-fg-secondary)}
+.decision-sheet .board-role-form{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);margin:0}
+@container (max-width:300px){.projectDetails{--step:var(--space-3)}}
+@media (max-width:430px){.decision-sheet{--step:var(--space-3);--edge:calc(var(--space-3) + var(--space-0-5))}}
+@media (max-height:430px){
+ .decision-sheet.ui-dialog .ui-dialog-box{overflow-y:auto;display:block}
+ .decision-sheet .ui-dialog-body{overflow-y:visible}
+}
+
+.wb .decision-sheet .ui-disclosure > summary::after{content:none}
+.wb .assignment-head .assignment-more.ui-button{color:var(--color-fg-primary)}
+.wb .decision-sheet .assignment-head .ui-badge{font-size:var(--font-size-sm);padding:var(--space-1) var(--space-2);color:var(--color-accent-fg);background:var(--color-bg-selected);border-radius:var(--radius-md)}
+
+.wb .decision-sheet .ui-topic > h2{margin:0}

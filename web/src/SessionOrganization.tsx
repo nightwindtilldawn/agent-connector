@@ -1,3 +1,4 @@
+import { DetailRow } from "./PolicyRow.tsx";
 // Session organization for one project (docs/adr/0008-session-organization.md): the setting, what waits for the owner,
 // and what was placed lately, each with its undo. Project details and Team show the same panel. The engine decides
 // everything; this only asks it, and says what it answered.
@@ -95,7 +96,15 @@ export function SessionOrganization({ project, changes, ...shown }: Shown & { pr
     );
   }, [project, changes]);
   if (!now) return failed ? <Notice tone="warning">How sessions are organized couldn't be read. It is tried again at the next change.</Notice> : null;
-  return <OrganizationPanel key={project} now={now} {...deciding} {...shown} />;
+  const counts = coverage(now);
+  return (
+    <>
+      <DetailRow label="In workstreams" value={counts.placed + " of " + counts.sessions} />
+      <DetailRow label="Placed automatically" value={counts.automatic} />
+      {failed && <Notice tone="warning">Placements may be out of date. Waiting for a fresh reading.</Notice>}
+      <OrganizationPanel key={project} now={now} {...deciding} {...shown} disabled={failed} compact />
+    </>
+  );
 }
 
 /** What the panel needs to send the owner's decisions. */
@@ -140,10 +149,12 @@ export function OrganizationPanel({
   nameOf,
   open,
   part,
+  compact,
 }: Shown &
   Deciding & {
     now: Organization;
     /** Only what waits for the owner, or only what was placed. Left out: both. */
+    compact?: boolean;
     part?: "waiting" | "placed";
   }) {
   const { project } = now;
@@ -169,7 +180,7 @@ export function OrganizationPanel({
   });
   return (
     <div className="organized">
-      {part !== "waiting" && (
+      {!compact && part !== "waiting" && (
         <p>
           {has.placed} of {has.sessions} sessions are in a workstream
           {has.automatic > 0 && <>, {has.automatic} of them placed automatically</>}.
@@ -204,7 +215,12 @@ export function OrganizationPanel({
         );
       })}
       {part !== "waiting" && now.recent.length > 0 && (
-        <Disclosure summary="Placed automatically" meta={String(now.recent.length)}>
+        <Disclosure
+          className={compact ? "project-history" : undefined}
+          chevron={compact ? "end" : "start"}
+          summary={compact ? "Placement history" : "Placed automatically"}
+          meta={compact ? now.recent.length + " records" : String(now.recent.length)}
+        >
           <ul>
             {now.recent.map((c) => (
               <li key={c.id}>

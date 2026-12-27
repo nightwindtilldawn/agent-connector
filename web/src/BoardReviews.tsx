@@ -1,3 +1,4 @@
+import { PolicyRow, type PolicyAction } from "./PolicyRow.tsx";
 // Task reviews (docs/working-state-teams.md §7). A review is one designated session's verdict on a
 // completion proposal. It advises the owner: it closes nothing, and only the owner's own confirmation completes a
 // task. Everything a reviewer wrote is shown as what that session reported, as inert text. Whether a verdict counts,
@@ -17,57 +18,78 @@ export function reviewsSupported(board: unknown): boolean {
   return !!b && ((b.tasks ?? []).some((t) => Array.isArray(t.earlierReviews)) || (b.projects ?? []).some((p) => typeof p.reviewTrust === "string"));
 }
 
+export function reviewConsequences(team: boolean) {
+  return {
+    trust: team
+      ? "In a team run, an approving review that counts completes a task by itself, unless something about the task needs you. Only reviews given after you choose a level count from it there: one given before stays advice."
+      : "This applies when completion requires an approving review.",
+    completion: team ? "Outside a team run, only you confirm." : "Only you confirm.",
+  };
+}
 /** What a project's task needs to be set done by a proposal, and which reviews count toward it. */
 export function ReviewSettings({
   project,
   settings,
   act,
+  exception,
 }: {
   project: string;
   settings: ProjectWorkSettings | undefined;
-  act: (run: () => Promise<unknown>) => void;
+  act: PolicyAction;
+  exception?: string;
 }) {
-  const off = (settings?.mode ?? "off") === "off";
-  const afterReview = settings?.acceptance === "owner-after-review";
+  const common = { project, act, disabled: (settings?.mode ?? "off") === "off" };
   const team = (settings?.team ?? "off") !== "off";
   return (
     <>
-      <label className="board-project">
-        done needs
-        <select
-          value={settings?.acceptance ?? "owner"}
-          disabled={off}
-          onChange={(e) => act(() => api.setProjectReviews(project, { acceptance: e.target.value as AcceptancePolicy }))}
-          title={`What confirming an agent's completion proposal needs. ${team ? "Outside a team run, only you confirm. In every case" : "Either way only you confirm,"} you can always decline, and you can set a task done yourself. After a review: your confirmation also needs the agent's completion report and an approving review that counts, from a session separate from every session that held the task.`}
-        >
-          <option value="owner">Your confirmation</option>
-          <option value="owner-after-review">Your confirmation, after an approving review</option>
-        </select>
-      </label>
-      <label className="board-project">
-        reviewed by
-        <select
-          value={settings?.reviewSeparation ?? "session"}
-          disabled={off}
-          onChange={(e) => act(() => api.setProjectReviews(project, { reviewSeparation: e.target.value as ReviewSeparation }))}
-          title="How separate a session must be to review a task. Always: it never held the task, and neither works for a session that did nor has one working for it. Another integration: it also runs under a different integration from every session that held the task. Two integrations can still use the same provider's models; the Workbench shows which integration each one is."
-        >
-          <option value="session">Another session</option>
-          <option value="integration">A session of another integration</option>
-        </select>
-      </label>
-      <label className="board-project">
-        reviews count from
-        <select
-          value={settings?.reviewTrust ?? "corroborated"}
-          disabled={off}
-          onChange={(e) => act(() => api.setProjectReviews(project, { reviewTrust: e.target.value as ReviewTrust }))}
-          title={`Which verdicts count toward a review this project requires${afterReview || team ? "" : " (used when done needs an approving review)"}. ${team ? "In a team run, an approving review that counts completes a task by itself, unless something about the task needs you. Only reviews given after you choose a level count from it there: one given before stays advice. " : ""}A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
-        >
-          <option value="corroborated">Sessions with corroborated identity</option>
-          <option value="routing">Any session, routing-level identity too</option>
-        </select>
-      </label>
+      <PolicyRow<ReviewSeparation>
+        {...common}
+        label="Reviewer"
+        value={settings?.reviewSeparation ?? "session"}
+        options={[
+          {
+            value: "session",
+            label: "Another session",
+            description: "An independent session that never held the task and has no delegation relationship with a holder.",
+          },
+          {
+            value: "integration",
+            label: "Another integration",
+            description: "Also require a different integration from every holder. Integrations may share a model provider.",
+          },
+        ]}
+        save={(reviewSeparation) => api.setProjectReviews(project, { reviewSeparation })}
+      />
+      <PolicyRow<ReviewTrust>
+        {...common}
+        label="Review trust"
+        value={settings?.reviewTrust ?? "corroborated"}
+        options={[
+          { value: "corroborated", label: "Corroborated", description: "Routing-level verdicts are advice only." },
+          { value: "routing", label: "Routing or higher", description: "Verdicts from sessions with routing-level identity also count." },
+        ]}
+        details={<p>A verdict keeps its original identity level. {reviewConsequences(team).trust}</p>}
+        save={(reviewTrust) => api.setProjectReviews(project, { reviewTrust })}
+      />
+      <PolicyRow<AcceptancePolicy>
+        {...common}
+        label="Completion"
+        value={settings?.acceptance ?? "owner"}
+        options={[
+          { value: "owner", label: "Owner", description: "Reviews are advisory. You confirm the proposal." },
+          {
+            value: "owner-after-review",
+            label: "Owner + review",
+            description: "Your confirmation also requires the completion report and an approving review that counts.",
+          },
+        ]}
+        details={
+          <p>
+            {reviewConsequences(team).completion} {exception} You can decline or complete the task yourself.
+          </p>
+        }
+        save={(acceptance) => api.setProjectReviews(project, { acceptance })}
+      />
     </>
   );
 }
