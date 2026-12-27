@@ -1,6 +1,6 @@
 # Grok Build after the supervised exchange
 
-**The three follow-up session types can be recorded and selected. None runs without its own review, selection and consent.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. There is no new catalog field, environment flag, URL, preference, credential store or billing mode. Creating, reviewing, closing or spending a trial never enables another mode.
+**The four follow-up session types can be recorded and selected. None runs without its own review, selection and consent.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. The optional desktop startup decision is stored separately from billing and qualification. Creating, reviewing, closing or spending a trial never enables another mode.
 
 ## Separate owner decisions
 
@@ -8,9 +8,10 @@
 | --- | --- | --- |
 | Owner conversation | One authenticated ACP session, one active turn, subsequent manual messages only when idle. Stop, close, loss of eligibility and shutdown use the existing lifecycle. | Approve repeated potentially billable messages, independently verify the exact client, account, model and current release scope, and consent to Trusted Local access for this session. |
 | Collaboration | Adds Messenger discovery and delivery, private MCP relay, runtime identity checks and a limited tool list. A peer can start a turn. Only an active turn can use the relay. | Separately qualify and opt into collaboration. Verify the native MCP contract, project membership, contact policy, allowed recipients and both directions of billing. Approve the risk of peer-initiated charges. |
+| Team | Adds project tasks, plans, session organization, review and delegated worker requests to collaboration. Each tool call still needs desktop approval. No editing, shell or memory tools. | Review Team specifically, accept peer charges and grant project permissions separately. |
 | Coding | Owner prompts can request reads of ordinary workspace files and an edit of an existing one. The Workbench displays an ACP plan and a one-time permission card. There is no peer route or shell tool. | Separately review the edit-capable configuration, actual native tool name and shape, effective tool restrictions and the file changes that the client performs. Accept the assignment and review each exact edit on desktop. |
 
-The three configurations have distinct Registry subjects for creation, messaging, cancellation, cleanup and billing. Collaboration also requires a positive collaboration decision. Recovery stays disabled. No trial evidence or permission transfers.
+The four configurations have distinct Registry subjects for creation, messaging, cancellation, cleanup and billing. Each of Collaboration and Team also requires a positive collaboration decision. Recovery stays disabled. No trial evidence or permission transfers.
 
 ## Time limits
 
@@ -25,7 +26,7 @@ Only a separately enabled follow-up launcher exposes **Settings → Agents → S
 
 A prompt may never exceed the session. Both limits are fixed at launch. The first deadline to expire ends the session. Loss of billing authorization, expired qualification or sign-in evidence, or an installation change still ends access earlier. Increasing duration does not refresh evidence or enable new operations.
 
-Owner text requests one model turn per prompt. Coding and collaboration request `--max-turns 3`, allowing up to three model turns **per prompt**. Neither time nor turn limits cap spending.
+Owner text requests one model turn per prompt. Coding, collaboration and Team request `--max-turns 3`, allowing up to three model turns **per prompt**. Neither time nor turn limits cap spending.
 
 Subscription Only remains the default. The Grok Provider Managed override applies across the provider. Startup requires `ownerLaunch` in all three modes. Only collaboration enrolls the running endpoint as Provider Managed without `ownerLaunch`, so an eligible peer can initiate a potentially billable turn without another owner send. The receiving agent's own billing checks apply separately to replies. Approve that exposure before enabling collaboration.
 
@@ -83,7 +84,7 @@ The local qualification operator accepts an optional session type after the cand
 
 An independent operator must supply a reference to the successful supervised exchange in `firstExchange` and evidence for each operation on the exact proposed setup. A reference is an operator attestation. Connector cannot authenticate the contents of an external report. A consumed attempt, local rehearsal or prior account's history does not prove success. Preserve mandatory cleanup of the disposable trial account. Never put credentials or conversation text in a report.
 
-The `record` command and the desktop selector use the same list in `src/native-releases.ts`. Since 23 December 2026 it holds `owner`, `coding` and `collaboration`: the supervised exchange succeeded on 22 December, and the owner directed that the three be completed. A session type outside the list is refused before anything is recorded. Being listed grants nothing by itself: each session type still needs its own reviewed record on the exact setup, a release selection and fresh desktop consent. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
+The `record` command and the desktop selector use the same list in `src/native-releases.ts`. It holds `owner`, `coding`, `collaboration` and `team`. A session type outside the list is refused before anything is recorded. Being listed grants nothing by itself: each session type still needs its own reviewed record on the exact setup, a release selection and fresh desktop consent. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
 
 The current Cursor login can resend a prompt on a dropped connection. On 22 December 2026 the owner accepted that for the first supervised trial, see [what the message decision requires](supervised-native.md#what-the-message-decision-requires). On 23 December 2026 the owner accepted the same for the owner, coding and collaboration session types, and that their turns can be charged. Each of those sessions states it in its disclosure. Connector still sends each prompt once, and a `retry_state` report from the client still closes the session.
 
@@ -107,7 +108,7 @@ node experiments/grok-acp/grok-setup.mjs review
 | `models` | Lists the models the signed-in account offers, with the environment a session gets and a temporary folder of its own. |
 | `review` | With Agent Connector closed, measures the setup and records the owner's decision for each session type. Name types to limit it, and `--workspace <folder>` to review another workspace. |
 
-**A person types the review.** Piped input is refused. Each session type needs a typed `pass`, collaboration also a typed `peers` for turns that approved agents start, and the sitting a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It selects no release, trusts nothing and changes no billing setting.
+**A person types the review.** Piped input is refused. Each session type needs a typed `pass`, collaboration and Team also a typed `peers` for turns that approved agents start, and the sitting a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It selects no release, trusts nothing and changes no billing setting.
 
 **What is recorded says what it rests on.** Each operation gets its own text: the offline check in `test/grok-workbench-trial.test.ts` that covers it, and the words "Live run not checked in this review". Stopping rests on checks that press Stop during a turn and while a card waits. Billing records the owner's acceptance of charges and resends, and that charges were not checked. The review claims nothing about earlier use of the setup. The supervised exchange is cited as history only, with its own Windows account and model. The tool prints every text before asking.
 
@@ -121,11 +122,25 @@ node experiments/grok-acp/grok-setup.mjs review
 
 Each step is the owner's, in the app, after `review` and a restart:
 
-1. **Settings → Agents → Grok Build · Trusted Local setup:** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+1. **Settings → Agents → Grok Build** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
 2. **Settings → Usage & Billing → Grok** now offers Provider Managed. Review the charges and save the override if you accept them. Return to **Agents**.
 3. **Session duration:** the default is 60 seconds in all, startup included. Set up to 3,600 seconds for the session and 600 for a prompt while no session is open.
-4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration, tick the separate acknowledgement that approved agents can start turns that can be charged.
-5. Close the session when done. Closing ends consent. A restart of the app clears the selection.
+4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration or Team, tick the separate acknowledgement that approved agents can start turns that can be charged.
+5. Close the session when done. Closing ends this session's consent. A restart clears the selection unless you enabled automatic Team startup.
+
+### Team setup and startup
+
+Quit Connector. From the checkout the app runs from, supply the actual workspace for the project. The default review still covers only the original three modes.
+
+```powershell
+node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\path\to\workspace"
+```
+
+Review the exact installation, account, model and workspace. Only the owner can accept the client and possible peer charges. Restart the desktop app. In **Settings → Agents → Grok Build**, select the reviewed **Team** release. If an offline helper occupies the single Grok slot, close it first. Follow the billing, duration and trust steps above. Choose **Open hosted session** to start now. Grant the new session the appropriate project access and role in Team. A leader can request workers only under a separate owner delegation. Worker and reviewer must be different sessions. Project leaders can see Team session metadata. The transcript stays desktop-only.
+
+**Enable automatic startup** is optional and off by default. Confirm future starts separately after trusting Team. When the desktop app starts its own engine, it can open one new session with the same reviewed setup. Startup and subsequent turns may cost money. No prompt, inbox, assignment, leader designation or review role is replayed. Standalone engines and browser connections do not trigger a start. Expired or changed qualifications, a changed client or sign-in and failed launches stop automatic startup. Changing billing or session limits, withdrawing trust or removing the selection clears the decision. Closing a session leaves future starts enabled. **Turn off automatic startup** leaves the current session alone.
+
+Ledger migration 48 adds an initially empty startup table with the provider, release identifier and a fingerprint of the review, billing revision and duration. It stores no native login. Back up the stopped application's data before upgrading. To roll back the behavior, turn startup off and remove the release. For a binary rollback, stop Connector and restore the matching pre-upgrade data with its previous application version. Preserve any newer data separately.
 
 What to try first, one type per session: two or three messages in an owner conversation with **Stop** during one of them. In coding, ask for a change to an existing file in the workspace and decide the card. In collaboration, have one approved agent send one message and check its reply arrives. Anything the client does outside these contracts closes the session. Record what happened in this file.
 

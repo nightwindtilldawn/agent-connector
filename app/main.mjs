@@ -432,6 +432,11 @@ function main() {
     const node = findNode();
     owned = await startEngine({ projectDir, node: node.file, confirmBillingUpgrade });
     watch(owned);
+    // Only the desktop that actually started this engine may request the owner's saved starts.
+    if (!quitting && owned.child.connected)
+      owned.child.send({ type: "desktop-ready" }, (error) => {
+        if (error) console.error("[app] could not signal desktop startup");
+      });
     console.log(`[app] started the engine (pid ${owned.info.pid}, port ${owned.info.port}, ${node.version})`);
     return owned.info;
   }

@@ -14,7 +14,7 @@ export const grokPolicy: NativePolicy = Object.freeze({
   // owner conversations, coding and collaboration be completed. Being listed here grants nothing by
   // itself: each release still needs its own reviewed record for that session type, a desktop selection
   // and fresh consent.
-  conversations: Object.freeze(["owner", "coding", "collaboration"] as const),
+  conversations: Object.freeze(["owner", "coding", "collaboration", "team"] as const),
   trialPrompt,
   release: releaseSchema,
   id: releaseId,

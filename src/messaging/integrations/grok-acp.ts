@@ -7,7 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { AcpPipe, object } from "../../acp-pipe.ts";
 import type { Requests } from "../../requests.ts";
-import { GROK_MANAGED_TOOLS, managedRelay } from "./grok-acp-relay.ts";
+import { GROK_MANAGED_TOOLS, GROK_TEAM_TOOLS, managedRelay } from "./grok-acp-relay.ts";
 import type { ConversationItem } from "../../agents/types.ts";
 import type { StopStatus } from "../integration.ts";
 import { AgentAccess } from "../access.ts";
@@ -107,6 +107,7 @@ function planUpdate(update: Record<string, unknown>) {
 // Compare the announced call, private permission request and final owner
 // decision. Unknown contracts never get a card or a standing grant.
 function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
+  if (mode === "team") return peerCall(call, GROK_TEAM_TOOLS);
   if (mode === "collaboration") return peerCall(call);
   const raw = object(call.rawInput);
   if (!raw || call.content !== undefined || typeof call.title !== "string" || JSON.stringify(raw).length > 8000) return;
@@ -197,7 +198,8 @@ export function scriptedGrokSession(options: GrokOptions) {
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
   const conversation = options.conversation;
   const cached = !!(options.installedTrial || conversation);
-  const peers = conversation === "collaboration";
+  const peers = conversation === "collaboration" || conversation === "team";
+  const connectorTools = conversation === "team" ? GROK_TEAM_TOOLS : conversation === "collaboration" ? peerTools : GROK_MANAGED_TOOLS;
   const interactive = peers || conversation === "coding";
   if (cached && (!options.supervised || !options.disconnected || !options.signal || (options.installedTrial && conversation))) throw Error(HOSTED_BLOCK);
   if (
@@ -419,7 +421,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             return unapprovedTool();
           }
           if (!tool) return rejectTool("Unknown or changed native tool.");
-          if (!peerReport(update, tool.shape, tool.state))
+          if (!peerReport(update, tool.shape, tool.state, connectorTools))
             return tool.state === "announced" || tool.state === "requested" ? unapprovedTool() : rejectTool("Unknown or changed native tool.");
           if (update.status === "completed" || update.status === "failed") tool.state = "done";
         }
@@ -888,7 +890,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     id: AGENT,
     name: "Managed Grok",
     teamOverview: true,
-    ...(relay ? { identity: relay.identity, tools: peers ? peerTools : GROK_MANAGED_TOOLS } : {}),
+    ...(relay ? { identity: relay.identity, tools: connectorTools } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),
       list: () => (live() ? [{ ...info }] : []),

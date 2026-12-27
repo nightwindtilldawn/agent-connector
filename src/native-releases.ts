@@ -1,5 +1,4 @@
-// Desktop selection never writes qualification, trust or billing. An engine
-// restart clears it. A stale selection cannot become current again.
+// Selection never grants trust. Only a separate desktop decision can start a new Team session on restart.
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -10,13 +9,17 @@ import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
 import { grokPolicy } from "./grok-policy.ts";
-import { qualified, selectionFor, type NativePolicy, type NativeRelease } from "./native-policy.ts";
+import { fingerprint, reviewStamp, qualified, selectionFor, type NativePolicy, type NativeRelease } from "./native-policy.ts";
 import type { Registry } from "./registry/registry.ts";
 import { trialUnused, type NativeConversation } from "./native-session.ts";
 
 export interface NativeReleases {
   /** Also supply the single catalog understood by the previous desktop page. */
   legacy?: boolean;
+  startupDecision?(raw: unknown): void;
+  forgetStartup?(): void;
+  startOnDesktop?(): Promise<void>;
+  stopStarting?(): void;
   view(): NativeReleaseView;
   change(raw: unknown): Promise<void>;
   active(): SessionLauncher | undefined;
@@ -77,8 +80,106 @@ export function nativeReleases(
       return false;
     }
   };
-  return {
+  const team = policy.conversations.includes("team") && modes.includes("team");
+  let warning: string | undefined;
+  let stopping = false;
+  let attempted = false;
+  const stored = () =>
+    team
+      ? (db.prepare("SELECT selection,binding FROM native_startup WHERE provider=?").get(policy.provider) as { selection: string; binding: string } | undefined)
+      : undefined;
+  const forgetStartup = () => {
+    if (!team) return;
+    if (db.prepare("DELETE FROM native_startup WHERE provider=?").run(policy.provider).changes) {
+      revision = randomUUID();
+      audit.record({ kind: "system", component: "launcher" }, "native-startup", policy.provider, "cleared");
+    }
+  };
+  function binding() {
+    if (!active || active.mode !== "team" || !active.current()) return;
+    const { launcher, release, id } = active;
+    const duration = launcher.view(true).duration?.values;
+    const policyRevision = billing.providerRevision(policy.provider, launcher.billing);
+    const review = reviewStamp(policy, registry, release, "team");
+    if (!review || !duration || policyRevision === undefined) return;
+    return fingerprint(["team-start/1", id, review, policyRevision, duration.sessionMs, duration.windowMs]);
+  }
+  const controller: NativeReleases = {
     legacy: policy === grokPolicy,
+    ...(team && {
+      forgetStartup,
+      stopStarting() {
+        stopping = true;
+      },
+      startupDecision(raw: unknown) {
+        const decision = z
+          .discriminatedUnion("enable", [
+            z.strictObject({ revision: z.string(), enable: z.literal(false) }),
+            z.strictObject({ revision: z.string(), enable: z.literal(true), binding: z.string(), consent: z.string(), acceptCharges: z.literal(true) }),
+          ])
+          .parse(raw);
+        if (stopping || busy || decision.revision !== revision) throw Error("Refresh the release list.");
+        if (!decision.enable) {
+          forgetStartup();
+          warning = undefined;
+          return;
+        }
+        const profile = active?.launcher.profile?.view(true);
+        if (
+          !active ||
+          !profile?.consented ||
+          profile.revision !== decision.consent ||
+          !profile.capabilities.collaboration.enabled ||
+          !profile.capabilities.billing.enabled ||
+          decision.binding !== binding() ||
+          stored()
+        )
+          throw Error("Review Team startup again.");
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.prepare("INSERT INTO native_startup(provider,selection,binding) VALUES (?,?,?)").run(policy.provider, active.id, decision.binding);
+          audit.record({ kind: "user" }, "native-startup", active.id, "enabled", decision.binding);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        warning = undefined;
+        revision = randomUUID();
+      },
+      async startOnDesktop() {
+        if (attempted || stopping) return;
+        attempted = true;
+        const grant = stored();
+        if (!grant) return;
+        try {
+          const choice = choices.get(grant.selection);
+          if (choice?.mode !== "team") throw Error();
+          await controller.change({ revision, id: grant.selection });
+          const selected = active;
+          if (
+            stopping ||
+            !selected ||
+            selected.id !== grant.selection ||
+            !selected.launcher.profile ||
+            stored()?.binding !== grant.binding ||
+            binding() !== grant.binding
+          )
+            throw Error();
+          const consent = selected.launcher.profile.startFromOwnerDecision();
+          try {
+            await selected.launcher.open(selected.release.workspace, consent);
+          } catch (error) {
+            selected.launcher.profile.endSupervised(consent);
+            throw error;
+          }
+        } catch {
+          if (stopping) return;
+          forgetStartup();
+          warning = "Automatic start stopped. Check the release, account, billing and session limits before enabling it again.";
+        }
+      },
+    }),
     active: () => active?.launcher,
     status() {
       if (!active) return;
@@ -97,6 +198,7 @@ export function nativeReleases(
     view() {
       const same = snapshot();
       return {
+        ...(team && { startup: { integration: policy.integration, enabled: !!stored(), binding: binding(), warning } }),
         provider: policy.name,
         catalog: policy.catalog,
         revision,
@@ -128,6 +230,7 @@ export function nativeReleases(
       try {
         if (id === null) {
           if (!active) return;
+          forgetStartup();
           active.revoke();
           try {
             const profile = active.launcher.profile;
@@ -151,8 +254,8 @@ export function nativeReleases(
         const current = () => (valid &&= snapshot() && reviewed(release, mode) && (!prepared || prepared.valid()));
         try {
           prepared = await prepare(release, current, mode);
-          if (!current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
-          audit.record({ kind: "user" }, "native-release", id, "selected");
+          if (stopping || !current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
+          audit.record(stored()?.selection === id ? { kind: "system", component: "launcher" } : { kind: "user" }, "native-release", id, "selected");
           active = {
             ...prepared,
             id,
@@ -173,4 +276,5 @@ export function nativeReleases(
       }
     },
   };
+  return controller;
 }

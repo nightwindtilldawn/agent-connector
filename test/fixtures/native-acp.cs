@@ -23,7 +23,7 @@ static class NativeAcp {
 
     // Talk to the production MCP stdio relay from the job descendant so the
     // engine must corroborate both the launch nonce and socket ancestry.
-    static bool ReplyToPeer(Map server, object input) {
+    static bool ReplyToPeer(Map server, object input, string name) {
         var args = (object[])server["args"];
         if (args.Length != 5 || (string)args[1] != "--client" || (string)args[2] != "grok-acp" ||
             (string)args[3] != "--session-env" || (string)args[4] != "AGENT_CONNECTOR_GROK_LAUNCH" ||
@@ -39,7 +39,7 @@ static class NativeAcp {
             }}));
             if(!((Map)Json.DeserializeObject(child.StandardOutput.ReadLine())).ContainsKey("result"))return false;
             child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",method="notifications/initialized"}));
-            child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",id=2,method="tools/call",@params=new {name="send_message",arguments=input}}));
+            child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",id=2,method="tools/call",@params=new {name,arguments=input}}));
             var result=(Map)((Map)Json.DeserializeObject(child.StandardOutput.ReadLine()))["result"];
             child.StandardInput.Close();
             return !result.ContainsKey("isError") || !(bool)result["isError"];
@@ -66,7 +66,7 @@ static class NativeAcp {
     static void PeerStatus(object prompt, string title, object raw, string status, bool ran) {
         var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"},{"kind","other"},{"status",status},{"title",title},{"rawInput",raw}};
         if (ran) {
-            update["rawOutput"]=new {type="MCP",tool_name="send_message",server_name="agent_connector",output=new {OkayOutput="queued"}};
+            update["rawOutput"]=new {type="MCP",tool_name=title.Substring("agent_connector__".Length),server_name="agent_connector",output=new {OkayOutput="queued"}};
             update["_meta"]=PeerTool("use_tool");
         } else update["_meta"]=new {toolNotRun="cancelled"};
         Update(prompt,update);
@@ -247,11 +247,16 @@ static class NativeAcp {
                         if(!match.Success) return 16;
                         Write(new {jsonrpc="2.0",method="_x.ai/queue/changed",@params=new {sessionId=Session,runningKind="prompt",runningPromptId=promptId}});
                         var input=new {reply_to=match.Value,text="synthetic reply"};
-                        const string tool="agent_connector__send_message";
+                        string tool="agent_connector__send_message";
                         string scenario=Regex.Match((string)part["text"],"fixture:([a-z-]+)").Groups[1].Value;
                         object raw=new {tool_name=tool,tool_input=input};
                         // The real client reorders the fields between messages.
                         object shown=new {tool_input=new {text=input.text,reply_to=input.reply_to},variant="MCPTool",tool_name=tool};
+                        if(scenario=="list-tasks"){
+                            tool="agent_connector__list_tasks";
+                            raw=new {tool_name=tool,tool_input=new {}};
+                            shown=new {tool_input=new {},variant="MCPTool",tool_name=tool};
+                        }
                         Catalog(promptId);
                         // Synthetic resource attempts, distinct from ordinary tool lookup.
                         if (scenario=="list-resources" || scenario=="read-resource") {
@@ -289,7 +294,7 @@ static class NativeAcp {
                             Reply(id,new {stopReason="end_turn"});
                             continue;
                         }
-                        if (!ReplyToPeer(relay,input)) return 17;
+                        if (!ReplyToPeer(relay,scenario=="list-tasks"?(object)new {}:input,tool.Substring("agent_connector__".Length))) return 17;
                         PeerStatus(promptId,tool,shown,"completed",true);
                         Chunk(promptId,"replied");
                         Reply(id,new {stopReason="end_turn"});

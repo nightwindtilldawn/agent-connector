@@ -3332,6 +3332,22 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description: "Team worker delegations, launch receipts and request history",
     up: teamWorkerSchema,
   },
+  {
+    version: 48,
+    description: "Explicit desktop startup decisions for qualified Team sessions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE native_startup (
+          provider TEXT PRIMARY KEY REFERENCES billing_policy(provider) ON DELETE CASCADE,
+          selection TEXT NOT NULL,
+          binding TEXT NOT NULL
+        ) STRICT;
+        CREATE TRIGGER native_startup_policy AFTER UPDATE ON billing_policy BEGIN
+          DELETE FROM native_startup WHERE provider=OLD.provider;
+        END;
+      `);
+    },
+  },
 ];
 
 /**

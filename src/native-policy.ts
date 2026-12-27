@@ -71,13 +71,20 @@ export function selectionFor(policy: Pick<NativePolicy, "id" | "protocol">, rele
 
 /** Whether a current reviewed record covers every operation this session type needs. */
 export function qualified(policy: Pick<NativePolicy, "profile" | "maxAge">, registry: Registry, r: NativeRelease, conversation?: NativeConversation) {
+  return !!reviewStamp(policy, registry, r, conversation);
+}
+
+/** An owner opt-in must not follow a later requalification, even for an identical installation. */
+export function reviewStamp(policy: Pick<NativePolicy, "profile" | "maxAge">, registry: Registry, r: NativeRelease, conversation?: NativeConversation) {
   if (r.expires <= Date.now()) return false;
   const { descriptor } = policy.profile(r, conversation);
   try {
-    const required = conversation === "collaboration" ? [...operations, "collaboration" as const] : operations;
-    return required.every((op) => {
+    const required = conversation === "collaboration" || conversation === "team" ? [...operations, "collaboration" as const] : operations;
+    const records: number[] = [];
+    const valid = required.every((op) => {
       const query = profileQuery(descriptor, op);
       const e = registry.resolve(query);
+      if (e.status === "resolved") records.push(...e.seqs);
       return (
         e.status === "resolved" &&
         e.value === true &&
@@ -91,6 +98,7 @@ export function qualified(policy: Pick<NativePolicy, "profile" | "maxAge">, regi
           .some((row) => e.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "native-review/1" && row.validUntil === r.expires)
       );
     });
+    return valid ? records.join(",") : false;
   } catch {
     return false;
   }

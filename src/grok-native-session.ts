@@ -109,7 +109,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
         installedTrial: installed && !mode ? { expectedReply: trialReply } : undefined,
         conversation: mode,
         requests: followup && mode !== "owner" ? followup.requests : undefined,
-        relay: mode === "collaboration" && child && followup ? { child, dataDir: followup.dataDir } : undefined,
+        relay: (mode === "collaboration" || mode === "team") && child && followup ? { child, dataDir: followup.dataDir } : undefined,
         db: options.db,
         signal,
         turnTimeoutMs: context.promptWindowMs,

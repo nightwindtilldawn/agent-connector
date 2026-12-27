@@ -109,7 +109,7 @@ export function antigravitySubject(release: NativeRelease) {
   return fingerprint(["antigravity-acp/release-1", antigravityProtocol, antigravitySettings, binding]);
 }
 
-const scope: Record<NativeConversation, string> = {
+const scope: Record<Exclude<NativeConversation, "team">, string> = {
   owner: "Only desktop owner text is enabled.",
   coding:
     "It can ask to edit files in the workspace and to run commands. You approve each one on a card. A command you approve runs as you and can do anything you can, inside or outside the workspace. Review every card.",
@@ -118,6 +118,7 @@ const scope: Record<NativeConversation, string> = {
 };
 
 export function antigravityProfile(r: NativeRelease, conversation: NativeConversation = "owner") {
+  if (conversation === "team") throw Error("Unsupported session type.");
   const identity = Object.freeze({
     account: r.account,
     tenant: r.tenant,

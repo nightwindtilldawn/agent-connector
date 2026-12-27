@@ -17,6 +17,7 @@ import { handleAgentApi, listedTools, offeredTool } from "../src/messaging/agent
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
+import { GROK_TEAM_TOOLS } from "../src/messaging/integrations/grok-acp-relay.ts";
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects, type Whereabouts } from "../src/messaging/projects.ts";
@@ -137,7 +138,16 @@ function setup(
   const ids = { P1: projectOf(P1)!, P2: projectOf(P2)! };
   assert.ok(ids.P1 && ids.P2 && ids.P1 !== ids.P2);
   const access = new AgentAccess(db);
-  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "alpha:a4": P1, "alpha:a5": P1, "beta:b2": P1, "gamma:g1": P1 };
+  const folders: Record<string, string> = {
+    "alpha:a1": P1,
+    "alpha:a2": P1,
+    "alpha:a3": P2,
+    "alpha:a4": P1,
+    "alpha:a5": P1,
+    "beta:b2": P1,
+    "gamma:g1": P1,
+    "grok-acp:session": P1,
+  };
   const listing = new Map<string, SessionNow>();
   const sessionNow = async (p: AgentSessionPrincipal): Promise<SessionNow> => {
     const key = `${p.agent}:${p.sessionId}`;
@@ -164,6 +174,7 @@ function setup(
   const integrations = new Integrations();
   const identity = {} as AgentIntegration["identity"];
   for (const id of ["alpha", "beta"]) integrations.register({ id, identity, tools: WORKING_STATE_TOOLS });
+  integrations.register({ id: "grok-acp", identity, tools: GROK_TEAM_TOOLS });
   integrations.register({ id: "gamma", identity, tools: peerTools });
   const registry = new AgentTools();
   const ws = new WorkingState(db);
@@ -2340,6 +2351,30 @@ test("the card asks the review's own check whether a named reviewer's designatio
   await s.propose(A2, plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "alpha:a4", reviewer: "alpha:a1" })] }));
   const a1 = (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "alpha:a1")!;
   assert.deepEqual([a1.reviewRole, a1.cannotActYet], ["none", ["It isn't designated to review here. Approving the plan designates nobody."]]);
+});
+
+test("Grok Team can lead, work or review only under the corresponding project decisions", async () => {
+  const grok = who("grok-acp", "session", P1);
+  const key = "grok-acp:session";
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(s.ids.P1, key, TEAM_LEADER)).designation;
+  const run = s.runs.start(s.ids.P1, { goal: "Ship the importer.", leader });
+  assert.deepEqual(await s.propose(grok), { ...PLAN_RECEIVED });
+  assert.equal(s.waiting(run.id).run, run.id);
+  for (const role of ["worker", "reviewer"]) {
+    const w = setup();
+    const { run } = await w.started();
+    const agent = role === "worker" ? key : "alpha:a2";
+    const reviewer = role === "reviewer" ? key : "beta:b2";
+    await w.propose(A1, plan({ tasks: [task("parse", { agent, reviewer })] }));
+    const facts = async () => (await w.plans.card(w.waiting(run.id).id)).sessions.find((f) => f.session === key)!;
+    if (role === "reviewer") {
+      assert.match((await facts()).cannotActYet.join(" "), /designated/);
+      await w.claims.designate(w.ids.P1, key, REVIEWER);
+    }
+    assert.deepEqual((await facts()).cannotActYet, []);
+  }
 });
 
 test("the card says when a named session isn't offered the tool its part needs, from the declarations the dispatcher reads", async () => {

@@ -521,6 +521,20 @@ export function startServer({
               notify();
             }
           }
+          if (method === "POST" && path === "/api/v1/workbench/launchers/startup") {
+            if (!desktopOwner) return json(res, 403, { error: "Only the desktop owner can change session startup." });
+            const input = await readBody(req);
+            const releases = nativeReleases.find((r) => r.view().revision === input?.revision);
+            if (!releases?.startupDecision) return json(res, 409, { error: "Refresh the selected release." });
+            try {
+              releases.startupDecision(input);
+              return json(res, 200, { ok: true });
+            } catch {
+              return json(res, 409, { error: "Startup was not confirmed. Refresh and check the release, billing and trust." });
+            } finally {
+              notify();
+            }
+          }
           if (method === "POST" && path === "/api/v1/workbench/launchers/profile") {
             if (!desktopOwner) return json(res, 403, { error: "Only the desktop owner can change execution profiles." });
             const { id, decision } = (await readBody(req)) ?? {};
@@ -530,7 +544,14 @@ export function startServer({
             if (releases && !(isObject(decision) && decision.accept === false) && !releases.status()?.current)
               return json(res, 409, { error: "The selected release is no longer qualified." });
             try {
-              await launcher.decide(decision);
+              const withdrawing = isObject(decision) && decision.accept === false && launcher.profile?.view(true).revision === decision.revision;
+              // Revoke the live lease first, even when the saved decision cannot be cleared or audited.
+              const changed = launcher.decide(decision);
+              try {
+                if (withdrawing) releases?.forgetStartup?.();
+              } finally {
+                await changed;
+              }
               return json(res, 200, { ok: true });
             } catch (error) {
               return json(res, 409, { error: (error as Error).message });
@@ -544,6 +565,7 @@ export function startServer({
             const launcher = availableLaunchers().find((l) => l.info.id === id);
             if (!launcher) return json(res, 404, { error: "Unknown launcher." });
             const error = launcher.setLimits(limits);
+            if (!error) releaseOf(launcher)?.forgetStartup?.();
             if (error) return json(res, 400, { error });
             new AuditLog(db).record({ kind: "user" }, "session-limits", launcher.info.id, "updated", JSON.stringify(limits));
             notify();
