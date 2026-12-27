@@ -4,6 +4,11 @@ const revision = z.number().int().positive();
 const session = z.string().regex(/^[\w-]{1,40}:[\w-]{1,128}$/);
 const model = z.string().min(1).max(100);
 const common = { run: key, task: key, revision, designation: key };
+/**
+ * How long a delegation lasts, in minutes. Up to `short` by itself. Longer, up to `window`, only for the time of the
+ * policy the owner wrote for the run (docs/team-autonomy.md): it ends when that policy does.
+ */
+export const WORKER_MINUTES = { short: 60, window: 24 * 60 } as const;
 const policy = z.strictObject({
   action: z.literal("grant"),
   ...common,
@@ -11,7 +16,7 @@ const policy = z.strictObject({
   replace: session.nullable(),
   reuse: z.array(session).max(12),
   choices: z.array(z.strictObject({ token: key, id: key, model, review: key.optional() })).max(6),
-  minutes: z.number().int().min(1).max(60),
+  minutes: z.number().int().min(1).max(WORKER_MINUTES.window),
   simultaneous: z.number().int().min(1).max(4),
   total: z.number().int().min(1).max(12),
 });

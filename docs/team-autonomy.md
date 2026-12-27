@@ -34,16 +34,24 @@ The ledger itself refuses an act under a revision that no longer stands
 Writing a policy creates standing authority, so only the desktop app's owner can. A browser page can read a policy
 and withdraw it.
 
+### Overnight worker delegation
+
+A [worker delegation](team-workers.md) lasts at most an hour by itself. While a run has a policy, the owner can give
+one for longer, up to the policy's own end. It is still the same grant with the same limits on starts, and it ends
+with the policy. A restart still ends every delegation: the installation it was pinned to is lost, and nothing is
+started again on a guess. After a restart a run goes on with the sessions it has and the stand-ins the policy
+lists. Creating new workers needs the owner again.
+
 ## What is done under it
 
 | Act | Who | When | Through |
 | --- | --- | --- | --- |
 | `raise-limit` | The run's leader, with `team_run` | Whenever it judges more turns are needed | `TeamRuns.setLimit` |
-| `end-claim` | The engine, only with `endGoneClaims` | The session that holds the task is gone for the grace period and the task waits for it | `WorkClaims.revokeClaim` |
-| `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it | `TeamRuns.setAgent` |
+| `end-claim` | The engine, only with `endGoneClaims` | The session that holds the task is gone for the grace period and the task's own work waits for it | `WorkClaims.revokeClaim` |
+| `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
-| `replace-reviewer` | The engine | The named reviewer can't review, ended its turns without a verdict, or is gone for the grace period | `TeamRuns.setReviewer` |
-| `failover` | The engine | The leader is gone for the grace period while something waits for it | `WorkClaims.designate` |
+| `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
+| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it | `WorkClaims.designate` |
 
 Each act goes through the code path the owner's own button uses, so every check that path makes still holds:
 
@@ -53,14 +61,33 @@ Each act goes through the code path the owner's own button uses, so every check 
   nothing of its worker, and its claim is left alone.
 - A reviewer stays separate from the worker and from every earlier holder. The engine never names the worker.
 - A verdict from before a reviewer change no longer completes the task, exactly as when the owner changes it.
+- A reviewer that gave its verdict keeps it. A reviewer is replaced only while the proposal still asks it for one.
 - A failover keeps the run, its approved plan, its tasks, claims, reviews and history. A plan the earlier leader
   proposed and the owner hasn't decided goes stale, as with any change of leader.
+- A standby leads for that run only. Its designation ends in the statement that ends the run, so the policy leaves
+  no role in the project behind. To keep the session as leader, the owner designates it themselves.
+- A run nobody leads is left alone. The owner removed its leader or revoked its access, and the next leader is
+  theirs to name.
+- A task the owner edited since approving it is left alone until they approve the edit.
+
+Each act is decided again inside its own transaction, at that moment's time and from the ledger as it is then. A
+lookup that began before the policy's time was up never acts after it.
 
 Each act is recorded with its reason and the revision that allowed it. Every history names the engine for it, with
 the session whose call it was for a raise. None names the owner.
 
 "Gone" is the session's own integration saying, as a verdict, that the session isn't there, or its access being
-revoked. "Couldn't tell right now" is no verdict, and nobody is replaced on it.
+revoked. "Couldn't tell right now" is no verdict: nobody is replaced on it, and nobody is named on it. A stand-in
+is named only when its integration lists it at that moment.
+
+The grace period is of the absence itself. It starts at the first pass that finds the session gone and holds only
+while every pass since finds it gone. How long a task waited before that doesn't count, and one pass that sees the
+session starts the count again. The count is kept in memory, so a restart starts it again too: a restart can delay
+a replacement and never hasten one.
+
+A reviewer "can never review" when its access is revoked, it has no role that reaches the task, it isn't separate
+from the task's holders, or its client has no review tool. Where separation can't be told right now, the reviewer
+stays.
 
 Cross-provider means the reviewer's agent bills to a different provider than the worker's
 (the integration's billing declaration, or the agent's id where it declares none).
@@ -79,7 +106,8 @@ Cross-provider means the reviewer's agent bills to a different provider than the
 `team_run` is offered only while some run has a policy. It needs a corroborated identity.
 
 - `status`: the turns used, the limit, what a raise could reach now, and what the policy allows until when.
-- `raise-limit`: the new `turnLimit` and a short `reason`.
+- `raise-limit`: the new `turnLimit`, a short `reason` and a `request` id of the leader's own. The same call again
+  with the same id is answered from the record and raises nothing. The same id for a different raise is refused.
 
 A run at its limit wakes nobody, so a leader raises before the turns run out. It gets a turn whenever a plan is
 decided and whenever a task is done, which is when it checks.

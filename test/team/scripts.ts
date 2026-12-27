@@ -2,6 +2,7 @@
 // starts every turn by calling list_tasks and acts only on what its own view shows, as a real agent is told to. It
 // keeps nothing between turns: what it did before is read back from the view and from its own folder.
 import "./homes.ts";
+import { randomUUID } from "node:crypto";
 import type { PlanProposal, WaitingLoop } from "../../src/api-types.ts";
 import type { LeaderRunView } from "../../src/team-plans.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";
@@ -173,6 +174,7 @@ async function keepTurns(turn: TurnContext, run: LeaderRunView, budget: Budget) 
     designation: run.designation,
     turnLimit: Math.min(turns.mayRaiseTo, turns.limit + budget.add),
     reason: budget.reason,
+    request: randomUUID(),
   });
 }
 

@@ -42,12 +42,12 @@ Status words: **not started**, **in progress**, **built** (code and tests exist 
 
 | # | Feature | Status | Evidence | Limits |
 |---|---|---|---|---|
-| 1 | Leader-controlled turn increases within an owner ceiling, with reasons | built | `test/team/autonomy.test.ts`: raises inside step and ceiling finish a run that started with 6 turns; refusals past the step, past the ceiling, for a non-leader, after withdrawal | A leader not woken before the limit is reached can't raise it. Grok's lists don't declare `team_run`. No page for the policy yet |
-| 2 | Overnight delegation window | in progress | The policy's own window (5 minutes to 24 hours) is built and tested with feature 1 | Worker-creation grants still end after 60 minutes |
-| 3 | Automatic replacement of unavailable workers | built | `test/team/autonomy.test.ts`: a closed worker is replaced from the owner's list after the grace period and the run finishes; a live claim is never taken; nothing happens without a policy | Only sessions that already exist and that the owner listed |
-| 4 | Automatic independent reviewer selection, cross-provider preferred | built | `test/team/autonomy.test.ts`: appointment where no reviewer is named, another provider's first; `require` appoints nobody when only the same provider is there; a gone reviewer is replaced and its findings stay | Only sessions the owner designated as reviewers |
-| 5 | Claude Code native worker creation through provider adapters | not started | | |
-| 6 | Leader failover | built | `test/team/autonomy.test.ts`: a closed leader's run goes to the standby with one run and one plan throughout | Not for a run of one workstream (scoped grant) |
+| 1 | Leader-controlled turn increases within an owner ceiling, with reasons | built | `test/team/autonomy.test.ts`: raises inside step and ceiling finish a run that started with 6 turns; refusals past the step, past the ceiling, for a non-leader, for an uncorroborated leader, after withdrawal; a repeated request raises nothing twice | A leader not woken before the limit is reached can't raise it. Grok's lists don't declare `team_run`. No page for the policy yet |
+| 2 | Overnight delegation window | built | The policy's own window (5 minutes to 24 hours): `test/team/autonomy.test.ts`. A worker delegation longer than an hour is given only up to the policy's end and ends with it: `test/team-workers.test.ts` | A restart still ends every worker delegation, so creating new workers after a restart needs the owner. The page's duration field still stops at 60 minutes |
+| 3 | Automatic replacement of unavailable workers | built | `test/team/autonomy.test.ts`: a closed worker is replaced from the owner's list after the grace period and the run finishes; a live claim is never taken unless the owner set `endGoneClaims`; nothing on "can't tell"; nothing while paused; no more than `actsMax`; nothing without a policy | Only sessions that already exist and that the owner listed. The grace count restarts with the engine |
+| 4 | Automatic independent reviewer selection, cross-provider preferred | built | `test/team/autonomy.test.ts`: appointment where no reviewer is named, another provider's first; `require` appoints nobody when only the same provider is there; a gone reviewer is replaced and its findings stay | Only sessions the owner designated as reviewers. No test yet of a reviewer that returns with its verdict during the engine's lookup (the check is in the code) |
+| 5 | Claude Code native worker creation through provider adapters | built, not qualified live | `test/native-start.test.ts`: Claude Code's adapter declares the blank-worker contract and a delegated start opens it with a new session id, the reviewed model and folder, and refuses a changed installation, billing, lease or authorization before any terminal | Stand-ins only: no real Claude Code terminal was started by a leader. A native prompt in that terminal waits for the owner |
+| 6 | Leader failover | built | `test/team/autonomy.test.ts`: a closed leader's run goes to the standby with one run and one plan throughout, and the standby's role ends with the run; a run whose leader the owner removed is left alone | Not for a run of one workstream (scoped grant) |
 | 7 | Reviewer continuity | not started | | |
 | 8 | Background-task-aware recovery | not started | | |
 | 9 | Default Team behavior skills | not started | | |
@@ -59,6 +59,8 @@ Status words: **not started**, **in progress**, **built** (code and tests exist 
 
 ## Independent review
 
+Reviews are read-only Codex CLI runs (`codex exec -s read-only`), one reviewer session kept through the rounds. They are static: the reviewer ran no tests.
+
 | Round | Scope | Reviewer | Result |
 |---|---|---|---|
-| | | | |
+| 1 | Autonomy core at `5dbb8549` (features 1, 3, 4, 6) | Codex CLI session `01a2b6e7` | **Changes requested.** Six blocking, five should-fix. Blocking: a standby kept project leadership after its run; a policy's time was checked at the start of a pass, not at the write; a claim could be ended for something that waited for its holder in another part; a leader the owner removed was failed over; the grace period measured how long a task waited, not how long the session was gone; a task the owner edited during the lookup could still be changed. All eleven are answered in the next commit. Not yet reviewed again |

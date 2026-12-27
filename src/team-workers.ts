@@ -9,7 +9,7 @@ import { LaunchRefusal, type NativeStarts, type WorkerStart } from "./native-sta
 import { assertParticipant, executionMode, targetEpoch } from "./team-execution.ts";
 import { approvedRunTaskOf, hiddenScope, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
-import type { WorkerAction, WorkerOwner, WorkerPolicy, WorkerView } from "./team-worker-api.ts";
+import { WORKER_MINUTES, type WorkerAction, type WorkerOwner, type WorkerPolicy, type WorkerView } from "./team-worker-api.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -24,6 +24,11 @@ interface Dependencies {
   unavailable: (session: string) => Promise<boolean>;
   unavailableNow: (session: string) => boolean;
   idle: (session: string) => Promise<boolean>;
+  /**
+   * Until when the owner's policy for a run stands now (src/team-autonomy.ts), or null with none. A delegation longer
+   * than an hour is given only inside that time. Absent: none is longer than an hour.
+   */
+  window?: (run: string) => number | null;
   onChange: () => void;
   clock?: () => number;
 }
@@ -239,7 +244,11 @@ export class TeamWorkers {
     const { project } = this.scope(input);
     if ((!input.choices.length && !input.reuse.length) || input.total < input.simultaneous) return deny();
     const candidates = await this.deps.claims.candidates(project);
-    const expires = this.now() + input.minutes * 60000;
+    // An hour by itself. Longer only for the time of the run's policy, and never past its end.
+    const long = input.minutes > WORKER_MINUTES.short;
+    const until = long ? (this.deps.window?.(input.run) ?? null) : null;
+    if (long && until === null) return deny("worker-window");
+    const expires = Math.min(this.now() + input.minutes * 60000, until ?? Number.POSITIVE_INFINITY);
     const leases: Lease[] = [];
     for (const choice of input.choices) {
       this.scope(input);
@@ -253,6 +262,8 @@ export class TeamWorkers {
       if (input.binding !== this.selection(input, current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
         return deny();
       if (input.reuse.some((s) => !candidates.some((c) => c.session === s) || !this.possible(s, input, project))) return deny();
+      // The policy it was measured by still stands for that long, in the transaction that writes the grant.
+      if (long && (this.deps.window?.(input.run) ?? 0) < expires) return deny("worker-window");
       for (const item of leases) item.start.current();
       this.db.prepare("UPDATE team_worker_grants SET revoked=? WHERE task=? AND revoked IS NULL AND expires<=?").run(this.now(), input.task, this.now());
       this.db

@@ -27,7 +27,7 @@ async function setup(named = false) {
     idle: true,
     probes: 0,
     unavailable: true,
-    during: {} as { unavailable?: () => Promise<void>; list?: () => void; eligibility?: () => void },
+    during: {} as { unavailable?: () => Promise<void>; list?: () => void; eligibility?: () => void; window?: () => void },
     held: false,
     contact: true,
     current: true,
@@ -36,6 +36,8 @@ async function setup(named = false) {
     settings: true,
     launches: 0,
     open: async () => "fresh",
+    /** Until when the owner's policy for the run stands, as the autonomy part would answer. */
+    window: null as number | null,
   };
   const clock = () => status.now;
   const runs: TeamRuns = new TeamRuns(db, { settings: (p) => claims.settings(p), agentChanged: (c) => claims.agentChanged(c), clock });
@@ -105,6 +107,11 @@ async function setup(named = false) {
       starts,
       clock,
       onChange: () => {},
+      window: () => {
+        const until = status.window;
+        status.during.window?.();
+        return until;
+      },
       tools: () => status.tools,
       adapters: () => [{ id: "sample", startup: "unknown" }],
       wakes: { workerCapacity: () => status.capacity, workerReady: async () => status.ready, workerCurrent: () => status.ready },
@@ -194,6 +201,56 @@ test("worker requests default to owner only and exact role, task and trust", asy
   assert.equal((await s.act({ action: "list", revision: 22 })).ok, false);
   assert.equal(ownerCommand({ action: "grant", ...s.scope }), undefined);
   assert.equal(workerTool(s.workers).requiredTrust, "corroborated");
+});
+
+test("a delegation longer than an hour is given only for the time of the run's policy, and ends with it", async () => {
+  const s = await setup();
+  const hour = 3_600_000;
+  const expiry = () => Number((s.db.prepare("SELECT expires FROM team_worker_grants WHERE revoked IS NULL").get() as { expires: number } | undefined)?.expires);
+  // With no policy for the run, an hour is the most there is.
+  await assert.rejects(s.grant({ minutes: 61 }), { code: "worker-window" });
+  assert.equal(
+    ownerCommand({ action: "grant", ...s.scope, binding: "b", replace: null, reuse: [], choices: [], minutes: 1441, simultaneous: 1, total: 1 }),
+    undefined,
+  );
+  await s.grant({ minutes: 60 });
+  assert.equal(expiry(), s.status.now + hour);
+
+  // The owner's policy stands for three hours: a delegation for eight ends with it, and one for two lasts two.
+  const until = s.status.now + 3 * hour;
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 1, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  s.status.window = until;
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), until);
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+  const long = await s.grant({ minutes: 120 });
+  assert.equal(expiry(), s.status.now + 2 * hour);
+
+  // A new revision that lasts as long keeps it. One that ends sooner, or a withdrawal, ends it in the same statement.
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 2, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  assert.equal((await s.view()).grants[0]?.id, long);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 2").run(s.status.now, s.scope.run);
+  assert.deepEqual((await s.view()).grants, []);
+  // The policy went between the owner's reading and the grant's own transaction: nothing is granted.
+  s.status.window = until;
+  s.status.during.window = () => {
+    s.status.window = null;
+    s.status.during.window = undefined;
+  };
+  await assert.rejects(s.grant({ minutes: 240 }), { code: "worker-window" });
+  // A short delegation never depended on a policy.
+  s.status.window = null;
+  await s.grant({ minutes: 30 });
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 3, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 3").run(s.status.now, s.scope.run);
+  assert.equal((await s.view()).grants.length, 1);
 });
 
 test("one durable receipt per identical request, no divergent replay, both launch caps and retirement", async () => {

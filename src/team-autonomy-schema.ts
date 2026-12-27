@@ -58,9 +58,12 @@ export function teamAutonomySchema(db: Db) {
       detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)),
       reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 400),
       at INTEGER NOT NULL,
+      -- The id a session's own call named for it: the same call again is answered from this record, and changes nothing.
+      request TEXT CHECK (request IS NULL OR length(request) BETWEEN 1 AND 128),
       FOREIGN KEY (run, revision) REFERENCES team_autonomy(run, revision)
     );
     CREATE INDEX team_autonomy_acts_run ON team_autonomy_acts(run, seq);
+    CREATE UNIQUE INDEX team_autonomy_acts_request ON team_autonomy_acts(run, actor, request) WHERE request IS NOT NULL;
     CREATE TRIGGER team_autonomy_acts_fixed BEFORE UPDATE ON team_autonomy_acts
       BEGIN SELECT RAISE(ABORT, 'What was done under a policy is only added to.'); END;
     CREATE TRIGGER team_autonomy_acts_kept BEFORE DELETE ON team_autonomy_acts
@@ -69,9 +72,26 @@ export function teamAutonomySchema(db: Db) {
     CREATE TRIGGER team_autonomy_acts_live BEFORE INSERT ON team_autonomy_acts
       WHEN NOT EXISTS (
         SELECT 1 FROM team_autonomy p JOIN team_runs r ON r.id = p.run AND r.state = 'running'
-         WHERE p.run = NEW.run AND p.revision = NEW.revision AND p.withdrawn_at IS NULL AND NEW.at < p.until
+         WHERE p.run = NEW.run AND p.revision = NEW.revision AND p.withdrawn_at IS NULL AND NEW.at >= p.written_at AND NEW.at < p.until
            AND (SELECT paused FROM team_pause WHERE id = 1) = 0
            AND (SELECT count(*) FROM team_autonomy_acts a WHERE a.run = NEW.run AND a.revision = NEW.revision) < p.acts_max)
       BEGIN SELECT RAISE(ABORT, 'No policy allows this now.'); END;
+    -- A standby leads by a designation the engine made for one run (a 'failover' act names it). It ends with that run,
+    -- in the statement that ends the run, however that statement is made: what the owner allowed for a run leaves no
+    -- role in the project behind. The owner can give the session a role of its own at any time, by their own hand.
+    -- Its open offers and undecided reviews end with it, by the designations' own triggers.
+    CREATE TRIGGER team_autonomy_failover_ends AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+      INSERT INTO work_events(at, action, outcome, reason, actor, designation)
+        SELECT max(NEW.ended_at, d.created_at), 'designation-end', 'ended', 'run-ended', '{"kind":"engine","component":"team-autonomy"}', d.id
+          FROM work_designations d WHERE d.state = 'live' AND d.id IN
+            (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+      INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+        SELECT max(NEW.ended_at, d.created_at), '{"kind":"system","component":"team-autonomy"}', 'work-designation-end', d.id, 'ended', 'run-ended'
+          FROM work_designations d WHERE d.state = 'live' AND d.id IN
+            (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+      UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = max(NEW.ended_at, created_at)
+       WHERE state = 'live' AND id IN
+         (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+    END;
   `);
 }

@@ -14,7 +14,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - **Team autonomy (in development, off until an owner writes a policy).** For one run the owner can allow, beforehand and inside bounds: the leader raising the turn limit up to a ceiling with a recorded reason, a stand-in for a worker that is gone, a reviewer for a proposal that has none or whose reviewer can't review (another provider's first), and a standby leader taking over. Each act goes through the path the owner's own button uses, is recorded with its reason and the policy revision, and names the engine in every history. Nothing here spends anything or grants access. See [docs/team-autonomy.md](docs/team-autonomy.md) and the checklist in [docs/team-next-gen.md](docs/team-next-gen.md). Ledger schema 51.
-- Leaders of a run with a policy get the `team_run` tool: `status` and `raise-limit`. It is in no list while no run has a policy.
+- Leaders of a run with a policy get the `team_run` tool: `status` and `raise-limit`. It is in no list while no run has a policy. A raise names a request id, so a repeated call raises nothing twice.
+- Under a run's policy the owner can also allow ending the claim of a worker that is gone (`endGoneClaims`), and can give a worker delegation for the policy's whole time instead of an hour. A standby leader's role ends with its run.
+- Claude Code can be the provider of a worker a leader creates, through the same blank-session adapter contract as Codex (in development: tested with stand-ins only, no real Claude Code terminal was started by a leader).
 
 ### Removed
 

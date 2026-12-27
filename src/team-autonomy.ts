@@ -129,9 +129,10 @@ export const leaderCommand = z.strictObject({
   action: z.enum(["status", "raise-limit"]),
   run: key,
   designation: key,
-  /** With raise-limit: the new limit, and why. */
+  /** With raise-limit: the new limit, why, and an id of the caller's own for this one raise. */
   turnLimit: z.number().int().min(1).max(TURN_LIMIT_MAX).optional(),
   reason: z.string().trim().min(1).max(AUTONOMY_LIMITS.reasonChars).optional(),
+  request: key.optional(),
 });
 export type LeaderCommand = z.infer<typeof leaderCommand>;
 
@@ -167,15 +168,18 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
+export type Presence = "here" | "gone" | "unknown";
+
 export interface TeamAutonomyDeps {
   runs: Pick<TeamRuns, "run" | "setLimit" | "setAgent" | "setReviewer" | "pausedAll">;
-  claims: Pick<WorkClaims, "runTasks" | "candidates" | "reviewerStop" | "readForTask" | "designate" | "checkDesignation" | "revokeClaim">;
-  wakes: { list(filter: { run?: string | null }): TeamWake[]; unsent(run: string): Array<{ recipient: string | null; cause: { at: number } }> };
+  claims: Pick<WorkClaims, "runTasks" | "candidates" | "reviewerStop" | "readForTask" | "designate" | "checkDesignation" | "revokeClaim" | "owes">;
+  wakes: { list(filter: { run?: string | null }): TeamWake[] };
   /**
-   * Whether a session's own integration says, as a verdict, that it isn't there now: closed, or not one of its
-   * sessions. False where that can't be told now: nobody is replaced on a guess.
+   * What a session's own integration says of it now, as a verdict. `gone`: closed, not one of its sessions, or its
+   * access revoked. `here`: it lists the session. `unknown`: that can't be told now. Nobody is replaced on
+   * `unknown`, and nobody is named on it.
    */
-  gone: (session: string) => Promise<boolean>;
+  presence: (session: string) => Promise<Presence>;
   /** Whose service a session's agent runs on, for "another provider's first". Default: the agent's id. */
   provider?: (agent: string) => string;
   onChange?: () => void;
@@ -198,6 +202,19 @@ const ENGINE_REASONS = {
   leaderGone: "The run's leader is gone, and something waited for it.",
 } as const;
 
+/** What a session is asked for as a task's worker, and as its reviewer (the reasons of what it owes, src/team-owes.ts). */
+const ASKED_OF_WORKER: readonly string[] = ["task-offered", "work-open", "changes-requested"];
+const ASKED_OF_HOLDER: readonly string[] = ["work-open", "changes-requested"];
+const ASKED_OF_REVIEWER: readonly string[] = ["review-ready"];
+/** Why a named reviewer can never take a review as things are. Not among them: what can't be told now. */
+const REVIEWER_NEVER: readonly string[] = ["access-revoked", "needs-role", "not-separate", "no-tool"];
+
+/** A task the engine acts on by itself: open, in its run, and exactly as the owner approved it. */
+const approved = (t: TeamTaskView) => t.applies && t.status === "open" && t.revision === t.approvedRevision;
+/** The same task as it was shown before the lookups, still approved as it was then: an edit meanwhile is the owner's to approve. */
+const unchanged = (again: TeamTaskView | undefined, shown: TeamTaskView): again is TeamTaskView =>
+  !!again && approved(again) && again.revision === shown.revision && again.approvedRevision === shown.approvedRevision;
+
 /** The listings a task has when its named worker stopped before holding it, or after its claim ended. */
 const workerStopped = (listed: NonNullable<TeamTaskView["listed"]>) =>
   listed.reason === "unassignable" ||
@@ -211,6 +228,9 @@ export class TeamAutonomy {
   private readonly deps: TeamAutonomyDeps;
   private readonly clock: () => number;
   private passing = false;
+  /** Since when each thing a pass watches has held (`lasting`), and what the pass under way has asked about. */
+  private readonly lastingSince = new Map<string, number>();
+  private asked = new Set<string>();
 
   constructor(db: Db, deps: TeamAutonomyDeps) {
     this.db = db;
@@ -356,11 +376,12 @@ export class TeamAutonomy {
    * the same words whatever the reason, except where the reason is the caller's own to fix.
    */
   leader(caller: AgentCaller, command: LeaderCommand): Record<string, unknown> {
-    const now = this.clock();
     const me = sessionKey(caller.principal);
     askFirst(this.db);
     try {
       const answer = writeTransaction(this.db, () => {
+        // The time of the decision itself: a call that waited for the ledger is decided by the policy as it stands then.
+        const now = this.clock();
         const run = this.deps.runs.run(command.run);
         if (
           !run ||
@@ -388,13 +409,24 @@ export class TeamAutonomy {
           failover: policy.standby.length > 0,
         };
         if (command.action === "status") return { ok: true, state: run.state, turns, allowance };
-        if (command.turnLimit === undefined || !command.reason) return refuse("invalid", "Name the new turn limit and the reason for it.");
+        if (command.turnLimit === undefined || !command.reason || !command.request)
+          return refuse("invalid", "Name the new turn limit, the reason for it, and a request id of your own for this one raise.");
+        // The same call again, its answer lost on the way: answered from the record, and nothing is raised twice.
+        const done = this.db
+          .prepare("SELECT kind, detail, reason FROM team_autonomy_acts WHERE run = ? AND actor = ? AND request = ?")
+          .get(run.id, me, command.request) as { kind: string; detail: string; reason: string } | undefined;
+        if (done) {
+          const was = JSON.parse(done.detail) as { to?: number };
+          if (done.kind !== "raise-limit" || was.to !== command.turnLimit || done.reason !== command.reason)
+            return refuse("request-reused", "That request id was used for another raise. Use a new one for a new raise.");
+          return { ok: true, repeated: true, turns };
+        }
         if (!policy || turns.mayRaiseTo === null) return refuse("not-allowed", "The owner hasn't allowed this run's leader to raise its turn limit now.");
         if (command.turnLimit <= run.turnLimit) return refuse("invalid", `The run's limit is ${run.turnLimit} already.`);
         if (command.turnLimit > turns.mayRaiseTo) return refuse("over-ceiling", `The most this limit can be raised to now is ${turns.mayRaiseTo}.`);
         const allowed: Allowed = { policy: policy.revision, reason: command.reason, by: me };
         this.deps.runs.setLimit(run.id, command.turnLimit, allowed);
-        this.record(run.id, policy.revision, "raise-limit", me, null, { from: run.turnLimit, to: command.turnLimit }, command.reason, now);
+        this.record(run.id, policy.revision, "raise-limit", me, null, { from: run.turnLimit, to: command.turnLimit }, command.reason, now, command.request);
         return {
           ok: true,
           turns: { ...turns, limit: command.turnLimit, mayRaiseTo: Math.min(policy.turnCeiling as number, command.turnLimit + (policy.turnStep as number)) },
@@ -419,10 +451,11 @@ export class TeamAutonomy {
     detail: Record<string, unknown>,
     reason: string,
     at: number,
+    request: string | null = null,
   ) {
     this.db
-      .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, actor, task, detail, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(run, revision, kind, actor, task, JSON.stringify(detail), reason, at);
+      .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, actor, task, detail, reason, at, request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(run, revision, kind, actor, task, JSON.stringify(detail), reason, at, request);
   }
 
   /** The runs whose newest revision may allow something now. Each is read again, in full, where an act is decided. */
@@ -443,49 +476,87 @@ export class TeamAutonomy {
    * would offer and the policy allows. At most one act for a task in a pass, and each is decided again inside its own
    * transaction, from the ledger as it is then. A run that fails leaves the others their pass.
    */
-  async pass(now = this.clock()): Promise<number> {
+  async pass(): Promise<number> {
     if (this.passing) return 0;
     this.passing = true;
     let acts = 0;
+    const seen = new Set<string>();
+    this.asked = seen;
     try {
-      for (const run of this.runs(now)) {
+      for (const run of this.runs(this.clock())) {
         try {
-          acts += await this.passRun(run, now);
+          acts += await this.passRun(run);
         } catch (error) {
           logOnce("team:autonomy", "[team] couldn't take a run's next allowed step: tried again at the next housekeeping pass", error);
         }
       }
     } finally {
+      // What no pass asks about any more is no longer waited for: its count begins again if it comes back.
+      for (const k of this.lastingSince.keys()) if (!seen.has(k)) this.lastingSince.delete(k);
       this.passing = false;
     }
     if (acts) this.deps.onChange?.();
     return acts;
   }
 
-  private async passRun(runId: string, now: number): Promise<number> {
-    const policy = this.standing(runId, now);
+  private async passRun(runId: string): Promise<number> {
+    const policy = this.standing(runId);
     const run = this.deps.runs.run(runId);
     if (!policy || !run) return 0;
     const wakes = this.deps.wakes.list({ run: runId });
-    if (policy.standby.length && (await this.failover(run, policy, wakes, now))) return 1;
+    if (policy.standby.length && (await this.failover(run, policy, wakes))) return 1;
     let acts = 0;
     for (const shown of this.deps.claims.runTasks(runId)) {
-      if (!shown.applies || shown.status !== "open" || shown.revision !== shown.approvedRevision) continue;
-      if (policy.workers.length && (await this.replaceWorker(run, policy, shown, wakes, now))) acts++;
-      else if (policy.reviewers !== "off" && (await this.nameReviewer(run, policy, shown, wakes, now))) acts++;
+      if (!approved(shown)) continue;
+      if (policy.workers.length && (await this.replaceWorker(run, policy, shown, wakes))) acts++;
+      else if (policy.reviewers !== "off" && (await this.nameReviewer(run, policy, shown, wakes))) acts++;
     }
     return acts;
   }
 
-  /** The wake-up that waits for a session because it is closed or may not be written to, for this task or for any. */
-  private heldFor(wakes: TeamWake[], recipient: string, task?: string): TeamWake | undefined {
+  /**
+   * The wake-up that waits for a session because it is closed or may not be written to: any of the leader's, or the
+   * one that asks it for `reasons` on `task`. A session is never replaced in one part for what waits for it in another.
+   */
+  private heldFor(wakes: TeamWake[], recipient: string, task?: string, reasons?: readonly string[]): TeamWake | undefined {
     return wakes.find(
       (w) =>
         w.recipient === recipient &&
         w.state === "waiting" &&
         (w.hold === "closed" || w.hold === "not-permitted") &&
-        (task === undefined || w.causes.some((c) => c.task === task)),
+        (task === undefined || w.causes.some((c) => c.task === task && (!reasons || reasons.includes(c.reason)))),
     );
+  }
+
+  /** Whether `session` has one of `reasons` to do on `task` now, by the run's own rule for who owes what. */
+  private asks(run: string, task: string, session: string, reasons: readonly string[]): boolean {
+    return this.deps.claims.owes(run, task).some((o) => o.session === session && reasons.includes(o.reason));
+  }
+
+  /**
+   * How long something has held, pass after pass, without a pass that found it otherwise: null while it doesn't hold,
+   * or can't be told now. `holds` null: it can't be told now, which is neither. Kept in memory only: after a restart
+   * the count begins again, so a restart can delay an act and never hasten one.
+   */
+  private lasting(run: string, what: string, holds: boolean | null): number | null {
+    const k = `${run}\n${what}`;
+    this.asked.add(k);
+    if (holds === false) this.lastingSince.delete(k);
+    if (!holds) return null;
+    const now = this.clock();
+    const since = this.lastingSince.get(k) ?? now;
+    this.lastingSince.set(k, since);
+    return now - since;
+  }
+
+  /**
+   * How long `session` has been gone for `what`, by its integration's own verdict given now and at every pass since
+   * the first: a session that closed a moment ago, however long something waited for it while it was busy, has been
+   * gone for a moment. Null while it is there, or that can't be told.
+   */
+  private async goneFor(run: string, what: string, session: string): Promise<number | null> {
+    const presence = await this.deps.presence(session);
+    return this.lasting(run, `${what}\n${session}`, presence === "gone" ? true : presence === "here" ? false : null);
   }
 
   /** The sessions an act already took off a task: none is named for it again by the engine. */
@@ -499,15 +570,17 @@ export class TeamAutonomy {
   }
 
   /** One act, decided again from the ledger as it is inside its own transaction. `decide` answers null to leave everything as it is. */
-  private act(run: string, revision: number, now: number, decide: () => (() => void) | null): boolean {
+  private act(run: string, revision: number, decide: () => ((now: number) => void) | null): boolean {
     askFirst(this.db);
     return writeTransaction(this.db, () => {
+      // The time of the decision: a lookup that began before the policy's time was up never acts after it.
+      const now = this.clock();
       const policy = this.standing(run, now);
       if (!policy || policy.revision !== revision) return false;
       const apply = decide();
       if (!apply) return false;
       try {
-        apply();
+        apply(now);
         return true;
       } catch (error) {
         // The owner's own path refused it: a claim came to be held meanwhile, a session joined another run. Nothing
@@ -527,44 +600,47 @@ export class TeamAutonomy {
     }
   }
 
-  private async replaceWorker(
-    run: { id: string; project: string },
-    policy: AutonomyPolicy,
-    shown: TeamTaskView,
-    wakes: TeamWake[],
-    now: number,
-  ): Promise<boolean> {
+  private async replaceWorker(run: { id: string; project: string }, policy: AutonomyPolicy, shown: TeamTaskView, wakes: TeamWake[]): Promise<boolean> {
     const named = shown.reservedFor;
-    if (shown.claim?.state === "active") return policy.endGoneClaims && this.endGoneClaim(run, policy, shown, shown.claim, wakes, now);
+    if (shown.claim?.state === "active") return policy.endGoneClaims && this.endGoneClaim(run, policy, shown, shown.claim, wakes);
     if (!named) return false;
-    const held = this.heldFor(wakes, named, shown.task);
-    const stopped = shown.listed && workerStopped(shown.listed) ? shown.listed.at : null;
-    const since = Math.min(stopped ?? Number.POSITIVE_INFINITY, held?.createdAt ?? Number.POSITIVE_INFINITY);
-    if (!Number.isFinite(since) || now - since < policy.graceMs || !(await this.deps.gone(named))) return false;
+    // Something waits for it as this task's worker: the task stopped at it, or what asks it for the task can't reach it.
+    const waits = (t: TeamTaskView, w: TeamWake[]) => (!!t.listed && workerStopped(t.listed)) || !!this.heldFor(w, named, t.task, ASKED_OF_WORKER);
+    if (!waits(shown, wakes)) return false;
+    const gone = await this.goneFor(run.id, `worker\n${shown.task}`, named);
+    if (gone === null || gone < policy.graceMs) return false;
     const before = this.removed(run.id, shown.task, ["replace-worker"]);
     const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
-    let next: string | undefined;
-    for (const candidate of policy.workers) {
-      if (candidate === named || candidate === shown.reviewer || before.has(candidate) || !listed.has(candidate)) continue;
-      if (await this.deps.gone(candidate)) continue;
-      next = candidate;
-      break;
+    // In the owner's order. One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
+    for (const to of policy.workers) {
+      if (to === named || to === shown.reviewer || before.has(to) || !listed.has(to)) continue;
+      if ((await this.deps.presence(to)) !== "here") continue;
+      // How the session is listed now, so the transaction that names it also makes its offer.
+      await this.deps.claims.readForTask(shown.task, to);
+      const done = this.tried(() =>
+        this.act(run.id, policy.revision, () => {
+          const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
+          if (!unchanged(again, shown) || again.reservedFor !== named || again.claim?.state === "active" || again.reviewer === to) return null;
+          if (!waits(again, this.deps.wakes.list({ run: run.id }))) return null;
+          return (now) => {
+            const reason = ENGINE_REASONS.workerGone;
+            this.deps.runs.setAgent(shown.task, to, { policy: policy.revision, reason });
+            this.record(
+              run.id,
+              policy.revision,
+              "replace-worker",
+              "engine",
+              shown.task,
+              { from: named, to, listed: again.listed?.reason ?? null },
+              reason,
+              now,
+            );
+          };
+        }),
+      );
+      if (done) return true;
     }
-    if (!next) return false;
-    const to = next;
-    // How the session is listed now, so the transaction that names it also makes its offer.
-    await this.deps.claims.readForTask(shown.task, to);
-    return this.tried(() =>
-      this.act(run.id, policy.revision, now, () => {
-        const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
-        if (!again || again.reservedFor !== named || again.claim?.state === "active" || again.status !== "open" || again.reviewer === to) return null;
-        return () => {
-          const reason = ENGINE_REASONS.workerGone;
-          this.deps.runs.setAgent(shown.task, to, { policy: policy.revision, reason });
-          this.record(run.id, policy.revision, "replace-worker", "engine", shown.task, { from: named, to, listed: shown.listed?.reason ?? null }, reason, now);
-        };
-      }),
-    );
+    return false;
   }
 
   /**
@@ -578,29 +654,37 @@ export class TeamAutonomy {
     shown: TeamTaskView,
     claim: NonNullable<TeamTaskView["claim"]>,
     wakes: TeamWake[],
-    now: number,
   ): Promise<boolean> {
     const holder = claim.session;
-    const held = this.heldFor(wakes, holder, shown.task);
-    const cannot = shown.listed && (shown.listed.reason === "worker-cannot-report" || workerStopped(shown.listed)) ? shown.listed.at : null;
-    const since = Math.min(cannot ?? Number.POSITIVE_INFINITY, held?.createdAt ?? Number.POSITIVE_INFINITY);
-    if (!Number.isFinite(since) || now - since < policy.graceMs || !(await this.deps.gone(holder))) return false;
+    // The task's own work is the holder's to do now (not its review's, and not a part the session has elsewhere in
+    // the run), and what asks it for that can't reach it or got no answer.
+    const waits = (t: TeamTaskView, w: TeamWake[]) =>
+      this.asks(run.id, t.task, holder, ASKED_OF_HOLDER) &&
+      (!!this.heldFor(w, holder, t.task, ASKED_OF_HOLDER) ||
+        t.listed?.reason === "worker-cannot-report" ||
+        (t.listed?.reason === "stalled" && ASKED_OF_HOLDER.includes(t.listed.last ?? "")));
+    if (!waits(shown, wakes)) return false;
+    const gone = await this.goneFor(run.id, `holder\n${shown.task}`, holder);
+    if (gone === null || gone < policy.graceMs) return false;
     const reason = ENGINE_REASONS.holderGone;
     try {
-      // The claims' own transaction, as for the owner's button. Inside it: the policy still stands and the task is as it was shown.
+      // The claims' own transaction, as for the owner's button. Inside it, at its own time: the policy still stands,
+      // the task is as the owner approved it, and its work still waits for the holder.
       const ended = this.deps.claims.revokeClaim(claim.id, {
         still: () => {
+          const now = this.clock();
           const standing = this.standing(run.id, now);
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
-          if (standing?.revision !== policy.revision || again?.claim?.id !== claim.id || again.claim.state !== "active" || again.status !== "open")
+          if (standing?.revision !== policy.revision || !unchanged(again, shown) || again.claim?.id !== claim.id || again.claim.state !== "active")
             return false;
+          if (!waits(again, this.deps.wakes.list({ run: run.id }))) return false;
           this.record(
             run.id,
             policy.revision,
             "end-claim",
             "engine",
             shown.task,
-            { from: holder, claim: claim.id, listed: shown.listed?.reason ?? null },
+            { from: holder, claim: claim.id, listed: again.listed?.reason ?? null },
             reason,
             now,
           );
@@ -614,30 +698,42 @@ export class TeamAutonomy {
     }
   }
 
-  /** Why a task's proposal needs another reviewer named now, or null. */
-  private async reviewerNeed(policy: AutonomyPolicy, shown: TeamTaskView, wakes: TeamWake[], now: number): Promise<keyof typeof ENGINE_REASONS | null> {
-    if (shown.proposal?.state !== "pending") return null;
-    const listed = shown.listed;
-    if (listed?.reason === "no-reviewer") return "noReviewer";
-    const named = shown.reviewer;
-    if (!named) return null;
-    if (listed?.reason === "reviewer-cannot-review") return "reviewerCannot";
-    if (listed?.reason === "stalled" && listed.last === "review-ready" && now - listed.at >= policy.graceMs) return "reviewerStalled";
-    const held = this.heldFor(wakes, named, shown.task);
-    if (held && now - held.createdAt >= policy.graceMs && (await this.deps.gone(named))) return "reviewerGone";
-    return null;
+  /**
+   * Why a task's proposal may need another reviewer named, as the ledger stands: before any question of how long it
+   * has been so. Null where it waits for nobody, or for a reviewer who can still give its verdict. A verdict the named
+   * reviewer gave meanwhile is never set aside: the proposal then asks nothing of it, and this answers null.
+   */
+  private reviewerNeed(run: string, t: TeamTaskView, wakes: TeamWake[]): "noReviewer" | "reviewerCannot" | "reviewerStalled" | "reviewerGone" | null {
+    if (t.proposal?.state !== "pending") return null;
+    const listed = t.listed;
+    const named = t.reviewer;
+    if (!named) return listed?.reason === "no-reviewer" ? "noReviewer" : null;
+    if (!this.asks(run, t.task, named, ASKED_OF_REVIEWER)) return null;
+    if (listed?.reason === "reviewer-cannot-review") {
+      // Only a reason that stays so. Whether it is apart from the holders, where that can't be told now, is not one.
+      const why = this.deps.claims.reviewerStop(named, t.task) ?? listed.last;
+      return why !== null && REVIEWER_NEVER.includes(why) ? "reviewerCannot" : null;
+    }
+    if (listed?.reason === "stalled" && listed.last === "review-ready") return "reviewerStalled";
+    return this.heldFor(wakes, named, t.task, ASKED_OF_REVIEWER) ? "reviewerGone" : null;
   }
 
-  private async nameReviewer(
-    run: { id: string; project: string },
-    policy: AutonomyPolicy,
-    shown: TeamTaskView,
-    wakes: TeamWake[],
-    now: number,
-  ): Promise<boolean> {
-    const need = await this.reviewerNeed(policy, shown, wakes, now);
+  private async nameReviewer(run: { id: string; project: string }, policy: AutonomyPolicy, shown: TeamTaskView, wakes: TeamWake[]): Promise<boolean> {
+    const need = this.reviewerNeed(run.id, shown, wakes);
     if (!need) return false;
     const named = shown.reviewer;
+    // A task that names nobody is given a reviewer at once. One that names somebody keeps it for the owner's grace
+    // time, counted from when the reason was first found and through every pass since.
+    if (named) {
+      const what = `${need}\n${shown.task}\n${shown.proposal?.id}`;
+      const lasted =
+        need === "reviewerGone"
+          ? await this.goneFor(run.id, what, named)
+          : need === "reviewerStalled"
+            ? Math.max(this.lasting(run.id, what, true) ?? 0, this.clock() - (shown.listed?.at ?? this.clock()))
+            : this.lasting(run.id, what, true);
+      if (lasted === null || lasted < policy.graceMs) return false;
+    }
     const worker = shown.claim?.session ?? shown.proposal?.by ?? shown.reservedFor;
     const before = this.removed(run.id, shown.task, ["replace-reviewer"]);
     const provider = (s: string) => this.deps.provider?.(agentOf(s)) ?? agentOf(s);
@@ -654,36 +750,42 @@ export class TeamAutonomy {
       if (d.session === named || d.session === worker || d.session === shown.reservedFor || before.has(d.session)) continue;
       // The checks a review is taken by: its access, a role that reaches this task, and that it is apart from every holder.
       if (this.deps.claims.reviewerStop(d.session, shown.task) !== null) continue;
-      if (await this.deps.gone(d.session)) continue;
+      // Named only when its integration lists it now: one that can't be told of is no better than the one replaced.
+      if ((await this.deps.presence(d.session)) !== "here") continue;
       able.push({ session: d.session, cross: !!worker && provider(d.session) !== provider(worker), open: Number(d.open) });
     }
     const pool = policy.reviewers === "require-cross-provider" ? able.filter((c) => c.cross) : able;
     // Another provider's first where the owner prefers that, then whoever has the fewest reviews open. The sort is stable.
     if (policy.reviewers !== "any") pool.sort((a, b) => Number(b.cross) - Number(a.cross) || a.open - b.open);
     else pool.sort((a, b) => a.open - b.open);
-    const next = pool[0];
-    if (!next) return false;
-    return this.tried(() =>
-      this.act(run.id, policy.revision, now, () => {
-        const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
-        if (!again || again.reviewer !== named || again.proposal?.id !== shown.proposal?.id || again.proposal?.state !== "pending") return null;
-        if (this.deps.claims.reviewerStop(next.session, shown.task) !== null) return null;
-        return () => {
-          const reason = ENGINE_REASONS[need];
-          this.deps.runs.setReviewer(shown.task, next.session, { policy: policy.revision, reason });
-          this.record(
-            run.id,
-            policy.revision,
-            named ? "replace-reviewer" : "appoint-reviewer",
-            "engine",
-            shown.task,
-            { from: named, to: next.session, crossProvider: next.cross, listed: shown.listed?.reason ?? null },
-            reason,
-            now,
-          );
-        };
-      }),
-    );
+    // One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
+    for (const next of pool) {
+      const done = this.tried(() =>
+        this.act(run.id, policy.revision, () => {
+          const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
+          if (!unchanged(again, shown) || again.reviewer !== named || again.proposal?.id !== shown.proposal?.id) return null;
+          // The same reason, read again from the ledger as it is now: a reviewer that came back and gave its verdict keeps it.
+          if (this.reviewerNeed(run.id, again, this.deps.wakes.list({ run: run.id })) !== need) return null;
+          if (this.deps.claims.reviewerStop(next.session, shown.task) !== null) return null;
+          return (now) => {
+            const reason = ENGINE_REASONS[need];
+            this.deps.runs.setReviewer(shown.task, next.session, { policy: policy.revision, reason });
+            this.record(
+              run.id,
+              policy.revision,
+              named ? "replace-reviewer" : "appoint-reviewer",
+              "engine",
+              shown.task,
+              { from: named, to: next.session, crossProvider: next.cross, listed: again.listed?.reason ?? null },
+              reason,
+              now,
+            );
+          };
+        }),
+      );
+      if (done) return true;
+    }
+    return false;
   }
 
   /**
@@ -691,64 +793,65 @@ export class TeamAutonomy {
    * designated as the owner's own page would designate it, which ends the earlier leader's designation and hands the
    * run over in one transaction: the approved plan, every task, claim, review and the run's history stay as they are.
    * A plan the earlier leader proposed and the owner hasn't decided goes stale, as with any change of leader.
+   *
+   * Only for a leader that still leads and is gone. A run nobody leads is as the owner left it: they removed its
+   * leader, or revoked its access, and whoever leads next is theirs to name. The standby's designation is for this
+   * run: storage ends it in the statement that ends the run (src/team-autonomy-schema.ts).
    */
   private async failover(
     run: { id: string; project: string; leader: string | null; leaderSession: string | null },
     policy: AutonomyPolicy,
     wakes: TeamWake[],
-    now: number,
   ): Promise<boolean> {
     // A run for one workstream is led under a scoped grant, which the owner reviews in a preview of its own.
     const scope = (this.db.prepare("SELECT leader_scope FROM team_runs WHERE id = ?").get(run.id) as { leader_scope: string } | undefined)?.leader_scope;
-    if (scope !== "") return false;
     const was = run.leaderSession;
-    let since: number;
-    if (was) {
-      const held = this.heldFor(wakes, was);
-      if (!held || !(await this.deps.gone(was))) return false;
-      since = held.createdAt;
-    } else {
-      // Nobody leads it: what the leader would be told of waits with no recipient.
-      const waiting = this.deps.wakes.unsent(run.id).filter((u) => u.recipient === null);
-      if (!waiting.length) return false;
-      since = Math.min(...waiting.map((u) => u.cause.at));
-    }
-    if (now - since < policy.graceMs) return false;
+    if (scope !== "" || !was || !run.leader || !this.heldFor(wakes, was)) return false;
+    const gone = await this.goneFor(run.id, "leader", was);
+    if (gone === null || gone < policy.graceMs) return false;
     const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
-    let next: string | undefined;
-    for (const candidate of policy.standby) {
-      if (candidate === was || !listed.has(candidate) || (await this.deps.gone(candidate))) continue;
-      next = candidate;
-      break;
-    }
-    if (!next) return false;
-    const to = next;
     const reason = ENGINE_REASONS.leaderGone;
-    try {
-      const made = await this.deps.claims.designate(
-        run.project,
-        to,
-        "leader-2",
-        undefined,
-        { id: run.id },
-        {
-          policy: policy.revision,
-          reason,
-          // Inside the designation's own transaction: the policy still stands, and the run is still led as it was.
-          still: () => {
-            const standing = this.standing(run.id, now);
-            const current = this.deps.runs.run(run.id);
-            if (!standing || standing.revision !== policy.revision || !current || current.leader !== run.leader)
-              throw new ClaimError("stale", "The run changed.");
-            this.record(run.id, policy.revision, "failover", "engine", null, { from: was, to, fromDesignation: run.leader }, reason, now);
+    // In the owner's order. One the owner's own path refuses leaves the next its turn.
+    for (const to of policy.standby) {
+      if (to === was || !listed.has(to) || (await this.deps.presence(to)) !== "here") continue;
+      let at = 0;
+      try {
+        const made = await this.deps.claims.designate(
+          run.project,
+          to,
+          "leader-2",
+          undefined,
+          { id: run.id },
+          {
+            policy: policy.revision,
+            reason,
+            // Inside the designation's own transaction, at its own time: the policy still stands, the run is still
+            // led as it was, and something still waits for that leader.
+            still: () => {
+              at = this.clock();
+              const standing = this.standing(run.id, at);
+              const current = this.deps.runs.run(run.id);
+              if (
+                !standing ||
+                standing.revision !== policy.revision ||
+                !current ||
+                current.leader !== run.leader ||
+                current.leaderSession !== was ||
+                !this.heldFor(this.deps.wakes.list({ run: run.id }), was)
+              )
+                throw new ClaimError("stale", "The run changed.");
+            },
+            made: (toDesignation) =>
+              this.record(run.id, policy.revision, "failover", "engine", null, { from: was, to, fromDesignation: run.leader, toDesignation }, reason, at),
           },
-        },
-      );
-      return made.state === "live";
-    } catch (error) {
-      if (error instanceof ClaimError) return false;
-      throw error;
+        );
+        if (made.state === "live") return true;
+      } catch (error) {
+        if (!(error instanceof ClaimError)) throw error;
+        if (error.code === "stale") return false;
+      }
     }
+    return false;
   }
 }
 

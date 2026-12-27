@@ -335,6 +335,19 @@ export function claudeStart(
     model?: string,
   ) => Promise<Pick<import("node:events").EventEmitter, "once">> = interactiveTerminal,
   verified: () => Promise<ReadonlyMap<string, { cwd?: string; name?: string }>> = async () => (await claudeSessionsVerified()).live,
+  /** What is read from the installed client itself. A test gives its own, and no client is touched. */
+  installed: Pick<NativeStart, "unavailable"> & { models: NonNullable<NativeStart["models"]> } = {
+    unavailable: () =>
+      !claudeBin() || !existsSync(shell())
+        ? "Interactive Claude Code is unavailable."
+        : !channelConfigured()
+          ? "Set up the Agent Connector plugin in Claude Code first."
+          : undefined,
+    async models() {
+      const { exe, current } = pinInstallation(claudeBin);
+      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
+    },
+  },
 ): NativeStart {
   const launched = new Map<string, Pending>();
   let file: string | undefined;
@@ -391,13 +404,15 @@ export function claudeStart(
     return confirmed;
   }
   return {
+    // What the contract asks, and where each part is met. A new conversation: every launch names a session id made
+    // here for it, which no conversation has. Its folder: the terminal is started in the reviewed project, and the
+    // session counts for nothing until the client's own table of live sessions shows that id in that folder and its
+    // plugin has checked in (`ready`, and the worker's own readiness check). Its model: only one the pinned
+    // installation offered, on the command line. No turn: the terminal is given no prompt. A native prompt the
+    // client shows first waits for the owner in that terminal, and the session isn't ready until it is answered.
+    blankWorker: true,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
-    unavailable: () =>
-      !claudeBin() || !existsSync(shell())
-        ? "Interactive Claude Code is unavailable."
-        : !channelConfigured()
-          ? "Set up the Agent Connector plugin in Claude Code first."
-          : undefined,
+    unavailable: installed.unavailable,
     restore(dir) {
       file = join(dir, "claude-pending-starts.json");
       const saved = readJsonFile(file);
@@ -410,10 +425,7 @@ export function claudeStart(
     async reconnect(id) {
       await reconnect(id);
     },
-    async models() {
-      const { exe, current } = pinInstallation(claudeBin);
-      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
-    },
+    models: installed.models,
     async open(root, name, recheck, model) {
       const hash = digest(root);
       for (const s of launched.values()) {

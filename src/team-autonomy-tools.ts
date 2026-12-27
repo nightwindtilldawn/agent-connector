@@ -11,7 +11,7 @@ export function teamRunTool(autonomy: TeamAutonomy): AgentTool {
   return {
     name: TEAM_RUN_TOOL,
     description:
-      "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the limit, and what the owner allowed this run until when. Use raise-limit with the new turnLimit and a short reason to raise the run's turn limit within the owner's ceiling: raise it before the turns run out, since a run at its limit wakes nobody. A turn limit counts deliveries and never authorizes spending. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy, never by this tool.",
+      "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the limit, and what the owner allowed this run until when. Use raise-limit with the new turnLimit, a short reason and a request id of your own to raise the run's turn limit within the owner's ceiling: raise it before the turns run out, since a run at its limit wakes nobody. Repeat a raise whose answer was lost with the same request id, and it is answered without raising again. A turn limit counts deliveries and never authorizes spending. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy, never by this tool.",
     requiredTrust: "corroborated",
     listed: () => autonomy.offered(),
     inputSchema: z.toJSONSchema(leaderCommand, { target: "draft-7" }) as Record<string, unknown>,

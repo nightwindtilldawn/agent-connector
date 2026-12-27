@@ -321,7 +321,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
     );
-  tools.register(guidelinesTool(workGuidelines));
+  tools.register(guidelinesTool(workGuidelines, () => workClaims.teamAnywhere()));
   const sessionMemory = new SessionMemory(
     db,
     () => engine.emit("change"),
@@ -363,8 +363,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     runs: teamRuns,
     claims: workClaims,
     wakes: teamWakes,
-    // Its integration's own verdict that the session isn't there. "Couldn't tell now" is no verdict: nobody is replaced on it.
-    gone: async (session) => {
+    // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
+    // replaced on it, and nobody is named on it.
+    presence: async (session) => {
       const split = session.indexOf(":");
       const principal = {
         kind: "agent-session" as const,
@@ -374,14 +375,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         evidence: [],
         trust: "routing" as const,
       };
-      if (!access.check(principal, principal.agent).ok) return true;
+      if (!access.check(principal, principal.agent).ok) return "gone";
       const sessions = integrations.get(principal.agent)?.sessions;
-      if (!sessions) return false;
+      if (!sessions) return "unknown";
       try {
         const eligible = await sessions.eligibility(principal.sessionId);
-        return !eligible.ok && !isUnavailable(eligible);
+        return eligible.ok ? "here" : isUnavailable(eligible) ? "unknown" : "gone";
       } catch {
-        return false;
+        return "unknown";
       }
     },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,

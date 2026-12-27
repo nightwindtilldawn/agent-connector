@@ -492,6 +492,100 @@ test("a new session takes only a model its own preview offered, and none unless 
   assert.equal(flags.opened.length, 2);
 });
 
+// Team's worker creation through Claude Code's own adapter (docs/team-workers.md), with nothing of a real client: the
+// terminal, the client's table of live sessions and its model list are all stand-ins.
+test("Claude Code's adapter starts a blank worker: a new id, the reviewed model, the reviewed folder, and nothing ready before its own check-in", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-worker-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const world = {
+    installed: true,
+    checkedIn: new Set<string>(),
+    cwd: new Map<string, string>(),
+    launches: [] as Array<{ id: string; name: string; model?: string }>,
+  };
+  const terminal = new EventEmitter();
+  const adapter = claudeStart(
+    { canReach: (id) => world.checkedIn.has(id) },
+    async (path, id, name, check, model) => {
+      check();
+      assert.equal(path, root);
+      world.launches.push({ id, name, model });
+      return terminal;
+    },
+    async () => new Map([...world.cwd].map(([id, cwd]) => [id, { cwd }])),
+    { unavailable: () => undefined, models: async () => ({ models: [{ id: "steady-1", name: "Steady" }], current: () => world.installed }) },
+  );
+  assert.equal(adapter.blankWorker, true);
+  const billing = { ready: true };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: { nativeStart: adapter },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => billing.ready }, (p) => (p === root ? "identity" : null));
+  const lease = async (model = "steady-1") => {
+    const token = service.preview(root).token!;
+    await service.models(token, "sample");
+    return service.delegate(root, { token, id: "sample", model }, Date.now() + 60_000);
+  };
+
+  // A model the installation didn't offer, a preview used twice and a project that isn't the reviewed one start nothing.
+  await assert.rejects(lease("other-model"), /wasn't offered/);
+  const spent = service.preview(root).token!;
+  await service.models(spent, "sample");
+  await service.delegate(root, { token: spent, id: "sample", model: "steady-1" }, Date.now() + 60_000);
+  await assert.rejects(service.delegate(root, { token: spent, id: "sample", model: "steady-1" }, Date.now() + 60_000), LaunchRefusal);
+  assert.equal(world.launches.length, 0);
+
+  const start = await lease();
+  let authorized = 0;
+  const key = await start.open("Worker one", () => void authorized++);
+  const [launch] = world.launches;
+  assert.deepEqual([key, launch.name, launch.model, world.launches.length], [`sample:${launch.id}`, "Worker one", "steady-1", 1]);
+  assert.match(launch.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.ok(authorized >= 1, "the leader's authorization is asked again right before the launch");
+  // No prompt was given, so no turn began. The session is nothing yet: not checked in, and in no verified folder.
+  assert.equal(await adapter.ready?.(launch.id, root), false);
+  assert.deepEqual(adapter.beforeLog?.(), []);
+  world.checkedIn.add(launch.id);
+  world.cwd.set(launch.id, join(root, ".."));
+  assert.equal(await adapter.ready?.(launch.id, root), false, "another folder than the reviewed one");
+  world.cwd.set(launch.id, root);
+  assert.equal(await adapter.ready?.(launch.id, root), true);
+
+  // What changed since the owner's review refuses the launch before any terminal: the installation, billing, the lease's time.
+  const stale = await lease();
+  world.installed = false;
+  await assert.rejects(
+    stale.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  world.installed = true;
+  const unpaid = await lease();
+  billing.ready = false;
+  await assert.rejects(
+    unpaid.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  billing.ready = true;
+  const token = service.preview(root).token!;
+  await service.models(token, "sample");
+  const expired = await service.delegate(root, { token, id: "sample", model: "steady-1" }, Date.now() - 1);
+  await assert.rejects(
+    expired.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  // A leader whose authority ended is refused by its own check, also before any terminal.
+  const revoked = await lease();
+  await assert.rejects(
+    revoked.open("Worker two", () => {
+      throw new LaunchRefusal("no longer authorized");
+    }),
+    LaunchRefusal,
+  );
+  assert.equal(world.launches.length, 1);
+});
+
 test("listing models needs a current preview and billing, and a failed read can be retried", async () => {
   const { service, flags, preview } = modelFixture();
   await assert.rejects(service.models("absent", "sample"), /Reopen/);

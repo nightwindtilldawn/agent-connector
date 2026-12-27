@@ -45,6 +45,8 @@ export function attachWorkers(
   integrations: Integrations,
   registry: Registry | undefined,
   onChange: () => void,
+  /** Until when the owner's policy for a run stands (src/team-autonomy.ts): the time a longer delegation is given for. */
+  window?: (run: string) => number | null,
 ) {
   const existing = attached.get(tools);
   if (existing) return existing;
@@ -70,6 +72,7 @@ export function attachWorkers(
     claims,
     starts,
     onChange,
+    window,
     tools: available,
     adapters: () =>
       integrations.all().flatMap((i) => {

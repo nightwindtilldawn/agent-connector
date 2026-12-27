@@ -102,7 +102,9 @@ test("Team autonomy: a raise is refused past the ceiling, past the step, for any
       await h.settle({ idleAdvances: 0 });
       return answers.at(-1);
     };
-    const raise = (session: string, turnLimit: number) => ask(session, { action: "raise-limit", turnLimit, reason: "More work than planned." });
+    let calls = 0;
+    const raise = (session: string, turnLimit: number, request = `raise-${++calls}`, reason = "More work than planned.") =>
+      ask(session, { action: "raise-limit", turnLimit, reason, request });
     const limit = async () => (await shown(h, team)).run.turnLimit;
 
     const status = await ask(team.leader, { action: "status" });
@@ -120,6 +122,14 @@ test("Team autonomy: a raise is refused past the ceiling, past the step, for any
     assert.equal(await limit(), 40);
 
     // The owner's own change of the limit is the owner's, as before. It doesn't move the ceiling.
+    await h.owner.limitRun(run.id, 30);
+    // The raise from 30 to 35 again, under the id it was made with, as a call whose answer was lost is repeated: it
+    // is answered from the record. Nothing is raised a second time, and no act is used.
+    const again = await raise(team.leader, 35, "raise-5");
+    assert.deepEqual([again.ok, again.repeated, await limit()], [true, true, 30]);
+    assert.equal((await raise(team.leader, 34, "raise-5")).code, "request-reused", "the same id for another raise");
+    assert.equal((await ask(team.leader, { action: "raise-limit", turnLimit: 32, reason: "No id." })).code, "invalid");
+    assert.equal(await limit(), 30);
     await h.owner.limitRun(run.id, 20);
     assert.equal((await raise(team.leader, 25)).ok, true);
     // Withdrawn: nothing is allowed any more, and with no policy anywhere the tool isn't offered at all.
@@ -130,7 +140,7 @@ test("Team autonomy: a raise is refused past the ceiling, past the step, for any
     assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), ["raise-limit", "raise-limit", "raise-limit"]);
     assert.deepEqual(
       runEvents(h, run.id, "limit").map((e) => e.actor),
-      ["engine", "engine", "owner", "engine"],
+      ["engine", "engine", "owner", "owner", "engine"],
     );
   }));
 
@@ -326,15 +336,237 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
       plans: number;
     };
     assert.deepEqual({ ...counts }, { runs: 1, plans: 1 });
-    const led = (await shown(h, team)).run;
-    assert.deepEqual([led.id, led.leaderSession], [run.id, standby]);
+    assert.equal((await shown(h, team)).run.id, run.id);
     const [handed] = runEvents(h, run.id, "set-leader").slice(-1);
     assert.deepEqual([handed.actor, handed.policy, handed.replaced], ["engine", 1, true]);
-    // The earlier leader's designation ended, and the history names the engine for it.
-    const ended = h.parts.db
+    // Both designations' histories name the engine: the earlier leader's ended as replaced, the standby's was made
+    // for this run and ended with it. The owner's project is left with no leader the owner didn't name.
+    const history = h.parts.db
       .prepare(
-        "SELECT json_extract(actor, '$.kind') AS actor, json_extract(actor, '$.component') AS component FROM work_events WHERE action = 'designate' ORDER BY seq DESC LIMIT 1",
+        `SELECT e.action, e.reason, json_extract(e.actor, '$.component') AS component, d.session, d.state
+           FROM work_events e JOIN work_designations d ON d.id = e.designation
+          WHERE e.designation IN (?, ?) AND e.action IN ('designate', 'designation-end') ORDER BY e.seq`,
       )
-      .get() as { actor: string; component: string };
-    assert.deepEqual({ ...ended }, { actor: "engine", component: "team-autonomy" });
+      .all(team.leads, String(view.acts[0].detail.toDesignation))
+      .map((r) => ({ ...r }));
+    assert.deepEqual(history, [
+      { action: "designate", reason: null, component: null, session: team.leader, state: "ended" },
+      { action: "designation-end", reason: "replaced", component: "team-autonomy", session: team.leader, state: "ended" },
+      { action: "designate", reason: "failover", component: "team-autonomy", session: standby, state: "ended" },
+      { action: "designation-end", reason: "run-ended", component: "team-autonomy", session: standby, state: "ended" },
+    ]);
+    const leading = h.parts.db.prepare("SELECT count(*) AS n FROM work_designations WHERE state = 'live' AND role = 'leader-2'").get() as { n: number };
+    assert.equal(Number(leading.n), 0);
+  }));
+
+// ---- the bounds, each tried from the side that would break it ----
+
+type Presence = "here" | "gone" | "unknown";
+/** Puts a test's own answer before the engine's on whether a session is there. `undefined` leaves the engine's. */
+function presenceAs(h: Harness, answer: (session: string) => Presence | undefined | Promise<Presence | undefined>) {
+  const deps = (h.parts.teamAutonomy as unknown as { deps: { presence: (session: string) => Promise<Presence> } }).deps;
+  const real = deps.presence;
+  deps.presence = async (session) => (await answer(session)) ?? real(session);
+}
+
+/** A browser page signed in through the app's own pairing: an owner's page, and not the desktop app. */
+async function page(h: Harness) {
+  const bind = "b".repeat(64);
+  const { body: link } = await h.workbench("POST", "/api/v1/workbench/pair-codes");
+  const paired = await fetch(`${h.url}/api/v1/workbench/pair`, {
+    method: "POST",
+    headers: { origin: h.url, "content-type": "application/json" },
+    body: JSON.stringify({ code: link.code, bind }),
+  });
+  assert.equal(paired.status, 200);
+  const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
+  return async (method: "GET" | "POST", path: string, body?: unknown) => {
+    const res = await fetch(`${h.url}${path}`, {
+      method,
+      headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+}
+
+test("Team autonomy: a policy is the desktop owner's to write, for the revision they saw, and storage holds its time", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const policy = { minutes: 60, turnCeiling: 40, turnStep: 5 };
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, policy);
+    await h.settle();
+    const path = "/api/v1/working-state/autonomy";
+
+    // A browser page reads the policy and can withdraw it. It can't write one, and can't start a run with one.
+    const browser = await page(h);
+    assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
+    assert.equal((await browser("POST", path, { action: "set", run: run.id, revision: 1, ...policy, turnCeiling: 900 })).status, 403);
+    assert.equal((await h.owner.autonomy(run.id)).policy?.turnCeiling, 40);
+    // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
+    for (const stale of [
+      { action: "set", run: run.id, revision: 0, ...policy },
+      { action: "set", run: run.id, revision: 2, ...policy },
+      { action: "withdraw", run: run.id, revision: 2 },
+    ])
+      assert.equal((await h.workbench("POST", path, stale)).status, 409, JSON.stringify(stale));
+    for (const invalid of [
+      { action: "set", run: run.id, revision: 1, minutes: 24 * 60 + 1 },
+      { action: "set", run: run.id, revision: 1, minutes: 60, turnCeiling: 20, turnStep: 5 },
+      { action: "set", run: run.id, revision: 1, minutes: 60, turnCeiling: 40 },
+      { action: "set", run: run.id, revision: 1, minutes: 60, workers: [team.worker, team.worker] },
+      { action: "set", run: run.id, revision: 1, minutes: 60, anything: true },
+    ])
+      assert.equal((await h.workbench("POST", path, invalid)).status, 400, JSON.stringify(invalid));
+    assert.equal((await h.owner.autonomy(run.id)).policy?.revision, 1);
+
+    // The leader's own identity, named in a call and not corroborated: not the leader for this.
+    const [agent, sessionId] = [team.leader.slice(0, team.leader.indexOf(":")), team.leader.slice(team.leader.indexOf(":") + 1)];
+    const routed = h.parts.teamAutonomy.leader(
+      { principal: { kind: "agent-session", agent, sessionId, workspace: h.project, evidence: [], trust: "routing" }, integration: agent } as never,
+      { action: "raise-limit", run: run.id, designation: team.leads, turnLimit: 32, reason: "No.", request: "r-1" },
+    );
+    assert.deepEqual([routed.ok, routed.code], [false, "not-leading"]);
+
+    // Storage itself: an act is written only inside its policy's own time, whoever writes it.
+    const act = (at: number) =>
+      h.parts.db
+        .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, actor, detail, reason, at) VALUES (?, 1, 'raise-limit', 'engine', '{}', 'x', ?)")
+        .run(run.id, at);
+    const written = Number((await h.owner.autonomy(run.id)).policy?.writtenAt);
+    assert.throws(() => act(written - 1), /No policy allows this now/);
+    assert.throws(() => act(written + 60 * 60_000), /No policy allows this now/);
+    assert.throws(() => h.parts.db.prepare("UPDATE team_autonomy SET until = until + 1 WHERE run = ?").run(run.id), /only withdrawn/);
+
+    assert.equal((await browser("POST", path, { action: "withdraw", run: run.id, revision: 1 })).status, 200);
+    assert.deepEqual([(await h.owner.autonomy(run.id)).stands, (await h.owner.autonomy(run.id)).why], [false, "withdrawn"]);
+    assert.throws(() => act(written + 1), /No policy allows this now/);
+    assert.equal((await h.owner.autonomy(run.id)).acts.length, 0);
+  }));
+
+test("Team autonomy: nothing is done while the run or everything is paused, and no more than the acts the owner allowed", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 1, actsMax: 1 });
+    await h.settle();
+    h.agents.close(team.worker);
+    await approveNow(h, run);
+    const state = async () => {
+      const view = await h.owner.autonomy(run.id);
+      return [view.acts.length, view.why];
+    };
+    await h.owner.pauseRun(run.id);
+    await wait(h, 5);
+    assert.deepEqual(await state(), [0, "paused"]);
+    await h.owner.pauseAll();
+    await h.owner.resumeRun(run.id);
+    await wait(h, 5);
+    assert.deepEqual(await state(), [0, "paused"]);
+    await h.owner.resumeAll();
+    await wait(h, 10);
+    assert.deepEqual(await state(), [1, "acts-used"]);
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), ["replace-worker:a"]);
+    await wait(h, 30);
+    assert.deepEqual(await state(), [1, "acts-used"], "what else the run stops at is the owner's to decide");
+  }));
+
+test("Team autonomy: nobody is replaced or named on what can't be told, and the grace time is of the absence itself", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 3 });
+    await h.settle();
+    h.agents.close(team.worker);
+    const told: Record<string, Presence | undefined> = { [team.worker]: "unknown" };
+    presenceAs(h, (session) => told[session]);
+    await approveNow(h, run);
+    const acts = async () => (await h.owner.autonomy(run.id)).acts.length;
+    // Its integration can't be asked: the task has waited far longer than the grace time, and nobody is replaced.
+    await wait(h, 10);
+    assert.deepEqual([(await shown(h, team)).work("a").listed?.reason, await acts()], ["unassignable", 0]);
+    // Now it answers that the session is gone. The grace time begins with that answer, not with how long the task waited.
+    told[team.worker] = undefined;
+    await wait(h, 2);
+    assert.equal(await acts(), 0, "gone for two minutes of the owner's three");
+    // It is seen again, once: whatever was counted is forgotten.
+    told[team.worker] = "here";
+    await wait(h, 1);
+    told[team.worker] = undefined;
+    await wait(h, 2);
+    assert.equal(await acts(), 0, "the count began again when it was seen");
+    // The one the owner listed can't be told of either: it isn't named on that.
+    told[spare] = "unknown";
+    await wait(h, 5);
+    assert.equal(await acts(), 0);
+    told[spare] = undefined;
+    await wait(h, 2);
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts).slice(0, 1), ["replace-worker:a"]);
+  }));
+
+test("Team autonomy: what changed while the engine looked is decided as it is then: the policy's time, and the owner's edit", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 30, workers: [spare], graceMinutes: 1 });
+    await h.settle();
+    h.agents.close(team.worker);
+    let during: (() => Promise<void>) | null = null;
+    // The last thing the engine asks before it writes: whether the session it is about to name is there.
+    presenceAs(h, async (session) => {
+      if (session === spare) await during?.();
+      return undefined;
+    });
+    await approveNow(h, run);
+    const task = (await shown(h, team)).work("a");
+    const acts = async () => (await h.owner.autonomy(run.id)).acts;
+
+    // The owner edits the task while the engine looks: it isn't as they approved it, so it is theirs.
+    let edited = 0;
+    during = async () => {
+      if (edited++) return;
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = h.parts.workingState.task(task.task) as unknown as Record<string, unknown>;
+      const r = await h.workbench("POST", "/api/v1/working-state/tasks", {
+        action: "update",
+        task: { ...stored, title: "Edited while the engine looked" },
+        expectedRevision: revision,
+      });
+      refused = r.status === 200 ? null : JSON.stringify(r.body);
+    };
+    let refused: string | null = "The engine never got as far as its candidate.";
+    await wait(h, 4);
+    assert.equal(refused, null);
+    const after = (await shown(h, team)).work("a");
+    assert.deepEqual([after.reservedFor, after.revision !== after.approvedRevision, kinds(await acts())], [team.worker, true, []]);
+
+    // The owner approves the edit, under a policy with a few minutes left. Those run out while the engine looks.
+    during = null;
+    await h.owner.setAutonomy(run.id, 1, { minutes: 5, workers: [spare], graceMinutes: 1 });
+    const until = Number((await h.owner.autonomy(run.id)).policy?.until);
+    let late = 0;
+    during = async () => {
+      late++;
+      if (h.now() < until) h.advance(until - h.now() + 1);
+    };
+    await h.owner.act("approve-task", "POST", "/api/v1/working-state/runs", { action: "approve-task", task: task.task, revision: after.revision });
+    await wait(h, 4);
+    const view = await h.owner.autonomy(run.id);
+    assert.ok(late > 0, "the engine got as far as its candidate again");
+    assert.deepEqual([kinds(view.acts), view.why, (await shown(h, team)).work("a").reservedFor], [[], "expired", team.worker]);
+  }));
+
+test("Team autonomy: a run whose leader the owner removed stays as the owner left it", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    // The leader never answers with a plan: the request for one waits.
+    h.agents.script(team.leader, async () => {});
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby, team.leader] });
+    await h.settle();
+    await h.owner.act("remove-designation", "POST", "/api/v1/working-state/designations", { action: "remove", designation: team.leads });
+    h.agents.close(team.leader);
+    await wait(h, 10);
+    const view = await h.owner.autonomy(run.id);
+    const led = (await shown(h, team)).run;
+    assert.deepEqual([view.acts.length, led.leaderSession, led.state], [0, null, "running"]);
   }));

@@ -2496,9 +2496,10 @@ export class WorkClaims {
     /**
      * Made under the owner's autonomy policy for that run, and not by the owner's own hand (src/team-autonomy.ts, a
      * leader's failover): every record of it names the engine. `still` is asked inside the transaction, after what is
-     * due was settled: a throw leaves everything as it was.
+     * due was settled: a throw leaves everything as it was. `made` is told the new designation in that transaction,
+     * once the run is its to lead.
      */
-    allowed?: Allowed & { still: () => void },
+    allowed?: Allowed & { still: () => void; made: (designation: string) => void },
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -2510,7 +2511,7 @@ export class WorkClaims {
     const integration = principal.agent;
     const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, integration) : { unavailable: true };
     const at = this.clock();
-    const { still, ...under } = allowed ?? {};
+    const { still, made, ...under } = allowed ?? {};
     const by = allowed ? (under as Allowed) : undefined;
     const actor: Actor = by ? { kind: "engine", component: "team-autonomy" } : { kind: "owner" };
     return this.tx(() => {
@@ -2591,6 +2592,7 @@ export class WorkClaims {
         if (!this.deps.team) throw new ClaimError("unknown", "There's no such run.");
         this.deps.team.setLeader(leads.id, id, by);
       }
+      made?.(id);
       return { state: "live", designation: id, replaced };
     });
   }

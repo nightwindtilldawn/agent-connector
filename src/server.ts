@@ -264,7 +264,18 @@ export function startServer({
     teamRuns &&
     teamWakes &&
     workClaims &&
-    attachWorkers(db, teamRuns, teamWakes, workClaims, starts, messaging.tools, integrations, registry, () => engine.emit("change"));
+    attachWorkers(
+      db,
+      teamRuns,
+      teamWakes,
+      workClaims,
+      starts,
+      messaging.tools,
+      integrations,
+      registry,
+      () => engine.emit("change"),
+      teamAutonomy && ((run) => teamAutonomy.standing(run)?.until ?? null),
+    );
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);

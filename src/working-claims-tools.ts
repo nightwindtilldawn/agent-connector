@@ -13,6 +13,7 @@ import {
 import type { AgentTool, ToolCall } from "./messaging/agent-tools.ts";
 import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
+import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
 import { REVIEW_LIMITS } from "./working-reviews.ts";
@@ -262,6 +263,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
         const view = claims.view(callerOf(call));
         const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
         const organization = organized ? organizer?.asks(callerOf(call)) : null;
+        // The caller's roles in a team run, from this view alone. None outside one: the answer is then as it was.
+        const roles = teamRolesOf(view);
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -281,6 +284,7 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           ...(view.tasks.some((t) => t.overseen?.needsAttention) && { attentionNote: ATTENTION_IS_ENGINES }),
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
+          ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),
           ...(view.run?.workstreams.some((w) => w.organized) && { organizedNote: ORGANIZED_IS_DATA }),
