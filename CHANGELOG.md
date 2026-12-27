@@ -999,6 +999,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **DeepSeek questions and approvals** require a fresh plugin check-in. The updated plugin identifies its own
   open requests and confirms when it receives a response. Older plugins can confirm only the host process.
   Update the Harness plugin with `npm run dsh-plugin:install` to get the new receipts.
+- Session replies keep edits made while a previous reply is sending. The update prompt explains which drafts survive a reload. A running session that allows Stop keeps that control when it stops accepting replies.
+- Team progress includes cancelled and moved tasks and counts completed work at the approved revision. A missing write receipt triggers a fresh read. Unknown task states leave the last view marked stale.
+- Older strip refreshes can no longer replace or clear newer results. Streamed diagrams wait for a matching closing fence. Messages builds the expanded reader only when opened.
 
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 
