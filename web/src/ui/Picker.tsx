@@ -77,7 +77,8 @@ export function Picker({
       p.style.width = Math.min(innerWidth - 24, Math.max(288, r.width)) + "px";
       p.style.left = Math.max(12, Math.min(r.left, innerWidth - p.offsetWidth - 12)) + "px";
       p.style.maxHeight = Math.min(340, Math.max(90, up ? r.top - 12 : below)) + "px";
-      p.style.top = (up ? r.top - p.offsetHeight - 4 : r.bottom + 4) + "px";
+      const desired = up ? r.top - p.offsetHeight - 4 : r.bottom + 4;
+      p.style.top = Math.max(4, Math.min(innerHeight - p.offsetHeight - 4, desired)) + "px";
     }
     p.showPopover();
     position();
@@ -88,12 +89,12 @@ export function Picker({
       if (!p.contains(e.target as Node) && !t.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("scroll", outside, true);
+    document.addEventListener("scroll", position, true);
     window.addEventListener("resize", position);
     return () => {
       resize.disconnect();
       document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("scroll", outside, true);
+      document.removeEventListener("scroll", position, true);
       window.removeEventListener("resize", position);
       p.hidePopover();
     };

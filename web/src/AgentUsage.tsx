@@ -5,7 +5,7 @@ import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
 import { aggregate, amount } from "./agent-usage.ts";
-import { Button, ChevronRightIcon, Dialog, Segmented, CardHelp, Menu } from "./ui/index.ts";
+import { Button, ChevronRightIcon, Dialog, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
   days: number;
@@ -176,10 +176,15 @@ export function UsageCard({ agent, title, filter }: { agent: string; title: stri
             or session types.
           </CardHelp>
           <strong>Account allowance</strong>
+          {quota?.error && (
+            <Notice tone="warning" title="Account refresh failed">
+              Any allowance or balance below is from an earlier reading. {quota.error}
+            </Notice>
+          )}
           {quota?.windows.length ? (
             quota.windows.map((w) => (
               <div key={w.id}>
-                {w.name} · {w.usedPercent}% used
+                {w.name} · {w.usedPercent}% used{quota.error ? " at last reading" : ""}
               </div>
             ))
           ) : (
@@ -187,7 +192,7 @@ export function UsageCard({ agent, title, filter }: { agent: string; title: stri
           )}
           {quota?.balances?.map((b) => (
             <div key={b.id}>
-              {b.label} · {b.amount} {b.currency} remaining
+              {b.label} · {b.amount} {b.currency} {quota.error ? "at last reading" : "remaining"}
             </div>
           ))}
           {quota && (

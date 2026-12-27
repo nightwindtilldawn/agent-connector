@@ -13,7 +13,7 @@ Choose an integration in the inner rail. At narrow widths it scrolls horizontall
 
 ## Usage
 
-The Agents view of `/api/stats` groups the existing events into browser-local periods without returning session identities. Today uses hourly buckets and longer ranges include today. Input includes cache reads and writes. Output already includes reasoning. Missing periods appear as gaps. An adapter can identify requests only when it records a distinct response key. Today only Claude's message and request IDs support that count. Session types are absent from the event ledger, so historical totals stay unclassified.
+The Agents view of `/api/stats` groups the existing events into browser-local periods without returning session identities. Today uses hourly buckets and longer ranges include today. Input includes cache reads and writes. Output already includes reasoning. Missing periods appear as gaps. An adapter can identify requests only when it records a distinct response key. Claude message or request IDs and Antigravity response IDs support that count. Synthetic fallback keys leave the count unknown. Session types are absent from the event ledger, so historical totals stay unclassified.
 
 The desktop owner sees confirmed USD cents grouped by billing source for tasks opened in the selected period. Pending items are separate. There is no reliable join to a model, token event or session type. Provider-managed bills may not appear. Quota and balance readings are separate account snapshots, which may cover different accounts and periods. Grok token history comes from the CLI reader and does not measure every hosted session.
 

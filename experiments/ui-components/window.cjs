@@ -240,7 +240,8 @@ app
               const select = picker+".querySelector('[name=grok-mode]')";
               const choose=async (trigger,value)=>{
                 await wait("!"+trigger+".disabled");
-                await run(trigger+".click();void 0");
+                await run(trigger+".scrollIntoView({block:'center'});void 0");
+                if(await run(trigger+".getAttribute('aria-expanded')!=='true'"))await run(trigger+".click();void 0");
                 const row=picker+".querySelector('[role=option][value=\""+value+"\"]')";
                 await wait(row);
                 await run(row+".click();void 0");
@@ -306,6 +307,7 @@ app
                  await wait(picker+".querySelector('[role=option]')");
                  options.push(...await run("[..."+picker+".querySelectorAll('[role=option]')].map(o=>[o.innerText,'"+source+"'])"));
                  await run(model+".click();void 0");
+                 await wait(model+".getAttribute('aria-expanded')==='false'");
                 }
                 if(options.length!==10||options[0][0]!=="Grok 4.7"||options[1][0]!=="Grok 4.6"||options[0][1]!=="grok"||
                 !options.some(([name,group])=>name==="GPT 5.4"&&group==="external")||

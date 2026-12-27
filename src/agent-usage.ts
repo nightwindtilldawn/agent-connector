@@ -1,6 +1,7 @@
 // A read-only projection of the statistics and billing ledgers. No session
 // metadata or raw keys cross this boundary. Never join a charge to a token row:
 // neither ledger supplies a reliable key for that relationship.
+import { identifiedAntigravityResponse } from "./agents/antigravity-usage.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import type { Db } from "./db.ts";
 import type { AgentUsage, ModelUsage } from "./api-types.ts";
@@ -11,6 +12,7 @@ export function agentUsage(db: Db, edges: number[], includeBilling: boolean): Ag
     to = edges[edges.length - 1];
   const sums = new Map<string, ModelUsage>();
   const counters = new Map<string, ((key: string) => boolean) | undefined>(TRANSCRIPT_AGENTS.map((a) => [a.id, a.identifiedResponse]));
+  counters.set("antigravity", identifiedAntigravityResponse);
   const events = db.prepare(`SELECT agent,model,at,input+cache_read+cache_write AS prompt,output,key
      FROM events WHERE at >= ? AND at < ?`);
   for (const e of events.iterate(from, to)) {
@@ -25,7 +27,7 @@ export function agentUsage(db: Db, edges: number[], includeBilling: boolean): Ag
     }
     row.input += Number(e.prompt);
     row.output += Number(e.output); // includes reasoning
-    // Claude normalizes chunks under one response key. Other readers may
+    // Count only when every row identifies one response. Other readers may
     // publish turn totals, deltas, or several models for one turn.
     row.requests = row.requests !== null && counters.get(agent)?.(String(e.key)) ? row.requests + 1 : null;
   }

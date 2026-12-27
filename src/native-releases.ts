@@ -265,9 +265,9 @@ export function nativeReleases(
           const { version, model, installation, build, workspace, account, tenant, expires } = r;
           return {
             id,
-            ...(listModels && {
-              setup: fingerprint([r.installation, r.file, r.build, r.version, r.home, r.signIn, r.account, r.tenant, r.workspace, r.directories]),
-            }),
+            // The same installation can have several reviewed models even
+            // when it does not support live catalog discovery.
+            setup: fingerprint([r.installation, r.file, r.build, r.version, r.home, r.signIn, r.account, r.tenant, r.workspace, r.directories]),
             ...(mode && { mode }),
             version,
             model,

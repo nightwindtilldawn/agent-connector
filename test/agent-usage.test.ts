@@ -95,3 +95,47 @@ test("Team preview never replaces a saved release, crosses setup boundaries or t
   assert.deepEqual(resolveChoice({ ...both, startup: { integration: "test", target: "second", enabled: true } }, ready).modes, ["team"]);
   assert.equal(resolveChoice({ ...both, choices: [b, { ...b, id: "collision" }] }, ready, initial.state).chosen, undefined);
 });
+
+test("Antigravity response IDs count once while generated or mixed keys stay unknown", () => {
+  const db = openDb(":memory:");
+  try {
+    const insert = db.prepare("INSERT OR REPLACE INTO events VALUES (?, 'antigravity:conv', 'antigravity', 'm', ?, 1, 2, 0, 0, 0)");
+    insert.run("antigravity:conv:r1", 10);
+    insert.run("antigravity:conv:r1", 10);
+    insert.run("antigravity:conv:r2", 11);
+    insert.run("antigravity:conv:gen17", 20);
+    const rows = agentUsage(db, [10, 20, 30], false).models.sort((a, b) => a.period - b.period);
+    assert.deepEqual(
+      rows.map((r) => r.requests),
+      [2, null],
+    );
+    assert.equal(aggregate(rows)?.requests, null);
+    assert.equal(agentUsage(db, [10, 30], false).models[0].requests, null);
+  } finally {
+    db.close();
+  }
+});
+test("An offline catalog groups models and still resolves the exact reviewed ID", () => {
+  const setup = {
+    mode: "owner" as const,
+    setup: "same",
+    qualified: true,
+    installation: "a",
+    account: "private",
+    build: "build",
+    version: "version",
+    workspace: "a",
+    tenant: "personal",
+    expires: 1,
+  };
+  const list: NativeReleaseView = {
+    provider: "Antigravity CLI",
+    revision: "r",
+    selected: null,
+    choices: ["m1", "m2"].map((model) => ({ ...setup, id: "id-" + model, model })),
+  };
+  const initial = resolveChoice(list, (c) => c.qualified);
+  assert.equal(initial.scope.length, 2);
+  assert.equal(initial.chosen, undefined);
+  assert.equal(resolveChoice(list, (c) => c.qualified, { ...initial.state, model: "m2" }).chosen?.id, "id-m2");
+});

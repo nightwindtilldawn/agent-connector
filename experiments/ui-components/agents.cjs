@@ -83,6 +83,7 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
     key("Escape");
     await wait("!document.querySelector('dialog[open]')");
     await click(button("API usage"));
+    await wait("document.querySelector('dialog[open]').innerText.includes('42% used at last reading') && document.querySelector('dialog[open]').innerText.includes('Account refresh failed')","Cached quota is marked stale");
     await shot(theme + "-usage");
     await click("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('By session type'))");
     await shot(theme + "-sessions");
@@ -115,6 +116,25 @@ module.exports = async ({ run, wait, shot, sleep, w }) => {
         if (zoom === 1 || agent === "grok") await shot(label);
       }
     }
+    w.setSize(1300,900);
+    w.webContents.setZoomFactor(1);
+    await page("claude");
+    const hook=active+".querySelector('[aria-labelledby=agent-claude-approvals]')";
+    const before=await run(hook+".getAttribute('aria-checked')");
+    await click(hook);
+    await wait(hook+".getAttribute('aria-checked')!=='"+before+"'");
+    await page("grok");
+    const go=button("Go to session");
+    await run("for(const d of "+active+".querySelectorAll('details'))d.open=true; void 0");
+    await click(go);
+    const dialogButton=text=>"[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('"+text+"'))";
+    await click(dialogButton("Keep editing"));
+    await page("claude");
+    await wait(hook+".getAttribute('aria-checked')!=='"+before+"'");
+    await page("grok");
+    await click(go);
+    await click(dialogButton("Discard changes"));
+    await wait("!document.querySelector('.modal.settings')","Guarded session navigation");
   }
   if (failures.length) throw Error(JSON.stringify(failures));
   console.log("Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");

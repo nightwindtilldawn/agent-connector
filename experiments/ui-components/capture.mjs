@@ -287,7 +287,7 @@ seedAgents(registry, [
 const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   agent,
   everyMs: 60_000,
-  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source }),
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
 const quotas = new Quotas(
   [

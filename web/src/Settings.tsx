@@ -371,7 +371,9 @@ export function SettingsDialog({
               {section === "billing" && <BillingSettings ref={guard} />}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-              {section === "agents" && <Agents guard={guard} changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
+              {section === "agents" && (
+                <Agents guard={guard} changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={(key) => leave(() => onOpenSession(key))} />
+              )}
             </div>
           </SettingsHeaderSlot.Provider>
         </div>
