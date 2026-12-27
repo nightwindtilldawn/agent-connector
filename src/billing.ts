@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { validIntegrationId } from "./agents/types.ts";
 import { accountSignals, paidLabels, threshold, type BillingView, type PaidSource, type Rule } from "./billing-types.ts";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { AgentIntegration, ReplyReceipt } from "./messaging/integration.ts";
 import type { Principal } from "./messaging/principal.ts";
@@ -108,15 +109,7 @@ export class Billing {
     this.audit = new AuditLog(db);
   }
   private atomic<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = fn();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return writeTransaction(this.db, fn);
   }
   private row(id: string) {
     const row = this.db.prepare("SELECT revision,settings FROM billing_policy WHERE provider=?").get(id) as Row | undefined;

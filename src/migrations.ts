@@ -6,6 +6,7 @@
 // version than this list knows) is refused rather than written to.
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -3449,16 +3450,11 @@ export function migrate(db: Db, migrations: Migration[] = MIGRATIONS): number[] 
   const applied: number[] = [];
   for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
     if (m.version <= current) continue;
-    db.exec("BEGIN IMMEDIATE");
-    try {
+    writeTransaction(db, () => {
       m.up(db);
       db.exec(`PRAGMA user_version = ${m.version}`);
-      db.exec("COMMIT");
-      applied.push(m.version);
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    });
+    applied.push(m.version);
   }
   return applied;
 }
