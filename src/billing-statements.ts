@@ -2,7 +2,7 @@
 // No credential or statement enters through the workbench.
 import { createHash } from "node:crypto";
 import { compareStatement, defaultTolerance, microsPerCent, type Tolerance } from "./api-routes/pricing.ts";
-import { requireSync } from "./billing-requests.ts";
+import { disputePending, requireSync } from "./billing-requests.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { writeTransaction } from "./transaction.ts";
@@ -31,11 +31,12 @@ interface PendingStatement {
   provider: string;
   through: number;
   revision: number;
+  cents: number;
 }
 const interrupted = new WeakMap<Db, Map<string, PendingStatement>>();
 
 export function gatewayBalance(db: Db, provider: string, month: string) {
-  const waiting = Array.from(interrupted.get(db)?.values() ?? []).some((s) => s.provider === provider);
+  const waiting = disputePending(db, provider) || Array.from(interrupted.get(db)?.values() ?? []).some((s) => s.provider === provider);
   const costs = db
     .prepare(`SELECT COUNT(*) AS prompts, COALESCE(SUM(g.micros) FILTER(WHERE t.month=?),0) AS micros,
     MAX(g.disputed) AS disputed FROM billing_gateway_prompts g JOIN billing_tasks t ON t.id=g.task
@@ -85,20 +86,27 @@ export class BillingStatements {
       throw Error("Invalid provider coverage.");
     compareStatement(0, cents, policy);
     const db = this.db;
-    requireSync(db);
     const key = scope + month;
     const pending = interrupted.get(db) ?? new Map<string, PendingStatement>();
     interrupted.set(db, pending);
     const prior = pending.get(key);
-    if (prior && (through < prior.through || (through === prior.through && revision < prior.revision))) throw Error("Older than interrupted statement.");
+    if (
+      prior &&
+      (through < prior.through || (through === prior.through && (revision < prior.revision || (revision === prior.revision && cents !== prior.cents))))
+    )
+      throw Error("Older than or inconsistent with interrupted statement.");
+    // Reject known replays before installing a retry barrier. There is one writer
+    // and no yield between this read and BEGIN IMMEDIATE.
+    const previous = db
+      .prepare("SELECT through,revision,reported FROM billing_current_statements WHERE provider=? AND scope=? AND month=?")
+      .get(provider, scope, month);
+    if (previous && (through < Number(previous.through) || (through === previous.through && revision <= Number(previous.revision)))) {
+      if (through === previous.through && previous.revision === revision && previous.reported === cents) return "replay";
+      throw Error("Stale or conflicting provider statement.");
+    }
+    pending.set(key, { provider, through, revision, cents });
+    requireSync(db);
     const outcome = writeTransaction(db, () => {
-      const previous = db
-        .prepare("SELECT through,revision,reported FROM billing_current_statements WHERE provider=? AND scope=? AND month=?")
-        .get(provider, scope, month);
-      if (previous && (through < Number(previous.through) || (through === previous.through && revision <= Number(previous.revision)))) {
-        if (through === previous.through && previous.revision === revision && previous.reported === cents) return "replay";
-        throw Error("Stale or conflicting provider statement.");
-      }
       const row = db
         .prepare(`SELECT COUNT(*) AS prompts, COUNT(*) FILTER(WHERE g.disputed OR
           (g.completed IS NULL AND t.charged IS NULL) OR g.completed>? OR (t.charged IS NOT NULL AND t.observed>?)) AS incomplete,
@@ -111,7 +119,6 @@ export class BillingStatements {
       const confirmed = Number(row.confirmed);
       const micros = Number(row.total) + confirmed * microsPerCent;
       const { difference, tolerance, paused } = compareStatement(Math.round(micros / microsPerCent), cents, policy);
-      pending.set(key, { provider, through, revision });
       db.prepare(`INSERT INTO billing_gateway_statements(provider,scope,month,through,revision,reported,estimated_micros,confirmed,tolerance,difference,paused)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(provider, scope, month, through, revision, cents, micros, confirmed, tolerance, difference, Number(paused));
       const result = paused ? "paused" : difference ? "adjusted" : "matched";
@@ -124,7 +131,8 @@ export class BillingStatements {
       );
       return result;
     });
-    if (outcome !== "deferred") pending.delete(key);
+    if (outcome === "deferred" && prior) pending.set(key, prior);
+    else pending.delete(key);
     return outcome;
   }
 

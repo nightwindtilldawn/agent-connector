@@ -302,3 +302,80 @@ test("rollback, post-settlement conflicts and bad statements never silently chan
   assert.equal(f.statements.record(f.statement(3)), "deferred");
   assert.equal(f.state().gateway?.budgetCents, 3);
 });
+
+test("rolled-back usage disputes block even without an open prompt and survive ordinary stops", async (t) => {
+  const f = fixture(t);
+  const id = await f.finish();
+  f.db.exec("CREATE TEMP TRIGGER deny_dispute BEFORE INSERT ON audit_log WHEN NEW.outcome='disputed' BEGIN SELECT RAISE(ROLLBACK,'offline'); END");
+  assert.equal(await f.requests.report(id, "first", usage(id, 99)), "unavailable");
+  f.db.exec("DROP TRIGGER deny_dispute");
+  f.requests.stop(id);
+  assert.equal(f.state().blocked, true);
+  assert.ok("error" in (await f.run()));
+  assert.equal(await f.requests.report(id, "first", usage(id, 99)), "conflict");
+  assert.equal(f.state().blocked, true);
+  assert.equal(f.db.prepare("SELECT disputed FROM billing_gateway_prompts WHERE task=?").get(id)?.disputed, 1);
+});
+
+for (const early of [true, false])
+  test("failed statement binds amount through retry, early failure " + early, async (t) => {
+    const f = fixture(t);
+    await f.finish();
+    const s = f.statement(60);
+    f.db.exec(early ? "PRAGMA synchronous=NORMAL" : "CREATE TEMP TRIGGER fail_report BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ROLLBACK,'offline'); END");
+    assert.throws(() => f.statements.record(s));
+    f.db.exec(early ? "PRAGMA synchronous=FULL" : "DROP TRIGGER fail_report");
+    const other = new Billing(f.db);
+    assert.throws(() => other.statements.record({ ...s, cents: 2 }));
+    assert.equal(f.state().blocked, true);
+    assert.ok("error" in (await f.run()));
+    assert.equal(other.statements.record(s), "paused");
+    assert.equal(f.state().blocked, true);
+    assert.equal(other.statements.record({ ...s, revision: 1, cents: 2 }), "matched");
+    assert.equal(f.state().blocked, false);
+  });
+
+for (const late of [true, false])
+  test("UTC rollover holds a prompt completed in February, late usage " + late, async (t) => {
+    const f = fixture(t);
+    t.mock.timers.setTime(Date.UTC(2026, 1, 1) - 5);
+    const id = await f.open();
+    await f.requests.forward(attempt(id), current, send);
+    if (late) t.mock.timers.setTime(Date.UTC(2026, 1, 1) + 5);
+    assert.equal(await f.requests.report(id, "first", usage(id)), "counted");
+    if (!late) t.mock.timers.setTime(Date.UTC(2026, 1, 1) + 5);
+    assert.equal(await f.requests.complete(id, 1), "blocked");
+    assert.equal(f.state().reserved, 10);
+    assert.ok("error" in (await f.run()));
+  });
+
+test("automatic discrepancy recovery cannot undo a desktop owner pause or spend past the monthly stop", async (t) => {
+  const f = fixture(t, 20);
+  await f.finish();
+  assert.equal(f.statements.record(f.statement(60)), "paused");
+  const revision = f.billing.view([]).revision;
+  assert.equal(
+    f.billing.change({ kind: "user" }, { provider, revision, rule: { mode: "subscription", sources: [], taskCents: 10, monthlyCents: 20, stopPercent: 80 } }, [
+      f.adapter,
+    ]),
+    undefined,
+  );
+  let next = f.statement(2);
+  const stop = f.statements.schedule(async () => [next], { intervalMs: 1000 });
+  t.after(stop);
+  await setImmediate();
+  assert.equal(f.state().gateway?.paused, false);
+  assert.equal(f.state().override?.mode, "subscription");
+  assert.ok("error" in (await f.run()));
+  f.authorize();
+  next = f.statement(60);
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(f.state().gateway?.paused, true);
+  next = f.statement(16);
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(f.state().gateway?.paused, false);
+  assert.equal(f.state().gateway?.budgetCents, 16);
+  assert.ok("error" in (await f.run()));
+});

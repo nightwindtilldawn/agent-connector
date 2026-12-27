@@ -32,6 +32,12 @@ const dispatches = new WeakMap<Db, Map<string, number>>();
 // wrapper until the monitor sees a committed stop or settlement. On restart, recovery stops
 // all unfinished prompts before the first admission, including any whose stop rolled back.
 const stops = new WeakMap<Db, Set<string>>();
+// Completed tasks have no running monitor to retry a rolled-back dispute.
+// A normal stop or a new Billing wrapper must never clear that evidence.
+const disputes = new WeakMap<Db, Map<string, string>>();
+export function disputePending(db: Db, provider: string) {
+  return Array.from(disputes.get(db)?.values() ?? []).includes(provider);
+}
 export function pendingStops(db: Db) {
   let pending = stops.get(db);
   if (!pending) {
@@ -165,6 +171,9 @@ export class BillingRequests {
     const parent = this.parent(task);
     if (parent?.completed != null) {
       if (reason === "conflicting usage" || reason === "invalid usage") {
+        const pending = disputes.get(this.db) ?? new Map<string, string>();
+        disputes.set(this.db, pending);
+        pending.set(task, parent.provider);
         this.db.prepare("UPDATE billing_gateway_prompts SET disputed=1 WHERE task=?").run(task);
         this.audit.record(system, "billing-request", task, "disputed", reason);
       }
@@ -328,6 +337,14 @@ export class BillingRequests {
       else if (!parent.tariff && (estimate >= parent.stop_at || charged + estimated >= threshold(rule.monthlyCents, rule.stopPercent)))
         this.pause(task, "stop threshold");
       return "counted";
+    }).then((result) => {
+      if (
+        (result === "conflict" || result === "invalid") &&
+        disputes.get(this.db)?.has(task) &&
+        this.db.prepare("SELECT 1 FROM billing_gateway_prompts WHERE task=? AND disputed=1").get(task)
+      )
+        disputes.get(this.db)?.delete(task);
+      return result;
     });
   }
 
@@ -339,6 +356,8 @@ export class BillingRequests {
       const rows = this.snapshot(task);
       if (requests !== rows.requests || rows.pending) return "blocked";
       if (parent.completed !== null) return "replay";
+      const completed = Date.now();
+      if (parent.month !== new Date(completed).toISOString().slice(0, 7)) return this.pause(task, "month ended");
       if (
         dispatches.get(this.db)?.has(task) ||
         parent.stopping ||
@@ -350,7 +369,7 @@ export class BillingRequests {
         return "blocked";
       const totals = this.db.prepare("SELECT COUNT(*) AS n,SUM(micros) AS cost FROM billing_gateway_usage WHERE task=?").get(task)!;
       if (totals.n !== requests || !Number.isSafeInteger(totals.cost)) return "blocked";
-      this.db.prepare("UPDATE billing_gateway_prompts SET completed=?,micros=? WHERE task=? AND completed IS NULL").run(Date.now(), totals.cost, task);
+      this.db.prepare("UPDATE billing_gateway_prompts SET completed=?,micros=? WHERE task=? AND completed IS NULL").run(completed, totals.cost, task);
       this.audit.record(system, "billing-request", task, "provisional", JSON.stringify({ tariff: parent.tariff, requests, estimatedMicros: totals.cost }));
       return "provisional";
     });
