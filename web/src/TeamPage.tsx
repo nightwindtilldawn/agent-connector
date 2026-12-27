@@ -116,6 +116,7 @@ import {
   streamName,
   type StreamRow,
   streamRows,
+  runProgress,
   type TaskAct,
   taskActs,
   taskState,
@@ -1497,8 +1498,8 @@ export function NewStream({
 /** How far the run's tasks are, for all of it and for each workstream, with each one's tasks on request. */
 function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow[]; seeTask: (task: string) => void }) {
   const [all, ...streams] = rows;
-  const counted = (t: TeamTask) => !t.moved && t.column !== "cancelled";
-  const loose = data.tasks.filter((t) => counted(t) && t.workstream === null);
+  const loose = data.tasks.filter((t) => t.workstream === null);
+  const unplaced = runProgress(loose);
   const list = (tasks: TeamTask[]) => (
     <ul className="team-progress-tasks">
       {tasks.map((t) => {
@@ -1521,7 +1522,9 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
       {all.total === 0 ? (
         <p className="team-meta">
           {data.run
-            ? `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
+            ? data.run.state === "ended"
+              ? "This run ended without tasks."
+              : `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
             : data.organization
               ? "No run yet. Tasks outside a run are followed in Plan, in the Workbench."
               : "No run yet, so there are no tasks to follow."}
@@ -1535,15 +1538,16 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
             </span>
           </div>
           <ProgressBar value={all.done} max={all.total} label={`Tasks done: ${all.done} of ${all.total}`} tone={all.done === all.total ? "success" : "info"} />
+          {all.exceptions && <p className="team-meta">{all.exceptions}. Only tasks done at their approved revision in this project count toward completion.</p>}
           {streams
             .filter((r) => r.total > 0)
             .map((r) => (
               <Disclosure key={r.id} summary={r.name} meta={`${r.done} of ${r.total}`} className="team-progress-stream">
-                {list(tasksIn(data, r.id).filter(counted))}
+                {list(tasksIn(data, r.id))}
               </Disclosure>
             ))}
           {loose.length > 0 && (
-            <Disclosure summary="No workstream" meta={`${loose.filter((t) => t.column === "done").length} of ${loose.length}`} className="team-progress-stream">
+            <Disclosure summary="No workstream" meta={`${unplaced.done} of ${unplaced.total}`} className="team-progress-stream">
               {list(loose)}
             </Disclosure>
           )}
@@ -2126,7 +2130,13 @@ export function Tasks({
         </>
       ) : (
         <EmptyState>
-          {data.run ? "No tasks here yet. They are created when you approve a plan." : data.organization ? "No run yet." : "No run yet, so no tasks."}
+          {data.run
+            ? data.tasks.length || data.run.state === "ended"
+              ? "No tasks here in this run."
+              : "No tasks here yet. They are created when you approve a plan."
+            : data.organization
+              ? "No run yet."
+              : "No run yet, so no tasks."}
           {data.organization && " This lists a run's tasks. Those outside a run are in Plan, in the Workbench."}
         </EmptyState>
       )}

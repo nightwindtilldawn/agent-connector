@@ -21,6 +21,7 @@ import {
   reportWords,
   runEvent,
   runOpen,
+  runProgress,
   sessionName,
   sessionOf,
   sessionParts,
@@ -170,13 +171,15 @@ const presence = (s: TeamSession): Presence =>
 export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE): RosterInput {
   const rows = streamRows(data);
   const row = (id: Filter) => rows.find((r) => r.id === id);
-  const live = (data.streams?.flatMap((s) => s.tasks) ?? data.tasks).filter((t) => !t.moved && t.column !== "cancelled");
+  const members = data.streams?.flatMap((s) => s.tasks) ?? data.tasks;
+  // Who is named for a task is separate from whether it counts as done.
+  const live = members.filter((t) => !t.moved && t.column !== "cancelled");
   // A task that was claimed is said to be worked on once its session has reported on it, as in its own row.
   const reported = (id: string) => live.some((t) => t.id === id && hasReported(data, t));
   const workstreams = data.workstreams
     .filter((w) => !w.archived || row(w.id) !== undefined || kept.has(w.id) || data.streams?.some((s) => s.scope === w.id && s.run))
     .map((w): RosterWorkstream => {
-      const tasks = live.filter((t) => t.workstream === w.id);
+      const { total, done, blocked, review, note: summary } = runProgress(members.filter((t) => t.workstream === w.id));
       const counted = row(w.id);
       const active = data.streams?.find((s) => s.scope === w.id)?.run;
       const note = data.streams
@@ -186,8 +189,8 @@ export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE
             ? "Ended"
             : active.state === "paused"
               ? "Paused"
-              : tasks.length
-                ? `${tasks.filter((t) => t.column === "done").length} of ${tasks.length} done`
+              : total
+                ? summary
                 : active.latestPlan?.state === "proposed"
                   ? "Plan waiting"
                   : "Running"
@@ -197,12 +200,7 @@ export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE
         name: w.name,
         purpose: w.purpose,
         hiddenFromAgents: w.hiddenFromAgents,
-        tasks: {
-          total: tasks.length,
-          done: tasks.filter((t) => t.column === "done").length,
-          blocked: tasks.filter((t) => t.column === "blocked").length,
-          review: tasks.filter((t) => t.proposal && t.column !== "done").length,
-        },
+        tasks: { total, done, blocked, review },
         note: w.archived ? `${note} · archived` : note,
         needs: data.streams?.find((s) => s.scope === w.id)?.attention.length ?? counted?.needs ?? needs(data, w.id).length,
       };

@@ -132,13 +132,13 @@ test("the left column: every workstream with its progress and what needs the own
     r.workstreams.map((w) => [w.name, w.note, w.needs]),
     [
       ["Login fixes", "0 of 3 done, 2 in review", 3],
-      ["Mobile app", "0 of 3 done, 1 blocked, 1 in review", 4],
+      ["Mobile app", "0 of 3 done, 1 blocked, 1 in review, 1 changed after approval", 4],
       ["Docs cleanup", "1 of 1 done", 0],
       // A workstream without a task of the run is listed all the same.
       ["Pricing ideas", "No tasks in this run", 0],
     ],
   );
-  assert.deepEqual(r.all, { note: "1 of 7 done, 1 blocked, 3 in review", needs: 7, done: 1, total: 7 });
+  assert.deepEqual(r.all, { note: "1 of 7 done, 1 blocked, 3 in review, 1 changed after approval", needs: 7, done: 1, total: 7 });
   assert.deepEqual(
     r.groups.map((g) => [g.name, g.sessions.map((s) => [s.session, s.role, s.activity, s.state])]),
     [

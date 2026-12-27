@@ -26,7 +26,7 @@ import {
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, runProgress, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -673,7 +673,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
             if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
           }
           if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
-          if (scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks)) attention.push("Task decision");
+          if (scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) || (latest && latest.state !== "ended" && runProgress(scopeTasks).exceptions))
+            attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })
       : undefined,
