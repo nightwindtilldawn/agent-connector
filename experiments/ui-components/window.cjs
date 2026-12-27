@@ -108,7 +108,7 @@ app
       return app.exit(0);
     }
     if(process.env.UI_PREVIEW_AGENTS){
-      await require("./agents.cjs")({run,wait,shot,sleep,w,holdHooks,releaseHooks});
+      await require("./agents.cjs")({run,wait,shot,sleep,w,holdHooks,releaseHooks,failRead:path=>{failing=path}});
       return app.exit(0);
     }
     const failures = [];

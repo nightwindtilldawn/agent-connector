@@ -270,7 +270,9 @@ export function SettingsDialog({
         // cancels itself and consumes the key. Only the next Escape closes Settings.
         if (tooltipOpen() || e.defaultPrevented) return;
         e.preventDefault();
-        close();
+        const back = dialog.current?.querySelector<HTMLButtonElement>(".agent-pane:not([hidden]) [data-usage-back]");
+        if (back) back.click();
+        else close();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
         const items = [

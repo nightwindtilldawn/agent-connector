@@ -1,6 +1,6 @@
 /* Keep the outer Settings tabs and header. The inner rail reflows independently. */
 .modal-backdrop:has(.agent-workspace){place-items:center;padding:var(--space-4)}
-.modal.settings:has(.agent-workspace){width:min(1112px,calc(100vw - 32px));height:min(754px,calc(100dvh - 36px))}
+.modal.settings:has(.agent-workspace){width:min(1200px,calc(100vw - 32px));height:min(826px,calc(100dvh - 36px))}
 .settings-panel:has(.agent-workspace){padding:0;scrollbar-gutter:auto;overflow:hidden}
 .agent-workspace{height:100%;display:grid;grid-template-columns: minmax(180px,24%) minmax(0,1fr);grid-template-rows:minmax(0,1fr);color:var(--color-fg-primary);background:var(--color-bg-surface);font-size:var(--font-size-lg);line-height:var(--line-height-normal)}
 .agent-nav{display:flex;flex-direction:column;overflow:auto;gap:var(--space-1);padding:var(--space-7) var(--space-3);background:var(--color-bg-sidebar);border-right:1px solid var(--color-border-subtle)}
@@ -44,7 +44,7 @@
 .agent-stack .agent-logo{padding:var(--space-0-5);box-sizing:content-box;background:var(--color-bg-surface);border-radius:50%;margin-left:calc(-1 * var(--space-1))}
 .agent-check{display:grid;place-items:center;margin-left:auto;width:var(--icon-size-md);height:var(--icon-size-md);flex:none;border:1px solid var(--color-border-control);border-radius:50%}
 .agent-source[aria-pressed=true] .agent-check{background:var(--color-accent-fill);color:var(--color-accent-on);border-color:transparent}
-.agent-fields{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.agent-session-info svg{transform:translateY(1px)}
 .agent-fields>div{display:flex;flex-direction:column;gap:var(--space-1-5);min-width:0}
 .agent-fields strong{display:flex;align-items:center;min-height:var(--control-height-sm)}
 .agent-read,.agent-fields .ui-picker{display:flex;align-items:center;min-height:46px;border-radius:var(--radius-lg);font-size:var(--font-size-lg);padding:var(--space-2) var(--space-3);font-weight:var(--font-weight-regular)}
@@ -56,8 +56,9 @@
 .agent-usage.ui-button .agent-trend,.agent-trend{height:auto;width:100%;max-height:96px;color:var(--color-accent-fg);grid-column:2}
 .agent-usage span:nth-last-child(4){grid-column:3}
 .agent-missing{margin-top:calc(-1 * var(--space-4))}
-.agent-report,.agent-usage-line{display:flex;flex-direction:column;gap:var(--space-3);overflow-wrap:anywhere}
-.agent-usage-line{gap:var(--space-1);padding-block:var(--space-2);border-bottom:1px solid var(--color-border-subtle)}
+.agent-report{display:flex;flex-direction:column;gap:var(--space-3);overflow-wrap:anywhere}
+/* Notices, field feedback and closed dialogs can follow the last setting. */
+.agent-body>.ui-row:has(~ .agent-details):not(:has(~ .ui-row)){border-bottom:0;padding-bottom:0}
 .agent-details{border-top:1px solid var(--color-border-subtle);padding-top:var(--space-3)}
 .agent-body .agent-details>summary{width:100%;font-size:var(--font-size-lg);font-weight:var(--font-weight-semibold)}
 .agent-details>summary svg:last-child{margin-left:auto}
@@ -79,8 +80,10 @@
 .agent-stack .agent-logo:not(:first-child){display:none}
 .agent-usage.ui-button{grid-template-columns:repeat(3,minmax(0,1fr)) auto}
 .agent-usage>span:first-child,.agent-usage .agent-trend{grid-row:1}
-.agent-usage .agent-trend{grid-column:2/4;max-height:32px}
-.agent-usage span:nth-last-child(4){grid-column:auto}
+.agent-usage.ui-button .agent-trend{grid-column:3;max-height:32px}
+.agent-usage span:nth-last-child(4){grid-column:1;grid-row:2}
+.agent-usage>span:nth-last-child(-n+4) strong{font-size:var(--font-size-md)}
+.agent-usage>span:first-child{grid-column:1/3}
 .agent-usage svg:last-child{grid-column:4;grid-row:1/3}
 .agent-footer{padding-block:var(--space-2);min-height:0}
 .agent-footer>.ui-card-help{display:none}
