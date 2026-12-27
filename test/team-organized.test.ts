@@ -123,7 +123,6 @@ const pages = (w: OrganizeWorld) => {
       [],
       Date.now(),
       [],
-      undefined,
       ((await get("/api/v1/working-state/organization")) as AutomaticPlaces).places,
     );
     for (const s of org.sessions) {

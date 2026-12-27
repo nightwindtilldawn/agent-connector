@@ -72,7 +72,6 @@ rehearse("Auto: every session that belongs somewhere is there, with no act of th
     [],
     Date.now(),
     [],
-    undefined,
     w.organizer.places().places,
   );
   for (const s of v.sessions) assert.equal(page.placementOf(s.session).stream ?? null, s.place.workstream, s.session);

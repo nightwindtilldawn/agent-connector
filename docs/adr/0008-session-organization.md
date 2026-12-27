@@ -1,6 +1,6 @@
 # ADR 0008 · Session organization: agents say what a session is for, Agent Connector decides what happens with it
 
-**Direction approved by the owner on 25 December 2026, with twelve revisions that this version makes. Integrated through #291 and off by default. Deployment is a separate decision.** It is a part of Team ([ADR 0007](0007-team-coordination-loop.md)), built on the [workstreams of W1 to W6](../workbench-workstreams-and-board-transition.md). It replaces the transport and timing qualification of [A1 to A5](../ongoing-initiative-organization.md).
+**Authoritative for automatic session organization.** The owner approved this direction on 25 December 2026 and retirement of [A1 to A5](../ongoing-initiative-organization.md) on 27 December. Team ([ADR 0007](0007-team-coordination-loop.md)) and the Workbench share the same [workstreams](../workbench-workstreams-and-board-transition.md). [#290](https://github.com/nightwindtilldawn/agent-connector/pull/290) and [#291](https://github.com/nightwindtilldawn/agent-connector/pull/291) introduced the Organizer. Organization stays off by default.
 
 **The goal:** the owner doesn't sort sessions into workstreams by hand. Agent Connector keeps a project organized, shows it in Team and in the Workbench alike, and steps back wherever the owner placed something.
 
@@ -27,20 +27,18 @@ One more per-project setting, `organize`, beside `team`: `off` (the default), `s
 | Workstreams W1 to W6 | Names, revision, archive, owner choices, checkout matches, audit | Reused. The owner's choice and a checkout match end an automatic place by trigger |
 | Suggest grouping (#161) | The owner starts it, picks rows, undoes them. Needs every task in one workstream and no live work | Kept as it is. Its evidence idea (tasks held, reviews never decide) is the one used here |
 | Name reservations (migration 32) | Every name a project ever used, by a normalized key | Reused for duplicates |
-| `initiative_associations`, `_proposals`, `_suppression` | Written by no engine that ever ran. Their triggers refuse the archive of a workstream with a place in it, and hold a session off after any change of its place | Not used: both rules are against what the owner asked for. One table replaces the three |
-| A1 to A5: discovery, admission, intake, publications, the 1,000 ms release | Never wired | Not used. Their removal waits until this is verified, and for the owner's word |
+| Schema 32 proposals, associations and suppression | The experimental harness could leave records even when the project or its sessions disappeared | Keep the original records, triggers, protections and an owner recovery path. Current places use their own table |
+| A1 to A5 discovery, admission, intake, publications and timing | Normal engine startup never connected them | Retired with their [experiments and fixtures](../../experiments/initiative-archive.md) |
 
 ## Compatibility boundaries
 
-Use `Organizer` in `src/compose.ts` and the working-state organization routes in `src/server.ts` for current placement. Check a session's project and the owner's manual placement before acting. When an older engine lacks organization data, the Workbench still uses the owner's layout.
+- `Organizer` in `src/compose.ts` owns automatic placement. The working-state organization routes serve the owner. Team and the Workbench apply the same precedence in `src/session-place.ts`. The Workbench uses its existing layout if the engine supplies no automatic places. Earlier associations never participate in that calculation.
+- Keep the disabled-service response for older clients. An authenticated GET of `/api/v1/workbench/workstreams/initiative` returns `200 null`. Decision and settings writes return 404. Current pages make no inbox probe. No service can be injected to accept a proposal, publish names or grant access.
+- The owner can read [Earlier decisions](../session-organization.md#earlier-decisions) through `GET /api/v1/workbench/workstreams/earlier`. The normal snapshot carries only an optional presence flag. History follows the receipt and original registration, independent of the current project, agent, live grant and Team mode. The old in-memory grant cannot survive restart. Closing a pending proposal records expiry, without inferring approval or a decline.
+- `resolve-earlier` uses Workstreams' existing owner write, revision, preview fingerprint, audit and rollback. Detaching an association preserves the original suppression trigger. Reset requires an ended association or a declined proposal and affects only that session in the original registration. No background process changes old decisions.
+- Migration 32 and Workstreams share `src/workstream-reservations.ts` and the frozen `src/workstream-name.ts` key. Keep aliases, ambiguous keys, archived spellings, publication and receipt history, and the archive, displacement, import, grouping and undo protections. No schema changes. A rollback returns to the older disabled inbox, so use a build with the history reader to inspect or resolve earlier records again.
 
-| Consumer | What to preserve |
-|---|---|
-| `experiments/initiative-decisions/run.mjs` | The harness injects `initiativeIntake` for the earlier initiative inbox and settings. Normal startup omits it. The inbox probe returns `null` and a decision POST returns 404 without it. |
-| `web/src/Workbench.tsx`, `workspace.ts`, `InitiativePanel.tsx` and `InitiativeSettings.tsx` | The old inbox is optional. A null response stops the probe. Keep this compatibility separate from automatic placements and their undo history. |
-| `src/workstreams.ts`, `src/initiative-names.ts` and migration 32 | Preserve historical names, associations, pending proposals, suppression and protection on existing ledgers. Archive, manual placement and undo must still respect them. |
-
-Removing the earlier discovery, admission, intake or publication paths requires an owner decision after verifying the replacement. Review the optional routes, UI and harness together before removal. Keep the name reservations and migration history. Run the initiative ledger and intake, workstreams and organization fixtures against empty, populated and mixed histories.
+Verify with `test/workstream-history.test.ts`, `test/workstreams.test.ts`, `test/grouping-engine.test.ts`, `test/organize-page.test.ts` and `test/team-organized.test.ts`.
 
 ## Team shows the whole project (M1)
 
@@ -180,15 +178,9 @@ The order, the same in the Workbench and in Team:
 
 **A replaced folder.** The setting is stored with the folder's identity. When another folder stands at that path, `organize` turns off and the automatic places end. While the identity can't be read, nothing is done. Turning it on again is a new decision by the owner about the project as its board stands then, earlier tasks included.
 
-## One run at a time is a separate limit
+## Organization and execution scope
 
-Team allows one open run in a project (`src/team-runs.ts`), and a plan names one workstream (ADR 0007). Session organization doesn't depend on either and changes neither:
-
-- It covers every workstream of the project at once, with a run open or not.
-- The leader can organize sessions of all workstreams while its run works in one.
-- An independent session's place never makes it a part of the run, and spends none of its turns.
-
-What the limit still means: work in several workstreams at once can be seen and organized in Team, but only one of them can be driven by a run. Lifting that is an execution change for the Team engine, and isn't proposed here.
+Organization covers the project, including sessions outside a run. Under [independent workstreams](../team-workstream-verification.md) several runs can be open at once. Placing a session never enrolls it in a run, assigns a leader, spends a turn or changes which run owns a task. The same holds in single-run mode.
 
 ## Storage
 

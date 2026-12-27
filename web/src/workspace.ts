@@ -42,10 +42,9 @@ export interface Layout {
 /** Where a top session is shown: a workstream ("" for a chosen Unassigned), else a project's general group, else Unassigned. */
 export interface Placement {
   /** What decided it: the owner, a verified checkout, current work, session organization, the folder, board records, or nothing. */
-  source: "choice" | "match" | "work" | "automatic" | "initiative" | "folder" | "records" | "none";
+  source: "choice" | "match" | "work" | "automatic" | "folder" | "records" | "none";
   /** The place session organization gave it, which can be undone. */
   automatic?: AutomaticPlace;
-  origin?: "owner" | "join";
   stream?: string;
   project?: string;
 }
@@ -151,7 +150,6 @@ export function workspace(
   now = Date.now(),
   /** Projects the owner keeps guidelines for, which stay reachable whatever else is known of them. */
   guided: string[] = [],
-  initiative?: { revision: number; associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[] },
   /** What session organization placed by itself (docs/adr/0008-session-organization.md). */
   organized: readonly AutomaticPlace[] = [],
 ) {
@@ -340,7 +338,7 @@ export function workspace(
   const rootOf = (s: Listed) => ancestorsOf(tree, s.key).at(-1) ?? s.key;
   const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
   const choices = new Map((shared?.sessions ?? []).flatMap((c) => (c.applies ? [[c.session, c.target] as const] : [])));
-  const associations = new Map((shared && initiative?.revision === shared.revision ? initiative.associations : []).map((a) => [a.session, a]));
+
   const automatics = new Map((shared ? organized : []).map((p) => [p.session, p]));
   const matches = new Map((shared?.matches ?? []).flatMap((m) => (m.applies ? [[m.session, m.workstream] as const] : [])));
   /** The owner's own choice for a top session, or undefined: it is placed automatically. */
@@ -378,19 +376,6 @@ export function workspace(
       recorded: names,
     });
     if (place.source === "automatic") return { ...place, source: "automatic", automatic };
-    if (place.source !== "folder") return place;
-    const fact = associations.get(key);
-    const subject = people.get(key);
-    if (
-      home &&
-      fact &&
-      subject &&
-      rootOf(subject) === key &&
-      home === fact.project &&
-      !assignments.get(key)?.size &&
-      streams.some((s) => s.id === fact.stream && s.project === home && !s.archived)
-    )
-      return { source: "initiative", stream: fact.stream, origin: fact.origin };
     return place;
   };
   /**
