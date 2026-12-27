@@ -4,9 +4,22 @@
 // board. What is shown, and how a report against an earlier revision is worded, is decided in report-view.ts.
 import type { CompletionReport, ProgressReport, TaskEvidence } from "../../src/api-types.ts";
 import { MarkdownLine } from "./markdown.tsx";
-import { completionReportView, progressReportView, type ReportedTask } from "./report-view.ts";
+import { completionReportView, progressReportView, type ReportedTask, type ReportView as Report } from "./report-view.ts";
 
 type Reported = { progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] };
+
+export function ReportedChecks({ lines }: { lines: Report["verification"] }) {
+  return (
+    <ul className="board-reported">
+      {lines.map((v) => (
+        <li key={v.position}>
+          {v.scope && <span>{v.scope} · </span>}
+          <MarkdownLine text={v.what} /> · <strong>{v.result}</strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ReportView({ task, ...reported }: { task: ReportedTask } & Reported) {
   const view = "progress" in reported ? progressReportView(reported.progress, task) : completionReportView(reported.completion, task, reported.evidence);
@@ -58,13 +71,7 @@ export function ReportView({ task, ...reported }: { task: ReportedTask } & Repor
       {view.verification.length > 0 && (
         <>
           <div className="board-meta">What the agent says it ran. Agent Connector ran none of it:</div>
-          <ul className="board-reported">
-            {view.verification.map((v) => (
-              <li key={v.position}>
-                <MarkdownLine text={v.what} />: <strong>{v.result}</strong>
-              </li>
-            ))}
-          </ul>
+          <ReportedChecks lines={view.verification} />
         </>
       )}
       {view.limitations && (

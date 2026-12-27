@@ -2008,6 +2008,37 @@ test("setting a run's task to Done in Plan says first that its run found somethi
   }
 });
 
+test("an approved proposal with a failed check shows both accounts at the owner's decision", async () => {
+  const s = await started("failed", one());
+  try {
+    const at = Date.now();
+    const claim = await s.accept("auth", "reset");
+    const verification = [{ criterion: 0, what: "Delivery test", result: "failed" }];
+    const criteria = [0, 1].map((index) => ({ index, status: "met", evidence: [0] }));
+    const sent = await s.world.call("auth", "report_progress", {
+      claim,
+      proposal: {
+        revision: 1,
+        evidence: [{ label: "tests", ref: "delivery" }],
+        report: { revision: 1, criteria, verification },
+      },
+    });
+    assert.equal(sent.ok, true);
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    const data = await s.page();
+    const task = s.task(data, "reset");
+    const work = data.taskStates![s.id("reset")];
+    assert.deepEqual(s.needsOf(data, "reset"), ["confirm"]);
+    assert.match(whyYours(data, task).join(" "), /failed check/);
+    assert.deepEqual(work.proposal?.verification, verification);
+    assert.equal(work.reviews.find((r) => r.counts)?.summary, "Looked.");
+    assert.equal(work.completed, null);
+  } finally {
+    await s.world.stop();
+  }
+});
+
 test("an approval that can never complete its task says why, and what does", async () => {
   // Proposed without a report.
   const bare = await started("bare", one());

@@ -73,7 +73,7 @@ function notedOf(t: BoardTask): Map<number, CriterionClaim> {
 }
 
 /** The run's latest verdict that counts now, by the engine's own word: one given before the owner changed the reviewer doesn't. */
-const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
+export const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
 const pendingOf = (w: TeamTaskView) => (w.proposal?.state === "pending" ? w.proposal : null);
 const claimOf = (w: TeamTaskView) => (w.claim?.state === "active" ? w.claim : null);
 

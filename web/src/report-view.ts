@@ -65,12 +65,19 @@ export interface ReportView {
   criteria: ReportLine[];
   next: string | null;
   /** What the agent says it ran, in the report's order. Two entries may read the same, so each keeps its position. */
-  verification: Array<{ position: number; what: string; result: string }>;
+  verification: Array<{ position: number; what: string; result: string; scope?: string }>;
   limitations: string | null;
 }
 
 /** A status or result as the card words it. */
 const worded = (value: string) => value.replaceAll("-", " ");
+
+export function verificationLines(checks: CompletionReport["verification"]): ReportView["verification"] {
+  return (checks ?? []).map((v, position) => {
+    const scope = v.exploratory ? "Exploratory" : v.criterion !== undefined ? "Criterion " + (v.criterion + 1) : null;
+    return { position, what: v.what, result: worded(v.result), ...(scope && { scope }) };
+  });
+}
 /** Criteria in the acceptance list's order, however the agent ordered them. */
 const inListOrder = <T extends { index: number }>(criteria: readonly T[]) => [...criteria].sort((a, b) => a.index - b.index);
 
@@ -134,7 +141,7 @@ export function completionReportView(report: CompletionReport, task: ReportedTas
       note: c.note ?? null,
     })),
     next: null,
-    verification: (report.verification ?? []).map((v, position) => ({ position, what: v.what, result: worded(v.result) })),
+    verification: verificationLines(report.verification),
     limitations: report.limitations ?? null,
   };
 }

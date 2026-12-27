@@ -96,7 +96,16 @@ import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type OfferRow, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
-import { agentText, completionReport, progressReport, REPORT_LIMITS, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
+import {
+  agentText,
+  completionReport,
+  failedAcceptance,
+  progressReport,
+  REPORT_LIMITS,
+  ReportError,
+  storedCompletionReport,
+  storedProgressReport,
+} from "./working-reports.ts";
 import { evidenceWith, TASK_LIMITS, TaskError, taskInput, type WorkingState } from "./working-state.ts";
 
 export { OVERSEE_LIMITS };
@@ -2020,7 +2029,11 @@ export class WorkClaims {
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
         ...(proposalId && {
           proposal: proposalId,
-          awaiting: this.team.byRule(task.id) ? "an approving review, or the owner's confirmation" : "the owner's confirmation",
+          awaiting: !this.team.byRule(task.id)
+            ? "the owner's confirmation"
+            : completionOf && failedAcceptance(completionOf)
+              ? "a corrected proposal and fresh review, or the owner's confirmation, because verification failed"
+              : "an approving review, or the owner's confirmation",
         }),
       };
     });

@@ -190,6 +190,30 @@ test("a met criterion points into the proposal's own evidence; a not-applicable 
   assert.equal("note" in withFirst(met(0, { note: null }))().criteria[0], false);
 });
 
+test("verification may identify a criterion or be exploratory, never both", () => {
+  const verify = (extra: Record<string, unknown>) => () =>
+    completionReport(completion({ verification: [{ what: "check", result: "failed", ...extra }] }), PROPOSAL, ACCEPTANCE);
+  for (const invalid of [
+    { criterion: 0, exploratory: true },
+    { criterion: -1 },
+    { criterion: ACCEPTANCE.length },
+    { criterion: "0" },
+    { exploratory: "true" },
+    { exploratory: false },
+    { exploratory: null },
+  ])
+    refused(verify(invalid));
+  for (const fields of [{ criterion: 0 }, { exploratory: true }]) {
+    const report = verify(fields)();
+    assert.deepEqual(report.verification, [{ what: "check", result: "failed", ...fields }]);
+    assert.deepEqual(storedCompletionReport(JSON.stringify(report)), report);
+  }
+  assert.equal(
+    storedCompletionReport(JSON.stringify({ ...verify({})(), verification: [{ what: "check", result: "failed", criterion: 0, exploratory: true }] })),
+    null,
+  );
+});
+
 test("verification, limitations and summary of a completion report stay within their bounds", () => {
   const withChange = (change: Record<string, unknown>) => () => completionReport(completion(change), PROPOSAL, ACCEPTANCE);
   const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ what: `check ${i}`, result: "passed" }));
