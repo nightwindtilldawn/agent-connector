@@ -694,6 +694,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   const SERVER = relay?.server.name ?? "agent_connector";
   const FULL = NAME + " already has " + MAX_WAITING + " messages waiting.";
 
+  const pendingActive = (id: string, messageId: string) =>
+    id === info.sessionId && pipe.open && (active?.messageId === messageId || waiting.some((m) => m.id === messageId));
   const delivery: Delivery = {
     maxChars: LONGEST_TEXT,
     availability: (id) =>
@@ -720,12 +722,13 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       }
       return { state: "queued", receipt: message.id };
     },
+    pendingActive,
     observe(id, { id: messageId, receipt }) {
       if (id !== info.sessionId || receipt !== messageId) return "unknown";
       if (received.has(messageId)) return "observed";
       const reason = unsent.get(messageId);
       if (reason) return { failed: reason };
-      return pipe.open && (active?.messageId === messageId || waiting.some((m) => m.id === messageId)) ? "pending" : "unknown";
+      return pendingActive(id, messageId) ? "pending" : "unknown";
     },
     turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
   };

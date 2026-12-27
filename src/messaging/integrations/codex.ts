@@ -186,6 +186,10 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       const open = (deps.turnOpen ?? codexTurnOpen)(file);
       return open === null ? "unknown" : open;
     },
+    // A queued next message can be waiting for a genuine long turn. A receipt without a live turn is bounded.
+    pendingActive(thread) {
+      return this.turnActive?.(thread) === true;
+    },
     observe(thread, message) {
       const file = threadFile(db, thread);
       if (!file) return "unknown";

@@ -162,6 +162,10 @@ export interface Delivery {
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
+  /** How long a pending observation alone can keep a handoff in flight. Defaults to one hour, capped at one day. */
+  pendingTimeoutMs?: number;
+  /** Fresh evidence that an overdue handoff is still waiting on a live operation. A queue receipt alone is insufficient. */
+  pendingActive?(sessionId: string, id: string, now: number): boolean;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
   replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
