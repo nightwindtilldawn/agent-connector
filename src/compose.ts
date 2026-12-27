@@ -35,9 +35,9 @@ import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
-import { headlessRuns } from "./headless-runs.ts";
-import { teamReport } from "./team-report.ts";
-import { teamReportTool } from "./team-coordinator.ts";
+import { HEADLESS_SCAN, headlessRuns } from "./headless-runs.ts";
+import { type ReportFor, teamReport } from "./team-report.ts";
+import { TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -101,6 +101,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
     reviewerChanged: (change) => workClaims.reviewerChanged(change),
     agentChanged: (change) => workClaims.agentChanged(change),
+    settle: () => workClaims.settleNow(),
     acted: () => workClaims.runActed(),
     approved: (task) => workClaims.taskApproved(task),
     // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
@@ -326,6 +327,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       asks: (caller) => organizer.asks(caller),
     },
     (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
+    (agent) => !!offered(agent, TEAM_REPORT_TOOL),
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
@@ -467,7 +469,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   }
   const toolStartups = toolStartupFeed(registry);
   /** Headless runs (docs/team-headless-runs.md): which sessions a command ran by itself, where they belong and how each ended. */
-  const headless = (project?: string | null, visible: (session: string) => boolean = () => true) =>
+  const headless = (project?: string | null, visible: (session: string) => boolean = () => true, stretch?: { since: number }) =>
     headlessRuns(
       db,
       {
@@ -476,29 +478,41 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
       },
       project,
+      // One stretch of time is read whole, as far back as sessions are looked at: a count is never of a page.
+      ...(stretch ? [HEADLESS_SCAN, stretch.since] : []),
     );
-  /** The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its workstreams. */
-  const report = (project: string, hours?: number, visible?: (session: string) => boolean) =>
+  /**
+   * The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its
+   * workstreams. `reader` says who it is put together for: a browser's sessions, or an agent.
+   */
+  const report = (project: string, hours?: number, reader: ReportFor = {}) =>
     teamReport(
       db,
       {
         runs: (at) => teamRuns.list(at),
         record: (run) => teamRuns.record(run),
         tasks: (run) => workClaims.runTasks(run),
+        project: (task) => workingState.task(task)?.project ?? null,
         autonomy: (run) => teamAutonomy.view(run),
-        headless: (at) => headless(at, visible),
+        acts: (run, from, to) => teamAutonomy.actsIn(run, from, to),
+        headless: (at, since) => {
+          const runs = headless(at, reader.visible, { since });
+          return { ...runs, runs: runs.runs.filter((r) => reader.visible?.(r.session) ?? true) };
+        },
         dependencies: (task) => workingState.task(task)?.dependencies ?? [],
         clock: () => Date.now(),
       },
       project,
       hours,
+      reader,
     );
   // The project coordinator's read of it (docs/team-coordinator.md). In no list until an owner designates one.
   tools.register(
     teamReportTool({
       any: () => workClaims.teamAnywhere() && workClaims.grantedAnywhere("coordinate"),
       coordinates: (caller) => workClaims.coordinates(caller),
-      report,
+      // An agent's read: no run of a workstream the owner hides from agents.
+      report: (project, hours) => report(project, hours, { agents: true }),
     }),
   );
   return {

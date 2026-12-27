@@ -30,7 +30,7 @@ export function TeamRail({
   /** Sessions are organized here: the workstream they are in is named also where everybody is in one, and long groups begin short. */
   headed?: boolean;
   place: RoomPlace;
-  onPlace: (next: Pick<RoomPlace, "stream" | "session" | "agent">) => void;
+  onPlace: (next: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => void;
   /** What an agent is called: "Claude Code". Left out, its id is shown. */
   agentName?: (agent: string) => string;
   project: { id: string; name: string };
@@ -112,14 +112,45 @@ export function TeamRail({
           <div key={g.id} className="team-rail-group">
             {(roster.groups.length > 1 || (headed && roster.workstreams.some((w) => w.id === g.id))) && <h3>{g.name}</h3>}
             {g.providers.map((p) => {
-              // Workstream, then agent, then session. The agent's row opens its sessions' Team activity as one
-              // conversation, and folds the sessions under it.
+              // Workstream, then agent, then session. An agent with several sessions here has a row of its own: it
+              // opens their Team activity as one conversation, and folds them under it. One session alone is its own
+              // row, as before: it already carries its agent's mark and name, and a row above it would say nothing more.
+              const shown = p.sessions.filter((s) => g.sessions.indexOf(s) < g.sessions.length - rest(g));
+              const rows = shown.map((s) => (
+                <ListRow
+                  key={s.session}
+                  mark={<Avatar agent={s.agent} tone={DOT[s.state]} presence={presenceName(s.state)} />}
+                  label={
+                    <>
+                      <SessionName label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
+                      {s.leader && <LeaderIcon />}
+                    </>
+                  }
+                  help={does(s)}
+                  title={`${openSession ? "Open conversation · " : ""}${s.name}\n${headed ? does(s) : `${s.role} · ${s.activity}`}`}
+                  selected={place.session === s.session}
+                  onSelect={() => (openSession ? openSession(s.session) : onPlace({ stream: null, session: place.session === s.session ? null : s.session }))}
+                  end={
+                    openSession && (
+                      <PressIcon
+                        size="sm"
+                        label={`Filter Team activity for ${s.name}`}
+                        icon={<ListIcon />}
+                        subject={`activity:${s.session}`}
+                        onPress={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
+                      />
+                    )
+                  }
+                />
+              ));
+              if (p.sessions.length < 2) return rows;
               const fold = `${g.id}\n${p.agent}`;
               const stream = roster.workstreams.some((w) => w.id === g.id) ? g.id : null;
-              const chosen = place.session === null && place.agent === p.agent && place.stream === stream;
-              const shown = p.sessions.filter((s) => g.sessions.indexOf(s) < g.sessions.length - rest(g));
+              // Its group goes with it: "Whole project" and "Not organized yet" are both no workstream, and an agent's
+              // row in one of them is not the other's.
+              const chosen = place.session === null && place.agent === p.agent && place.stream === stream && place.group === g.id;
               const name = agentName(p.agent);
-              const sessions = `${p.sessions.length} ${p.sessions.length === 1 ? "session" : "sessions"}`;
+              const sessions = `${p.sessions.length} sessions`;
               return (
                 <div key={p.agent} className="team-rail-provider">
                   <ListRow
@@ -128,7 +159,9 @@ export function TeamRail({
                     help={sessions}
                     title={`${name} · ${sessions}\nShow their Team activity as one conversation, each line under its session`}
                     selected={chosen}
-                    onSelect={() => onPlace({ stream: chosen ? place.stream : stream, session: null, agent: chosen ? null : p.agent })}
+                    onSelect={() =>
+                      onPlace({ stream: chosen ? place.stream : stream, session: null, agent: chosen ? null : p.agent, group: chosen ? null : g.id })
+                    }
                     end={
                       <PressIcon
                         size="sm"
@@ -139,37 +172,9 @@ export function TeamRail({
                       />
                     }
                   />
-                  {!folded.has(fold) && shown.length > 0 && (
+                  {!folded.has(fold) && rows.length > 0 && (
                     <div className="team-rail-sessions" role="group" aria-label={`${name} sessions in ${g.name}`}>
-                      {shown.map((s) => (
-                        <ListRow
-                          key={s.session}
-                          mark={<Avatar agent={s.agent} tone={DOT[s.state]} presence={presenceName(s.state)} />}
-                          label={
-                            <>
-                              <SessionName label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
-                              {s.leader && <LeaderIcon />}
-                            </>
-                          }
-                          help={does(s)}
-                          title={`${openSession ? "Open conversation · " : ""}${s.name}\n${headed ? does(s) : `${s.role} · ${s.activity}`}`}
-                          selected={place.session === s.session}
-                          onSelect={() =>
-                            openSession ? openSession(s.session) : onPlace({ stream: null, session: place.session === s.session ? null : s.session })
-                          }
-                          end={
-                            openSession && (
-                              <PressIcon
-                                size="sm"
-                                label={`Filter Team activity for ${s.name}`}
-                                icon={<ListIcon />}
-                                subject={`activity:${s.session}`}
-                                onPress={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
-                              />
-                            )
-                          }
-                        />
-                      ))}
+                      {rows}
                     </div>
                   )}
                 </div>

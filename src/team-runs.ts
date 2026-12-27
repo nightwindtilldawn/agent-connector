@@ -123,6 +123,11 @@ export interface TeamRunsDeps {
   /** The same for the session named to do the task: no cutoff moves. */
   agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) => void;
   /**
+   * Inside the transaction of an owner's act that goes by what stands on a task now (adopting it): claims, requests
+   * and offers that are due are settled first, so none that has lapsed is read as standing.
+   */
+  settle?: () => void;
+  /**
    * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
    */
@@ -793,13 +798,28 @@ export class TeamRuns {
    * - Whoever holds it goes on holding it, and is the session the run names for it. Another name is refused while the
    *   claim stands: ending a claim is the holder's or the owner's own act.
    * - Review starts over at the adoption: a verdict given before it isn't the run's, so none completes the task here.
+   *   A review somebody else had taken up ends, as when the owner names another reviewer.
+   * - The owner adopts what they read: `shown` names the task's revision and the claim on it (null for none) as the
+   *   page showed them. What changed since is refused, after claims, requests and offers that are due were settled.
+   * - Nothing else may be open on it: an offer or a request to hold it is answered first.
    */
-  adoptTask(run: unknown, task: unknown, as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {}): TeamRunTask {
+  adoptTask(
+    run: unknown,
+    task: unknown,
+    shown: { revision?: unknown; claim?: unknown },
+    as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {},
+  ): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
       if (!this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(r.id))
         throw new ClaimError("no-plan", "Approve the run's plan first. A task is adopted beside the plan's own.");
+      if (typeof shown.revision !== "number" || !Number.isSafeInteger(shown.revision) || shown.revision < 1)
+        throw new ClaimError("invalid", "Name the revision of the task you read.");
+      if (shown.claim !== null && typeof shown.claim !== "string")
+        throw new ClaimError("invalid", "Name the claim on the task as you read it, or null for none.");
+      // What is due is settled first, so a claim that has lapsed isn't adopted as one that stands.
+      this.deps.settle?.();
       const found =
         typeof task === "string"
           ? (this.db
@@ -812,9 +832,11 @@ export class TeamRuns {
           : undefined;
       if (!found || typeof task !== "string") throw new ClaimError("unknown", "There's no such task.");
       if (found.project !== r.project) throw new ClaimError("task-moved", "That task isn't in the run's project.");
-      if (found.status === "done") throw new ClaimError("invalid", "That task is done. Only open work is adopted.");
+      if (found.status !== "open") throw new ClaimError("invalid", "That task isn't open. Only open work is adopted.");
       if (this.db.prepare("SELECT 1 FROM team_run_tasks WHERE task = ?").get(task))
         throw new ClaimError("in-run", "That task is or was a run's task. A task belongs to one run.");
+      if (Number(found.revision) !== shown.revision)
+        throw new ClaimError("stale-revision", `The task changed since you read it (revision ${Number(found.revision)}). Read it again, then adopt it.`);
       if (found.scope !== r.leader_scope || Number(found.suspended))
         throw new ClaimError(
           "scope",
@@ -831,6 +853,15 @@ export class TeamRuns {
       const held = this.db.prepare("SELECT id, session FROM work_claims WHERE task = ? AND state = 'active'").get(task) as
         | { id: string; session: string }
         | undefined;
+      if ((held?.id ?? null) !== shown.claim)
+        throw new ClaimError("stale", held ? "Who holds the task changed since you read it. Read it again." : "Nobody holds the task any more. Read it again.");
+      // An offer of the task, or a request to hold it, was made under the rules from before the run: it is answered
+      // by its own path first, so that nothing reserved for one session meets the run's name for another.
+      if (
+        this.db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(task) ||
+        this.db.prepare("SELECT 1 FROM work_claim_requests WHERE task = ? AND state = 'pending'").get(task)
+      )
+        throw new ClaimError("busy", "An offer of that task or a request to hold it is still open. Answer it first, then adopt the task.");
       const named = session(as.agent, "who does it");
       if (held && named && named !== held.session)
         throw new ClaimError("busy", "Another session holds that task. It is adopted with its holder, or after the claim ends.");
@@ -857,6 +888,8 @@ export class TeamRuns {
       this.recordTask(r.id, { task, key, revision, agent, reviewer });
       this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(cutoff, task);
       this.event(r.id, "adopt-task", "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff }, at);
+      // As when the owner names a reviewer: a review of the task another session had taken up ends here.
+      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff });
       this.deps.acted?.(r.id);
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });

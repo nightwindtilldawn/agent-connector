@@ -17,6 +17,8 @@ export interface WorkerChoice {
   id: string;
   model: string;
   review?: string;
+  /** The owner's acceptance that this adapter can't confirm the model before a first turn (NativeStart.modelUnverified). */
+  unverifiedModel?: true;
 }
 export interface WorkerStart {
   current(): void;
@@ -30,6 +32,13 @@ export interface WorkerStart {
 export interface NativeStart {
   /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
   blankWorker?: true;
+  /**
+   * The narrower contract, said by the adapter itself: everything `blankWorker` asks except the model. The client is
+   * started with the chosen model, and nothing shows which one it really runs before a first turn is on record. A
+   * worker of such an adapter is delegated only with the owner's own acceptance of that, given for that delegation
+   * (WorkerChoice.unverifiedModel). Without it the delegation is refused: the engine never assumes it.
+   */
+  modelUnverified?: true;
   /**
    * For a blank worker whose conversation the owner can reach before a task is offered to it (a terminal): whether
    * the conversation `open` returned under this id is still the one it made, in that folder, with no turn in it. Asked
@@ -107,6 +116,8 @@ interface Pending {
 
 export class LaunchRefusal extends Error {}
 const changed = "The project or launch options changed. Reopen New session to check them again.";
+export const UNVERIFIED_MODEL =
+  "This client can't confirm the model it runs before a first turn. Accept that for this worker where you choose its model, then add it again.";
 export class NativeStarts {
   private pending = new Map<string, Pending>();
   private busy = new Set<string>();
@@ -139,6 +150,7 @@ export class NativeStarts {
               note: start.note,
               disabled: this.reason(i),
               ...(start.models && { models: true, modelNote: start.modelNote, ...(start.review && { review: true }) }),
+              ...(start.modelUnverified && { modelUnverified: true }),
             },
           ]
         : [];
@@ -212,12 +224,14 @@ export class NativeStarts {
   }
 
   /** Consume the desktop preview. Only this engine can reuse its exact reviewed installation for the approved lease. */
-  async delegate(project: string, { token, id, model, review }: WorkerChoice, expires: number): Promise<WorkerStart> {
+  async delegate(project: string, { token, id, model, review, unverifiedModel }: WorkerChoice, expires: number): Promise<WorkerStart> {
     const p = this.pending.get(token);
     this.pending.delete(token);
     const provider = this.integrations.get(id);
     const start = provider?.workbench?.nativeStart;
     if (!p || p.project !== project || !provider || !start?.blankWorker || !start.models) throw new LaunchRefusal(changed);
+    // An adapter that can't confirm the model offers the narrower contract. It is the owner's to accept, each time.
+    if (start.modelUnverified && unverifiedModel !== true) throw new LaunchRefusal(UNVERIFIED_MODEL);
     const chosen = await this.chosen(p, id, start, model);
     const shown = p.review;
     if (start.review && (!shown || shown.id !== review || shown.start !== start || shown.model !== model)) throw new LaunchRefusal(changed);

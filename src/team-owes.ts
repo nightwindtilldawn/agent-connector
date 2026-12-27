@@ -63,9 +63,13 @@ export type Asked = Pick<Owed, "reason" | "record" | "session" | "run" | "task">
 export function owes(host: TeamWorkHost, run: string, task?: string | null): Owed[] {
   const { db } = host;
   const out: Owed[] = [];
-  /** `unless`: why it isn't asked for now where the tool itself would take the call. */
-  const add = (o: Omit<Owed, "stop" | "run" | "notBefore">, notBefore: number | null = null, unless: Stop | null = null) =>
-    out.push({ ...o, run, notBefore, stop: host.refuses({ ...o, run }) ?? unless });
+  /**
+   * `unless`: why it isn't asked for now where the tool itself would take the call. `first`: that reason stands
+   * whatever the tool would say. A wait that hasn't run out is such a one: nothing is asked of its holder until then,
+   * so whether its tool would take a call now is no question yet, and no reason to list the task or to call it gone.
+   */
+  const add = (o: Omit<Owed, "stop" | "run" | "notBefore">, notBefore: number | null = null, unless: Stop | null = null, first = false) =>
+    out.push({ ...o, run, notBefore, stop: first && unless ? unless : (host.refuses({ ...o, run }) ?? unless) });
   if (task == null) {
     const leader = db
       .prepare("SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = ? AND r.state <> 'ended'")
@@ -112,6 +116,7 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
           { reason, record, subject: `${record}:wait-${background.id}`, session: claim.session, task: id, since: null },
           Math.max(later ?? 0, background.until),
           waiting ? { why: BACKGROUND_WAIT, how: "later" } : null,
+          true,
         );
         return;
       }

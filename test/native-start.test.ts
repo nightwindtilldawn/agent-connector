@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { LaunchRefusal, NativeStarts } from "../src/native-start.ts";
+import { LaunchRefusal, NativeStarts, UNVERIFIED_MODEL } from "../src/native-start.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
@@ -14,6 +14,7 @@ import {
   claudeCommandLine,
   claudeEnvironment,
   claudeStart,
+  claudeTranscriptWritten,
   createCodexThread,
   reviewCodexThread,
   nativeEnvironment,
@@ -494,6 +495,24 @@ test("a new session takes only a model its own preview offered, and none unless 
 
 // Team's worker creation through Claude Code's own adapter (docs/team-workers.md), with nothing of a real client: the
 // terminal, the client's table of live sessions and its model list are all stand-ins.
+test("whether Claude Code wrote a transcript: no such folder or file is a no, and a lookup that failed is not", (t) => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-transcripts-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = "0a1b2c3d-0000-4000-8000-000000000001";
+  // No folder of transcripts at all, then one with a project's folder and no file for this conversation.
+  assert.equal(claudeTranscriptWritten(id, home), false);
+  mkdirSync(join(home, "projects", "one-project"), { recursive: true });
+  writeFileSync(join(home, "projects", "not-a-folder"), "");
+  assert.equal(claudeTranscriptWritten(id, home), false);
+  writeFileSync(join(home, "projects", "one-project", `${id}.jsonl`), "{}\n");
+  assert.equal(claudeTranscriptWritten(id, home), true);
+  assert.equal(claudeTranscriptWritten("0a1b2c3d-0000-4000-8000-000000000002", home), false);
+  // A lookup that fails for another reason than "there is none" answers nothing: it throws, and the caller (untouched)
+  // takes that as not blank. A name no file system takes stands in for a folder that can't be read.
+  assert.throws(() => claudeTranscriptWritten("not\0a-name", home));
+  assert.throws(() => claudeTranscriptWritten(id, "not\0a-home"));
+});
+
 test("Claude Code's adapter starts a blank worker: a new id, the reviewed model, the reviewed folder, and nothing ready before its own check-in", async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-worker-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -523,6 +542,8 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
     },
   );
   assert.equal(adapter.blankWorker, true);
+  // It says itself that it can't confirm the model: its contract is the narrower one, which the owner accepts or not.
+  assert.equal(adapter.modelUnverified, true);
   const billing = { ready: true };
   const integrations = new Integrations().register({
     id: "sample",
@@ -533,15 +554,33 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
   const lease = async (model = "steady-1") => {
     const token = service.preview(root).token!;
     await service.models(token, "sample");
-    return service.delegate(root, { token, id: "sample", model }, Date.now() + 60_000);
+    return service.delegate(root, { token, id: "sample", model, unverifiedModel: true }, Date.now() + 60_000);
   };
+
+  // Without the owner's acceptance that the model can't be confirmed, nothing is delegated, and the preview is spent:
+  // the engine never assumes it, and what the owner is offered says that it is needed.
+  assert.deepEqual(
+    service.preview(root).options!.map((o) => [o.id, (o as { modelUnverified?: true }).modelUnverified]),
+    [["sample", true]],
+  );
+  const unaccepted = service.preview(root).token!;
+  await service.models(unaccepted, "sample");
+  await assert.rejects(service.delegate(root, { token: unaccepted, id: "sample", model: "steady-1" }, Date.now() + 60_000), (error: Error) => {
+    assert.ok(error instanceof LaunchRefusal);
+    assert.equal(error.message, UNVERIFIED_MODEL);
+    return true;
+  });
+  await assert.rejects(
+    service.delegate(root, { token: unaccepted, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000),
+    LaunchRefusal,
+  );
 
   // A model the installation didn't offer, a preview used twice and a project that isn't the reviewed one start nothing.
   await assert.rejects(lease("other-model"), /wasn't offered/);
   const spent = service.preview(root).token!;
   await service.models(spent, "sample");
-  await service.delegate(root, { token: spent, id: "sample", model: "steady-1" }, Date.now() + 60_000);
-  await assert.rejects(service.delegate(root, { token: spent, id: "sample", model: "steady-1" }, Date.now() + 60_000), LaunchRefusal);
+  await service.delegate(root, { token: spent, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000);
+  await assert.rejects(service.delegate(root, { token: spent, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000), LaunchRefusal);
   assert.equal(world.launches.length, 0);
 
   const start = await lease();
@@ -601,7 +640,7 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
   billing.ready = true;
   const token = service.preview(root).token!;
   await service.models(token, "sample");
-  const expired = await service.delegate(root, { token, id: "sample", model: "steady-1" }, Date.now() - 1);
+  const expired = await service.delegate(root, { token, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() - 1);
   await assert.rejects(
     expired.open("Worker two", () => {}),
     LaunchRefusal,

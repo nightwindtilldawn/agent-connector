@@ -12,10 +12,14 @@ One act, after approving the run's plan:
 
 ```
 POST /api/v1/working-state/runs
-{ "action": "adopt-task", "run": "<run id>", "task": "<task id>", "reviewer": "<agent>:<session id>" }
+{ "action": "adopt-task", "run": "<run id>", "task": "<task id>", "revision": 3, "claim": "<claim id>",
+  "reviewer": "<agent>:<session id>" }
 ```
 
-`reviewer`, `agent` and `key` are optional. Only the owner can do this. No agent tool adopts a task.
+`revision` and `claim` say what the owner read: the task's revision, and the id of the claim on it, or `null` where
+nobody holds it. Both are required. The owner approves that revision by adopting, so a task that was edited since, or
+whose holder changed, is refused and read again. `reviewer`, `agent` and `key` are optional. Only the owner can do
+this. No agent tool adopts a task.
 
 ## What stays as it was
 
@@ -33,7 +37,8 @@ POST /api/v1/working-state/runs
 - The Team rules apply to it from then on: the engine wakes its holder and its reviewer, and completes it on an
   approving independent review, as for the plan's own tasks. The run ends when it is done too.
 - **Review starts over.** A verdict given before the adoption is not the run's, so it completes nothing here. The
-  named reviewer reviews the work as it stands.
+  named reviewer reviews the work as it stands. A review another session had taken up before the adoption ends, as
+  when the owner names another reviewer.
 
 ## What is refused
 
@@ -44,10 +49,12 @@ Each refusal writes nothing.
 | `no-plan` | The run's plan isn't approved yet. |
 | `unknown` | There is no such task. |
 | `task-moved` | The task is in another project. |
-| `invalid` | The task is done, or the key is malformed or taken in the run. |
+| `invalid` | The task isn't open (done, cancelled or blocked), the revision or the claim read wasn't given, or the key is malformed or taken in the run. |
+| `stale-revision` | The task was edited since the owner read it. |
+| `stale` | Who holds the task changed since the owner read it: another claim, or none. Claims that had run out are ended first, so one of those reads as none. |
 | `in-run` | The task is or was a run's task. A task belongs to one run. |
 | `scope` | The task isn't delegated to the part of the project the run is for. Delegate it first: adoption moves nothing. |
-| `busy` | Another session than the one named holds the task. It is adopted with its holder, or after the claim ends. |
+| `busy` | Another session than the one named holds the task (it is adopted with its holder, or after the claim ends), or an offer of the task or a request to hold it is still open. Answer that first. |
 | `independent-review` | The reviewer named is the session that does the task. |
 
 ## How it is built

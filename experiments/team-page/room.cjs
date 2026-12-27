@@ -499,6 +499,49 @@ app
     await wait(`!document.querySelector("dialog[open]")`, "the dialog closed once the run started");
     await wait(says("The run started.", ".team-talk"), "the started run");
     check(await run(says("Before any run: which part of login worries you most?", ".team-talk")), "Starting a run took the earlier conversation away");
+
+    // ---- what the run may do without asking (docs/team-autonomy.md): read, allowed for a night, the report, withdrawn ----
+    {
+      const summary = (text) => `[...document.querySelectorAll(".team-side summary")].find((s) => s.textContent.includes(${JSON.stringify(text)}))`;
+      const inThemes = async (name) => {
+        for (const theme of THEMES) {
+          await run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; void 0`);
+          await fits(`${name}-${theme}-1440x900`);
+          await shot(`${name}-${theme}-1440x900`);
+        }
+        await run(`document.documentElement.dataset.theme = "light"; void 0`);
+      };
+      const show = (text) => run(`${summary(text)}?.scrollIntoView({ block: "start" }); void 0`);
+      await click(summary("Without asking"), "Without asking, in the overview");
+      await wait(says("Nothing is allowed without asking.", ".team-side"), "how it stands with nothing allowed");
+      check(!(await run(says("Withdraw", ".team-side"))), "Nothing was allowed, and the section offers to withdraw it");
+      await click(summary("Allow for a night"), "Allow for a night");
+      await type(field("The leader may raise the turn limit to", ".team-side"), "60", "the most the limit may be raised to");
+      await show("Without asking");
+      await inThemes("real-without-asking-form");
+      await click(button("Allow", ".team-side"), "Allow");
+      await wait(says("Allowed until", ".team-side"), "what was allowed, standing");
+      check(await run(says("The leader can raise the turn limit to 60 at most", ".team-side")), "What was allowed doesn't say how far the limit may be raised");
+      check(await run(says("A worker that is gone isn't replaced.", ".team-side")), "What was allowed doesn't say what it leaves to the owner");
+      await show("Without asking");
+      await inThemes("real-without-asking-allowed");
+      check(await run(says("A session counts as gone after 10 minutes. At most 40 steps are taken without asking.", ".team-side")), "What was allowed doesn't say its two limits");
+      await click(button("Withdraw", ".team-side"), "Withdraw");
+      await wait(says("You withdrew what you allowed.", ".team-side"), "what was allowed, withdrawn");
+      // What was withdrawn isn't offered back as chosen: the form allows nothing again.
+      check((await run(`${field("The leader may raise the turn limit to", ".team-side")}?.value`)) === "", "The form offers back a ceiling the owner withdrew");
+      await click(summary("Without asking"), "Without asking, closed again");
+      // The project's report is a section of its own, there whether or not a run is on.
+      await click(summary("Report"), "Report, in the overview");
+      await click(button("Read the report", ".team-side"), "Read the report");
+      await wait(`document.querySelector("dialog[open]")?.textContent.includes("Team report")`, "the report");
+      await inThemes("real-report");
+      await run(`document.querySelector("dialog[open]").dispatchEvent(new Event("cancel", { cancelable: true })); void 0`);
+      await run(`document.querySelector("dialog[open]")?.close(); void 0`);
+      await wait(`!document.querySelector("dialog[open]")`, "the report closed");
+      await click(summary("Report"), "Report, closed again");
+      await run(`document.querySelector(".team-side")?.scrollTo?.(0, 0); void 0`);
+    }
     await ask({ step: "talk" });
     await wait(says("Login comes first.", ".team-talk"), "the leader's own words");
     await ask({ step: "propose" });

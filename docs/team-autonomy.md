@@ -141,9 +141,30 @@ decided and whenever a task is done, which is when it checks.
 - A run for one workstream (ADR 0009) has no failover: its leader holds a scoped grant, which the owner reviews in
   a preview of its own.
 - Grok's tool lists are reviewed by themselves and don't declare `team_run`. A Grok leader can't raise a limit.
-- The Team page doesn't show or edit a policy yet. See [team-next-gen.md](team-next-gen.md).
+- The page's forms weren't driven in a browser test. Their rules are tested by themselves
+  (`test/team-autonomy-view.test.ts`), and the routes they call are rehearsed.
+
+## On the Team page
+
+- **With the goal.** The start form has a "Without asking" part, off by default: for how many hours, how far the
+  leader may raise the turn limit, and which reviewers may be appointed. It is sent with the goal as one decision.
+- **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
+  what it allows, and each step taken under it with whose words the reason is: Agent Connector's own, or the
+  leader's. The owner can change it, name stand-ins for a worker and for the leader, or withdraw it.
+- **Changing one thing changes nothing else.** The form shows everything the policy says, both of its limits
+  included (how long a session must be gone, and the most steps), and sends all of it back. Over a policy the owner
+  withdrew or whose time passed it opens with nothing allowed: what was withdrawn is never offered back as chosen.
+  A session the policy names that the page no longer lists is still shown, so it can be taken out.
+- **The report.** A "Report" section of its own, beside it, shows the project's last 12 hours
+  ([team-report.md](team-report.md)). It stays after the run has ended.
+
+Allowing and changing work in the desktop app only, as the engine says where it refuses. Withdrawing works anywhere.
+With a ceiling and no step, one raise may reach the ceiling.
 
 ## Where it is
+
+- [web/src/TeamAutonomy.tsx](../web/src/TeamAutonomy.tsx) and
+  [web/src/team-autonomy-view.ts](../web/src/team-autonomy-view.ts): the page's section and its words.
 
 - [src/team-autonomy.ts](../src/team-autonomy.ts): the policy, the leader's part and the engine's pass.
 - [src/team-autonomy-schema.ts](../src/team-autonomy-schema.ts): the tables and the rules the ledger keeps.

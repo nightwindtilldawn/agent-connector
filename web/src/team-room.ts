@@ -43,6 +43,12 @@ export interface RoomPlace {
    * order it happened, each line under the session it is from. Left out or null: every agent's.
    */
   agent?: string | null;
+  /**
+   * With `agent`: the group of the left column its row was pressed in (a workstream's id, or the column's own names
+   * for the whole project and for sessions not organized yet). Two groups can stand for no workstream at all, and an
+   * agent's row in one shows that group's sessions only.
+   */
+  group?: string | null;
   /** The time of the newest line the owner has seen at the foot of the feed. */
   seen: number;
   seenByStream?: Record<string, number>;
@@ -76,7 +82,7 @@ export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPre
         places[project] = {
           stream: text(p.stream),
           session: text(p.session),
-          ...(text(p.agent) && { agent: text(p.agent) }),
+          ...(text(p.agent) && { agent: text(p.agent), ...(text(p.group) && { group: text(p.group) }) }),
           seen: Number.isFinite(p.seen) ? Number(p.seen) : 0,
           ...(p.seenByStream &&
             typeof p.seenByStream === "object" && { seenByStream: Object.fromEntries(Object.entries(p.seenByStream).filter(([, at]) => Number.isFinite(at))) }),
@@ -683,6 +689,8 @@ export interface FeedFilter {
   session: string | null;
   /** One agent's sessions, all of them: each line stays under the session it is from. */
   agent?: string | null;
+  /** With `agent`: the sessions of the group its row is in. Others of that agent, listed in another group, are left out. */
+  among?: readonly string[] | null;
   /** Words to find, in what was said and in who said it. */
   text: string;
 }
@@ -741,8 +749,10 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
   const agent = filter.agent ?? null;
   // The feed is narrowed to one session, or to one agent's sessions: lines that are nobody's in particular are left out.
   const narrowed = only !== null || agent !== null;
+  const among = agent === null ? null : (filter.among ?? null);
   const within = (session: string | null | undefined) =>
-    (only === null || session === only) && (agent === null || (!!session && agentOfSession(data, session) === agent));
+    (only === null || session === only) &&
+    (agent === null || (!!session && agentOfSession(data, session) === agent && (among === null || among.includes(session))));
   for (const e of data.conversation) {
     const stream = ("workstream" in e && e.workstream) || data.target?.scope;
     if (filter.stream !== null && stream !== filter.stream) continue;

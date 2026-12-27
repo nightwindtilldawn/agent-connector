@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
@@ -329,10 +329,28 @@ type Pending = { sessionId: string; root: string; at: number; title?: string; cw
  * Whether Claude Code has written a transcript for this conversation: it keeps one file per conversation, named by its
  * id, in a folder per project, and writes it with the first prompt. Throws where its folder can't be listed.
  */
-function claudeTranscriptWritten(id: string): boolean {
-  const projects = join(config.claudeHome, "projects");
-  if (!existsSync(projects)) return false;
-  return readdirSync(projects, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(projects, entry.name, `${id}.jsonl`)));
+export function claudeTranscriptWritten(id: string, home: string = config.claudeHome): boolean {
+  const projects = join(home, "projects");
+  // Only "there is no such thing" is an answer of no. A folder or a file that couldn't be looked at (no permission, a
+  // lock, a failing disk) is not known to be absent, and throws: `existsSync` would have said false for both.
+  const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+  let folders: Dirent[];
+  try {
+    folders = readdirSync(projects, { withFileTypes: true });
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+  return folders.some((entry) => {
+    if (!entry.isDirectory()) return false;
+    try {
+      statSync(join(projects, entry.name, `${id}.jsonl`));
+      return true;
+    } catch (error) {
+      if (missing(error)) return false;
+      throw error;
+    }
+  });
 }
 
 export function claudeStart(
@@ -423,8 +441,11 @@ export function claudeStart(
     // installation offered, on the command line. No turn: the terminal is given no prompt. A native prompt the
     // client shows first waits for the owner in that terminal, and the session isn't ready until it is answered.
     // Before a task is offered to it, `untouched` is asked: a terminal somebody typed into first is never a worker.
-    // Not verified here: the model the client really runs, which its records show only after a first turn.
+    // Not verified here: the model the client really runs, which its records show only after a first turn. So the
+    // contract this adapter offers is the narrower one, and it says so: a worker of it is created only where the
+    // owner accepted exactly that for the delegation (NativeStart.modelUnverified).
     blankWorker: true,
+    modelUnverified: true,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
     modelNote: "Claude Code is started with this model. Agent Connector can't confirm the model it really uses until the session's first turn is on record.",
     unavailable: installed.unavailable,

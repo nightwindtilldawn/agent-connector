@@ -78,6 +78,11 @@ test("the room remembers the project, the filter, what was read and the overview
   assert.equal(placeOf(readRoom(s), "p1").agent, "codex");
   writeRoom(s, withPlace(prefs, "p1", { agent: null }));
   assert.equal("agent" in placeOf(readRoom(s), "p1"), false);
+  // The group its row is in is kept with it, and never without it.
+  writeRoom(s, withPlace(prefs, "p1", { agent: "codex", group: "none" }));
+  assert.deepEqual([placeOf(readRoom(s), "p1").agent, placeOf(readRoom(s), "p1").group], ["codex", "none"]);
+  writeRoom(s, withPlace(prefs, "p1", { agent: null, group: "none" }));
+  assert.equal("group" in placeOf(readRoom(s), "p1"), false);
   writeRoom(s, prefs);
   assert.deepEqual(placeOf(prefs, "p1"), { stream: "ws-1", session: null, seen: 50 });
   assert.equal(placeOf(prefs, "elsewhere"), NO_PLACE);
@@ -464,6 +469,12 @@ test("workstreams exclude project messages, sessions show their activity and sea
   assert.deepEqual(kinds(written, { ...NO_FILTER, session: AUTH, agent: "codex" }), ["update:c6"]);
   assert.deepEqual(kinds(written, { ...NO_FILTER, session: AUTH, agent: "claude" }), []);
   assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "nobody" }), []);
+  // An agent's row is one group's: with the group's sessions given, that agent's sessions listed in another group are
+  // left out, where both groups stand for no workstream. Without an agent the list narrows nothing.
+  assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "codex", among: [AUTH] }), ["update:c6"]);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "codex", among: [MOBILE] }), ["update:c7"]);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "codex", among: [] }), []);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, among: [AUTH] }), kinds(written, NO_FILTER));
   // The agent is the one the page lists the session with, not something read from its key.
   assert.equal(agentOfSession(written, AUTH), "codex");
   assert.equal(agentOfSession({ sessions: [{ ...written.sessions[0], session: "x:1", agent: "listed" }] }, "x:1"), "listed");

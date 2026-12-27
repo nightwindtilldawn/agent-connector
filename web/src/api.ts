@@ -474,7 +474,7 @@ export const api = {
     post<{
       project: string;
       token: string;
-      options: { id: string; name: string; note: string; disabled?: string; models?: true; modelNote?: string; review?: true }[];
+      options: { id: string; name: string; note: string; disabled?: string; models?: true; modelNote?: string; review?: true; modelUnverified?: true }[];
     }>("/api/v1/workbench/native-sessions", {
       action: "preview",
       project,

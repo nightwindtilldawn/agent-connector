@@ -1,18 +1,16 @@
 // What a team run may do without asking (docs/team-autonomy.md): the owner reads how it stands and what was done
-// under it, allows it for a night or withdraws it, and reads the report of the project's runs. The engine checks every
-// step itself: this panel shows and asks, and decides nothing. Allowing is the desktop app's alone, as the engine says.
+// under it, and allows it for a night, changes it or withdraws it. The engine checks every step itself: this panel
+// shows and asks, and decides nothing. Allowing is the desktop app's alone, as the engine says. The project's report
+// is beside it (TeamReport.tsx).
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { Markdown } from "./markdown.tsx";
 import { type AutonomyDraft, AUTONOMY_FORM, autonomyActs, autonomyAllows, autonomyStatus, draftOf, REVIEWER_RULE, writeOf } from "./team-autonomy-view.ts";
 import { clock } from "./team-view.ts";
-import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Dialog, Disclosure, Notice, NumberField, Select } from "./ui/index.ts";
+import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, Notice, NumberField, Select } from "./ui/index.ts";
 
 type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
-type Report = Awaited<ReturnType<typeof api.teamReport>>;
 type Props = {
   run: { id: string; turnLimit: number };
-  project: string;
   /** The project's sessions the owner can name, and how each is written. */
   sessions: readonly string[];
   nameOf: (session: string) => string;
@@ -21,20 +19,17 @@ type Props = {
 };
 
 const ACTS_SHOWN = 12;
-const REPORT_HOURS = 12;
 
 /** One draft per run. Nothing is read until the owner opens it. */
 export function TeamAutonomy(props: Props) {
   return <Panel key={props.run.id} {...props} />;
 }
 
-function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
+function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   const [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<AutonomyDraft>();
-  const [report, setReport] = useState<Report>();
-  const [reading, setReading] = useState(false);
   const act = async (work: () => Promise<View>, changed = true) => {
     if (busy) return;
     setBusy(true);
@@ -70,17 +65,9 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
     change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
   const write = writeOf(form, run, policy?.revision ?? 0);
   const acts = view ? autonomyActs(view.acts) : [];
-  const read = async () => {
-    setReading(true);
-    setError("");
-    try {
-      setReport(await api.teamReport(project, REPORT_HOURS));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setReading(false);
-    }
-  };
+  // Every session the form would send is one the owner can see and take out: one the policy names that the page no
+  // longer lists (closed, moved, or leading now) is offered with the rest, by its key where it has no name here.
+  const offered = (list: "workers" | "standby") => [...sessions, ...form[list].filter((s) => !sessions.includes(s))];
   return (
     <div ref={box} style={{ overflowWrap: "anywhere" }}>
       <Disclosure section summary="Without asking" meta={view ? (view.stands ? "Allowed" : "Off") : "Desktop owner"}>
@@ -91,9 +78,6 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
         <Actions>
           <Button busy={busy} size="sm" onClick={refresh}>
             Refresh
-          </Button>
-          <Button busy={reading} size="sm" subject="report" onClick={read}>
-            Read the report
           </Button>
         </Actions>
         {error && <Notice tone="danger">{error}</Notice>}
@@ -125,7 +109,7 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
                     {clock(a.at)} · {a.what} · {a.by === "engine" ? `Agent Connector: ${a.reason}` : `The leader's reason: “${a.reason}”`}
                   </CardHelp>
                 ))}
-                {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the report.</CardHelp>}
+                {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
               </CardSection>
             )}
             {view.why !== "run-ended" && (
@@ -166,10 +150,10 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
                     </option>
                   ))}
                 </Select>
-                {sessions.length > 0 && (
+                {offered("workers").length > 0 && (
                   <>
                     <CardHelp>May stand in for a worker that is gone:</CardHelp>
-                    {sessions.map((s) => (
+                    {offered("workers").map((s) => (
                       <Checkbox key={`w:${s}`} label={nameOf(s)} checked={form.workers.includes(s)} onChange={(e) => toggle("workers", s, e.target.checked)} />
                     ))}
                     <Checkbox
@@ -179,12 +163,34 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
                       disabled={form.workers.length === 0}
                       onChange={(e) => change({ endGoneClaims: e.target.checked })}
                     />
+                  </>
+                )}
+                {offered("standby").length > 0 && (
+                  <>
                     <CardHelp>May lead if the leader is gone:</CardHelp>
-                    {sessions.map((s) => (
+                    {offered("standby").map((s) => (
                       <Checkbox key={`s:${s}`} label={nameOf(s)} checked={form.standby.includes(s)} onChange={(e) => toggle("standby", s, e.target.checked)} />
                     ))}
                   </>
                 )}
+                <NumberField
+                  label="A session counts as gone after"
+                  help="How long a worker, a reviewer or the leader must be gone before another is named in its place."
+                  unit="minutes"
+                  min={AUTONOMY_FORM.grace.min}
+                  max={AUTONOMY_FORM.grace.max}
+                  value={form.grace}
+                  onChange={(e) => change({ grace: e.target.value })}
+                />
+                <NumberField
+                  label="Steps without asking, at most"
+                  help="Each raise, replacement and appointment is one step. When they are used, the run waits for you."
+                  unit="steps"
+                  min={AUTONOMY_FORM.acts.min}
+                  max={AUTONOMY_FORM.acts.max}
+                  value={form.acts}
+                  onChange={(e) => change({ acts: e.target.value })}
+                />
                 {"error" in write && draft && <Notice tone="warning">{write.error}</Notice>}
                 <Actions>
                   <Button
@@ -203,9 +209,6 @@ function Panel({ run, project, sessions, nameOf, disabled, onChange }: Props) {
           </>
         )}
       </Disclosure>
-      <Dialog open={report !== undefined} title={`The last ${REPORT_HOURS} hours`} wide onClose={() => setReport(undefined)}>
-        {report && <Markdown text={report.text} />}
-      </Dialog>
     </div>
   );
 }

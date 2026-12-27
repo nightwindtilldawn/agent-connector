@@ -30,8 +30,10 @@ test("Team adoption: a workstream's run adopts nothing from outside its workstre
       assert.ok(card);
       await owner.approvePlan(card.plan);
     }
+    // As the owner read each: its revision now, and nobody holding it.
     const adopt = async (run: string, task: string) => {
-      const r = await h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", run, task });
+      const { revision } = h.parts.db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(task) as { revision: number };
+      const r = await h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", run, task, revision: Number(revision), claim: null });
       return [r.status, r.body.code, r.body.error];
     };
     const taskOf = (run: string) => (h.parts.db.prepare("SELECT task FROM team_run_tasks WHERE run = ?").get(run) as { task: string }).task;
@@ -53,7 +55,9 @@ test("Team adoption: a task under way joins a run as it is, with its holder, its
     const team = await setUpTeam(h, { firstContactApproval: false });
     const { db } = h.parts;
     const rows = <T>(sql: string, ...args: string[]) => db.prepare(sql).all(...args) as T[];
-    const adopt = (body: Record<string, unknown>) => h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", ...body });
+    // What the owner read of the task goes with every try: its revision and the claim on it. Set once it is held.
+    let read: Record<string, unknown> = {};
+    const adopt = (body: Record<string, unknown>) => h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", ...read, ...body });
 
     // Before any run: the owner's own task, taken with the owner's approval, and reported on by its holder.
     owner.phase = "setup";
@@ -95,6 +99,7 @@ test("Team adoption: a task under way joins a run as it is, with its holder, its
     const history = () => rows<{ seq: number; action: string }>("SELECT seq, action FROM work_events WHERE task = ? ORDER BY seq", OLD);
     const before = history();
     const revision = Number((db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(OLD) as { revision: number }).revision);
+    read = { revision, claim: claim.id };
 
     // The run: one goal, one plan. From here the worker is the rehearsal's ordinary worker.
     owner.phase = "run";
@@ -115,12 +120,24 @@ test("Team adoption: a task under way joins a run as it is, with its holder, its
     assert.deepEqual(await refused({ task: OLD, reviewer: team.worker }), [409, "independent-review"], "its holder doesn't review it");
     assert.deepEqual(await refused({ task: OLD, key: "a" }), [409, "invalid"], "a key of the plan's own");
     assert.deepEqual(await refused({ task: OLD, key: "Not A Key" }), [409, "invalid"]);
+    // The owner adopts what they read, and nothing else: another revision, another holder or none, or neither said.
+    assert.deepEqual(await refused({ task: OLD, revision: revision + 1 }), [409, "stale-revision"]);
+    assert.deepEqual(await refused({ task: OLD, claim: null }), [409, "stale"], "read as held by nobody, and somebody holds it");
+    assert.deepEqual(await refused({ task: OLD, claim: "another-claim" }), [409, "stale"]);
+    assert.deepEqual(await refused({ task: OLD, revision: undefined }), [409, "invalid"]);
+    assert.deepEqual(await refused({ task: OLD, claim: undefined }), [409, "invalid"], "no claim is said as null, never left out");
     assert.equal(rows("SELECT 1 FROM team_run_tasks WHERE task = ?", OLD).length, 0);
     assert.deepEqual(history(), before, "a refusal writes nothing about the task");
 
     // The owner adopts it: one act. Its holder is the session the run names for it.
     const adopted = (
-      await owner.act("adopt-task", "POST", "/api/v1/working-state/runs", { action: "adopt-task", run: run.id, task: OLD, reviewer: team.reviewer })
+      await owner.act("adopt-task", "POST", "/api/v1/working-state/runs", {
+        action: "adopt-task",
+        run: run.id,
+        task: OLD,
+        ...read,
+        reviewer: team.reviewer,
+      })
     ).result;
     assert.deepEqual(
       { task: adopted.task, key: adopted.key, agent: adopted.agent, reviewer: adopted.reviewer, revision: adopted.revision },

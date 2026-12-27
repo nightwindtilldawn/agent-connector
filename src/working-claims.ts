@@ -2591,7 +2591,16 @@ export class WorkClaims {
      * due was settled: a throw leaves everything as it was. `made` is told the new designation in that transaction,
      * once the run is its to lead.
      */
-    allowed?: Allowed & { still: () => void; made: (designation: string) => void },
+    allowed?: Allowed & {
+      still: () => void;
+      made: (designation: string) => void;
+      /**
+       * Awaited after this method's own lookup of the session and right before its transaction, with nothing awaited
+       * between the two: the caller's last look at what it acts on (is the leader it replaces still gone) is then the
+       * last thing looked up at all. A throw leaves everything as it was.
+       */
+      last?: () => Promise<void>;
+    },
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -2602,8 +2611,9 @@ export class WorkClaims {
     const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "routing" };
     const integration = principal.agent;
     const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, integration) : { unavailable: true };
+    await allowed?.last?.();
     const at = this.clock();
-    const { still, made, ...under } = allowed ?? {};
+    const { still, made, last: _last, ...under } = allowed ?? {};
     const by = allowed ? (under as Allowed) : undefined;
     const actor: Actor = by ? { kind: "engine", component: "team-autonomy" } : { kind: "owner" };
     return this.tx(() => {
@@ -3549,6 +3559,12 @@ export class WorkClaims {
   }
 
   /** Inside the transaction of another owner's act on a run (TeamRunsDeps.acted): a task approved as it stands, another leader. */
+  /** Inside an owner's transaction that goes by what stands now (TeamRunsDeps.settle): what is due is settled first. */
+  settleNow() {
+    if (!this.db.isTransaction) throw new Error("settleNow is called inside the act's transaction.");
+    this.settleDue(this.clock());
+  }
+
   runActed() {
     const at = this.clock();
     this.settleDue(at);

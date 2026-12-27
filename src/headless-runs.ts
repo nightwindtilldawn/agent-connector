@@ -47,7 +47,7 @@ interface Row {
 }
 
 /** The headless runs the ledger knows, newest first: all of them, or one project's. */
-export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null, limit = HEADLESS_LIMIT): HeadlessRuns {
+export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null, limit = HEADLESS_LIMIT, since = 0): HeadlessRuns {
   const names = (db.prepare("SELECT DISTINCT agent, client FROM sessions WHERE client IS NOT NULL").all() as Array<{ agent: string; client: string }>).filter(
     (n) => deps.headless(n.agent, n.client),
   );
@@ -74,6 +74,8 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
   for (const r of rows) {
     const at = projectOf(r.cwd);
     if (project !== undefined && at !== project) continue;
+    // `since`: only the runs written to from that time on, for a read of one stretch (the consolidated report).
+    if (since > 0 && (r.updated_at ?? 0) < since) continue;
     if (runs.length >= limit) {
       more++;
       continue;

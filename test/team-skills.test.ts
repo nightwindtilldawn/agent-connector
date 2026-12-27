@@ -46,7 +46,7 @@ test("a session's roles are read from its own view of a team run, and outside on
   const review = { action: "review" };
   // Task "r" is a run's now. Task "x" is not, whoever wrote its text.
   const team = { on: true, inRun: (task: string) => task === "r" };
-  const roles = (view: Parameters<typeof teamRolesOf>[0], t = team) => teamRolesOf(view, t);
+  const roles = (view: Parameters<typeof teamRolesOf>[0], t: Parameters<typeof teamRolesOf>[1] = team) => teamRolesOf(view, t);
   const plain = {
     designations: [{ actions: [review] }],
     tasks: [
@@ -62,7 +62,13 @@ test("a session's roles are read from its own view of a team run, and outside on
   assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r", review: {} }] }), ["reviewing"]);
   assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r" }] }), [], "nothing of the run is its to review now");
   assert.deepEqual(roles({ run: {}, designations: [], tasks: [] }), ["leading"]);
-  assert.deepEqual(roles({ designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] }), ["coordinating"]);
+  // Coordinating is the answer of the coordinator's own check, never read from a designation's actions: one for a
+  // single workstream, or one its session can't use from where it is, names the action and can't call the report.
+  const named = { designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] };
+  assert.deepEqual(roles(named), [], "a designation that names the action is not yet a read that would answer");
+  assert.deepEqual(roles(named, { ...team, coordinates: false }), []);
+  assert.deepEqual(roles(named, { ...team, coordinates: true }), ["coordinating"]);
+  assert.deepEqual(roles({ designations: [], tasks: [] }, { ...team, coordinates: true }), ["coordinating"]);
   // In the registry's order, each once.
   const all = { run: {}, designations: [], tasks: [{ id: "r", review: {}, offer: {} }] };
   assert.deepEqual(roles(all), ["leading", "working", "reviewing"]);

@@ -200,7 +200,7 @@ export interface ServerOptions {
   /** Sessions a command ran by itself (docs/team-headless-runs.md); without it, its route is off. */
   headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
   /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
-  report?: (project: string, hours?: number, visible?: (session: string) => boolean) => import("./api-types.ts").TeamReport;
+  report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => import("./api-types.ts").TeamReport;
   /** Absent by default. Production must never opt into rehearsal services. */
   initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
@@ -835,7 +835,8 @@ export function startServer({
             return json(
               res,
               200,
-              report(project, hours, (key) => desktopOwner || !desktopSession(key)),
+              // A browser is told of no session only the desktop app shows: not by name anywhere in the report.
+              report(project, hours, { visible: (key) => desktopOwner || !desktopSession(key) }),
             );
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
@@ -910,7 +911,13 @@ export function startServer({
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
               // A task that exists already joins the run as it is (docs/team-adoption.md).
               else if (body?.action === "adopt-task")
-                result = teamRuns.adoptTask(body.run, body.task, { key: body.key, agent: body.agent, reviewer: body.reviewer });
+                result = teamRuns.adoptTask(
+                  body.run,
+                  body.task,
+                  // What the owner read: the revision, and the claim on it or null. Left out, nothing is adopted.
+                  { revision: body.revision, claim: body.claim },
+                  { key: body.key, agent: body.agent, reviewer: body.reviewer },
+                );
               else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
               // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
               else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark, body.reason);

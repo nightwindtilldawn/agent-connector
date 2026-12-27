@@ -242,6 +242,15 @@ export class TeamAutonomy {
       .reverse();
   }
 
+  /** Everything done under a run's policies between two times, oldest first. Asked by time, so a long run's report misses none. */
+  actsIn(run: string, from: number, to: number): AutonomyAct[] {
+    return (
+      this.db.prepare("SELECT * FROM team_autonomy_acts WHERE run = ? AND at BETWEEN ? AND ? ORDER BY seq").all(run, from, to) as unknown as Array<
+        Omit<AutonomyAct, "detail"> & { detail: string }
+      >
+    ).map((a) => ({ ...a, seq: Number(a.seq), revision: Number(a.revision), at: Number(a.at), detail: JSON.parse(a.detail) as Record<string, unknown> }));
+  }
+
   view(run: string, now = this.clock()): AutonomyView {
     const row = this.newest(run);
     const why = this.stop(run, now);
@@ -836,6 +845,12 @@ export class TeamAutonomy {
           {
             policy: policy.revision,
             reason,
+            // The designation looks the standby up itself, which takes time. After that, and with nothing looked up
+            // after it, the leader is asked for once more: one that came back meanwhile keeps its run, whatever
+            // still waits for it.
+            last: async () => {
+              if ((await this.goneFor(run.id, "leading", was)) === null) throw new ClaimError("stale", "The leader is there again.");
+            },
             // Inside the designation's own transaction, at its own time: the policy still stands, the run is still
             // led as it was, and something still waits for that leader.
             still: () => {

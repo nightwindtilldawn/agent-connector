@@ -29,13 +29,55 @@ export interface CoordinatorDeps {
   report(project: string, hours: number): TeamReport;
 }
 
-/** The report as a coordinator is shown it: without the sessions named for each task. */
+/**
+ * The report as a coordinator is shown it. Every field is named here: what the report gains later is not a
+ * coordinator's until it is added. Left out on purpose:
+ *
+ * - who does and who reviews each task, and which session has a part in several runs;
+ * - what an act recorded (`detail`): it names the worker a claim was ended for, the one named instead, the reviewer;
+ * - a worker's note on what it waits for: its own words, and nothing a coordinator acts on.
+ *
+ * The report it is given was put together for an agent (ReportFor.agents), so it has no run of a hidden workstream.
+ */
 export function forCoordinator(report: TeamReport): Record<string, unknown> {
-  const { text, runs, ...rest } = report;
   return {
-    ...rest,
-    runs: runs.map((r) => ({ ...r, tasks: r.tasks.map(({ worker: _worker, reviewer: _reviewer, ...t }) => t) })),
-    text,
+    schema: report.schema,
+    project: report.project,
+    from: report.from,
+    to: report.to,
+    runs: report.runs.map((r) => ({
+      run: r.run,
+      workstream: r.workstream,
+      goal: r.goal,
+      state: r.state,
+      reason: r.reason,
+      startedAt: r.startedAt,
+      endedAt: r.endedAt,
+      leaders: r.leaders.map((l) => ({ session: l.session, from: l.from, until: l.until })),
+      turns: r.turns,
+      policy: r.policy,
+      tasks: r.tasks.map((t) => ({
+        task: t.task,
+        key: t.key,
+        title: t.title,
+        status: t.status,
+        sentBack: t.sentBack,
+        approved: t.approved,
+        completed: t.completed,
+        needsOwner: t.needsOwner,
+        listed: t.listed,
+        ...(t.background && { background: { kind: t.background.kind, until: t.background.until } }),
+      })),
+      acts: r.acts.map((a) => ({ kind: a.kind, by: a.by, task: a.task, reason: a.reason, at: a.at })),
+      stalls: r.stalls,
+    })),
+    moreRuns: report.moreRuns,
+    totals: report.totals,
+    forOwner: report.forOwner,
+    held: report.held,
+    shared: { sessions: report.shared.sessions.map((s) => ({ runs: s.runs })), dependencies: report.shared.dependencies },
+    headless: report.headless,
+    text: report.text,
     note: REPORT_IS_DATA,
   };
 }

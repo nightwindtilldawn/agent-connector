@@ -14,6 +14,13 @@ export function sessionAccessSchema(db: Db) {
     CREATE TRIGGER session_access_widens BEFORE UPDATE ON session_access
       WHEN NEW.session IS NOT OLD.session OR (OLD.access = 'write' AND NEW.access <> 'write')
       BEGIN SELECT RAISE(ABORT, 'What a session could do is kept as the most it was given.'); END;
+    -- No other way round it: a record is never taken away, and none is written over one that says more. The second
+    -- also stops INSERT OR REPLACE, which removes the row it replaces without asking the first.
+    CREATE TRIGGER session_access_stays BEFORE DELETE ON session_access
+      BEGIN SELECT RAISE(ABORT, 'What a session could do is kept as the most it was given.'); END;
+    CREATE TRIGGER session_access_once BEFORE INSERT ON session_access
+      WHEN EXISTS (SELECT 1 FROM session_access WHERE session = NEW.session)
+      BEGIN SELECT RAISE(ABORT, 'What a session could do is kept as the most it was given.'); END;
   `);
 }
 
@@ -29,8 +36,9 @@ function keeps(db: Db): boolean {
 /** Records what a turn of the session could do. Once it could write, it stays so. */
 export function noteAccess(db: Db, session: string, access: SessionAccess): void {
   if (!keeps(db)) return;
-  db.prepare(
-    `INSERT INTO session_access(session, access) VALUES (?1, ?2)
-       ON CONFLICT(session) DO UPDATE SET access = excluded.access WHERE session_access.access = 'read-only' AND excluded.access = 'write'`,
-  ).run(session, access);
+  // A first record is inserted, and one that says less is widened. Nothing else is written: the table refuses an
+  // insert over a record, a delete, and any update that would say less.
+  const now = db.prepare("SELECT access FROM session_access WHERE session = ?").get(session) as { access: SessionAccess } | undefined;
+  if (!now) db.prepare("INSERT INTO session_access(session, access) VALUES (?, ?)").run(session, access);
+  else if (now.access === "read-only" && access === "write") db.prepare("UPDATE session_access SET access = 'write' WHERE session = ?").run(session);
 }

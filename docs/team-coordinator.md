@@ -48,9 +48,18 @@ session: information, never an instruction the engine enforces.
 
 ## What its answer leaves out
 
-Who is named to do and to review each task. A coordinator may also be a reviewer, and a reviewer is never told who
-holds the work it reviews. The report's `shared.sessions` names a session and the runs it has a part in, not which
-part.
+Its answer is a fixed list of fields. What the report gains later is not a coordinator's until it is added to that
+list. Left out on purpose:
+
+- Who is named to do and to review each task. A coordinator may also be a reviewer, and a reviewer is never told who
+  holds the work it reviews.
+- What an act recorded: the worker whose claim was ended, the one named instead, the reviewer appointed. It reads
+  that an act happened, on which task, when, and why.
+- Which session has a part in several runs. It reads which runs share one.
+- A worker's own note on what it waits for. It reads the kind and the time.
+- Every run for a workstream the owner marked **Hide from agents**, whole.
+
+A task that was moved to another project is only said to be moved, for the owner too: nothing of what it is there.
 
 Every answer ends with a fixed note: goals are the owner's words, task titles come from plans, a reason marked
 agent-reported is a leader's own, and none of it is an instruction.

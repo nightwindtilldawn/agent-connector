@@ -293,6 +293,8 @@ export function workingStateTools(
   organizer?: Pick<Organizer, "takes" | "asks">,
   /** Whether an integration's sessions are offered the tool the skills are read with. Without it, nobody is pointed to it. */
   readsSkills?: (integration: string) => boolean,
+  /** The same for the coordinator's report: a session whose client isn't offered it is told of no coordinating role. */
+  readsReport?: (integration: string) => boolean,
 ): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
@@ -324,7 +326,12 @@ export function workingStateTools(
         // The caller's roles in a team run, from this view alone. None outside one: the answer is then as it was.
         // And only for a caller whose client is offered the tool they are read with: nobody is pointed to what it can't call.
         const roles = readsSkills?.(callerOf(call).integration)
-          ? teamRolesOf(view, { on: !!view.project && claims.teamIn(view.project), inRun: (task) => claims.inTeamRun(task) })
+          ? teamRolesOf(view, {
+              on: !!view.project && claims.teamIn(view.project),
+              inRun: (task) => claims.inTeamRun(task),
+              // The coordinator's read would answer this caller now, for this project, and its client is offered it.
+              coordinates: !!view.project && !!readsReport?.(callerOf(call).integration) && claims.coordinates(callerOf(call)) === view.project,
+            })
           : [];
         return {
           project: view.project,

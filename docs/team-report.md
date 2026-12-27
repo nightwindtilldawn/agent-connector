@@ -1,6 +1,7 @@
 # The consolidated Team report
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** No page shows it yet.
+**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** The Team page shows its text
+("Read the report", in a run's "Without asking" section).
 
 One answer for the owner in the morning: what a project's runs did over the last hours, across its workstreams, with
 what waits for the owner first.
@@ -46,6 +47,19 @@ The wording is Agent Connector's, with three kinds of quoted text:
 
 The engine's own reasons for an act (a worker gone, a reviewer gone, a leader gone) are fixed sentences.
 
+## Who reads it
+
+The report is put together for its reader.
+
+- **The owner, in the desktop app:** all of it.
+- **The owner, in a browser:** a session only the desktop app shows is named nowhere in it. Its place reads as
+  nobody.
+- **The coordinator:** see [team-coordinator.md](team-coordinator.md).
+
+For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
+who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Acts and
+headless runs are asked for by the stretch's own times, so a long run's report isn't cut from a listing.
+
 ## A report
 
 ```
@@ -82,7 +96,8 @@ Done without asking, under your policy:
 
 ## Limits
 
-- No page shows the report. The owner reads the route.
+- The Team page shows the report's text for the last 12 hours, from a run that hasn't ended. With no open run the
+  owner reads the route. The page draws no figures of its own from it.
 - A run's turns are those the run counted. The report has no cost or token figures: those stay with Usage & Billing.
 - A stall is counted from the stall records. One that was noticed and cleared in the same pass of the engine isn't one.
 - A run that ended before the stretch began isn't listed, whatever it left open.

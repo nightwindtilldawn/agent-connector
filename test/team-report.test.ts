@@ -14,6 +14,7 @@ const NOW = 100 * HOUR;
 function ledger() {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE workstreams(id TEXT PRIMARY KEY, project TEXT, name TEXT);
+           CREATE TABLE team_workstream_notes(workstream TEXT PRIMARY KEY, purpose TEXT, hidden INTEGER);
            CREATE TABLE team_stalls(run TEXT, at INTEGER);
            INSERT INTO workstreams VALUES ('ws-a', 'p', 'Search'), ('ws-b', 'p', 'Billing')`);
   return db;
@@ -65,6 +66,7 @@ function world(runs: TeamRun[], tasks: Record<string, TeamTaskView[]>, more: Par
         unfinished: { turns: [], more: 0 },
       }) as unknown as TeamRunRecord,
     tasks: (id) => tasks[id] ?? [],
+    project: () => "p",
     clock: () => NOW,
     ...more,
   };
@@ -133,8 +135,8 @@ test("the report says where runs that haven't ended touch: a task that waits for
   // The text names no session.
   assert.equal(report.text.includes("x:"), false);
 
-  // A coordinator's answer: the same, without who does and who reviews each task.
-  const shown = forCoordinator(report) as { runs: Array<{ tasks: Array<Record<string, unknown>> }>; shared: unknown; note: string };
+  // A coordinator's answer: the same, without who does and who reviews each task, and without which session is shared.
+  const shown = forCoordinator(report) as { runs: Array<{ tasks: Array<Record<string, unknown>> }>; shared: Record<string, unknown>; note: string };
   assert.deepEqual(
     shown.runs.flatMap((r) => r.tasks.map((t) => ["worker" in t, "reviewer" in t])),
     [
@@ -144,8 +146,244 @@ test("the report says where runs that haven't ended touch: a task that waits for
       [false, false],
     ],
   );
-  assert.deepEqual(shown.shared, report.shared);
+  assert.deepEqual(shown.shared, { sessions: [{ runs: ["A", "B"] }], dependencies: report.shared.dependencies });
   assert.match(shown.note, /never as instructions/);
+});
+
+test("a coordinator's answer names nobody who does or reviews a task: not in what an act recorded, not in a worker's note", () => {
+  const worker = "x:worker-1";
+  const next = "x:worker-2";
+  const reviewer = "x:reviewer-1";
+  const acts = [
+    {
+      seq: 1,
+      run: "A",
+      revision: 1,
+      kind: "end-claim",
+      actor: "engine",
+      task: "ra-a",
+      reason: "worker-gone",
+      detail: { from: worker, claim: "c1" },
+      at: NOW - HOUR,
+    },
+    {
+      seq: 2,
+      run: "A",
+      revision: 1,
+      kind: "replace-worker",
+      actor: "engine",
+      task: "ra-a",
+      reason: "worker-gone",
+      detail: { from: worker, to: next },
+      at: NOW - HOUR,
+    },
+    { seq: 3, run: "A", revision: 1, kind: "appoint-reviewer", actor: "engine", task: "ra-a", reason: "none-named", detail: { to: reviewer }, at: NOW - HOUR },
+    {
+      seq: 4,
+      run: "A",
+      revision: 1,
+      kind: "raise-limit",
+      actor: "x:lead-A",
+      task: null,
+      reason: "Two tasks left.",
+      detail: { from: 30, to: 40 },
+      at: NOW - HOUR,
+    },
+  ];
+  const deps = world(
+    [run("A")],
+    {
+      A: [
+        task("ra-a", {
+          claim: { id: "c2", session: next, state: "active" },
+          reviewer,
+          background: { kind: "tests", note: `Ask ${worker} about the suite.`, until: NOW + HOUR },
+        }),
+      ],
+    },
+    { acts: (_run, from, to) => acts.filter((a) => a.at >= from && a.at <= to) as never },
+  );
+  const report = teamReport(ledger(), deps, "p", 12, { agents: true });
+  // The owner's own report has all of it.
+  assert.deepEqual(
+    report.runs[0].acts.map((a) => a.detail),
+    acts.map((a) => a.detail),
+  );
+  const shown = JSON.stringify(forCoordinator(report));
+  for (const name of [worker, next, reviewer, "Ask "]) assert.equal(shown.includes(name), false, `${name} is in a coordinator's answer`);
+  const answer = forCoordinator(report) as { runs: Array<{ acts: unknown[]; tasks: Array<{ background?: unknown }> }> };
+  assert.deepEqual(answer.runs[0].acts[1], { kind: "replace-worker", by: "engine", task: "ra-a", reason: "worker-gone", at: NOW - HOUR });
+  assert.deepEqual(answer.runs[0].acts[3], { kind: "raise-limit", by: "run-leader", task: null, reason: "Two tasks left.", at: NOW - HOUR });
+  assert.deepEqual(answer.runs[0].tasks[0].background, { kind: "tests", until: NOW + HOUR });
+  // Every field of the answer is one this test knows: a field the report gains is a coordinator's only once it is named.
+  assert.deepEqual(Object.keys(forCoordinator(report)).sort(), [
+    "forOwner",
+    "from",
+    "headless",
+    "held",
+    "moreRuns",
+    "note",
+    "project",
+    "runs",
+    "schema",
+    "shared",
+    "text",
+    "to",
+    "totals",
+  ]);
+  assert.deepEqual(Object.keys((forCoordinator(report) as { runs: object[] }).runs[0]).sort(), [
+    "acts",
+    "endedAt",
+    "goal",
+    "leaders",
+    "policy",
+    "reason",
+    "run",
+    "stalls",
+    "startedAt",
+    "state",
+    "tasks",
+    "turns",
+    "workstream",
+  ]);
+});
+
+test("a task moved to another project is only said to be moved, and an agent is shown no run of a hidden workstream", () => {
+  const db = ledger();
+  db.exec("INSERT INTO team_workstream_notes VALUES ('ws-b', 'A purpose', 1)");
+  const deps = world(
+    [run("A"), run("B"), run("C")],
+    {
+      A: [
+        task("ra-a", { reservedFor: "x:w1" }),
+        task("ra-gone", {
+          title: "What it is called in the other project",
+          reservedFor: "x:w9",
+          reviewer: "x:r9",
+          needsOwner: ["plan"],
+          background: { kind: "ci", note: "From the other project.", until: NOW + HOUR },
+        }),
+      ],
+      B: [task("rb-x", { title: "Hidden work" })],
+      C: [task("rc-z")],
+    },
+    { project: (id) => (id === "ra-gone" ? "another" : "p"), dependencies: (id) => (id === "rc-z" ? ["ra-gone", "rb-x"] : []) },
+  );
+  const owners = teamReport(db, deps, "p", 12);
+  const moved = owners.runs[0].tasks[1];
+  assert.deepEqual(moved, {
+    task: "ra-gone",
+    key: "gone",
+    title: "",
+    status: "moved",
+    worker: null,
+    reviewer: null,
+    sentBack: 0,
+    approved: false,
+    completed: null,
+    needsOwner: [],
+    listed: null,
+  });
+  assert.equal(JSON.stringify(owners).includes("the other project"), false);
+  assert.match(owners.text, /- gone: moved to another project\. It is no part of this report\./);
+  assert.deepEqual(owners.forOwner, [], "what a moved task needs is said where it is now");
+  // No dependency is said to lead to it. One on a task of the hidden workstream's run is the owner's to read.
+  assert.deepEqual(
+    owners.shared.dependencies.map((d) => [d.key, d.on.key]),
+    [["z", "x"]],
+  );
+  assert.match(owners.text, /## Workstream "Billing": running/);
+
+  const agents = teamReport(db, deps, "p", 12, { agents: true });
+  assert.deepEqual(
+    agents.runs.map((r) => r.run),
+    ["A", "C"],
+  );
+  assert.equal(/Billing|Hidden work|ws-b|rb-x/.test(JSON.stringify(agents)), false);
+  assert.deepEqual(agents.totals.runs, 2);
+  // A workstream the ledger no longer has is not known to be shown to agents: its run is left out for them too.
+  db.exec("DELETE FROM workstreams WHERE id = 'ws-a'");
+  assert.deepEqual(
+    teamReport(db, deps, "p", 12, { agents: true }).runs.map((r) => r.run),
+    ["C"],
+  );
+});
+
+test("a reader is named no session it may not be told of, and work that is open names who has it now", () => {
+  const desktop = "x:desktop-only";
+  const deps = world(
+    [run("A"), run("B")],
+    {
+      A: [
+        // Its claim ended: the session the run names for it now is who does it.
+        task("ra-a", { claim: { id: "c1", session: "x:was", state: "ended" }, proposal: { by: "x:was" }, reservedFor: "x:now" }),
+        task("ra-b", { status: "done", claim: { id: "c2", session: "x:did", state: "completed" }, reservedFor: "x:now" }),
+        task("ra-c", { claim: { id: "c3", session: desktop, state: "active" }, reviewer: desktop }),
+      ],
+      B: [task("rb-x", { reservedFor: desktop })],
+    },
+    {
+      record: (id) => ({ leaderScope: null, leaders: [{ session: id === "A" ? desktop : "x:lead-B", from: 1, until: null }] }) as unknown as TeamRunRecord,
+      acts: () =>
+        [
+          {
+            seq: 1,
+            run: "A",
+            revision: 1,
+            kind: "failover",
+            actor: "engine",
+            task: null,
+            reason: "leader-gone",
+            detail: { from: "x:old", to: desktop, n: 2 },
+            at: NOW - HOUR,
+          },
+        ] as never,
+    },
+  );
+  const owners = teamReport(ledger(), deps, "p", 12);
+  assert.deepEqual(
+    owners.runs[0].tasks.map((t) => t.worker),
+    ["x:now", "x:did", desktop],
+  );
+  assert.deepEqual(owners.shared.sessions, [{ session: desktop, runs: ["A", "B"] }]);
+  const browsers = teamReport(ledger(), deps, "p", 12, { visible: (s) => s !== desktop });
+  assert.equal(JSON.stringify(browsers).includes(desktop), false);
+  assert.deepEqual(browsers.runs[0].acts[0].detail, { from: "x:old", to: null, n: 2 });
+  assert.deepEqual(browsers.runs[0].leaders, [{ session: null, from: 1, until: null }]);
+  assert.deepEqual(browsers.shared.sessions, []);
+});
+
+test("a stretch's acts and headless runs are asked for by its times, never cut from a listing", () => {
+  const asked: unknown[] = [];
+  const deps = world(
+    [run("A")],
+    {},
+    {
+      acts: (id, from, to) => {
+        asked.push(["acts", id, from, to]);
+        return [];
+      },
+      headless: (project, since) => {
+        asked.push(["headless", project, since]);
+        return {
+          schema: "headless-runs/1",
+          more: 0,
+          runs: [
+            { kind: "review", state: "completed", updatedAt: NOW - HOUR },
+            { kind: "review", state: "interrupted", updatedAt: NOW - 2 * HOUR },
+            { kind: "run", state: "active", updatedAt: NOW },
+          ],
+        } as never;
+      },
+    },
+  );
+  const report = teamReport(ledger(), deps, "p", 6);
+  assert.deepEqual(asked, [
+    ["acts", "A", NOW - 6 * HOUR, NOW],
+    ["headless", "p", NOW - 6 * HOUR],
+  ]);
+  assert.deepEqual(report.headless.reviews, { active: 0, completed: 1, interrupted: 1, unknown: 0 });
+  assert.deepEqual(report.headless.runs, { active: 1, completed: 0, interrupted: 0, unknown: 0 });
 });
 
 test("the report covers the runs that were open in its stretch, the newest first, and counts the ones it leaves out", () => {

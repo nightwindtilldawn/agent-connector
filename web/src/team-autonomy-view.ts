@@ -4,7 +4,15 @@
 import type { AutonomyAct, AutonomyPolicy, AutonomyView, ReviewerRule } from "../../src/api-types.ts";
 
 /** The limits of the form, which are the engine's own (src/team-autonomy.ts, AUTONOMY_LIMITS). */
-export const AUTONOMY_FORM = { hours: { min: 1, max: 24, default: 10 }, workers: 12, standby: 4 } as const;
+export const AUTONOMY_FORM = {
+  hours: { min: 1, max: 24, default: 10 },
+  workers: 12,
+  standby: 4,
+  /** How long a session must be gone before another is named in its place, in minutes. */
+  grace: { min: 1, max: 60, default: 10 },
+  /** The most steps taken without asking under what the owner allowed once. */
+  acts: { min: 1, max: 200, default: 40 },
+} as const;
 
 export const REVIEWER_RULE: Record<ReviewerRule, string> = {
   off: "Nobody: a task without a reviewer waits for you",
@@ -45,6 +53,7 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
       : "A worker that is gone isn't replaced.",
     `Reviewers appointed without asking: ${REVIEWER_RULE[policy.reviewers].toLowerCase()}.`,
     policy.standby.length ? `If the leader is gone, leading passes to: ${list(policy.standby)}.` : "If the leader is gone, the run waits for you.",
+    `A session counts as gone after ${Math.round(policy.graceMs / 60_000)} minutes. At most ${policy.actsMax} steps are taken without asking.`,
   ];
 }
 
@@ -86,19 +95,44 @@ export interface AutonomyDraft {
   workers: string[];
   standby: string[];
   endGoneClaims: boolean;
+  /** Minutes a session must be gone before another is named in its place. */
+  grace: string;
+  /** The most steps taken without asking. */
+  acts: string;
 }
 
-/** The form as it opens: the policy that stands, or nothing allowed but the time. */
+/** A form that allows nothing but the time, with the engine's own limits. */
+export const NOTHING_ALLOWED: AutonomyDraft = {
+  hours: String(AUTONOMY_FORM.hours.default),
+  ceiling: "",
+  step: "",
+  reviewers: "off",
+  workers: [],
+  standby: [],
+  endGoneClaims: false,
+  grace: String(AUTONOMY_FORM.grace.default),
+  acts: String(AUTONOMY_FORM.acts.default),
+};
+
+/**
+ * The form as it opens. Over a policy that is in force by its own terms (not withdrawn, its time not passed) it shows
+ * everything that policy says, its two limits included, so that changing one thing changes nothing else. Over one the
+ * owner withdrew or whose time passed, and where there was none, it allows nothing: what was withdrawn is never
+ * offered back as if it were still chosen.
+ */
 export function draftOf(policy: AutonomyPolicy | null, now: number): AutonomyDraft {
-  const left = policy && policy.withdrawnAt === null && policy.until > now ? Math.ceil((policy.until - now) / 3_600_000) : AUTONOMY_FORM.hours.default;
+  if (!policy || policy.withdrawnAt !== null || policy.until <= now) return NOTHING_ALLOWED;
+  const left = Math.ceil((policy.until - now) / 3_600_000);
   return {
     hours: String(Math.min(AUTONOMY_FORM.hours.max, Math.max(AUTONOMY_FORM.hours.min, left))),
-    ceiling: policy?.turnCeiling ? String(policy.turnCeiling) : "",
-    step: policy?.turnStep ? String(policy.turnStep) : "",
-    reviewers: policy?.reviewers ?? "off",
-    workers: policy?.workers ?? [],
-    standby: policy?.standby ?? [],
-    endGoneClaims: policy?.endGoneClaims ?? false,
+    ceiling: policy.turnCeiling ? String(policy.turnCeiling) : "",
+    step: policy.turnStep ? String(policy.turnStep) : "",
+    reviewers: policy.reviewers,
+    workers: policy.workers,
+    standby: policy.standby,
+    endGoneClaims: policy.endGoneClaims,
+    grace: String(Math.round(policy.graceMs / 60_000)),
+    acts: String(policy.actsMax),
   };
 }
 
@@ -111,13 +145,23 @@ export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: numb
   if (!Number.isInteger(hours) || hours < AUTONOMY_FORM.hours.min || hours > AUTONOMY_FORM.hours.max)
     return { error: `Allow it for ${AUTONOMY_FORM.hours.min} to ${AUTONOMY_FORM.hours.max} whole hours.` };
   const ceiling = draft.ceiling.trim() === "" ? null : Number(draft.ceiling);
-  const step = draft.step.trim() === "" ? null : Number(draft.step);
+  const given = draft.step.trim() === "" ? null : Number(draft.step);
   if (ceiling !== null && (!Number.isInteger(ceiling) || ceiling <= run.turnLimit))
     return { error: `The run's turn limit is ${run.turnLimit} now. A ceiling is a whole number above it, or left empty to allow no raise.` };
-  if (step !== null && (!Number.isInteger(step) || step < 1)) return { error: "A step is a whole number of turns, or left empty." };
-  if (step !== null && ceiling === null) return { error: "A step needs a ceiling." };
+  if (given !== null && (!Number.isInteger(given) || given < 1)) return { error: "A step is a whole number of turns, or left empty." };
+  if (given !== null && ceiling === null) return { error: "A step needs a ceiling." };
+  // The engine takes a ceiling and a step together. With no step given, one raise may reach the ceiling: the ceiling
+  // is the bound the owner chose.
+  const step = ceiling === null ? null : (given ?? ceiling - run.turnLimit);
   if (draft.workers.length > AUTONOMY_FORM.workers) return { error: `At most ${AUTONOMY_FORM.workers} sessions can stand in for a worker.` };
   if (draft.standby.length > AUTONOMY_FORM.standby) return { error: `At most ${AUTONOMY_FORM.standby} sessions can stand by to lead.` };
+  // Both limits are always sent as the form shows them: one left out would be written as the engine's default.
+  const grace = Number(draft.grace);
+  if (draft.grace.trim() === "" || !Number.isInteger(grace) || grace < AUTONOMY_FORM.grace.min || grace > AUTONOMY_FORM.grace.max)
+    return { error: `A session counts as gone after ${AUTONOMY_FORM.grace.min} to ${AUTONOMY_FORM.grace.max} whole minutes.` };
+  const acts = Number(draft.acts);
+  if (draft.acts.trim() === "" || !Number.isInteger(acts) || acts < AUTONOMY_FORM.acts.min || acts > AUTONOMY_FORM.acts.max)
+    return { error: `Allow ${AUTONOMY_FORM.acts.min} to ${AUTONOMY_FORM.acts.max} steps without asking.` };
   return {
     body: {
       action: "set",
@@ -130,6 +174,14 @@ export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: numb
       reviewers: draft.reviewers,
       standby: draft.standby,
       endGoneClaims: draft.endGoneClaims && draft.workers.length > 0,
+      graceMinutes: grace,
+      actsMax: acts,
     },
   };
+}
+
+/** The same policy for a run that doesn't exist yet: what a start carries with its goal, as one decision. */
+export function firstPolicy(body: Record<string, unknown>): Record<string, unknown> {
+  const { action: _action, run: _run, revision: _revision, ...policy } = body;
+  return policy;
 }

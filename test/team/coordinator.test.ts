@@ -100,6 +100,37 @@ test("Team coordinator: one session reads across the project's runs, and its rol
       "nothing of Billing's was offered to Search's worker",
     );
 
+    // The same again where everything a leader would need is there: Billing goes on, under an allowance that stands and
+    // would let its leader raise the limit to 60. Each tool is in the coordinator's list and answers it by name with
+    // its own refusal. Nothing here passes because a tool was missing.
+    await owner.act("resume-run", "POST", "/api/v1/working-state/runs", { action: "resume", run: runB.id });
+    await owner.setAutonomy(runB.id, 0, { minutes: 600, turnCeiling: 90, turnStep: 30 });
+    assert.equal((await owner.autonomy(runB.id)).stands, true);
+    for (const name of ["propose_plan", "assign_task", "team_run"]) assert.ok(h.parts.tools.get(name), `${name} is in no list`);
+    const again = await ask(coordinator, async (turn, out) => {
+      const mine = { run: runB.id, designation };
+      const open = (h.parts.db.prepare("SELECT task, revision FROM team_run_tasks WHERE run = ? ORDER BY position DESC LIMIT 1").get(runB.id) ?? {}) as {
+        task: string;
+        revision: number;
+      };
+      out.plan = await turn.call("propose_plan", { ...mine, plan: chainIn(s.billing, ["z"], s.workB, s.seesB) });
+      out.offer = await turn.call("assign_task", { designation, task: open.task, revision: Number(open.revision), to: s.workA });
+      out.raise = await turn.call("team_run", { ...mine, action: "raise-limit", turnLimit: 60, reason: "More.", request: "c-2" });
+      out.status = await turn.call("team_run", { ...mine, action: "status" });
+    });
+    const refusal = (tried: any) => [tried?.ok, tried?.result?.ok ?? tried?.ok === false, tried?.result?.code ?? tried?.code ?? tried?.error];
+    assert.deepEqual(
+      { plan: refusal(again.plan), offer: refusal(again.offer), raise: refusal(again.raise), status: refusal(again.status) },
+      {
+        plan: [true, false, "no-plan-request"],
+        offer: [true, false, "not-granted"],
+        raise: [true, false, "not-leading"],
+        status: [true, false, "not-leading"],
+      },
+    );
+    const went = (await s.runs()).find((r) => r.id === runB.id);
+    assert.deepEqual([went?.turnLimit, (await owner.plans(runB.id)).plans.length, (await owner.autonomy(runB.id)).acts.length], [30, 1, 0]);
+
     // A session without the role gets nothing from the tool, whatever it leads.
     const other = await ask(s.leadA, async (turn, out) => {
       out.report = (await turn.call("team_report", {})).result;

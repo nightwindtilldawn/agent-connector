@@ -15,7 +15,8 @@ const policy = z.strictObject({
   binding: key,
   replace: session.nullable(),
   reuse: z.array(session).max(12),
-  choices: z.array(z.strictObject({ token: key, id: key, model, review: key.optional() })).max(6),
+  // `unverifiedModel`: the owner's acceptance, for this choice, of a client that can't confirm its model (src/native-start.ts).
+  choices: z.array(z.strictObject({ token: key, id: key, model, review: key.optional(), unverifiedModel: z.literal(true).optional() })).max(6),
   minutes: z.number().int().min(1).max(WORKER_MINUTES.window),
   simultaneous: z.number().int().min(1).max(4),
   total: z.number().int().min(1).max(12),

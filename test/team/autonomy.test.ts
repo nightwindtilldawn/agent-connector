@@ -391,6 +391,35 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
     assert.equal(Number(leading.n), 0);
   }));
 
+test("Team autonomy: a leader that comes back while its standby is being looked up keeps its run", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
+    await h.settle();
+    h.agents.close(team.leader);
+    // The designation's own lookup of the standby is the last thing before it writes. The leader's client opens again
+    // right then: what waited for it is still held, and it is there.
+    const claims = h.parts.workClaims as unknown as {
+      deps: { sessionNow: (principal: { agent: string; sessionId: string }, integration: string) => Promise<unknown> };
+    };
+    const real = claims.deps.sessionNow;
+    let looked = 0;
+    claims.deps.sessionNow = async (principal, integration) => {
+      const answer = await real(principal, integration);
+      if (`${principal.agent}:${principal.sessionId}` === standby && !looked++) h.agents.reopen(team.leader);
+      return answer;
+    };
+    await approveNow(h, run);
+    await wait(h, 30);
+    assert.ok(looked > 0, "the engine got as far as designating its standby");
+    const end = await finish(h, team.project);
+    assert.deepEqual(problems(end), []);
+    const view = await h.owner.autonomy(run.id);
+    assert.deepEqual([kinds(view.acts), (await shown(h, team)).run.leaderSession], [[], team.leader]);
+    assert.equal(h.parts.db.prepare("SELECT 1 FROM team_autonomy_standbys").get(), undefined);
+  }));
+
 test("Team autonomy: a standby leads its own run and nothing else in the project", () =>
   rehearse(async (h) => {
     // The worker's first task waits on its tests for an hour, so the run is still going when it is looked at.

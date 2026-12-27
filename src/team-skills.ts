@@ -176,19 +176,23 @@ export interface SkillView {
 /**
  * The roles a session has in a team run now, read from what its own list_tasks shows it and from which of those tasks
  * are a run's now: it leads the run, a run's task is offered to it or held by it, a proposal on a run's task is its to
- * review, or a designation lets it coordinate. None outside a team run, and none where the project has Team off.
+ * review, or it coordinates the project. None outside a team run, and none where the project has Team off.
+ *
+ * `coordinates` is the answer of the check the coordinator's own tool makes for this caller now (a live designation
+ * for the whole project, usable from where the session is, and a client that is offered the tool): a designation that
+ * only names the action, for one workstream or from a folder it can't be used in, points nobody to a read it would be
+ * refused.
  */
-export function teamRolesOf(view: SkillView, team: { on: boolean; inRun(task: string): boolean }): TeamSkillRole[] {
+export function teamRolesOf(view: SkillView, team: { on: boolean; inRun(task: string): boolean; coordinates?: boolean }): TeamSkillRole[] {
   // Team as the project has it now, and a run's own tasks as the ledger has them now: not where a task's text came
   // from, which says nothing of a run that ended or of a project whose owner turned Team off.
   if (!team.on) return [];
   const planned = view.tasks.filter((t) => team.inRun(t.id));
-  const may = (action: string) => view.designations.some((d) => d.actions.some((a) => a.action === action));
   const roles = new Set<TeamSkillRole>();
   if (view.run) roles.add("leading");
   if (planned.some((t) => t.offer || (t.claim && typeof t.claim === "object" && "id" in t.claim))) roles.add("working");
   if (planned.some((t) => t.review)) roles.add("reviewing");
-  if (may("coordinate")) roles.add("coordinating");
+  if (team.coordinates) roles.add("coordinating");
   return TEAM_SKILL_ROLES.filter((r) => roles.has(r));
 }
 

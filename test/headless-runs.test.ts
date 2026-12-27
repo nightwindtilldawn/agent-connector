@@ -171,6 +171,21 @@ test("a run that could only read is a review, and one that could ever write is n
   later.begin(T + 5000, "read-only");
   l.read();
   assert.deepEqual(kind().get(later.key), ["run", "write"]);
+  // Its storage has no way round that: no delete, no insert over a record, no replace, no update that says less.
+  for (const sql of [
+    "DELETE FROM session_access WHERE session = ?",
+    "INSERT INTO session_access(session, access) VALUES (?, 'read-only')",
+    "INSERT OR REPLACE INTO session_access(session, access) VALUES (?, 'read-only')",
+    "UPDATE session_access SET access = 'read-only' WHERE session = ?",
+  ])
+    assert.throws(() => l.db.prepare(sql).run(later.key), /kept as the most it was given/, sql);
+  assert.deepEqual(kind().get(later.key), ["run", "write"]);
+  // The computer's clock was set back to before the session began. A turn of its own that could write still counts:
+  // it comes after the session's first turn, so it is no line copied from a session this one forked.
+  reads.finish(T + 2000);
+  reads.begin(T - 5 * MIN, "workspace-write");
+  l.read();
+  assert.deepEqual(kind().get(reads.key), ["run", "write"]);
 });
 
 test("each run is shown in its folder's project and the workstream its session is placed in", () => {

@@ -81,9 +81,22 @@ test("Team recovery: a wait that came due while the engine was down is asked for
     assert.deepEqual([Number(claims.n), Number(proposals.n)], [1, 1]);
     assert.ok(turnsOf(h, team.worker) > before);
     assert.deepEqual(waitsOf(h), [{ kind: "tests", how: "reported", minutes: 15 }]);
-    // The wait was one thing to tell its holder of, and it was told of it in one delivery.
-    const told = h.parts.db.prepare("SELECT count(*) AS causes, count(DISTINCT wake) AS deliveries FROM team_wake_causes WHERE subject LIKE '%:wait-%'").get();
-    assert.deepEqual({ ...told }, { causes: 1, deliveries: 1 });
+    // The wait was one thing to tell its holder of, and it was told of it in one delivery. Counted from the wake-ups
+    // that left: each keeps what it was sent for from the moment it was handed over, whatever became of the cause
+    // since. A second delivery for the same wait, after the restart or after it was asked for again, would be a second.
+    const told = h.parts.db.prepare("SELECT count(*) AS causes FROM team_wake_causes WHERE subject LIKE '%:wait-%'").get() as { causes: number };
+    const handed = h.parts.db
+      .prepare(
+        `SELECT w.id, w.recipient, json_extract(c.value, '$.subject') AS subject FROM team_wakes w, json_each(w.causes) c
+          WHERE w.handed_at IS NOT NULL AND json_extract(c.value, '$.subject') LIKE '%:wait-%'`,
+      )
+      .all() as Array<{ id: string; recipient: string; subject: string }>;
+    assert.equal(Number(told.causes), 1);
+    assert.deepEqual(
+      handed.map((w) => w.recipient),
+      [team.worker],
+      JSON.stringify(handed),
+    );
   }));
 
 test("Team recovery: a holder that never comes back from its wait is asked when it is due, then listed as stalled like any other", () =>
@@ -265,4 +278,39 @@ test("Team recovery: outside a team run report_progress takes no wait, and with 
     assert.ok(properties().includes("waitingOn"));
     assert.match(String(tool()?.description), /waitingOn/);
     assert.equal(GOAL.length > 0 && team.project.length > 0, true);
+
+    // The wait itself, tried on a task of no run: the owner's own task, which a session holds with the owner's
+    // approval. The tool takes the call and refuses the wait, and the report it came with is not written either.
+    const { owner } = h;
+    owner.phase = "setup";
+    await owner.createTasks([
+      { id: "loose", title: "A task of no run", objective: "Nobody's run.", project: team.project, acceptance: ["Done"], evidence: [] },
+    ]);
+    const tried: Array<Record<string, any>> = [];
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      const task = (view?.tasks as Array<{ id: string; request?: unknown; claim?: { id?: string } | null }> | undefined)?.find((t) => t.id === "loose");
+      if (!task) return;
+      if (!task.claim && !task.request) await turn.call("claim_task", { task: "loose" });
+      else if (task.claim?.id && !tried.length)
+        tried.push(
+          await turn.call("report_progress", { claim: task.claim.id, progress: "in_progress", note: "Started CI.", waitingOn: { kind: "ci", minutes: 30 } }),
+        );
+    });
+    await owner.say(team.worker, "There is work for you on the board.");
+    await h.settle();
+    const asked = ((await owner.board()).tasks as any[]).find((t) => t.id === "loose").requests[0];
+    assert.ok(asked, "the session asked for the task");
+    await owner.approveRequest(asked.id);
+    await owner.say(team.worker, "You hold the task now.");
+    await h.settle();
+    assert.equal(tried.length, 1, "the wait was tried");
+    assert.deepEqual(
+      [tried[0].ok, tried[0].result?.ok, tried[0].result?.code, tried[0].result?.refused],
+      [true, false, "invalid", "Only a task of a team run takes waitingOn. Leave it out."],
+      JSON.stringify(tried[0]).slice(0, 400),
+    );
+    const kept = h.parts.db.prepare("SELECT notes FROM work_claims WHERE task = 'loose'").get() as { notes: number };
+    assert.equal(Number(kept.notes), 0, "the note that came with the refused wait wasn't written");
+    assert.equal(Number((h.parts.db.prepare("SELECT count(*) AS n FROM team_waits").get() as { n: number }).n), 0);
   }));

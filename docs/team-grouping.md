@@ -6,9 +6,11 @@ The Team page lists a project's sessions in three levels:
 
 1. **Workstream.** As before: each session once, under its primary workstream, with "Whole project" for a session
    that has a part in all of it and "Not organized yet" for the rest.
-2. **Agent.** Under each workstream, its sessions by the agent they belong to: one row for Claude Code, one for
-   Codex, and so on, with the number of sessions. An agent is listed once in a group, where its first session comes.
-3. **Session.** Under the agent's row, the sessions themselves, as they were listed before.
+2. **Agent.** Under each workstream, its sessions by the agent they belong to. An agent with two or more sessions
+   there has a row of its own, with the number of sessions. An agent is listed once in a group, where its first
+   session comes.
+3. **Session.** Under the agent's row, the sessions themselves, as they were listed before. An agent's only session
+   in a workstream is listed as before, with no row above it: it already carries its agent's mark and name.
 
 ## One conversation per agent
 
