@@ -26,6 +26,7 @@ import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import type { AutomaticPlaces } from "../../src/api-types.ts";
+import { Development } from "./Development.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import { SessionOrganization } from "./SessionOrganization.tsx";
 import { arriveAt } from "./team-jump.ts";
@@ -2485,6 +2486,9 @@ export function Workspace({
             guidelines={guidelines}
             act={act}
           />
+          {loc.project && (
+            <Development heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
+          )}
           {loc.project && shared && arranged.saves === "engine" && (
             <section className="projectOrganization">
               <h3>Organization</h3>

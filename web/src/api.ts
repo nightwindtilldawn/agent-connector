@@ -424,6 +424,21 @@ export const api = {
     ),
   removeDesignation: (designation: string) =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/designations", { action: "remove", designation }),
+  /** A project's branches, checks and integrations (docs/development-coordination.md). `canChange`: this is the desktop app. */
+  development: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/development/types.ts").DevelopmentView & { canChange: boolean }>("/api/v1/development?" + new URLSearchParams({ project }), signal),
+  saveDevelopment: (project: string, settings: import("../../src/development/types.ts").DevelopmentSettings, revision: number) =>
+    post<{ ok: true }>("/api/v1/development/settings", { project, settings, revision }),
+  integrate: (project: string, action: "start" | "stop") => post<unknown>("/api/v1/development/integrations", { project, action }),
+  decideResolution: (id: string, approve: boolean, commit: string) => post<{ ok: true }>("/api/v1/development/resolutions", { id, approve, commit }),
+  /** Which versions of Agent Connector ran here, and what a deployment or going back would do. Nothing here carries one out. */
+  deployments: (signal?: AbortSignal) =>
+    get<import("../../src/deployment/types.ts").DeploymentsView & { canChange: boolean; project: string | null }>("/api/v1/deployments", signal),
+  deploymentPlan: (plan: string, signal?: AbortSignal) =>
+    get<import("../../src/deployment/types.ts").PlanView>("/api/v1/deployments/plans?" + new URLSearchParams({ plan }), signal),
+  planDeployment: (ask: { to: string } | { back: string; data: boolean }) =>
+    post<import("../../src/deployment/types.ts").PlanView>("/api/v1/deployments/plans", ask),
+  stateDeployment: (deployment: string, by: string, words: string) => post<{ ok: true }>("/api/v1/deployments/statements", { deployment, by, words }),
   /** Operations waiting for the owner's authorization, and the latest decided ones (docs/operation-authorization.md). */
   operations: (signal?: AbortSignal) => get<import("../../src/api-types.ts").OperationsView>("/api/v1/operations", signal),
   /** A decision names exactly what was shown: the request, its operation and its scope's digest. */

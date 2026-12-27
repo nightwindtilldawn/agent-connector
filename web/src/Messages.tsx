@@ -697,7 +697,7 @@ export function MessageDetails({
         {undelivered && byEngine && (
           <p className="msg-note">
             {aboutBranch
-              ? "Agent Connector sent this about a branch or its checks. What it is about is under Development on the project's Team page, and the session is told there again."
+              ? "Agent Connector sent this about a branch or its checks. What it is about is under Development, on the project's Team page and in its details in the Workbench."
               : "Agent Connector sent this for a team run. If it needs anything from you, that is under “Needs you” on the project's Team page."}
           </p>
         )}

@@ -1,0 +1,19 @@
+/* Development coordination and deployments (Development.tsx, Deployments.tsx). Controls and states are the shared
+   components'. Here is only how a list of paths, a run's output and the parts of the dialog are set. */
+.dev-overview { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.dev-panel { min-width: 0; }
+.dev-panel section > h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.dev-panel .ui-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.dev-panel .ui-group-help code, .dev-panel .ui-card-help code { overflow-wrap: anywhere; }
+.dev-paths { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; list-style: none; font-size: var(--font-size-sm); line-height: var(--line-height-normal); }
+.dev-paths li { min-width: 0; overflow-wrap: anywhere; }
+.dev-paths code { font-family: var(--font-mono); }
+.dev-paths li > span { color: var(--color-fg-muted); }
+.dev-advice { margin: 0; font-size: var(--font-size-md); line-height: var(--line-height-normal); }
+.dev-output {
+  max-height: 40vh; margin: 0; padding: var(--space-2-5); overflow: auto;
+  border-radius: var(--radius-md); background: var(--color-bg-inset);
+  font: var(--font-size-sm) / var(--line-height-normal) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.dev-link { align-self: center; font-size: var(--font-size-md); }
+.dev-command { flex: 1 1 14rem; }
