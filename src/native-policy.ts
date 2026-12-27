@@ -60,6 +60,8 @@ export interface NativePolicy {
     conversation?: NativeConversation,
   ): { identity: Readonly<NativeIdentity>; base: ExecutionProfileDescriptor; descriptor: ExecutionProfileDescriptor };
   maxAge(conversation?: NativeConversation): number;
+  /** Explicit desktop query. A returned name never qualifies a release. */
+  listModels?(release: NativeRelease, dataDir: string, mode: NativeConversation, current: () => boolean): Promise<string[]>;
   /** Identifies an installation. It starts nothing, reads no credential and writes no evidence. */
   measure(input: unknown, dataDir: string | undefined, maxAge: number): Promise<{ selection: NativeRelease; valid(): boolean }>;
 }

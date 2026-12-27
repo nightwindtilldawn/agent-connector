@@ -15,7 +15,8 @@ export interface StagedClient {
   build: string;
   /** The staged copy's file name. */
   image: string;
-  workspace: string;
+  /** A read-only client query runs in its own scratch folder, outside any project. */
+  workspace: string | null;
   /** Throws when this launch may not continue. Called before every step. */
   check(): void;
   environment(scratch: string): NodeJS.ProcessEnv;
@@ -31,7 +32,7 @@ export function stagedPipes(client: StagedClient) {
   return {
     /** Whether the running copy is still the file that was checked. */
     unchanged: () => !!copy && installationFileIdentity(copy.path) === copy.file,
-    async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
+    async open({ signal, current, disconnected }: Pick<Parameters<NativeAdapter["connect"]>[0], "signal" | "current" | "disconnected">) {
       // Claim the pipes before creating anything. Keep partial launches owned
       // until Stop confirms cleanup, even when the original open rejected.
       if (opening || stopping || child || scratch) throw Error("Native launch already started.");
@@ -61,7 +62,7 @@ export function stagedPipes(client: StagedClient) {
         // An authority check can itself withdraw the session.
         signal.throwIfAborted();
         if (stopping) throw Error("Native startup cancelled.");
-        child = spawnGrokClient(helper, staged, args, { cwd: client.workspace, env });
+        child = spawnGrokClient(helper, staged, args, { cwd: client.workspace ?? path, env });
         child.once("error", disconnected);
         child.once("exit", disconnected);
         return { input: child.stdin, output: child.stdout, child };

@@ -484,6 +484,7 @@ export const api = {
       releases?: import("../../src/api-types.ts").NativeReleaseView;
       releaseLists?: import("../../src/api-types.ts").NativeReleaseView[];
     }>("/api/v1/workbench/launchers"),
+  accountModels: (revision: string, id: string) => post<{ models: string[] }>("/api/v1/workbench/launchers/models", { revision, id }),
   setTeamStartup: (decision: { revision: string; enable: false } | { revision: string; enable: true; binding: string; consent: string; acceptCharges: true }) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/startup", decision),
   selectRelease: (revision: string, id: string | null) => post<{ ok: true }>("/api/v1/workbench/launchers/release", { revision, id }),

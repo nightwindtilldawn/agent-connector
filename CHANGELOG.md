@@ -18,6 +18,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Grok Build shows session type and model separately. Desktop owners can load the reviewed account’s models, see which may use Grok subscription allowances and which incur separate charges, and review another model without sharing trust across models.
 - Grok Build now uses the compact Agents card even while its offline helper is running. **Start with Agent Connector** stays visible. Release selection and session controls are under **Integration details**.
 - Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
 

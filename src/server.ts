@@ -521,6 +521,17 @@ export function startServer({
               notify();
             }
           }
+          if (method === "POST" && path === "/api/v1/workbench/launchers/models") {
+            if (!desktopOwner) return json(res, 403, { error: "Check account models in the desktop app." });
+            const input = await readBody(req);
+            const releases = nativeReleases.find((r) => r.revision() === input?.revision);
+            if (!releases?.listModels) return json(res, 409, { error: "Refresh agent status and choose a reviewed setup." });
+            try {
+              return json(res, 200, { models: await releases.listModels(input) });
+            } catch {
+              return json(res, 409, { error: "Couldn’t load account models. Check the installation and sign-in, then refresh agent status." });
+            }
+          }
           if (method === "POST" && path === "/api/v1/workbench/launchers/startup") {
             if (!desktopOwner) return json(res, 403, { error: "Only the desktop owner can change session startup." });
             const input = await readBody(req);

@@ -12,6 +12,8 @@
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
+import { modelCost, modelName } from "../../src/grok-model-info.ts";
+import { GrokModelPicker, nativeModes } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
@@ -771,7 +773,7 @@ function Agents({
     />
   );
   const otherClients = (
-    <>
+    <Disclosure summary="Setup instructions">
       <p>
         For a Team review, quit Agent Connector and run this from its project folder. Replace the folder with your project workspace, then restart the app after
         review.
@@ -779,7 +781,7 @@ function Agents({
       <CopyField label="Team review" value={'node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\\path\\to\\workspace"'} />
 
       <CardHelp>Grok CLI and Grok Bot sessions and usage are read automatically. These clients are read-only.</CardHelp>
-    </>
+    </Disclosure>
   );
   const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
@@ -939,13 +941,6 @@ function useReleaseClock(deadlines: number[]) {
   return now;
 }
 
-const nativeModes = {
-  team: "Team",
-  owner: "Owner conversation",
-  collaboration: "Agent collaboration",
-  coding: "Coding with approval",
-} as const;
-
 function NativeReleasePicker({
   runningHelper,
   children,
@@ -1019,11 +1014,12 @@ function NativeReleasePicker({
   };
   const controls = (
     <>
-      <CardHelp>
-        {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
-        {startup ? "Only Team supports automatic startup. Other selections reset on restart." : "Selection resets when the engine restarts."} Trust and billing
-        each require separate approval.
-      </CardHelp>
+      {!startup && (
+        <CardHelp>
+          {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
+          Selection resets when the engine restarts. Trust and billing each require separate approval.
+        </CardHelp>
+      )}
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
         {selected === null && !available && (
@@ -1037,15 +1033,25 @@ function NativeReleasePicker({
             Automatic startup is set for{" "}
             {target ? (
               <bdi>
-                {releaseLabel(target)} · {target.account} · {target.tenant} · {target.workspace}
+                {modelName(target.model)} · {target.tenant} · {target.workspace.split(/[\\/]/).at(-1)}
               </bdi>
             ) : (
               "an unavailable release"
             )}
-            . Turn it off before choosing another release.
+            . Turn it off before changing models or workspaces.
           </Notice>
         )}
-        {selected === null && choices.length > 0 && (
+        {selected === null && choices.length > 0 && startup && available && (
+          <GrokModelPicker
+            key={revision}
+            setBusy={setBusy}
+            releases={releases}
+            ready={ready}
+            disabled={busy || unknownStartup}
+            onChoose={(id) => setDraft({ revision, id })}
+          />
+        )}
+        {selected === null && choices.length > 0 && !startup && (
           <Select
             label={hasModes ? "Session, release and model" : "Release and model"}
             value={chosen?.id ?? ""}
@@ -1053,42 +1059,64 @@ function NativeReleasePicker({
             onChange={(e) => setDraft({ revision, id: e.target.value })}
           >
             <option value="">Choose a release…</option>
-            {choices
-              .filter((c) => !startup || ready(c))
-              .map((c) => (
-                <option key={c.id} value={c.id} disabled={!ready(c) || (enabled && c.id !== startup?.target)}>
-                  {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
-                  {ready(c) ? "" : " (unavailable)"}
-                </option>
-              ))}
+            {choices.map((c) => (
+              <option key={c.id} value={c.id} disabled={!ready(c)}>
+                {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
+                {ready(c) ? "" : " (unavailable)"}
+              </option>
+            ))}
           </Select>
         )}
         {chosen && (
           <>
-            <StatusList>
-              <StatusItem
-                tone={ready(chosen) ? "success" : "warning"}
-                label={releaseLabel(chosen)}
-                value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
-              />
-              <StatusItem
-                tone="neutral"
-                label="Native account"
-                value={
-                  <bdi>
-                    {chosen.account} · {chosen.tenant}
-                  </bdi>
-                }
-              />
-            </StatusList>
-            <Disclosure summary="Release details">
-              <CopyField label="Installation" value={chosen.installation} />
-              <CopyField label="Build" value={chosen.build} />
-            </Disclosure>
-            <CopyField label="Workspace" value={chosen.workspace} />
+            {startup ? (
+              <>
+                {selected && (
+                  <StatusList>
+                    <StatusItem
+                      label={chosen.mode ? nativeModes[chosen.mode] : "Single trial"}
+                      tone={ready(chosen) ? "success" : "warning"}
+                      value={modelName(chosen.model)}
+                    />
+                  </StatusList>
+                )}
+                <Disclosure summary="Account and workspace" meta={chosen.tenant + " · " + (chosen.workspace.split(/[\\/]/).at(-1) ?? "")}>
+                  <CopyField label="Account" value={chosen.account} />
+                  <CopyField label="Workspace" value={chosen.workspace} />
+                  <CopyField label="Model ID" value={chosen.model} />
+                  <CopyField label={"Installation · " + chosen.version} value={chosen.installation} />
+                  <CopyField label="Build" value={chosen.build} />
+                  <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
+                </Disclosure>
+              </>
+            ) : (
+              <>
+                <StatusList>
+                  <StatusItem
+                    tone={ready(chosen) ? "success" : "warning"}
+                    label={releaseLabel(chosen)}
+                    value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
+                  />
+                  <StatusItem
+                    tone="neutral"
+                    label="Native account"
+                    value={
+                      <bdi>
+                        {chosen.account} · {chosen.tenant}
+                      </bdi>
+                    }
+                  />
+                </StatusList>
+                <Disclosure summary="Release details">
+                  <CopyField label="Installation" value={chosen.installation} />
+                  <CopyField label="Build" value={chosen.build} />
+                </Disclosure>
+                <CopyField label="Workspace" value={chosen.workspace} />
+              </>
+            )}
             {chosen.mode && (
               <Notice tone="warning">
-                Each message can incur additional charges.{" "}
+                {startup ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
                 {chosen.mode === "team"
                   ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
                   : chosen.mode === "collaboration"
@@ -1119,8 +1147,8 @@ function NativeReleasePicker({
             />
           ) : (
             available && (
-              <Button busy={busy} disabled={mismatch || !chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
-                Select release
+              <Button subject={chosen?.id} busy={busy} disabled={mismatch || !chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
+                {startup ? "Use model" : "Select release"}
               </Button>
             )
           )}
@@ -1223,8 +1251,8 @@ function NativeReleasePicker({
                     {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
                   </bdi>
                 )}{" "}
-                Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns. Connector cannot cap charges.
-                Previous tasks, roles and conversations are never resumed.
+                {chosen && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable
+                turns. Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
               </>
             }
             onConfirm={() => setStartup(true)}
@@ -1233,18 +1261,14 @@ function NativeReleasePicker({
         feedback={failure && <Notice tone="danger">{failure}</Notice>}
         details={
           <>
-            <StatusList>
-              <StatusItem
-                label="Team"
-                tone={activeTeam && open ? "success" : "neutral"}
-                value={activeTeam && open ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
-              />
-            </StatusList>
+            {!teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
             {controls}
-            <p>
-              Enable Provider Managed and trust Team before turning on automatic startup. Each new session needs its own Team roles. Changes to billing or
-              session limits turn off automatic startup.
-            </p>
+            {activeTeam && (
+              <CardHelp>
+                Enable Provider Managed and trust Team to allow automatic startup. Each session needs its own roles. Changing billing or limits turns startup
+                off.
+              </CardHelp>
+            )}
             {details}
           </>
         }
@@ -1766,7 +1790,7 @@ function LauncherCard({
                 disabled={!!locked || busy !== null || !!session}
                 question={
                   <>
-                    Start {native.model} as{" "}
+                    {launcher.integration === "grok-acp" && modelCost(native.model)} Start {native.model} as{" "}
                     <bdi>
                       {native.account} · {native.tenant}
                     </bdi>

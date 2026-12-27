@@ -226,14 +226,14 @@ app
                 await shot(`${LABEL}-${theme}-${size}-grok-helper`);
                 await run(integration+".open=true;void 0");
               }
-              const select = picker+".querySelector('select')";
+              const select = picker+".querySelector('select[name=grok-mode]')";
               const button = label => `[...${picker}.querySelectorAll('button')].find(b=>b.textContent.includes('${label}'))`;
               if(await run(select+" !== null")){
-                await run(`${select}.value='sample'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait(`!${button("Select release")}.disabled`);
+                await run(`${select}.value='trial'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(`!${button("Use model")}.disabled`);
                 await run(picker+".scrollIntoView({block:'center'}); void 0");
                 await shot(`${LABEL}-${theme}-${size}-release`);
-                await run(button("Select release")+".click();void 0");
+                await run(button("Use model")+".click();void 0");
               }
               await wait(picker+".innerText.includes('Remove selection')");
               const trust = "document.querySelector('#profile-grok-native-risk')";
@@ -247,8 +247,8 @@ app
               await wait(select);
               if (await run(select + ".querySelector('option[value=collaboration]') !== null")) {
                 await run(`${select}.value='collaboration'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait(`!${button("Select release")}.disabled`);
-                await run(button("Select release")+".click();void 0");
+                await wait(`!${button("Use model")}.disabled`);
+                await run(button("Use model")+".click();void 0");
                 const card = "document.querySelector('#profile-grok-native-collaboration-risk')?.closest('[aria-label]')";
                 await wait(card);
                 const trustButton = `[...${card}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation'))`;
@@ -268,8 +268,27 @@ app
               }
               if(await run(select + ".querySelector('option[value=team]') !== null")){
                 await run(`${select}.value='team'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait("!"+button("Select release")+".disabled");
-                await run(button("Select release")+".click();void 0");
+                await wait("!"+button("Use model")+".disabled");
+                const model=picker+".querySelector('select[name=grok-model]')";
+                const chooseModel=async value=>run(`${model}.value='${value}'; ${model}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await run(button("Load account models")+".click();void 0");
+                await wait(model+".querySelector('option[value=\"grok-4.6\"]')","account models");
+                const options=await run(`[...${model}.options].slice(1).map(o=>[o.label,o.parentElement.label])`);
+                if(options.length!==7 || options[0][0]!=="Grok 4.7" || options[1][0]!=="Grok 4.6" ||
+                  !options[0][1].includes("subscription eligible") || !options.some(([name,group])=>name==="GPT 5.4" && group.includes("billed separately")) ||
+                  !options.some(([name,group])=>name==="Composer 2.5" && group.includes("Check plan")) ||
+                  options.some(([name])=>name.includes("·") || name.includes("personal") || name.includes("Workspace"))) failures.push("Model labels and groups: "+JSON.stringify(options));
+                await chooseModel("gpt-5.4");
+                await wait(button("Use model")+".disabled && "+picker+".innerText.includes('billed separately')","external billing before selection");
+                await run(model+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-cursor-external`);
+                await chooseModel("grok-4.6");
+                if(!await run(button("Use model")+".disabled && "+picker+".innerText.includes('separate review')")) failures.push("Discovery inherited approval");
+                await chooseModel("grok-4.7");
+                await wait("!"+button("Use model")+".disabled && "+picker+".innerText.includes('included allowance')","reviewed Grok model");
+                await run(model+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-cursor-models`);
+                await run(button("Use model")+".click();void 0");
                 await wait("document.querySelector('#profile-grok-native-team-risk')","Team profile");
                 if (await run(countGrok) !== 1) failures.push("Team selection added a Grok card");
                 await run(picker+".scrollIntoView({block:'start'});void 0");

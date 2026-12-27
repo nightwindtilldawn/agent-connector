@@ -126,12 +126,15 @@ export interface NativeReleaseView {
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
   startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };
+  /** Account discovery is an explicit desktop action on an already reviewed setup. */
+  canListModels?: boolean;
   /** The reviewed release list in the data folder. */
   catalog?: string;
   revision: string;
   selected: string | null;
   choices: Array<{
     id: string;
+    setup?: string;
     mode?: NativeConversationMode;
     version: string;
     model: string;

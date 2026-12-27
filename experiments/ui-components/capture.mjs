@@ -115,7 +115,7 @@ const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 // Desktop setup preview. No installation, stored trust, billing edit or subprocess.
 const { profileQuery } = await import("../../src/execution-profile.ts");
 const { releaseProfile, operations, trialPrompt } = await import("../../src/grok-native-policy.ts");
-const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-example", build:"a".repeat(64),
+const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-4.7", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
   workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
 const {descriptor} = releaseProfile(candidate);
@@ -142,7 +142,11 @@ const helperView=launcher.view.bind(launcher);
 launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
   revision:()=>"preview",
-  view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
+  async listModels(input){
+    if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
+    return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new"];
+  },
+  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
   startupDecision(input){
     if(input.enable && (selected!=="team" || input.binding!=="preview-only" || !input.acceptCharges ||

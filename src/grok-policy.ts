@@ -1,4 +1,5 @@
 // Grok Build's entry for the shared release list and review recorder.
+import { listGrokModels } from "./grok-models.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
 import { releaseId, releaseProfile, releaseSchema, releaseSubject, reviewMaxAge, trialPrompt, trialProtocol } from "./grok-native-policy.ts";
 import type { NativePolicy } from "./native-policy.ts";
@@ -21,5 +22,6 @@ export const grokPolicy: NativePolicy = Object.freeze({
   subject: releaseSubject,
   profile: releaseProfile,
   maxAge: reviewMaxAge,
+  listModels: listGrokModels,
   measure: measureGrokRelease,
 });
