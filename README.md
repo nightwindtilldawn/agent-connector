@@ -61,6 +61,12 @@ Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
 `npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
 
+`node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
+experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.
+It reads source without running those scripts. CI checks that the file selections agree and every shard runs once.
+Classify new tests outside discovery in [the inventory](test/inventory.ts) after reviewing their side effects.
+Tests needing installed clients, accounts or other authorization stay separate. A listing grants no permission to run them.
+
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
 sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than
 the 300 shown in the sidebar. These links work on the computer that holds the session.

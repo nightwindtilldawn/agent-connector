@@ -24,6 +24,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Compare local and CI test discovery
+        run: node test/inventory.ts --check
       - name: Lint and formatting
         run: npx biome ci .
       - name: Type check
