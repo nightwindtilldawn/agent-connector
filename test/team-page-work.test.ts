@@ -194,6 +194,9 @@ test("a plan's tasks are offered, held, reviewed and completed by the engine, an
     data = await s.page();
     // A review that is on its way is not the owner's to do.
     assert.deepEqual([s.label(data, "reset"), whyYours(data, s.task(data, "reset")), needs(data, null)], ["In review", [], []]);
+    const waiting = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planNeedsOwner(waiting), false, "the option to confirm does not transfer a named review to the owner");
+    assert.equal(planStatus(waiting), "Awaiting review");
     await s.world.turn("auth", before, "finished", [{ path: "src/reset.ts", status: "M" }]);
     await s.review("reset", "approved");
     data = await s.page();
@@ -1584,6 +1587,9 @@ test("work a review sent back is its session's in a run that ended too: letting 
     const its = inEarlier(await s.page(), s.run.id);
     assert.deepEqual(await act(taskActs(its, s.task(its, "reset")).find((a) => a.act === "clear-mark:disagreement")!.action, ""), { ok: true });
     assert.deepEqual(await kinds(), []);
+    const returned = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planNeedsOwner(returned), false, "a stop cannot revive a cleared disagreement");
+    assert.equal(planStatus(returned), "Changes requested");
   } finally {
     await s.world.stop();
   }

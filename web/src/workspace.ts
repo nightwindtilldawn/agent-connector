@@ -64,8 +64,7 @@ export const needsOwner = (t: Task) =>
   !!t.requests.length ||
   t.offers.some((o) => o.state === "held") ||
   t.reviewDisagreement ||
-  (t.proposal?.confirmationNeeds === null && !t.planWork?.work.changesRequested) ||
-  !!t.planWork?.decision;
+  (t.planWork ? t.planWork.decision : t.proposal?.confirmationNeeds === null);
 
 /** Planning counts, never a verdict on whether Team can end its run. */
 export const planOpen = (t: Task) => !!t.proposal || !!t.claim || (t.column !== "done" && t.column !== "cancelled");
@@ -118,7 +117,9 @@ export function planStatus(t: Task, moving?: boolean): string {
   if (t.proposal) {
     const review = latestReview(t);
     if (review?.state === "active") return "In review";
-    if (work ? work.changesRequested : review?.state === "changes-requested") return "Changes requested";
+    if ((work ? work.verdict : review?.state) === "changes-requested") return "Changes requested";
+    if (work && !needsOwner(t) && t.planWork?.run.state !== "ended")
+      return work.verdict === "approved" ? "Review approved · Completion pending" : "Awaiting review";
     if (t.proposal.confirmationNeeds === "needs-approving-review") return "Awaiting review";
     if (t.proposal.confirmationNeeds === "changes-unread") return "Checking changes";
     return t.proposal.confirmationNeeds ? "Confirmation pending" : "Awaiting confirmation";
@@ -207,9 +208,14 @@ export function workspace(
     const member = runTasks.get(t.id);
     const team = member?.run.project === project ? member : undefined;
     const marks = team ? marksOf({ run: team.run }, { column: t.column, needsOwner: team.work.needsOwner }) : [];
-    const decision =
-      !!team?.work.listed ||
-      marks.some((r) => r === "late-change" || r === "unassignable" || r === "disagreement" || (!!t.proposal && !team?.work.changesRequested));
+    // As on Team, permission to confirm does not make a pending review the owner's job.
+    // After a stop the proposal returns to the board, except work sent back to the worker.
+    const confirm =
+      !!t.proposal &&
+      !!team &&
+      team.work.verdict !== "changes-requested" &&
+      (team.run.state === "ended" ? t.proposal.confirmationNeeds === null || !!team.work.evidenceFull || team.work.needsOwner.length > 0 : marks.length > 0);
+    const decision = !!team?.work.listed || confirm || marks.some((r) => r === "late-change" || r === "unassignable" || r === "disagreement");
     return {
       ...t,
       // The board remembers two successive change requests after Team cleared the

@@ -1353,8 +1353,9 @@ export interface PlanRun {
     task: string;
     reserved: boolean;
     queued: boolean;
-    /** The proposal is back with the worker, by the verdict Team counts for it now. */
-    changesRequested?: true;
+    /** Team's counting verdict on the pending proposal, including after a stop. */
+    verdict?: string;
+    evidenceFull?: true;
     listed: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last"> | null;
     needsOwner: NeedsOwnerReason[];
   }>;

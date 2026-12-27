@@ -3428,8 +3428,9 @@ export class WorkClaims {
          coalesce(nullif(r.leader_scope,''), p.workstream, json_extract(p.proposal,'$.workstream.existing')) AS stream
        FROM team_runs r LEFT JOIN team_plans p ON p.run = r.id AND p.state IN ('approved','proposed')
        WHERE r.state <> 'ended' OR EXISTS (
-         SELECT 1 FROM team_run_tasks t, json_each(t.needs_owner) n
-         WHERE t.run = r.id AND n.value IN ('late-change','disagreement'))`,
+         SELECT 1 FROM team_run_tasks t WHERE t.run = r.id AND (
+           EXISTS (SELECT 1 FROM json_each(t.needs_owner) n WHERE n.value IN ('late-change','disagreement'))
+           OR EXISTS (SELECT 1 FROM work_proposals w WHERE w.task=t.task AND w.state='pending')))`,
     );
     return runs.map(({ id, project, stream, state, proposal }) => {
       const open = state !== "ended";
@@ -3441,12 +3442,13 @@ export class WorkClaims {
         proposed: open && proposal === "proposed",
         stalled: open && !!this.planStalled(id),
         work: this.runTasks(id).flatMap((t) => {
-          if (!open && !t.needsOwner.length) return [];
+          const pending = t.proposal?.state === "pending";
+          if (!open && !t.needsOwner.length && !pending) return [];
           // Team shows the current edit ahead of any earlier listing. Use its current
           // available actions here too, without exposing a button or token.
           const edit = t.can.includes("stop-run") ? (t.applies ? "task-" + t.status : "task-moved") : t.can.includes("approve-task") ? "task-edited" : null;
           const listed = !open ? null : edit ? { reason: edit, last: null } : t.listed ? { reason: t.listed.reason, last: t.listed.last } : null;
-          const returned = open && t.proposal?.state === "pending" && t.reviews.findLast((r) => r.counts)?.verdict === "changes-requested";
+          const verdict = pending && t.reviews.findLast((r) => r.counts)?.verdict;
           return [
             {
               task: t.task,
@@ -3454,7 +3456,8 @@ export class WorkClaims {
               queued: open && t.queued,
               listed,
               needsOwner: t.needsOwner,
-              ...(returned && { changesRequested: true as const }),
+              ...(verdict && { verdict }),
+              ...(pending && t.proposal?.confirmNeeds === "evidence-full" && { evidenceFull: true as const }),
             },
           ];
         }),

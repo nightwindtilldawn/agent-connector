@@ -887,6 +887,27 @@ export function Workspace({
   const ordering = useRef<{ id: string; token: string; revision: number; settled: boolean } | null>(null);
   const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
   const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
+  // Moving between the project and Closed work remounts both navigation buttons.
+  // Follow only the focused button, never a selected stream the user has left.
+  const navFocus = useRef<{ id: string; closed: boolean; toggle: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const prior = navFocus.current;
+    if (!prior || prior.closed === settled(prior.id)) return;
+    const st = streams.find((x) => x.id === prior.id);
+    if (st && !st.archived && rail.current && document.activeElement === document.body) {
+      if (settled(prior.id) && !expanded.includes("completed")) {
+        expand((old) => [...old, "completed"]);
+        return;
+      }
+      if (!settled(prior.id) && folded.includes(st.project)) {
+        fold((old) => old.filter((id) => id !== st.project));
+        return;
+      }
+      navFocus.current = null;
+      const row = rail.current.querySelector<HTMLElement>(`[data-stream-row="${CSS.escape(st.id)}"]`);
+      row?.querySelector<HTMLButtonElement>(prior.toggle ? ".streamToggle" : ".streamLink")?.focus();
+    } else navFocus.current = null;
+  });
   const [hovered, hover] = useState<string | null>(null);
   function stopDrag() {
     if (!sourceRow.current) return;
@@ -1226,6 +1247,16 @@ export function Workspace({
       <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
         <div
           data-reveal={collapsed(id) && !st.archived ? id : undefined}
+          onFocus={(e) => {
+            navFocus.current = { id, closed: settled(id), toggle: e.target.classList.contains("streamToggle") };
+          }}
+          onBlur={() => {
+            const prior = navFocus.current;
+            // A detached button also blurs. Let the layout effect transfer that focus first.
+            queueMicrotask(() => {
+              if (navFocus.current === prior) navFocus.current = null;
+            });
+          }}
           {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
           className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}
         >
@@ -2291,8 +2322,8 @@ export function Workspace({
         {q.proposal && (
           <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
             <b>
-              {q.planWork?.work.changesRequested && !q.reviewDisagreement ? (
-                "Changes requested"
+              {q.planWork && !needsOwner(q) ? (
+                planStatus(q)
               ) : q.proposal.confirmationNeeds === null ? (
                 <>
                   <I name="alert" size={15} /> Owner decision needed
@@ -2302,13 +2333,15 @@ export function Workspace({
               )}
             </b>
             <p>
-              {q.planWork?.work.changesRequested && !q.reviewDisagreement
+              {q.planWork?.work.verdict === "changes-requested" && !q.reviewDisagreement
                 ? "The proposal is back with its worker."
-                : q.proposal.confirmationNeeds !== null
-                  ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
-                  : q.proposal.onTeamPage
-                    ? ON_TEAM_PAGE
-                    : "Confirm completion or decline proposal " + q.proposal.id + "."}
+                : q.planWork && !needsOwner(q) && q.planWork.run.state !== "ended"
+                  ? "Team is handling this proposal."
+                  : q.proposal.confirmationNeeds !== null
+                    ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
+                    : q.proposal.onTeamPage
+                      ? ON_TEAM_PAGE
+                      : "Confirm completion or decline proposal " + q.proposal.id + "."}
             </p>
             <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />

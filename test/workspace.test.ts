@@ -113,6 +113,19 @@ test("owner decisions and pending proposals survive full meters, while closed re
   const v = planning([reviewing]);
   assert.equal(planStatus(v.tasks[0]), "In review");
   assert.equal(v.settled("mixed"), false);
+  const run: PlanRun = {
+    id: "r",
+    project,
+    stream: "mixed",
+    state: "running",
+    stalled: false,
+    proposed: false,
+    work: [{ task: "mixed", reserved: true, queued: false, listed: null, needsOwner: [] }],
+  };
+  const confirmable = { ...reviewing, proposal: { ...reviewing.proposal!, confirmationNeeds: null } };
+  assert.equal(planning([confirmable]).decisions.length, 1, "ordinary owner acceptance");
+  assert.equal(planning([confirmable], [run]).decisions.length, 0, "Team reviewer is working");
+  assert.equal(planning([confirmable], [{ ...run, state: "ended" }]).decisions.length, 1, "an ended run leaves ordinary confirmation to the owner");
   assert.equal(planStatus(planning([{ ...proposed([]), id: "mixed" }]).tasks[0]), "Awaiting review");
   assert.equal(planning([task({ id: "mixed", column: "done", earlierReviews: [review({ state: "ended" })] })]).settled("mixed"), true);
 });
