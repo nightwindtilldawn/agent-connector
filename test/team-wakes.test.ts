@@ -422,6 +422,121 @@ test("workstream wakes keep uncertain handoffs through retention until the owner
   assert.equal(s.used(a.id), 1);
 });
 
+test("a settled workstream wake with a lost delivery still has an owner decision after journal retention", async (t) => {
+  for (const upgrade of [false, true]) {
+    const file = join(root, `settled-wake-${upgrade}.db`);
+    const old = MIGRATIONS.filter((m) => m.version <= 47);
+    const s = setup({ db: openDb(file, upgrade ? old : undefined), time: { now: Date.now() }, showsPlan: true });
+    t.after(() => {
+      if (s.db.isOpen) s.db.close();
+    });
+    const project = s.ids.P1;
+    s.claims.setSettings(project, { mode: "ask", team: "ask" });
+    const run = deliveryRun(s.db, project, "alpha:a1");
+    await s.tick();
+    const wake = s.wakes.list()[0]!;
+    const message = wake.messageId!;
+    const id = "delivery:" + message;
+    // A read can answer the wake while its message is still queued. On an old ledger, loss of the
+    // receipt alone was enough to strand that session. A timeout now exposes the same gap.
+    if (upgrade) s.wakes.seen("alpha:a1", { project }, s.wakes.mark());
+    s.time.now = wake.sentAt! + UNANSWERED_MS;
+    await s.tick();
+    assert.equal(s.wakes.wake(wake.id)!.state, upgrade ? "answered" : "unanswered");
+    assert.equal(s.runs.execution(project).unresolved, undefined);
+    await assert.rejects(s.runs.resolveHandoff(project, id), { code: "stale" });
+    s.runs.stop(run.id);
+    s.time.now += 60 * 60_000;
+    if (upgrade) s.alpha.evidence.set(message, "unknown");
+    s.messenger.follow(s.time.now);
+    await s.tick();
+    assert.equal(s.messenger.journal.get(message)!.state, "uncertain");
+    assert.equal(deliveryDraining(s.db, "alpha:a1"), true);
+    assert.throws(() => run.start(), /Team session unavailable/);
+    assert.equal(s.runs.execution(project).unresolved?.[0]?.id, upgrade ? undefined : id);
+    const facts = (db: Db) => [
+      db.prepare("SELECT * FROM team_wakes WHERE id=?").get(wake.id),
+      db.prepare("SELECT * FROM team_wake_causes WHERE wake=?").all(wake.id),
+      db.prepare("SELECT * FROM team_delivery_bindings WHERE message=?").get(message),
+      db.prepare("SELECT * FROM team_turns WHERE message=?").get(message),
+    ];
+    const before = facts(s.db);
+    const settings = s.claims.settings(project);
+    s.messenger.retain(s.time.now + (s.policy.metadataRetentionDays + 1) * 86400000);
+    assert.equal(s.messenger.journal.get(message), undefined);
+    assert.equal(deliveryDraining(s.db, "alpha:a1"), true);
+    s.db.close();
+    const db = openDb(file);
+    try {
+      assert.throws(() => migrate(db, old), /newer than this Agent Connector/);
+      const restarted = new TeamRuns(db, { integrations: s.integrations, settings: () => settings });
+      assert.equal(restarted.execution(project).unresolved?.[0]?.id, id);
+      assert.equal(restarted.execution(s.ids.P2).unresolved, undefined);
+      await assert.rejects(restarted.resolveHandoff(s.ids.P2, id), { code: "stale" });
+      s.alpha.state.turn.a1 = true;
+      await assert.rejects(restarted.resolveHandoff(project, id), { code: "stale" });
+      s.alpha.state.turn.a1 = false;
+      assert.equal(deliveryDraining(db, "alpha:a1"), true);
+      await restarted.resolveHandoff(project, id);
+      await assert.rejects(restarted.resolveHandoff(project, id), { code: "stale" });
+      assert.equal(deliveryDraining(db, "alpha:a1"), false);
+      assert.deepEqual(facts(db), before);
+      assert.deepEqual([restarted.run(run.id)!.turnsUsed, s.alpha.dispatched.length], [1, 1]);
+      assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff' AND subject=?").get(id)?.n, 1);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("only a settled, bound wake with an unresolved delivery can use handoff confirmation", async () => {
+  for (const mode of ["outstanding", "live", "unbound", "observed", "failed", "reconnected"] as const) {
+    const s = setup({ time: { now: Date.now() } });
+    const project = s.ids.P1;
+    s.claims.setSettings(project, { mode: "ask", team: "ask" });
+    const run = mode === "unbound" ? (await s.started()).run : deliveryRun(s.db, project, "alpha:a1");
+    await s.tick();
+    const wake = s.wakes.list()[0]!;
+    const message = wake.messageId!;
+    const id = "delivery:" + message;
+    const delivery = s.alpha.integration.delivery!;
+    if (mode === "outstanding") {
+      s.alpha.evidence.set(message, "unknown");
+      s.messenger.follow(wake.sentAt! + 1);
+    }
+    if (mode === "live") delivery.pendingActive = (session, key) => session === "a1" && key === message;
+    s.time.now = Math.max(wake.sentAt!, s.messenger.journal.get(message)!.updatedAt) + 61 * 60_000;
+    s.messenger.follow(s.time.now);
+    await s.tick();
+    const settled = mode === "outstanding" ? "uncertain" : "unanswered";
+    assert.equal(s.wakes.wake(wake.id)!.state, settled);
+    assert.equal(s.messenger.journal.get(message)!.state, mode === "live" ? "queued" : "uncertain");
+    s.runs.stop(run.id);
+    const runs = new TeamRuns(s.db, { integrations: s.integrations, settings: (p) => s.claims.settings(p) });
+    if (mode === "observed" || mode === "failed" || mode === "reconnected") {
+      assert.equal(runs.execution(project).unresolved?.[0]?.id, id);
+      // A receipt between the first read and the owner's transaction supersedes that decision.
+      delivery.turnActive = async () => {
+        if (mode === "reconnected") delivery.pendingActive = (session, key) => session === "a1" && key === message;
+        else s.alpha.evidence.set(message, mode === "observed" ? mode : { failed: "closed" });
+        s.messenger.follow(++s.time.now);
+        return false;
+      };
+    } else assert.equal(runs.execution(project).unresolved, undefined);
+    await assert.rejects(runs.resolveHandoff(project, id), { code: "stale" }, mode);
+    if (mode === "reconnected") {
+      assert.equal(runs.execution(project).unresolved, undefined);
+      delivery.pendingActive = () => false;
+      assert.equal(runs.execution(project).unresolved?.[0]?.id, id);
+    }
+    assert.equal(s.count("SELECT count(*) AS n FROM team_delivery_resolutions"), 0);
+    if (mode === "observed" || mode === "failed") assert.equal(s.messenger.journal.get(message)!.state, mode);
+    else assert.equal(deliveryDraining(s.db, "alpha:a1"), true);
+    assert.deepEqual([s.wakes.wake(wake.id)!.state, s.used(run.id), s.alpha.dispatched.length], [settled, 1, 1]);
+    s.db.close();
+  }
+});
+
 test("workstream wakes share one slot across continuously eligible runs, even with older work in the first", async () => {
   const s = setup({ showsPlan: true, limits: () => ({ workingSessions: 1, freeMemoryMb: 512, leaderDigestMs: 0 }) });
   s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });

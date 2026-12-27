@@ -1425,6 +1425,11 @@ test("workstream delivery has one lasting owner decision across Off before and a
       const held = s.runs.execution(p).unresolved!;
       assert.equal(held.length, 1);
       assert.equal(held[0].run, source === "bound" ? s.b.id : null);
+      // A reconnect can prove this submission is still active even after a switch-off snapshot.
+      s.beta.integration.delivery!.pendingActive = (session, id) => session === to.sessionId && id === sent.id;
+      assert.equal(s.runs.execution(p).unresolved, undefined);
+      await assert.rejects(s.runs.resolveHandoff(p, held[0].id), { code: "stale" });
+      s.beta.integration.delivery!.pendingActive = () => false;
       await s.runs.resolveHandoff(p, held[0].id);
       assert.equal(s.runs.execution(p).unresolved, undefined);
       assert.equal(s.count("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff'"), 1);
