@@ -43,8 +43,8 @@
     }
   ],
   "results": {
-    "from": "68099aad",
-    "to": "e3255ed9",
+    "from": "b5635e96",
+    "to": "2e67f404",
     "schemas": [
       50,
       52,
@@ -54,23 +54,23 @@
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 3026,
-      "downMs": 4756,
+      "planMs": 2646,
+      "downMs": 4815,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 48992."
+          "detail": "Process 47276."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14500\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-32736\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "e3255ed9."
+          "detail": "2e67f404."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -86,6 +86,11 @@
           "name": "No table was emptied unexpectedly",
           "ok": true,
           "detail": "None."
+        },
+        {
+          "name": "The checkpoint from before can be used",
+          "ok": true,
+          "detail": "All of it was read again."
         }
       ],
       "blockers": []
@@ -93,23 +98,23 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 2124,
-      "downMs": 4071,
+      "planMs": 2546,
+      "downMs": 4831,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 9888."
+          "detail": "Process 29200."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14500\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-32736\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "68099aad."
+          "detail": "b5635e96."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -125,6 +130,11 @@
           "name": "No table was emptied unexpectedly",
           "ok": true,
           "detail": "None."
+        },
+        {
+          "name": "The checkpoint from before can be used",
+          "ok": true,
+          "detail": "All of it was read again."
         }
       ],
       "lost": [

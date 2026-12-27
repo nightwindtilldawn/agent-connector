@@ -18,7 +18,7 @@
       "measured": []
     },
     {
-      "what": "what the checkpoint has was tried and asked about: the command is done, or what they wrote is still there",
+      "what": "where the checkpoint has it, the command is done, or it is still there",
       "held": true,
       "measured": []
     },
@@ -30,7 +30,13 @@
   ],
   "results": {
     "cases": 83,
-    "inTheCheckpoint": 20,
+    "inTheCheckpoint": {
+      "of": 20,
+      "done": 16,
+      "undone": 4,
+      "failed": 0,
+      "stopped": 0
+    },
     "later": {
       "of": 63,
       "done": 0,

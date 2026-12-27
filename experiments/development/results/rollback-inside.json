@@ -18,19 +18,41 @@
       "measured": []
     },
     {
-      "what": "it ends as approved, or with the version and the schema from before, or stops and says why",
+      "what": "none is said to be done whose own checkpoint can't be gone back to",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "the record says of its own checkpoint whether it can be used, as a reading afterwards finds it",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or says why not",
       "held": true,
       "measured": []
     }
   ],
   "results": {
-    "cases": 62,
-    "done": 39,
-    "undone": 22,
-    "failed": 0,
-    "stopped": 1,
+    "cases": 112,
+    "whatItPutAside": {
+      "of": 60,
+      "done": 0,
+      "undone": 34,
+      "failed": 26,
+      "stopped": 0
+    },
+    "theOthers": {
+      "of": 52,
+      "done": 34,
+      "undone": 18,
+      "failed": 0,
+      "stopped": 0
+    },
     "arrived": 0,
     "triedOnAChangedOne": 0,
+    "doneWithNoWayBack": 0,
+    "unsaid": 0,
     "each": [
       {
         "kind": "deployment",
@@ -38,6 +60,20 @@
         "what": "the ledger it put aside",
         "state": "undone",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
         "is": "before"
       },
       {
@@ -46,54 +82,240 @@
         "what": "the ledger it put aside",
         "state": "undone",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "deployment",
         "point": "upgrade: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "deployment",
         "point": "upgrade: done",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "deployment",
         "point": "code: begun",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "deployment",
         "point": "code: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "deployment",
         "point": "code: done",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "deployment",
         "point": "start: begun",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: the gate is open",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: the gate is open",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: done",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "start: done",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "verify: begun",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "deployment",
+        "point": "verify: begun",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -102,6 +324,20 @@
         "what": "the ledger it put aside",
         "state": "undone",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
         "is": "before"
       },
       {
@@ -110,6 +346,9 @@
         "what": "the ledger to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -118,6 +357,9 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -126,6 +368,20 @@
         "what": "the ledger it put aside",
         "state": "undone",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
         "is": "before"
       },
       {
@@ -134,6 +390,9 @@
         "what": "the ledger to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -142,15 +401,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "stage: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -158,6 +434,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -166,6 +445,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -174,15 +456,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "stage: done",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -190,6 +489,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -198,6 +500,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -206,15 +511,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "code: begun",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -222,6 +544,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -230,6 +555,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -238,15 +566,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "code: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -254,6 +599,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -262,6 +610,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -270,15 +621,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "code: done",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -286,6 +654,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -294,6 +665,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -302,15 +676,32 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "data: begun",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -318,6 +709,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -326,6 +720,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -334,14 +731,31 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "failed",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -350,6 +764,9 @@
         "what": "the ledger it prepared",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -358,22 +775,42 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "what": "the setting to go back to",
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-yIl1n1\\checkpoints\\cp-5f174ce8-1b5\\files\\session-limits.json isn't what was put aside there, or wasn't copied whole. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "data: a setting is replaced",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "failed",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -382,6 +819,9 @@
         "what": "the ledger it prepared",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -390,6 +830,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -398,14 +841,31 @@
         "what": "the setting to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "failed",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -414,6 +874,9 @@
         "what": "the ledger it prepared",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -422,6 +885,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -430,14 +896,31 @@
         "what": "the setting to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "failed",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -446,6 +929,9 @@
         "what": "the ledger it prepared",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -454,6 +940,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -462,14 +951,31 @@
         "what": "the setting to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "failed",
         "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
         "is": "approved"
       },
       {
@@ -478,6 +984,9 @@
         "what": "the ledger it prepared",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -486,6 +995,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -494,15 +1006,252 @@
         "what": "the setting to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the ledger it prepared",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the ledger it prepared",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the ledger it prepared",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the ledger it prepared",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved"
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
         "kind": "restoration",
         "point": "the owner is asked again",
         "what": "the ledger it put aside",
-        "state": "done",
+        "state": "undone",
         "arrived": false,
-        "is": "approved"
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before"
       },
       {
         "kind": "restoration",
@@ -510,6 +1259,9 @@
         "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       },
       {
@@ -518,6 +1270,9 @@
         "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
         "is": "approved"
       },
       {
@@ -526,6 +1281,9 @@
         "what": "the setting to go back to",
         "state": "undone",
         "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
         "is": "before"
       }
     ]

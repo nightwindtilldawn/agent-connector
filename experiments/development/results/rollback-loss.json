@@ -12,12 +12,12 @@
       "held": true,
       "measured": {
         "Permissions of agents": [
-          12,
+          11,
           0,
           0
         ],
         "Messages between agents": [
-          296,
+          297,
           0,
           0
         ],
@@ -42,14 +42,14 @@
           0
         ],
         "Sessions and usage": [
-          5860,
-          5763,
-          5860
+          5884,
+          5789,
+          5884
         ],
         "Workstreams": [
-          53,
-          26,
-          30
+          52,
+          25,
+          29
         ],
         "Shared Memory": [
           31,
@@ -67,17 +67,17 @@
           0
         ],
         "Turns and what they changed": [
-          65,
+          66,
           137,
-          146
+          147
         ],
         "Team runs": [
-          99,
+          100,
           0,
           0
         ],
         "Tasks, claims and reviews": [
-          30,
+          31,
           0,
           0
         ]
@@ -110,7 +110,7 @@
     "said": [
       {
         "what": "Messages between agents",
-        "added": 296,
+        "added": 297,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -118,15 +118,15 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 65,
+        "added": 66,
         "changed": 137,
-        "removed": 146,
+        "removed": 147,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 99,
+        "added": 100,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -134,9 +134,9 @@
       },
       {
         "what": "Workstreams",
-        "added": 53,
-        "changed": 26,
-        "removed": 30,
+        "added": 52,
+        "changed": 25,
+        "removed": 29,
         "again": false,
         "ongoing": false
       },
@@ -150,15 +150,7 @@
       },
       {
         "what": "Tasks, claims and reviews",
-        "added": 30,
-        "changed": 0,
-        "removed": 0,
-        "again": false,
-        "ongoing": false
-      },
-      {
-        "what": "Permissions of agents",
-        "added": 12,
+        "added": 31,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -173,17 +165,25 @@
         "ongoing": false
       },
       {
+        "what": "Permissions of agents",
+        "added": 11,
+        "changed": 0,
+        "removed": 0,
+        "again": false,
+        "ongoing": false
+      },
+      {
         "what": "Sessions and usage",
-        "added": 5860,
-        "changed": 5763,
-        "removed": 5860,
+        "added": 5884,
+        "changed": 5789,
+        "removed": 5884,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2935,
-    "checkpointMs": 544,
-    "previewMs": 2452,
-    "longestPauseMs": 15.8
+    "carriedOver": 2944,
+    "checkpointMs": 395,
+    "previewMs": 2094,
+    "longestPauseMs": 15.9
   }
 }
