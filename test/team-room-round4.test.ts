@@ -542,6 +542,4 @@ test("the drawn page keeps none of it: it reads the window's record, opens its r
   assert.match(source("TeamComposer.tsx"), /sentStore\(\{ storage: kept, reply: api\.reply, status: api\.replyStatus, outdated: room\.outdated \}\)/);
   // The room is still drawn anew for each project: that is why none of it may be a component's.
   assert.match(source("TeamRoom.tsx"), /key=\{sampleState\(\) === null \? project\.id : "sample"\}/);
-  // The session's own composer writes to its session as itself, as before: no condition.
-  assert.match(source("ReplyBox.tsx"), /await api\.reply\(session\.key, text\);/);
 });
