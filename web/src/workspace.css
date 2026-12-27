@@ -905,7 +905,7 @@
 }
 .navModes {
   display: grid;
-  grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 1.5fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0 var(--space-3) var(--space-2);
   padding: 3px;
   border: 0;
@@ -921,7 +921,7 @@
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-normal);
-  padding: var(--space-1);
+  padding: var(--space-1) 0;
   gap: var(--space-1);
   color: var(--quiet);
   white-space: normal;
@@ -942,7 +942,7 @@
   color: var(--blue);
   background: color-mix(in srgb, var(--blue) 13%, transparent);
   border-radius: var(--radius-pill);
-  padding-inline: var(--space-1-5);
+  padding-inline: var(--space-1);
   font-size: var(--font-size-xs);
   line-height: 1.6;
 }

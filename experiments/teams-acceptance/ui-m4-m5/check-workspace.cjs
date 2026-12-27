@@ -96,7 +96,7 @@ app
         return {
           aligned: modes[1].getAttribute("aria-pressed") === "true" || Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
             document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
-          alignedSegments: box[0].width > 0 && box[1].width >= box[0].width && box[0].height === box[1].height &&
+          alignedSegments: box[0].width > 0 && box[1].width === box[0].width && box[0].height === box[1].height &&
             box[0].top === box[1].top && box[0].right < box[1].left,
           sameType: ["fontSize", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
           colours: forced || (look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor),
@@ -118,7 +118,7 @@ app
       const balanced = (v) => v.aligned && v.alignedSegments && v.sameType && v.colours && v.selected && v.fits && v.fullName && v.room >= 0;
       let seen = await c(sidebar);
       if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
-      console.log("PASS", "aligned navigation segments with one selected surface and search shortcut as keycaps");
+      console.log("PASS", "equal-width navigation segments with one selected surface and search shortcut as keycaps");
       await byText("Active", ".navModes button");
       seen = await c(sidebar);
       if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
