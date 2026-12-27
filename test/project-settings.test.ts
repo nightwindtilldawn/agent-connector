@@ -49,7 +49,11 @@ test("turning agents or Team off names the team run it ends, and never says that
   const idle = board("ask", [task("idle")]);
   const ends = "The team run “Make signing in simpler.” ends, and can't be started again. Its tasks stay as they are.";
   assert.deepEqual(modeEffects(idle, P, "off", { goal: "Make signing\n in simpler." }), [ends]);
-  assert.deepEqual(modeEffects(idle, P, "off", "unread"), ["A team run that is open here ends, and can't be started again. Its tasks stay as they are."]);
+  const unread =
+    "You can turn this off once Agent Connector checks for open runs. A team run that is open here ends, and can't be started again. Its tasks stay as they are.";
+  assert.deepEqual(modeEffects(idle, P, "off", "unread"), [unread]);
+  assert.equal(teamEffects("off", "ask", "unread")[0], unread);
+  assert.doesNotMatch([...modeEffects(idle, P, "allow", "unread"), ...teamEffects("ask", "ask", "unread")].join(" "), /checks for open runs/);
   assert.deepEqual(modeEffects(idle, P, "off", null), ["No claim, request, offer or role is open here now, so nothing ends."]);
   // Only Off ends a run.
   assert.ok(![...modeEffects(idle, P, "allow", { goal: "Any." }), ...teamEffects("ask", "ask")].some((l) => /team run “/.test(l)));
