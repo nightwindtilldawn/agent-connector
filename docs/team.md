@@ -1012,18 +1012,21 @@ Git says which folders they are, not their names. A folder is a checkout of its 
 
 Each needs something written in a Git folder that names this very folder. A `.git` file that points at nothing, at a folder with a file called `HEAD`, at the repository of the folder around it or at another worktree's record makes no checkout. Such a folder is read as a part of the folder around it.
 
+Each of these files is read as Git reads it, from its first byte. A `HEAD` or a `.git` file that starts with an empty line or a space, or goes on after its one line, makes no checkout. Team never takes more for a checkout than Git does. It takes less in one case: `git init --separate-git-dir` writes no `core.worktree`, so nothing in that repository names the folder, and the folder is read as a part of the one around it until its config does.
+
 | What is in the folder | The look through its files | Its snapshot |
 | --- | --- | --- |
 | A linked worktree of the same repository | Passed by | Left out, and what an earlier snapshot held at that place is taken out. A commit there changes nothing in the folder around it |
 | A worktree Git still lists, removed by hand, with the project's own files there again | Looked through | Its files |
+| A worktree Git still lists, with a clone, a submodule or another repository's worktree in its place | As the row for what stands there | As the row for what stands there: it isn't this repository's worktree |
 | A repository cloned there, or a worktree of another repository | Passed by | One entry, its commit, as before |
-| A submodule | Looked through, whatever is in it: Git records it in the checkout's own index | One entry, its commit, as before |
+| A submodule, also one inside another submodule | Looked through, whatever is in it: Git records it in the index of the checkout it belongs to, and each is read | One entry, its commit, as before |
 | A folder Git tracks a file in, though a checkout now stands there | Looked through | As the rows above say of what stands there |
 | A folder with a `.git` that names nothing | Looked through | Its files, as before |
 
 What is the folder's own is looked at as before: the files git tracks there, wherever they are, any file that is deleted, and every file that always needs the owner.
 
-A look holds no file of a checkout it passed by, so two looks never differ in one. Where a folder is made a repository or a worktree between two looks, the files seen in it before read as deleted, which asks the owner: neither hides what was seen there. That holds for a file the snapshot held (it is taken out, and so reads as deleted) and for one the look through the folder found. A checkout that is one no longer has its files read as the folder's own from then on. The first look after an engine that didn't pass checkouts by is the same case: a task under way then, in a folder with worktrees inside, is shown once that their entries are gone, and asks the owner about files in them that always need the owner.
+A look holds no file of a checkout it passed by, so two looks never differ in one. Where a folder is made a repository or a worktree between two looks, the files seen in it before read as deleted, which asks the owner: neither hides what was seen there. That holds for a file the snapshot held (it is taken out, and so reads as deleted) and for one the look through the folder found. A checkout that is one no longer has its files read as the folder's own from then on. The first look after an engine that didn't pass checkouts by is the same case: a task under way then, in a folder with worktrees inside, is shown once that their entries are gone, and asks the owner about files in them that always need the owner. The entries are taken out of the snapshot's own index whatever has happened in the worktrees since. No file of a worktree is touched.
 
 A session at work in the folder around a checkout can still write into that checkout. A look at the folder doesn't show that. A look at the checkout does, and one is made for every session that works there.
 
@@ -1046,7 +1049,7 @@ Each names the folder that was looked at, since a session can be at work in more
 
 Where a session works in several folders, the task shows the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an offer only waited too long for.
 
-A plan's card says the same before anybody is named: for each session the plan names to do a task, the folders it is at work in, the one its client lists it in among them, are looked at when the card is read, at most once a minute, and a look that failed is listed with what that session can't do yet. A look that takes long and ends well is not: an offer can wait for it. No folder is looked at for a session that only reviews. The card waits a second and a half for such a look. One that takes longer is said once it is over. That doesn't stand in the way of approving. The owner can open a session elsewhere and name it on the task afterwards.
+A plan's card says the same before anybody is named: for each session the plan names to do a task, the folders it is at work in, the one its client lists it in among them, are looked at when the card is read, at most once a minute, and a look that failed is listed with what that session can't do yet. A look that takes long and ends well is not: an offer can wait for it. No folder is looked at for a session that only reviews. Each reading of the card asks anew, also of a session that a plan replaced meanwhile now names to do a task. What the card asks is tried and not kept: the snapshot and the look through the folder are made as a look makes them, but no look is counted, stored, compared with the one before or held against anybody's turn. The card waits a second and a half for such a look. One that takes longer is said once it is over. That doesn't stand in the way of approving. The owner can open a session elsewhere and name it on the task afterwards.
 
 A look that is made is used by every offer and completion that waits for that folder at the same moment, and two looks at one folder never run at once. A snapshot reads only the files whose size or time changed since the last. The look through the folder's files reads every folder each time; it isn't kept between looks, because a file that needs the owner is found by what is there now.
 

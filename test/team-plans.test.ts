@@ -2005,6 +2005,36 @@ test("the card says of a session named to do a task that its folder can't be loo
   assert.deepEqual(of(await facts(), "alpha:a4"), []);
 });
 
+test("a plan replaced while its sessions are asked for: the folder of the session it now names to do the task is looked at too", async () => {
+  const { s, run, id } = await lane();
+  const looked: string[] = [];
+  type Asks = { deps: { workFolder?: (session: string, listed: string | null) => Promise<string | null | undefined> } };
+  (s.plans as unknown as Asks).deps.workFolder = async (session, listed) => {
+    looked.push(`${session} in ${listed}`);
+    return session === "beta:b2" ? "Its folder is full." : null;
+  };
+  // The leader swaps who does the task and who reviews it while the first session is asked for.
+  let swapped = false;
+  s.world.asked = async () => {
+    if (swapped) return;
+    swapped = true;
+    const swap = plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "beta:b2", reviewer: "alpha:a4" })] });
+    assert.deepEqual(await s.propose(A2, swap), { ok: true, state: "received" });
+  };
+  const { card } = await s.plans.ofRun(run.id);
+  s.world.asked = undefined;
+  assert.ok(swapped && card);
+  const of = (session: string) => card.sessions.find((f) => f.session === session)!;
+  assert.deepEqual([of("beta:b2").does.length, of("alpha:a4").does.length], [1, 0]);
+  // Both were listed before the swap was read, the new worker as a reviewer: its folder is asked about once it is one.
+  assert.deepEqual(looked.sort(), [`alpha:a4 in ${P1}`, `beta:b2 in ${P1}`]);
+  assert.deepEqual([of("beta:b2").cannotActYet.includes("Its folder is full."), of("alpha:a4").cannotActYet.includes("Its folder is full.")], [true, false]);
+  // Each reading asks anew: nothing is kept from this one for a card that is read later.
+  looked.length = 0;
+  await s.plans.ofRun(run.id);
+  assert.deepEqual(looked, [`beta:b2 in ${P1}`]);
+});
+
 test("the card asks the review's own check whether a named reviewer's designation can be used from where the session is", async () => {
   const { s, id, reviewer, run } = await lane();
   const fact = async () => (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "beta:b2")!;

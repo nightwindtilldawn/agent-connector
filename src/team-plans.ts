@@ -846,63 +846,64 @@ export class TeamPlans {
   async card(plan: unknown): Promise<PlanCard> {
     const first = typeof plan === "string" ? this.plan(plan) : null;
     if (!first) throw new ClaimError("unknown", "There's no such plan.");
-    const listings = new Map<string, SessionListing>();
-    await this.listSessions(sessionsOf(first), listings, workersOf(first));
-    return this.cardNow(first.id, listings);
+    const asked: Asked = { listings: new Map(), folders: new Map() };
+    await this.ask(first, asked);
+    return this.cardNow(first.id, asked);
   }
 
   /**
    * A run's plans for the owner's page: whether it needs one, every revision, and the card of the one that waits.
    * What the ledger holds is read once, after the last session was asked for, so the list and the card can't
    * contradict each other. A leader can replace its proposal while sessions are being asked for: those the new one
-   * names are then asked for too, up to PLAN_READ_ROUNDS times. A session still not asked for reads as one that
-   * couldn't be checked.
+   * names are then asked for too, and so is the folder of one it now names to do a task, up to PLAN_READ_ROUNDS
+   * times. A session still not asked for reads as one that couldn't be checked.
    */
   async ofRun(run: string): Promise<{ run: string; needsPlan: boolean; plans: TeamPlan[]; card: PlanCard | null }> {
-    const listings = new Map<string, SessionListing>();
+    const asked: Asked = { listings: new Map(), folders: new Map() };
     for (let round = 0; round < PLAN_READ_ROUNDS; round++) {
       const waiting = this.waitingFor(run);
-      const missing = waiting ? sessionsOf(waiting).filter((session) => !listings.has(session)) : [];
-      if (!missing.length) break;
-      await this.listSessions(missing, listings, waiting ? workersOf(waiting) : new Set());
+      if (!waiting || !(await this.ask(waiting, asked))) break;
     }
     // From here nothing is awaited.
     const waiting = this.waitingFor(run);
-    return { run, needsPlan: this.needsPlan(run), plans: this.list(run), card: waiting ? this.cardNow(waiting.id, listings) : null };
+    return { run, needsPlan: this.needsPlan(run), plans: this.list(run), card: waiting ? this.cardNow(waiting.id, asked) : null };
   }
 
   /**
-   * Asks each session's integration for it as it is now, outside any transaction. Of a session that is to do a task
-   * (`workers`), it also asks whether a look at the folders it is at work in could be made, the one it is listed in
-   * among them: an offer to it waits for such a look. No folder is looked at for a session that only reviews. The
-   * looks are waited for together, after the last listing.
+   * Asks, outside any transaction, what one reading of a plan's card hasn't asked yet: each session's integration
+   * for the session as it is now, and of a session that is to do a task whether a look at the folders it is at work
+   * in could be made, the one it is listed in among them. An offer to it waits for such a look. No folder is looked
+   * at for a session that only reviews. The looks are waited for together, after the last listing. False when there
+   * was nothing left to ask.
    */
-  private async listSessions(sessions: readonly string[], listings: Map<string, SessionListing>, workers: ReadonlySet<string>) {
-    const folders: Promise<void>[] = [];
-    for (const session of sessions) {
+  private async ask(plan: TeamPlan, asked: Asked): Promise<boolean> {
+    const unlisted = sessionsOf(plan).filter((session) => !asked.listings.has(session));
+    const unlooked = this.deps.workFolder ? [...workersOf(plan)].filter((session) => !asked.folders.has(session)) : [];
+    if (!unlisted.length && !unlooked.length) return false;
+    for (const session of unlisted) {
       const principal = principalOf(session);
       let listing: SessionListing = { unavailable: true };
       try {
         if (this.deps.sessionNow) listing = await this.deps.sessionNow(principal, principal.agent);
       } catch {}
-      listings.set(session, listing);
-      if (!workers.has(session) || !this.deps.workFolder) continue;
-      const listed = listing && "workspace" in listing ? listing.workspace : null;
-      folders.push(
-        (async () => this.deps.workFolder?.(session, listed))().then(
-          (said) => void (said === undefined ? this.workFolders.delete(session) : this.workFolders.set(session, said)),
-          () => void this.workFolders.delete(session),
-        ),
-      );
+      asked.listings.set(session, listing);
     }
-    await Promise.all(folders);
+    await Promise.all(
+      unlooked.map(async (session) => {
+        const listing = asked.listings.get(session);
+        const listed = listing && "workspace" in listing ? listing.workspace : null;
+        // Noted before it is asked, so another round doesn't ask again.
+        asked.folders.set(session, undefined);
+        try {
+          asked.folders.set(session, await this.deps.workFolder?.(session, listed));
+        } catch {}
+      }),
+    );
+    return true;
   }
 
-  /** What stops a look at each session's folders, as last asked for a card (`workFolder`). None for one that couldn't be told. */
-  private readonly workFolders = new Map<string, string | null>();
-
   /** The card of one revision as the ledger stands, with each named session's listing as it was read before. */
-  private cardNow(plan: string, listings: ReadonlyMap<string, SessionListing>): PlanCard {
+  private cardNow(plan: string, { listings, folders }: Asked): PlanCard {
     const stored = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", plan) as PlanRow;
     const row = planOf(stored);
     const sessions = sessionsOf(row);
@@ -1069,7 +1070,7 @@ export class TeamPlans {
           );
       }
       // Only of a session the plan names to do a task: no folder is looked at for a review.
-      const folder = does.length ? this.workFolders.get(session) : null;
+      const folder = does.length ? folders.get(session) : null;
       if (folder) cannotActYet.push(folder);
       cannotActYet.push(...(unable.get(session) ?? []));
       return {
@@ -1295,6 +1296,12 @@ export class TeamPlans {
 const PLAN_READ_ROUNDS = 3;
 
 /** The sessions a plan names, each once. */
+/**
+ * What one reading of a plan's card asked: each session as its client lists it, and of each that is to do a task what
+ * stops a look at its folders (null: nothing; undefined: it couldn't be told).
+ */
+type Asked = { listings: Map<string, SessionListing>; folders: Map<string, string | null | undefined> };
+
 /** The sessions a plan names to do a task. */
 const workersOf = (plan: TeamPlan): ReadonlySet<string> => new Set(plan.proposal.tasks.flatMap((t) => (t.agent ? [t.agent] : [])));
 

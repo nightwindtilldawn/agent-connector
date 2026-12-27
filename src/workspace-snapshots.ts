@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { checkoutRoot } from "./messaging/git-project.ts";
+import { linkedWorktreeOf, repositoryOf, sameFile } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
 /** How long one git command of a snapshot may take. */
@@ -154,8 +154,9 @@ function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 
  * files are those of another checkout, which has snapshots of its own.
  *
  * One counts only while it is there: git keeps the record of a worktree whose folder was removed by hand (it calls
- * it prunable), and the folder may hold the project's own files again. So a record git doubts is left out, and so is
- * a place that is no checkout now (`checkoutRoot`). None where the folder is in no repository, git can't say (one from
+ * it prunable, unless something with a .git stands there), and the folder may hold the project's own files again, or
+ * a submodule or a clone. So a record git doubts is left out, and so is a place that isn't a linked worktree of this
+ * very repository now (`linkedWorktreeOf`). None where the folder is in no repository, git can't say (one from
  * before 2.36 has no way to name a path as it is), or that takes too long: the snapshot is then taken as it always was.
  */
 export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[]> {
@@ -165,14 +166,24 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
   return new Promise((done) =>
     execFile("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root, env, timeout: ms, windowsHide: true }, (error, out) => {
       if (error) return done([]);
-      // One record for each worktree, its lines ended by a NUL and the record by one more.
-      const inside = out.split("\0\0").flatMap((record) => {
-        const lines = record.split("\0").filter(Boolean);
-        const at = lines.find((line) => line.startsWith("worktree "))?.slice(9);
-        if (!at || lines.some((line) => line === "prunable" || line.startsWith("prunable "))) return [];
-        const path = relative(root, resolve(at));
-        const within = path && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-        return within && checkoutRoot(resolve(at)) ? [path.replaceAll("\\", "/")] : [];
+      // One record for each worktree, its lines ended by a NUL and the record by one more. The first is the main one.
+      const records = out
+        .split("\0\0")
+        .map((record) => record.split("\0").filter(Boolean))
+        .flatMap((lines) => {
+          const at = lines.find((line) => line.startsWith("worktree "))?.slice(9);
+          return at ? [{ at: resolve(at), lines }] : [];
+        });
+      const main = records[0];
+      const own = main ? (main.lines.includes("bare") ? main.at : repositoryOf(main.at)) : null;
+      if (!own) return done([]);
+      const inside = records.flatMap(({ at, lines }) => {
+        if (lines.some((line) => line === "prunable" || line.startsWith("prunable "))) return [];
+        const path = relative(root, at);
+        if (!path || path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return [];
+        // What stands there is this repository's worktree: git keeps a record while any checkout's .git is there.
+        const of = linkedWorktreeOf(at);
+        return of && sameFile(of, own) ? [path.replaceAll("\\", "/")] : [];
       });
       done([...new Set(inside)].sort());
     }),
@@ -257,8 +268,10 @@ export class WorkspaceSnapshots {
       const added = nested.length
         ? run(["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, `:(top)\0${names(",exclude")}`)
             // And what an earlier snapshot held there is taken out, so it reads as gone: the project's own files that
-            // stood where the worktree now is were deleted, and a worktree is no entry of this folder.
-            .then(() => run(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, names()))
+            // stood where the worktree now is were deleted, and a worktree is no entry of this folder. Out of the
+            // store's index only (--cached): no file of the folder is touched. -f, since git otherwise refuses an
+            // entry that differs from what stands there now, as a worktree that was committed to since does.
+            .then(() => run(["rm", "--cached", "-f", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, names()))
         : run(["add", "-A", "--ignore-errors"], env);
       await added.catch((error) => {
         if (whole) throw error;

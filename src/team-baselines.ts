@@ -197,11 +197,36 @@ export function trackedFiles(folder: string, repository: string, ms = SCAN_LIMIT
 }
 
 /**
- * The submodules git records for a folder of a repository's checkout, by their path from the folder: the entries of
- * its index that are a commit of another repository. Read like `trackedFiles`, from the checkout's own index. A
- * submodule is one whatever is in it: with a commit that holds no file, git lists nothing under it.
+ * The submodules of a folder of a repository's checkout, by their path from the folder: the entries of its index that
+ * are a commit of another repository, and those of each submodule that is checked out there, however deep. Read like
+ * `trackedFiles`, each from the checkout's own index. A submodule is one whatever is in it: with a commit that holds
+ * no file, git lists nothing under it. It throws when an index can't be read, or not all of them in time.
  */
-export function submoduleRoots(folder: string, repository: string, ms = SCAN_LIMITS.ms): Promise<string[]> {
+export async function submoduleRoots(folder: string, repository: string, ms = SCAN_LIMITS.ms): Promise<string[]> {
+  const until = performance.now() + ms;
+  const found: string[] = [];
+  let level = [{ at: folder, repository, prefix: "" }];
+  while (level.length) {
+    const next: typeof level = [];
+    // A few at a time: each is a program of its own.
+    for (let i = 0; i < level.length; i += 8) {
+      const listed = await Promise.all(
+        level.slice(i, i + 8).map(async (of) => ({ of, links: await gitlinks(of.at, of.repository, until - performance.now()) })),
+      );
+      for (const { of, links } of listed)
+        for (const path of links) {
+          found.push(of.prefix + path);
+          const at = join(of.at, path);
+          if (checkoutRoot(at)) next.push({ at, repository: at, prefix: `${of.prefix}${path}/` });
+        }
+    }
+    level = next;
+  }
+  return found;
+}
+
+/** The entries of one index that are a commit of another repository, by their path from the folder. */
+function gitlinks(folder: string, repository: string, ms: number): Promise<string[]> {
   const above = dirname(repository);
   const env = {
     ...process.env,
@@ -1029,7 +1054,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     if (line.next) return line.next;
     const mine = line.tail.then(() => {
       line.next = null;
-      return this.timed(folder, key);
+      return this.timed(key, folder, () => this.take(folder, key));
     });
     line.next = mine;
     line.tail = mine.then(
@@ -1043,9 +1068,10 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * Whether a look could be made at the folders a session is at work in, for a plan's card: why one failed, null when
    * none did, undefined when that can't be told: no folder of it is known, or the first look at one is still going.
    * `also`: a folder its client lists it in, which an offer looks at too. A look that takes long and ends well is no
-   * failure: an offer can wait for it. A folder that wasn't looked at in the last minute is looked at now. The card
-   * waits a moment for that, not as long as an offer would: the owner's page waits for the card. A look that is over
-   * later tells the page, which then reads the card again. Only told: an offer goes by its own look.
+   * failure: an offer can wait for it. A folder that wasn't looked at in the last minute is tried now (`tryNow`):
+   * what a look does first, with nothing kept of it. The card waits a moment for that, not as long as an offer
+   * would: the owner's page waits for the card. A try that is over later tells the page, which then reads the card
+   * again. Only told: an offer goes by its own look, and nothing a card reads changes what a look is compared with.
    */
   async suitability(session: string, also: readonly string[] = []): Promise<LookBlocker | null | undefined> {
     const folders = [...new Map([...this.foldersOf(session), ...also].map((folder) => [this.keyOf(folder), folder])).values()];
@@ -1054,7 +1080,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     for (const folder of folders) {
       const last = this.outcomes.get(this.keyOf(folder));
       if (!last || this.steady() - last.at > SUITABILITY_MS) {
-        const look = this.lookNow(folder).then(
+        const look = this.tryNow(folder).then(
           () => {},
           () => {},
         );
@@ -1078,11 +1104,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     return unknown ? undefined : null;
   }
 
-  /** A look, with how it went kept for whoever asks why a folder can't be looked at (`blockerOf`). */
-  private async timed(folder: string, key: string): Promise<Look> {
+  /** A look, or a try at one, with how it went kept for whoever asks why a folder can't be looked at (`blockerOf`). */
+  private async timed<T>(key: string, folder: string, run: () => Promise<T>): Promise<T> {
     const began = performance.now();
     try {
-      const look = await this.take(folder, key);
+      const look = await run();
       this.outcomes.set(key, { at: this.steady(), ms: Math.round(performance.now() - began), blocker: null });
       return look;
     } catch (error) {
@@ -1113,11 +1139,36 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     return ms === undefined ? failed : { code: "too-slow", step: "wait", ms, folder: this.rootOf(folder) };
   }
 
-  private async take(folder: string, key: string): Promise<Look> {
-    const n = ++this.begun;
-    // What had ended by now changed nothing after this look.
-    const ended = this.holds().filter((h) => h.key === key && h.ended);
-    const finished = [...this.closing].filter((t) => t.at.has(key));
+  /**
+   * Tries whether a look at a folder could be made, for a plan's card, and keeps nothing of it: the snapshot and the
+   * look through the folder, as a look does them and under the same limits, but no look is counted, compared with
+   * the one before or held against anybody's turn, and nothing is written to the ledger. How it went is kept
+   * (`failureOf`), as a look's is. In the folder's own line, so it never runs beside a look there.
+   */
+  private async tryNow(folder: string): Promise<void> {
+    if (this.deps.placeNow(folder) === undefined) {
+      this.outcomes.set(this.keyOf(folder), { at: this.steady(), ms: 0, blocker: { code: "unplaced", folder } });
+      return;
+    }
+    const on = this.teamOn(folder);
+    const root = this.rootOf(folder);
+    if (!on || this.deps.snapshots.skipReason(root) !== undefined) return;
+    const key = folderKey(root);
+    const line = this.lines.get(key) ?? { tail: Promise.resolve(), next: null };
+    this.lines.set(key, line);
+    const mine = line.tail.then(() => this.timed(key, root, () => this.reach(root, key, async () => {})));
+    line.tail = mine.then(
+      () => {},
+      () => {},
+    );
+    await mine;
+  }
+
+  /**
+   * What every look begins with: the folder's snapshot, and the rest of the folder looked through, with the snapshot
+   * held while that goes on, since the store may be tidied meanwhile. It fails with which of them stopped it.
+   */
+  private async reach<T>(folder: string, key: string, then: (tree: string, left: Look["left"]) => Promise<T>): Promise<T> {
     const tree = await this.deps.snapshots.snapshot(folder, { whole: true }).catch((error) => {
       const said = firstLine(error);
       throw new LookFailure(
@@ -1125,12 +1176,23 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         said,
       );
     });
-    // Held from here on: the store may be tidied while the rest of the folder is looked through.
     const taking = {};
     this.taking.set(taking, { key, tree });
     try {
       this.keep(folder);
-      const left = await this.leftOut(folder, key, tree);
+      return await then(tree, await this.leftOut(folder, key, tree));
+    } finally {
+      this.taking.delete(taking);
+      this.keep(folder);
+    }
+  }
+
+  private async take(folder: string, key: string): Promise<Look> {
+    const n = ++this.begun;
+    // What had ended by now changed nothing after this look.
+    const ended = this.holds().filter((h) => h.key === key && h.ended);
+    const finished = [...this.closing].filter((t) => t.at.has(key));
+    return this.reach(folder, key, async (tree, left) => {
       // The logs after the clock: what is beyond these lengths was written after both.
       const look: Look = { n, end: this.begun, tree, left, finished: this.clock(), since: null };
       const logs = this.logsOf(key);
@@ -1143,10 +1205,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       this.follow(folder, key, last, look, ended, logs);
       for (const turn of finished) turn.over.add(key);
       return look;
-    } finally {
-      this.taking.delete(taking);
-      this.keep(folder);
-    }
+    });
   }
 
   /** The watched files in a checkout that a snapshot of it may have left out, among them all that git tracks there and that snapshot doesn't hold. */
