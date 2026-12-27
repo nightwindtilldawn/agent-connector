@@ -54,6 +54,12 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.match(inline, /<strong>Final paragraph<\/strong>/);
   assert.match(inline, /Copy message/);
   assert.doesNotMatch(inline, />Expand</);
+  const rich = renderToStaticMarkup(
+    createElement(MessageContent, { text: text + "\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n~~~mermaid\ngraph TD\nA --> B\n~~~" }),
+  );
+  assert.equal(rich.match(/<table\b/g)?.length, 1);
+  assert.equal(rich.match(/<figure\b/g)?.length, 1, "a closed message reader builds no second diagram");
+  assert.doesNotMatch(rich, /<dialog/);
   const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
   assert.match(purged, /Content unavailable/);
   assert.doesNotMatch(purged, /button|dialog/);

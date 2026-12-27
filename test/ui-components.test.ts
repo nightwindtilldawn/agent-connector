@@ -136,7 +136,7 @@ const LEGACY: Record<string, Record<string, number>> = {
     "WorkstreamActivity.tsx": 4,
     "Workstreams.tsx": 4,
   },
-  "set-button": { "BoardGuidelines.tsx": 3, "BoardOffers.tsx": 4, "Messages.tsx": 14, "OperationApprovals.tsx": 3, "TaskCard.tsx": 3, "Workbench.tsx": 1 },
+  "set-button": { "BoardGuidelines.tsx": 3, "BoardOffers.tsx": 4, "Messages.tsx": 13, "OperationApprovals.tsx": 3, "TaskCard.tsx": 3, "Workbench.tsx": 1 },
   "ms-input": { "BoardOffers.tsx": 1 },
   "icon-button": { "TopBar.tsx": 5 },
   segmented: {},
