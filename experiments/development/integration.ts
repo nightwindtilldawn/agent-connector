@@ -3,17 +3,19 @@
 //
 //   node experiments/development/integration.ts [merged | blame | stale | crash]
 //
-// `merged` compares with real `git merge` in a disposable checkout. `blame` plants faults whose culprits are known,
-// beside two baselines: trying each branch alone, and trying every pair. Checks are real commands in real checkouts.
+// `merged` compares with real `git merge` in a disposable checkout, which also decides for itself what has to wait.
+// `blame` plants faults whose culprits are known, beside two baselines: trying each branch alone, and trying every pair.
+// Checks are real commands in real checkouts. `crash` kills the engine at every step of one that is known.
 import { fork } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { openDb } from "../../src/db.ts";
 import { runCommand } from "../../src/development/command.ts";
+import { sideBySide } from "../../src/development/git.ts";
 import type { CheckCommand, IntegrationView } from "../../src/development/types.ts";
 import { development } from "../../test/development-world.ts";
-import { type Chance, chance, history, importCommits, lab, measured, report, round, run, spread, type Verdict } from "./lab.ts";
+import { type Chance, chance, history, importCommits, lab, measured, merges, report, round, run, spread, type Verdict } from "./lab.ts";
 
 /** Fails for each planted rule whose flags are all there: `[["a"], ["b", "c"]]` is one branch's own fault, and a pair's. */
 const CHECK = `import { existsSync, readFileSync } from "node:fs";
@@ -64,20 +66,28 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           const its = await measured(() => integrate(w));
           const by = join(w.repo.root, "by-hand");
           w.repo.git(["worktree", "add", "-q", "--detach", by, "main"]);
-          const inside: string[] = [];
-          for (const input of its.value.inputs) {
-            if (input.outcome === "waiting") continue;
-            const merge = await run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-edit", input.ref], by);
-            if (merge.code === 0) inside.push(input.ref);
-            else await run("git", ["merge", "--abort"], by);
+          // What each branch was made on is told by its commits. One waits for those that aren't in, whatever the
+          // integration made of it. In which order they are tried is the integration's choice, so long as that holds.
+          const refs = its.value.inputs.map((i) => i.ref);
+          const on = async (ref: string) =>
+            (await Promise.all(refs.map(async (r) => (r !== ref && (await run("git", ["merge-base", "--is-ancestor", r, ref], by)).code === 0 ? [r] : [])))).flat();
+          const expected: string[] = [];
+          const inside = new Set<string>();
+          for (const ref of refs) {
+            const below = await on(ref);
+            // A branch that is another's whole beginning and one that is the same commit are in a circle: neither is made here.
+            const outcome = below.some((r) => !inside.has(r)) ? "waiting" : (await merges(by, ref)) ? "merged" : "conflict";
+            if (outcome === "merged") inside.add(ref);
+            expected.push(`${ref} ${outcome}`);
           }
-          const merged = its.value.inputs.filter((i) => i.outcome === "merged").map((i) => i.ref);
+          const said = its.value.inputs.map((i) => `${i.ref} ${i.outcome}`);
           return {
             seed,
             ms: its.ms,
-            merged: merged.length,
-            leftOut: its.value.inputs.length - merged.length,
-            sameBranches: merged.join() === inside.join(),
+            merged: inside.size,
+            waiting: expected.filter((e) => e.endsWith("waiting")).length,
+            leftOut: refs.length - inside.size,
+            sameBranches: said.join() === expected.join(),
             sameTree: its.value.tree === w.repo.git(["rev-parse", "HEAD^{tree}"], by),
           };
         }),
@@ -86,7 +96,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         results: each,
         verdicts: [
           { what: "the combined tree is the one merging by hand gives, with the same branches left out", held: each.every((e) => e.sameTree && e.sameBranches), measured: each },
-          { what: "the histories have conflicts in them", held: each.some((e) => e.leftOut > 0), measured: each.reduce((n, e) => n + e.leftOut, 0) },
+          { what: "the histories have conflicts in them, and branches that wait for one", held: each.some((e) => e.leftOut > e.waiting) && each.some((e) => e.waiting > 0), measured: each.map((e) => [e.leftOut - e.waiting, e.waiting]) },
         ],
       };
     }),
@@ -154,20 +164,33 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
   /** The engine is killed while it integrates. The next one clears up, and starting again gives the undisturbed answer. */
   crash: () =>
     lab(async (scope) => {
-      const each = await Promise.all(
-        [150, 500, 900, 1300, 1800, 2400, 3000, 3800].map(async (after) => {
-          const w = development(scope, { files: { "check.mjs": CHECK, "rules.json": '[["b1","b3"]]' }, settings: { checks: [check] } });
+      // One branch fails by itself, so its result is also recorded for its own commit: with the end, or not at all.
+      const planted = [["b0"], ["b1", "b3"]];
+      const points = ["begun", ...Array.from({ length: 8 }, (_, i) => `run ${i * 2}`), "ended"];
+      const one = async (point: string, i: number) => {
+          const w = development(scope, { files: { "check.mjs": CHECK, "rules.json": JSON.stringify(planted) }, settings: { checks: [check] } });
           await finished(w, 5);
           const child = fork(import.meta.filename, ["child", w.repo.path, w.data], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
           await new Promise((ready) => child.once("message", ready));
-          await wait(after);
+          // Killed a few milliseconds after the ledger says it is there, so also in the middle of what comes next.
+          const at = w.db.prepare("SELECT ended_at, (SELECT count(*) FROM development_checks) AS runs FROM development_integrations");
+          for (;;) {
+            const now = at.get() as { ended_at: number | null; runs: number } | undefined;
+            if (now && (point === "begun" || now.ended_at !== null || now.runs >= Number(/^run (\d+)$/.exec(point)?.[1] ?? Number.POSITIVE_INFINITY))) break;
+            await wait(2);
+          }
+          await wait((i * 37) % 90);
           const died = new Promise((done) => child.once("exit", done));
           child.kill("SIGKILL");
           await died;
-          const found = w.integrations.list(w.repo.path)[0]?.state ?? "not begun";
+          const recorded = () => Number(w.db.prepare("SELECT count(*) AS n FROM development_runs WHERE source = 'local'").get()!.n);
+          const [found, published] = [w.integrations.list(w.repo.path)[0]!.state, recorded()];
           const next = w.restart();
           await next.integrations.recover();
-          const cleared = w.integrations.list(w.repo.path)[0];
+          const cleared = w.integrations.list(w.repo.path)[0]!.state;
+          const unfinished = found === "merging" || found === "checking";
+          // An unfinished one is interrupted, and what it saw isn't recorded for any commit. A finished one keeps both.
+          const kept = unfinished ? cleared === "interrupted" && published === 0 : cleared === found && published > 0;
           const { id } = await next.integrations.start(w.repo.path);
           await next.integrations.settled(w.repo.path);
           const v = next.integrations.view(id)!;
@@ -175,21 +198,23 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           const sound = check2.prepare("PRAGMA integrity_check").get()!.integrity_check === "ok";
           check2.close();
           return {
-            after,
+            point,
             found,
-            cleared: cleared?.state ?? "not begun",
+            cleared,
+            published,
+            kept,
             sound,
             named: sorted(v.failures.map((f) => f.refs)).join(),
             reused: v.results.filter((r) => r.reused).length,
             left: existsSync(w.folder) ? readdirSync(w.folder).length : 0,
           };
-        }),
-      );
+      };
+      const each = await sideBySide(points.map((point, i) => ({ point, i })), 5, ({ point, i }) => one(point, i));
       return {
         results: each,
         verdicts: [
-          { what: "an unfinished one is never taken for a result", held: each.every((e) => !["merging", "checking"].includes(e.cleared) && e.sound), measured: each.map((e) => `${e.after} ms: ${e.found} -> ${e.cleared}`) },
-          { what: "started again, it gives the undisturbed answer", held: each.every((e) => e.named === "b1+b3"), measured: each.map((e) => `${e.named}, ${e.reused} reused`) },
+          { what: "an unfinished one is interrupted and says nothing of any commit, and a finished one keeps its result with what it says of each", held: each.every((e) => e.kept && e.sound), measured: each.map((e) => `${e.point}: ${e.found} -> ${e.cleared}, ${e.published} recorded`) },
+          { what: "started again, it gives the undisturbed answer", held: each.every((e) => e.named === "b0,b1+b3"), measured: each.map((e) => `${e.named}, ${e.reused} reused`) },
           { what: "no checkout is left behind", held: each.every((e) => e.left === 0), measured: each.map((e) => e.left) },
           { what: "it was killed in more than one state", held: new Set(each.map((e) => e.found)).size > 1, measured: [...new Set(each.map((e) => e.found))] },
         ],

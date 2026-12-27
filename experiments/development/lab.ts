@@ -15,6 +15,9 @@ export async function lab<T>(run: (scope: { after(fn: () => void): void }) => Pr
   const scope = ending({ after: (fn) => void ends.push(fn) });
   try {
     return await run(scope);
+  } catch (error) {
+    console.error(error); // said first: other parts of it may still hold what is removed now, and that fails too
+    throw error;
   } finally {
     for (const end of ends) end();
   }
@@ -81,11 +84,20 @@ export function history(c: Chance, files: number, branches: number, hot: number,
     // The target moves on while branches are made, so they start from different commits of it.
     if (b % 4 === 3 && !still) {
       const main = new Map(states.get("main")!);
-      const files: Record<string, string> = {};
+      const files: Record<string, string | null> = {};
       for (let n = 0; n < 3; n++) {
-        const [name, at] = [names[c.whole(hot)]!, c.whole(40)];
+        const [which, at] = [c.whole(hot), c.whole(40)];
+        const name = names[which]!;
         main.set(name, main.get(name)!.map((l, i) => (i === at ? `main changed line ${i + 1} before b${b}\n` : l)));
-        files[name] = main.get(name)!.join("");
+        // Now and then it renames one: a branch from before still knows it by its old name, and one from after doesn't.
+        const to = name.replace(/(\.main\d+)?\.ts$/, `.main${b}.ts`);
+        if (c.next() < 0.25 && to !== name) {
+          main.set(to, main.get(name)!);
+          main.delete(name);
+          files[name] = null;
+          names[which] = to;
+        }
+        files[names[which]!] = main.get(names[which]!)!.join("");
       }
       states.set("main", main);
       commits.push({ ref: "main", from: "refs/heads/main", files, at: now - 80_000 + b });
@@ -129,10 +141,25 @@ export function history(c: Chance, files: number, branches: number, hot: number,
   return commits;
 }
 
-export function run(command: string, args: readonly string[], cwd: string): Promise<{ code: number; out: string }> {
+/** A command and all it says. `code` is null when it never began. */
+export function run(command: string, args: readonly string[], cwd: string): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((done) =>
-    execFile(command, args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 1 << 28 }, (error, out) => done({ code: error ? Number(error.code ?? 1) : 0, out })),
+    execFile(command, args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 1 << 28 }, (error, out, err) =>
+      done({ code: !error ? 0 : typeof error.code === "number" ? error.code : null, out, err: err || (error?.message ?? "") }),
+    ),
   );
+}
+
+const WHO = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+/** A real `git merge` in a checkout: whether it went in. A command that fails for another reason than a conflict ends the experiment. */
+export async function merges(at: string, ref: string): Promise<boolean> {
+  const said = await run("git", [...WHO, "merge", "-q", "--no-edit", ref], at);
+  if (said.code === 0) return true;
+  if (said.code !== 1 || !(await run("git", ["ls-files", "--unmerged"], at)).out) throw new Error(`git merge ${ref} failed without a conflict: ${said.err}`);
+  const undone = await run("git", ["reset", "-q", "--hard"], at);
+  const cleaned = await run("git", ["clean", "-fdq"], at);
+  if (undone.code !== 0 || cleaned.code !== 0) throw new Error(undone.err + cleaned.err);
+  return false;
 }
 
 /** What some work costs: its time, the programs it started, this process's own processor time and its longest pause. */

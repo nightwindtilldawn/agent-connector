@@ -11,13 +11,13 @@
       "what": "no result still counts for commits its branches have left",
       "held": true,
       "measured": [
+        "checking -> interrupted, b1 moved on",
         "checking -> passed, b1 moved on",
         "passed -> passed, b1 moved on",
-        "merging -> interrupted, b1 moved on",
-        "merging -> interrupted, b1 moved on",
-        "checking -> passed, b1 moved on",
         "passed -> passed, b1 moved on",
+        "checking -> interrupted, b1 moved on",
         "merging -> interrupted, b1 moved on",
+        "passed -> passed, b1 moved on",
         "merging -> interrupted, b1 moved on"
       ]
     },
@@ -39,8 +39,8 @@
       "what": "branches moved both while it ran and after",
       "held": true,
       "measured": [
-        "passed",
-        "interrupted"
+        "interrupted",
+        "passed"
       ]
     }
   ],
@@ -48,27 +48,6 @@
     "stale": [
       {
         "during": "checking",
-        "after": "passed",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "during": "passed",
-        "after": "passed",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "during": "merging",
-        "after": "interrupted",
-        "stale": "b1 moved on",
-        "wrong": 0,
-        "left": 0
-      },
-      {
-        "during": "merging",
         "after": "interrupted",
         "stale": "b1 moved on",
         "wrong": 0,
@@ -89,8 +68,29 @@
         "left": 0
       },
       {
+        "during": "passed",
+        "after": "passed",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "checking",
+        "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
         "during": "merging",
         "after": "interrupted",
+        "stale": "b1 moved on",
+        "wrong": 0,
+        "left": 0
+      },
+      {
+        "during": "passed",
+        "after": "passed",
         "stale": "b1 moved on",
         "wrong": 0,
         "left": 0

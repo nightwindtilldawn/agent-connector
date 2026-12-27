@@ -18,7 +18,7 @@ import { openDb } from "../../src/db.ts";
 import { Repo } from "../../test/development-repo.ts";
 import { freshLedger } from "../../test/ledger.ts";
 import { tempDir } from "../../test/temp-dir.ts";
-import { agreement, chance, history, importCommits, lab, measured, type Planned, report, round, run, spread, type Verdict } from "./lab.ts";
+import { agreement, chance, history, importCommits, lab, measured, merges, type Planned, report, round, run, spread, type Verdict } from "./lab.ts";
 
 /** In each made-up history of `truth`: 120 pairs, each merged for real. */
 const BRANCHES = 16;
@@ -55,13 +55,9 @@ async function truth(repo: Repo, refs: readonly string[], width = 10) {
   const merge = async (onto: string, ref: string) => {
     const at = free.pop()!;
     try {
-      await run("git", ["reset", "-q", "--hard", onto], at);
-      const said = await run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-edit", ref], at);
-      if (said.code === 0) return (await run("git", ["rev-parse", "HEAD"], at)).out.trim();
-      if (!(await run("git", ["ls-files", "--unmerged"], at)).out) throw new Error(`git merge failed without a conflict: ${onto} ${ref}`);
-      await run("git", ["merge", "--abort"], at);
-      await run("git", ["clean", "-fdq"], at);
-      return null;
+      const ready = await run("git", ["reset", "-q", "--hard", onto], at);
+      if (ready.code !== 0) throw new Error(ready.err);
+      return (await merges(at, ref)) ? (await run("git", ["rev-parse", "HEAD"], at)).out.trim() : null;
     } finally {
       free.push(at);
     }
@@ -70,11 +66,29 @@ async function truth(repo: Repo, refs: readonly string[], width = 10) {
   const inside = refs.flatMap((ref, i) => (alone[i] ? [{ ref, commit: alone[i] }] : []));
   const pairs = inside.flatMap((a, i) => inside.slice(i + 1).map((b) => ({ a, b })));
   const merged = await sideBySide(pairs, width, ({ a, b }) => merge(a.commit, b.ref));
+  // Of a branch the target itself conflicts with there is no such answer. What the two of them did can still be told
+  // from what the target did between their beginnings: the one that began later is replayed where the earlier one
+  // began, and merged there. Where Git can't replay it, nobody can say.
+  const stopped = refs.filter((_, i) => !alone[i]);
+  const began = new Map(refs.map((ref) => [ref, repo.git(["merge-base", "main", ref])]));
+  const behind = refs.flatMap((a, i) => refs.slice(i + 1).map((b) => [a, b] as const)).filter(([a, b]) => stopped.includes(a) || stopped.includes(b));
+  const between = await sideBySide(behind, width, async ([a, b]) => {
+    const [x, y] = [began.get(a)!, began.get(b)!];
+    if (x === y) return (await merge(a, b)) === null;
+    const [early, late] = (await run("git", ["merge-base", "--is-ancestor", x, y], repo.path)).code === 0 ? [a, b] : [b, a];
+    const [from, to] = [began.get(late)!, began.get(early)!];
+    const replayed = await run("git", ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${from}`, to, late], repo.path);
+    if (replayed.code !== 0) return null;
+    const commit = await run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", replayed.out.trim(), "-p", to, "-m", "Replayed"], repo.path);
+    return (await merge(early, commit.out.trim())) === null;
+  });
   for (const path of places) repo.git(["worktree", "remove", "--force", path]);
   return {
     pairs: pairs.length,
     conflicts: new Set(pairs.flatMap(({ a, b }, i) => (merged[i] ? [] : [pair(a.ref, b.ref)]))),
-    withTarget: new Set(refs.filter((_, i) => !alone[i])),
+    withTarget: new Set(stopped),
+    /** Pairs with a branch the target conflicts with: whether what the two themselves did conflicts. Null: it can't be told. */
+    between: new Map(behind.map(([a, b], i) => [pair(a, b), between[i]!] as const)),
   };
 }
 type Truth = Awaited<ReturnType<typeof truth>>;
@@ -99,17 +113,17 @@ const discriminating = ({ truth, all }: { truth: number; all: number }): Verdict
 });
 
 const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[] }>> = {
-  /** Every pair of four made-up histories, against real merges. */
+  /** Every pair of six made-up histories, against real merges. In two of them the target stands still, so more branches meet. */
   truth: () =>
     lab(async (scope) => {
-      const seeds = [11, 22, 33, 44];
+      const seeds = [11, 22, 33, 44, 55, 66];
       const sets = { truth: new Set<string>(), ours: new Set<string>(), names: new Set<string>() };
-      const blamed = { ours: new Set<string>(), plain: new Set<string>() };
+      const blamed = { asked: 0, untold: 0, ours: 0, plain: 0, oursAsOverlap: 0 };
       const target = { truth: new Set<string>(), ours: new Set<string>() };
       let [pairs, asked, branches] = [0, 0, 0];
       const each = seeds.map(async (seed) => {
         const repo = new Repo(scope);
-        await importCommits(repo.path, history(chance(seed), 80, BRANCHES, 6));
+        await importCommits(repo.path, history(chance(seed), 80, BRANCHES, 6, seed > 50));
         repo.git(["reset", "-q", "--hard", "main"]);
         const db = freshLedger(join(tempDir(scope, "ac-lab-"), "ledger.db"));
         scope.after(() => db.close());
@@ -131,15 +145,16 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         add(sets.truth, real.conflicts);
         add(sets.ours, answerable(found.conflicts, real));
         add(sets.names, answerable(named(names), real));
-        // Blamed: said to conflict with another branch, where no path in conflict is one that both of them changed. Only
-        // of a branch the target itself conflicts with: for the others the real merges above have the answer.
-        const behind = (p: string) => p.split(" ").some((ref) => real.withTarget.has(ref));
-        const fooled = all.filter(([i, j], n) => {
-          const merge = plain[n]!;
-          return "conflicts" in merge && !merge.conflicts.some(({ path }) => changed[i]!.has(path) && changed[j]!.has(path));
-        });
-        add(blamed.plain, [...named(fooled)].filter(behind));
-        add(blamed.ours, [...named(fooled)].filter((p) => behind(p) && found.conflicts.has(p)));
+        // Blamed: said to conflict with another branch, where what the two of them did doesn't. Only of a branch the
+        // target itself conflicts with: for the others the real merges above have the answer.
+        const asIs = named(all.filter((_, n) => "conflicts" in plain[n]!));
+        for (const [p, conflict] of real.between) {
+          blamed.asked++;
+          if (conflict === null) blamed.untold++;
+          if (conflict === false && asIs.has(p)) blamed.plain++;
+          if (conflict === false && found.conflicts.has(p)) blamed.ours++;
+          if (conflict === true && !found.conflicts.has(p)) blamed.oursAsOverlap++;
+        }
         add(target.truth, real.withTarget);
         add(target.ours, found.withTarget);
         pairs += real.pairs;
@@ -148,13 +163,14 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       });
       await Promise.all(each);
       const [ours, names] = [agreement(sets.truth, sets.ours, pairs), agreement(sets.truth, sets.names, pairs)];
-      const blame = { plainMerge: blamed.plain.size, gitEvidence: blamed.ours.size };
+      const blame = { ...{ pairs: blamed.asked, cannotBeTold: blamed.untold }, plainMerge: blamed.plain, gitEvidence: blamed.ours, saidOnlyThatBothChangedIt: blamed.oursAsOverlap };
       const withTarget = agreement(target.truth, target.ours, branches);
       const right = (a: Agreement) => a.missed === 0 && a.falsePositives === 0;
       return {
         results: { seeds, gitEvidence: ours, withTarget, fileNamesAlone: names, blamedForTheTarget: blame, mergesAsked: asked },
         verdicts: [
           { what: "no conflict between two branches is missed and none is made up", held: right(ours), measured: ours },
+          { what: "there are enough conflicts among them to miss one (40 or more)", held: ours.truth >= 40, measured: ours.truth },
           { what: "nor one with the target", held: right(withTarget) && withTarget.truth > 0, measured: withTarget },
           { what: "file names alone raise false alarms (first baseline)", held: names.falsePositives > 0, measured: names },
           { what: "merging two branches as they are blames some for what the target changed (second baseline), and this doesn't", held: blame.plainMerge > 0 && blame.gitEvidence === 0, measured: blame },
@@ -174,6 +190,13 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       const { branches, source } = observer(db, repo.path, join(tempDir(scope, "ac-lab-"), "data"));
       const first = await measured(() => branches.observe(repo.path));
       const store = await source.size();
+      // The second baseline: every pair as it is, in a store that is ready, as this one is by now. A fifth of them, scaled up.
+      const heads = Array.from({ length: 100 }, (_, i) => repo.head(`b${i}`));
+      const all = heads.flatMap((a, i) => heads.slice(i + 1).map((b) => [a, b] as const));
+      const sample = all.filter((_, i) => i % 5 === 0);
+      const plain = new GitRepository(repo.path, join(tempDir(scope, "ac-lab-"), "data"));
+      await plain.prepare();
+      const every = await measured(() => plain.merges(sample.map(([one, other]) => ({ one, other, base: null })), repo.head("main")));
       const again: number[] = [];
       let quiet = first;
       for (let i = 0; i < 5; i++) {
@@ -182,18 +205,13 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       }
       await importCommits(repo.path, [{ ref: "b5", from: repo.head("b5"), files: { "src/area0/file0.ts": "moved on\n" }, at: Math.floor(Date.now() / 1000) }]);
       const moved = await measured(() => branches.observe(repo.path));
-      // The second baseline: all pairs, one batch, as the first probe did it. A part of them, scaled up.
-      const heads = Array.from({ length: 100 }, (_, i) => repo.head(`b${i}`));
-      const all = heads.flatMap((a, i) => heads.slice(i + 1).map((b) => [a, b] as const));
-      const sample = all.filter((_, i) => i % 10 === 0);
-      const every = await measured(() => new GitRepository(repo.path, join(tempDir(scope, "ac-lab-"), "data")).merges(sample.map(([one, other]) => ({ one, other, base: null })), repo.head("main")));
       const cost = ({ value: _, ...m }: typeof first) => m;
       return {
         results: {
           firstLook: { ...cost(first), look: { ...first.value, target: undefined } },
           repeatedLook: { ...cost(quiet), ms: spread(again), asked: quiet.value.asked },
           afterOneBranchMoved: { ...cost(moved), asked: moved.value.asked },
-          everyPair: { pairs: all.length, sampled: sample.length, ms: every.ms, wouldTakeMs: round((every.ms * all.length) / sample.length) },
+          everyPair: { pairs: all.length, sampled: sample.length, sampleMs: every.ms, estimateForAllMs: round((every.ms * all.length) / sample.length) },
           storeKiB: round(store / 1024),
         },
         verdicts: [
@@ -219,15 +237,23 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       const db = freshLedger(join(tempDir(scope, "ac-lab-"), "ledger.db"));
       scope.after(() => db.close());
       const { branches } = observer(db, repo.path, join(tempDir(scope, "ac-lab-"), "data"));
-      let [working, commits, refused] = [true, 0, 0];
+      let working = true;
+      const before = Number(repo.git(["rev-list", "--count", "--all"]));
+      let commits = 0;
+      const refused: string[] = [];
       const agents = places.map(async (at, i) => {
-        while (working) {
-          // Mostly its own file, now and then a line of one of six that others change too.
-          if (c.next() < 0.7) repo.write({ [`agents/${i}.txt`]: `${commits}\n` }, at);
-          else edit(at, `src/area${c.whole(4)}/file${c.whole(12)}.ts`, c.whole(40), `agent ${i} at ${commits}`);
-          const done = await run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qam", "More"], at);
-          if (done.code === 0) commits++;
-          else if (/index\.lock|cannot lock/i.test(done.out)) refused++;
+        for (let n = 0; working; n++) {
+          // Mostly its own file, now and then a line of one of six that others change too. One that is gone here isn't.
+          const shared = `src/area${c.whole(4)}/file${c.whole(12)}.ts`;
+          const file = c.next() < 0.7 || !existsSync(join(at, shared)) ? `agents/${i}.txt` : shared;
+          if (file === shared) edit(at, file, c.whole(40), `agent ${i} at ${n}`);
+          else repo.write({ [file]: `${n}\n` }, at);
+          // Every one of its commands has to succeed: there is always something to add and to commit.
+          for (const args of [["add", "--", file], ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "More"]]) {
+            const done = await run("git", args, at);
+            if (done.code !== 0) refused.push(`${args.at(-1)}: ${done.err || done.out}`.slice(0, 300));
+            else if (args.includes("commit")) commits++;
+          }
           await wait(20);
         }
       });
@@ -241,14 +267,15 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       }
       working = false;
       await Promise.all(agents);
+      const made = Number(repo.git(["rev-list", "--count", "--all"])) - before;
       await branches.observe(repo.path);
       const real = await truth(repo, refs);
       const ours = agreement(real.conflicts, answerable(said(branches, repo.path).conflicts, real), real.pairs);
       return {
-        results: { commits, looks: spread(looks), failed, refused, after: ours },
+        results: { commits, commitsInTheRepository: made, looks: spread(looks), failed, refused, after: ours },
         verdicts: [
           { what: "every look answers while branches move", held: failed === 0 && looks.length > 0, measured: { looks: looks.length, commits, failed } },
-          { what: "no agent's own git command is refused because of a look", held: refused === 0, measured: refused },
+          { what: "not one of the agents' own git commands failed, and every commit is there", held: !refused.length && made === commits && commits > 50, measured: { refused, commits, made } },
           { what: "once they stop, the next look is right", held: ours.missed === 0 && ours.falsePositives === 0, measured: ours },
           discriminating(ours),
         ],

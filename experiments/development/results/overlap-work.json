@@ -46,7 +46,7 @@
   ],
   "results": {
     "work": {
-      "ms": 4490.4,
+      "ms": 3905.8,
       "beforeTheCommit": {
         "all": 66,
         "truth": 27,

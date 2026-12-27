@@ -9,25 +9,29 @@
   "verdicts": [
     {
       "what": "every look answers while branches move",
-      "held": false,
+      "held": true,
       "measured": {
         "looks": 3,
-        "commits": 47,
+        "commits": 267,
         "failed": 0
       }
     },
     {
-      "what": "no agent's own git command is refused because of a look",
+      "what": "not one of the agents' own git commands failed, and every commit is there",
       "held": true,
-      "measured": 0
+      "measured": {
+        "refused": [],
+        "commits": 267,
+        "made": 267
+      }
     },
     {
       "what": "once they stop, the next look is right",
       "held": true,
       "measured": {
         "all": 45,
-        "truth": 20,
-        "said": 20,
+        "truth": 10,
+        "said": 10,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
@@ -37,24 +41,25 @@
     {
       "what": "the history has both answers in it (between 15% and 85% conflict)",
       "held": true,
-      "measured": "20 of 45"
+      "measured": "10 of 45"
     }
   ],
   "results": {
     "moving": {
-      "commits": 47,
+      "commits": 267,
+      "commitsInTheRepository": 267,
       "looks": {
         "n": 3,
-        "median": 3609,
-        "p95": 5178.7,
-        "max": 5178.7
+        "median": 3476,
+        "p95": 3525.9,
+        "max": 3525.9
       },
       "failed": 0,
-      "refused": 0,
+      "refused": [],
       "after": {
         "all": 45,
-        "truth": 20,
-        "said": 20,
+        "truth": 10,
+        "said": 10,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,

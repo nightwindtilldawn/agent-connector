@@ -8,37 +8,43 @@
   },
   "verdicts": [
     {
-      "what": "an unfinished one is never taken for a result",
+      "what": "an unfinished one is interrupted and says nothing of any commit, and a finished one keeps its result with what it says of each",
       "held": true,
       "measured": [
-        "150 ms: not begun -> not begun",
-        "500 ms: merging -> interrupted",
-        "900 ms: merging -> interrupted",
-        "1300 ms: checking -> interrupted",
-        "1800 ms: checking -> interrupted",
-        "2400 ms: checking -> interrupted",
-        "3000 ms: checking -> interrupted",
-        "3800 ms: checking -> interrupted"
+        "begun: merging -> interrupted, 0 recorded",
+        "run 0: merging -> interrupted, 0 recorded",
+        "run 2: checking -> interrupted, 0 recorded",
+        "run 4: checking -> interrupted, 0 recorded",
+        "run 6: checking -> interrupted, 0 recorded",
+        "run 8: checking -> interrupted, 0 recorded",
+        "run 10: checking -> interrupted, 0 recorded",
+        "run 12: checking -> interrupted, 0 recorded",
+        "run 14: checking -> interrupted, 0 recorded",
+        "ended: failed -> failed, 4 recorded"
       ]
     },
     {
       "what": "started again, it gives the undisturbed answer",
       "held": true,
       "measured": [
-        "b1+b3, 0 reused",
-        "b1+b3, 0 reused",
-        "b1+b3, 0 reused",
-        "b1+b3, 0 reused",
-        "b1+b3, 1 reused",
-        "b1+b3, 3 reused",
-        "b1+b3, 4 reused",
-        "b1+b3, 5 reused"
+        "b0,b1+b3, 0 reused",
+        "b0,b1+b3, 0 reused",
+        "b0,b1+b3, 0 reused",
+        "b0,b1+b3, 2 reused",
+        "b0,b1+b3, 3 reused",
+        "b0,b1+b3, 4 reused",
+        "b0,b1+b3, 4 reused",
+        "b0,b1+b3, 6 reused",
+        "b0,b1+b3, 7 reused",
+        "b0,b1+b3, 0 reused"
       ]
     },
     {
       "what": "no checkout is left behind",
       "held": true,
       "measured": [
+        0,
+        0,
         0,
         0,
         0,
@@ -53,84 +59,122 @@
       "what": "it was killed in more than one state",
       "held": true,
       "measured": [
-        "not begun",
         "merging",
-        "checking"
+        "checking",
+        "failed"
       ]
     }
   ],
   "results": {
     "crash": [
       {
-        "after": 150,
-        "found": "not begun",
-        "cleared": "not begun",
-        "sound": true,
-        "named": "b1+b3",
-        "reused": 0,
-        "left": 0
-      },
-      {
-        "after": 500,
+        "point": "begun",
         "found": "merging",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
+        "named": "b0,b1+b3",
         "reused": 0,
         "left": 0
       },
       {
-        "after": 900,
+        "point": "run 0",
         "found": "merging",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
+        "named": "b0,b1+b3",
         "reused": 0,
         "left": 0
       },
       {
-        "after": 1300,
+        "point": "run 2",
         "found": "checking",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
+        "named": "b0,b1+b3",
         "reused": 0,
         "left": 0
       },
       {
-        "after": 1800,
+        "point": "run 4",
         "found": "checking",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
-        "reused": 1,
+        "named": "b0,b1+b3",
+        "reused": 2,
         "left": 0
       },
       {
-        "after": 2400,
+        "point": "run 6",
         "found": "checking",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
+        "named": "b0,b1+b3",
         "reused": 3,
         "left": 0
       },
       {
-        "after": 3000,
+        "point": "run 8",
         "found": "checking",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
+        "named": "b0,b1+b3",
         "reused": 4,
         "left": 0
       },
       {
-        "after": 3800,
+        "point": "run 10",
         "found": "checking",
         "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
         "sound": true,
-        "named": "b1+b3",
-        "reused": 5,
+        "named": "b0,b1+b3",
+        "reused": 4,
+        "left": 0
+      },
+      {
+        "point": "run 12",
+        "found": "checking",
+        "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
+        "sound": true,
+        "named": "b0,b1+b3",
+        "reused": 6,
+        "left": 0
+      },
+      {
+        "point": "run 14",
+        "found": "checking",
+        "cleared": "interrupted",
+        "published": 0,
+        "kept": true,
+        "sound": true,
+        "named": "b0,b1+b3",
+        "reused": 7,
+        "left": 0
+      },
+      {
+        "point": "ended",
+        "found": "failed",
+        "cleared": "failed",
+        "published": 4,
+        "kept": true,
+        "sound": true,
+        "named": "b0,b1+b3",
+        "reused": 0,
         "left": 0
       }
     ]

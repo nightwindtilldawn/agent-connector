@@ -15,22 +15,22 @@
         "700 ms: sound, 0 findings, 0 notices",
         "1100 ms: sound, 0 findings, 0 notices",
         "1300 ms: sound, 0 findings, 0 notices",
-        "1400 ms: sound, 113 findings, 220 notices",
-        "1450 ms: sound, 113 findings, 220 notices",
-        "1500 ms: sound, 113 findings, 220 notices",
-        "1550 ms: sound, 113 findings, 220 notices",
-        "1600 ms: sound, 113 findings, 220 notices",
-        "1700 ms: sound, 113 findings, 220 notices",
-        "1900 ms: sound, 113 findings, 220 notices"
+        "1400 ms: sound, 0 findings, 0 notices",
+        "1450 ms: sound, 0 findings, 0 notices",
+        "1500 ms: sound, 0 findings, 0 notices",
+        "1550 ms: sound, 136 findings, 261 notices",
+        "1600 ms: sound, 136 findings, 261 notices",
+        "1700 ms: sound, 136 findings, 261 notices",
+        "1900 ms: sound, 136 findings, 261 notices"
       ]
     },
     {
       "what": "the next look is right",
       "held": true,
       "measured": {
-        "all": 153,
-        "truth": 10,
-        "said": 10,
+        "all": 78,
+        "truth": 8,
+        "said": 8,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
@@ -42,7 +42,7 @@
       "held": true,
       "measured": {
         "twice": 0,
-        "notices": 220
+        "notices": 261
       }
     }
   ],
@@ -53,24 +53,24 @@
         "700 ms: sound, 0 findings, 0 notices",
         "1100 ms: sound, 0 findings, 0 notices",
         "1300 ms: sound, 0 findings, 0 notices",
-        "1400 ms: sound, 113 findings, 220 notices",
-        "1450 ms: sound, 113 findings, 220 notices",
-        "1500 ms: sound, 113 findings, 220 notices",
-        "1550 ms: sound, 113 findings, 220 notices",
-        "1600 ms: sound, 113 findings, 220 notices",
-        "1700 ms: sound, 113 findings, 220 notices",
-        "1900 ms: sound, 113 findings, 220 notices"
+        "1400 ms: sound, 0 findings, 0 notices",
+        "1450 ms: sound, 0 findings, 0 notices",
+        "1500 ms: sound, 0 findings, 0 notices",
+        "1550 ms: sound, 136 findings, 261 notices",
+        "1600 ms: sound, 136 findings, 261 notices",
+        "1700 ms: sound, 136 findings, 261 notices",
+        "1900 ms: sound, 136 findings, 261 notices"
       ],
       "after": {
-        "all": 153,
-        "truth": 10,
-        "said": 10,
+        "all": 78,
+        "truth": 8,
+        "said": 8,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
         "recall": 1
       },
-      "notices": 220
+      "notices": 261
     }
   }
 }

@@ -13,75 +13,100 @@
       "measured": [
         {
           "seed": 3,
-          "ms": 4620.8,
-          "merged": 6,
-          "leftOut": 6,
-          "sameBranches": true,
-          "sameTree": true
-        },
-        {
-          "seed": 5,
-          "ms": 5580.2,
+          "ms": 4240.6,
           "merged": 7,
+          "waiting": 0,
           "leftOut": 5,
           "sameBranches": true,
           "sameTree": true
         },
         {
+          "seed": 5,
+          "ms": 5150.9,
+          "merged": 5,
+          "waiting": 1,
+          "leftOut": 7,
+          "sameBranches": true,
+          "sameTree": true
+        },
+        {
           "seed": 8,
-          "ms": 5349.6,
+          "ms": 3447.6,
           "merged": 9,
+          "waiting": 0,
           "leftOut": 3,
           "sameBranches": true,
           "sameTree": true
         },
         {
           "seed": 13,
-          "ms": 5472.5,
-          "merged": 8,
-          "leftOut": 4,
+          "ms": 4502,
+          "merged": 9,
+          "waiting": 0,
+          "leftOut": 3,
           "sameBranches": true,
           "sameTree": true
         }
       ]
     },
     {
-      "what": "the histories have conflicts in them",
+      "what": "the histories have conflicts in them, and branches that wait for one",
       "held": true,
-      "measured": 18
+      "measured": [
+        [
+          5,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          3,
+          0
+        ]
+      ]
     }
   ],
   "results": {
     "merged": [
       {
         "seed": 3,
-        "ms": 4620.8,
-        "merged": 6,
-        "leftOut": 6,
-        "sameBranches": true,
-        "sameTree": true
-      },
-      {
-        "seed": 5,
-        "ms": 5580.2,
+        "ms": 4240.6,
         "merged": 7,
+        "waiting": 0,
         "leftOut": 5,
         "sameBranches": true,
         "sameTree": true
       },
       {
+        "seed": 5,
+        "ms": 5150.9,
+        "merged": 5,
+        "waiting": 1,
+        "leftOut": 7,
+        "sameBranches": true,
+        "sameTree": true
+      },
+      {
         "seed": 8,
-        "ms": 5349.6,
+        "ms": 3447.6,
         "merged": 9,
+        "waiting": 0,
         "leftOut": 3,
         "sameBranches": true,
         "sameTree": true
       },
       {
         "seed": 13,
-        "ms": 5472.5,
-        "merged": 8,
-        "leftOut": 4,
+        "ms": 4502,
+        "merged": 9,
+        "waiting": 0,
+        "leftOut": 3,
         "sameBranches": true,
         "sameTree": true
       }
