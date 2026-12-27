@@ -158,6 +158,7 @@ function claudePlans(sessionId: string): PlanAdapter {
 export const claude: Agent = {
   planReader: claudePlans,
   id: "claude",
+  identifiedResponse: (key) => /^claude:[mr]:./.test(key),
   name: "Claude Code",
 
   discover(sessions) {

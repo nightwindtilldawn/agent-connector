@@ -95,7 +95,6 @@ test("the Workbench and Team show every session in the same place, and both foll
         [],
         Date.now(),
         [],
-        undefined,
         places.places,
       );
       const shown = new Map(team.sessions.map((x) => [x.session, x.place]));
@@ -145,7 +144,6 @@ test("a page's automatic place holds only in its own project and in a workstream
       [],
       1,
       [],
-      undefined,
       [place],
     ).placementOf("claude:a").source;
   assert.deepEqual([see("P"), see("Q"), see(null), see("P", "archived")], ["automatic", "folder", "none", "folder"]);

@@ -233,6 +233,9 @@ test("an owner conversation needs a review, billing, trust and a start, then run
   const shown = await e.list();
   assert.equal(shown.provider, "Antigravity CLI");
   assert.equal(shown.catalog, "antigravity-releases.json");
+  assert.ok(shown.choices[0].setup);
+  assert.equal(new Set(shown.choices.map((c: { setup: string }) => c.setup)).size, 1);
+  assert.ok(!shown.canListModels);
   assert.deepEqual(
     shown.choices.map((c: { mode: string; qualified: boolean }) => [c.mode, c.qualified]),
     [

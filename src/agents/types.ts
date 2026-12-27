@@ -122,6 +122,8 @@ export interface ConversationItem {
 
 export interface Agent {
   id: AgentId;
+  /** True only for a ledger key that represents one distinct model response. */
+  identifiedResponse?(key: string): boolean;
   name: string;
   /**
    * Every transcript file this agent has on this computer. With `sessions` (their ids), those that can hold a line of one

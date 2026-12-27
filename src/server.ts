@@ -23,6 +23,7 @@ import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts
 import { conversationView, listSessions, presence, summary } from "./queries.ts";
 import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
+import { agentUsage } from "./agent-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -194,8 +195,7 @@ export interface ServerOptions {
   workstreams?: Workstreams;
   /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
   organizer?: Organizer;
-  /** Absent by default. Production must never opt into rehearsal services. */
-  initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
+
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -247,7 +247,6 @@ export function startServer({
   workGuidelines,
   workstreams,
   organizer,
-  initiativeIntake,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -519,6 +518,17 @@ export function startServer({
               return json(res, 409, { error: "Could not update the release. Refresh and check qualification or retry removal." });
             } finally {
               notify();
+            }
+          }
+          if (method === "POST" && path === "/api/v1/workbench/launchers/models") {
+            if (!desktopOwner) return json(res, 403, { error: "Check account models in the desktop app." });
+            const input = await readBody(req);
+            const releases = nativeReleases.find((r) => r.revision() === input?.revision);
+            if (!releases?.listModels) return json(res, 409, { error: "Refresh agent status and choose a reviewed setup." });
+            try {
+              return json(res, 200, { models: await releases.listModels(input) });
+            } catch {
+              return json(res, 409, { error: "Couldn’t load account models. Check the installation and sign-in, then refresh agent status." });
             }
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/startup") {
@@ -975,33 +985,12 @@ export function startServer({
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
           // tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
-          if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
-            if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
-            const body = await readBody(req);
-            try {
-              return json(res, 200, initiativeIntake.settings(body));
-            } catch {
-              return json(res, 409, { error: "Settings changed or unavailable. Review the latest project details." });
-            }
-          }
-          if (workstreams && path === "/api/v1/workbench/workstreams/initiative") {
-            if (method === "GET") {
-              // A disabled service answers the owner capability probe once. There is no writer to POST to.
-              if (!initiativeIntake) return json(res, 200, null);
-              try {
-                return json(res, 200, await initiativeIntake.inbox());
-              } catch {
-                return json(res, 409, { error: "Refresh the initiative view." });
-              }
-            }
-            if (!initiativeIntake) return json(res, 404, { error: "Unavailable." });
-            if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
-            const body = await readBody(req);
-            try {
-              return json(res, 200, await initiativeIntake.ownerRequest(body));
-            } catch {
-              return json(res, 409, { error: "Initiative decision unavailable. Refresh the workspace." });
-            }
+          // Older pages stop probing on null. No engine starts a writer for the former initiative service.
+          if (workstreams && path === "/api/v1/workbench/workstreams/initiative")
+            return method === "GET" ? json(res, 200, null) : json(res, 404, { error: "Unavailable." });
+          if (workstreams && path === "/api/v1/workbench/workstreams/earlier") {
+            if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
+            return json(res, 200, workstreams.earlier());
           }
           if (workstreams && path === "/api/v1/workbench/workstreams/activity") {
             if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
@@ -1105,6 +1094,7 @@ export function startServer({
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
+          if (edges && url.searchParams.get("view") === "agents") return json(res, 200, agentUsage(db, edges, desktopOwner));
           return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
         }
         if (path === "/api/requests")

@@ -74,7 +74,7 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 - **One card.** The owner approves, edits or declines. An edit is a new revision written by the owner. Approval names one revision and is one transaction: it creates the workstream if new, every task and every dependency, or nothing. A second approval, an approval of an earlier revision, and an approval of a stale plan each change nothing.
 - **A leader's proposal lasts as long as its designation leads the run.** When the run's leader changes or its designation ends, a plan that designation proposed and the owner hasn't decided becomes `stale` in that transaction. The run then needs a plan again, and the request is a cause for the new leader in the same transaction. A revision the owner wrote is the owner's and doesn't go stale.
 - **Approving designates nobody.** A reviewer the plan names still needs the owner's Reviewer designation. The card says, before approval, which named sessions can't act yet and whether a named reviewer's verdict would count under the project's settings.
-- The initiative code (A1 to A5) is not used or extended.
+- [ADR 0008](0008-session-organization.md) governs automatic session organization. A1 to A5 is retired.
 
 ## Assignment and completion
 

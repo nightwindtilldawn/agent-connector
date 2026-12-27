@@ -2,6 +2,9 @@
 // its top-right corner: green running, red waiting for you, grey idle; a
 // closed session has none. One-colour marks are tinted the way the original
 // Agent HUD draws them.
+import muse from "./assets/logos/muse.svg";
+import gemini from "./assets/logos/gemini.svg";
+import composer from "./assets/logos/composer.svg";
 import antigravity from "./assets/logos/antigravity.png";
 import claude from "./assets/logos/claude.png";
 import chatgpt from "./assets/logos/chatgpt.png";
@@ -12,6 +15,9 @@ import { AGENTS, type Session } from "./api.ts";
 
 /** Each agent's mark: an image as drawn, or a one-colour mask filled with `tint`. */
 const MARKS: Record<string, { src: string; tint?: string }> = {
+  muse: { src: muse },
+  gemini: { src: gemini },
+  composer: { src: composer },
   claude: { src: claude },
   codex: { src: chatgpt, tint: "#10a37f" },
   deepseek: { src: deepseek },
