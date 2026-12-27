@@ -239,6 +239,33 @@ test("every view of an agent's words draws them, and what the owner approves to 
   assert.match(drawn, /Next, the agent says: .*<strong>review<\/strong>/);
 });
 
+test("streamed diagram fences keep their delimiter and length through folding and restored history", async () => {
+  const { Fold } = await vite.ssrLoadModule("/src/rich/Fold.tsx");
+  const folded = (text: string) => renderToStaticMarkup(createElement(Fold, { max: 120 }, createElement(Markdown, { text })));
+  for (const mark of ["~", "`"]) {
+    const begin = "| One | Two |\n| --- | --- |\n| A | B |\n\n" + mark.repeat(4) + "mermaid\nflowchart LR\n  A --> B\n";
+    const wrong = mark === "~" ? "````" : "~~~~";
+    for (const last of ["", mark, mark.repeat(3), wrong, "    " + mark.repeat(4), "> " + mark.repeat(4), mark.repeat(4) + "extra"]) {
+      for (const render of [draw, folded]) {
+        const html = render(begin + last);
+        assert.match(html, /<table/);
+        assert.doesNotMatch(html, /rich-figure/, last);
+        assert.match(html, /A --&gt; B/);
+        if (last === wrong) assert.ok(html.includes(wrong), "unmatched marks remain in the source");
+      }
+    }
+    for (const last of [mark.repeat(4), "   " + mark.repeat(5) + " \t"]) {
+      const full = begin + last;
+      for (const render of [draw, folded]) {
+        assert.match(render(full), /<table.*rich-figure/s);
+        assert.match(render(full.replaceAll("\n", "\r\n") + "\r\n\r\nRestored"), /rich-figure.*Restored/s);
+      }
+    }
+    assert.match(draw("- " + mark.repeat(4) + "mermaid\n  graph TD\n  " + mark.repeat(4)), /rich-figure/);
+    assert.match(draw("> " + mark.repeat(4) + "mermaid\n> graph TD\n> " + mark.repeat(4)), /rich-figure/);
+  }
+});
+
 test("a diagram or a chart that is still arriving is code, and one that is complete is drawn", () => {
   const arriving = draw("```mermaid\nflowchart LR\n  A --> B");
   assert.match(arriving, /<span>mermaid<\/span>/);

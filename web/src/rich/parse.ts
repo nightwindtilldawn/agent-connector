@@ -141,7 +141,13 @@ export function definitionsOf(root: Root): Definitions {
 /** Whether a fenced block's end has been written. While an answer is still arriving its last block has none yet. */
 export function closed(node: Code, source: string): boolean {
   const own = written(node, source).split("\n");
-  return own.length > 1 && /^[\s>]*(?:`{3,}|~{3,})\s*$/.test(own[own.length - 1]);
+  if (own.length < 2) return false;
+  const opening = /^(`{3,}|~{3,})/.exec(own[0])?.[1];
+  const closing = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.exec(own[own.length - 1])?.[1];
+  if (!opening || !closing?.startsWith(opening)) return false;
+  // Quote and list prefixes change how much indentation is legal. If the
+  // parser kept the final line as code, its marks are still part of the body.
+  return !node.value || node.value.split("\n").length < own.length - 1;
 }
 
 /** A web address an agent's link may open. Nothing else is made a link: no script, no file, no app's own scheme. */
