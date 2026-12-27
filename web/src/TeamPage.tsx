@@ -11,16 +11,13 @@ import { type Board, type OrganizationRequest, TEAM_DEFAULTS, TEAM_LIMITS, TEAM_
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
-import { onGrew } from "./rich/grew.ts";
+import { onFolded, onGrew } from "./rich/grew.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
-import { alreadyAsked, deliveryOf, elapsed, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
-import { useNow } from "./team-clock.ts";
+import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
-import { MOVED } from "./team-pick.ts";
 import { organizes } from "./team-organized.ts";
 import {
-  type Again,
   againAs,
   changeRoom,
   feed,
@@ -44,9 +41,7 @@ import {
   type SentMessage,
   sendAgain,
   unsentIn,
-  sentNote,
   SIDE_WIDTH,
-  undelivered,
   unreadCount,
   updateStatus,
   withPlace,
@@ -107,7 +102,6 @@ import {
   planTarget,
   pressOn,
   reviewSilent,
-  runMeter,
   runOpen,
   sessionChoices,
   sessionName,
@@ -158,6 +152,10 @@ import {
 } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import { TeamRail } from "./TeamRail.tsx";
+import { AgentTurns } from "./TeamTurns.tsx";
+import { BackgroundRow } from "./TeamBackground.tsx";
+import { type MessageActions, OwnerMessage } from "./TeamOwnerMessage.tsx";
+import { LIMIT_MAX } from "./turn-limit.ts";
 import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -178,7 +176,6 @@ import {
   Menu,
   Notice,
   NumberField,
-  OpenIcon,
   PanelIcon,
   ProgressBar,
   SearchIcon,
@@ -426,6 +423,8 @@ function Scroller({
     setAway(!end);
     if (end) onEnd();
   };
+  const looked = useRef(measure);
+  looked.current = measure;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `stamp` is what changed in the feed; measuring reads the element
   useLayoutEffect(() => {
     const el = box.current;
@@ -451,8 +450,14 @@ function Scroller({
     const watch = new ResizeObserver(follow);
     watch.observe(el);
     const off = onGrew(el, follow);
+    // The owner opened or folded something: nothing is followed, and whether this is still the end is looked at again.
+    const offFolded = onFolded(el, () => {
+      size.current = sizeOf(el);
+      looked.current();
+    });
     return () => {
       off();
+      offFolded();
       watch.disconnect();
     };
   }, []);
@@ -1806,9 +1811,6 @@ function StreamNote({ data, stream, send, control, outcome }: Shared & { stream:
 
 // ---- the conversation ----
 
-/** How long ago a message was sent, while it waits. The one part of it that changes by itself. */
-const Since = ({ at }: { at: number }) => <> Sent {elapsed(useNow() - at)} ago.</>;
-
 /** An answer as its writer formatted it, at its full length only on request: the feed stays readable when it writes a page. */
 function Long({ children }: { children: string }) {
   return (
@@ -1845,14 +1847,8 @@ export function Conversation({
   seeEarlier,
   seeNeed,
   seePlan,
-  again,
-  takeBack,
-  canEdit = () => true,
-  dismiss,
-  openSession,
-  asGoal,
-  fresh = "current",
-}: {
+  ...acts
+}: MessageActions & {
   data: TeamPageData;
   filter: Filter;
   /** The feed as the room filtered it; without it, the whole conversation under the workstream's filter. */
@@ -1866,22 +1862,6 @@ export function Conversation({
   /** Goes to what waits for the owner about a task. */
   seeNeed?: (task: string) => void;
   seePlan?: () => void;
-  /**
-   * Sends a message that wasn't sent once more, to the session the button names, and takes one back into the composer.
-   * `drawn`: what the button that was pressed said it does (`sendAgain`): what is sent is that, or nothing.
-   */
-  again?: (message: SentMessage, drawn: Again) => void;
-  takeBack?: (message: SentMessage) => void;
-  /** Whether the conversation a message was written in can be shown, so that it can be taken back there. */
-  canEdit?: (message: SentMessage) => boolean;
-  /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
-  dismiss?: (message: SentMessage) => void;
-  /** Opens the own conversation of whoever a message was written to. */
-  openSession?: (session: string) => void;
-  /** Opens the form that starts a run with a message's words as its goal. Left out while a run is open. */
-  asGoal?: (text: string) => void;
-  /** How current the page's data is: a message is sent again only by current data. */
-  fresh?: Fresh;
 }) {
   // More of the run's updates than were read: said, with the way to read them, also where a filter leaves nothing of
   // what was read. What matches may be among the earlier ones.
@@ -1941,92 +1921,24 @@ export function Conversation({
             </li>
           );
         const thread = filter === null && "stream" in i && i.stream ? ` · ${streamName(data, i.stream)}` : "";
-        if (i.kind === "owner") {
-          const failed = i.sent ? undelivered(i.sent) : false;
-          const stands = i.sent && deliveryOf(data, i.sent, i.id === newest, i.id);
-          // Where sending it again would go, said on the button; or why it isn't offered.
-          const resend = i.sent && failed ? sendAgain(data, i.sent, fresh) : null;
-          // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
-          // in the project and the run that are shown. Either acts only while that is what it was when it began.
-          const resendOn =
-            i.sent && resend && resend.session !== null
-              ? pressOn(data, ["again", i.sent.id, { session: resend.session, text: i.sent.text, stream: i.sent.stream, leading: resend.leading }])
-              : "";
+        if (i.kind === "owner")
           return (
-            <li key={i.id} className={`team-line team-line--owner${i.id === newest ? " team-line--newest" : ""}`} data-state={i.sent?.state}>
-              {/* Whom it was written to is that message's own, and stays when another session leads. */}
-              <div className="team-meta team-sent-to">
-                You · {clock(i.at)}
-                {thread}
-                {i.goal ? " · Run goal" : ""}
-                {i.to && ` · to ${sessionName(data, i.to)}`}
-                {i.sent?.state === "started" && !stands ? " · Delivered" : ""}
-                {i.to && openSession && (
-                  <PressIcon
-                    size="sm"
-                    label={`Open ${sessionName(data, i.to)}'s own conversation`}
-                    icon={<OpenIcon />}
-                    subject={i.to}
-                    onPress={() => i.to && openSession(i.to)}
-                  />
-                )}
-                {!i.goal && !failed && asGoal && (
-                  <PressButton size="sm" variant="quiet" className="team-as-goal" subject={pressOn(data, ["goal", i.text])} onPress={() => asGoal(i.text)}>
-                    Use as run goal…
-                  </PressButton>
-                )}
-              </div>
-              <p className="team-bubble">{i.text}</p>
-              {i.sent && failed && (
-                <FieldMessage tone="danger" urgent>
-                  {sentNote(i.sent)}
-                </FieldMessage>
-              )}
-              {stands && (
-                <FieldMessage tone={stands.tone}>
-                  {stands.text}
-                  {stands.since !== null && <Since at={stands.since} />}
-                </FieldMessage>
-              )}
-              {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
-              {i.sent && failed && takeBack && !canEdit(i.sent) && (
-                <FieldMessage tone="info">Its workstream isn't in this project any more, so it can't be edited there. Its words stay here.</FieldMessage>
-              )}
-              {i.sent && failed && (again || takeBack) && (
-                <Actions align="end">
-                  {again &&
-                    resend &&
-                    resend.session !== null &&
-                    (resend.confirm === null ? (
-                      <PressButton size="sm" subject={resendOn} onPress={() => i.sent && again(i.sent, resend)}>
-                        {resend.label}
-                      </PressButton>
-                    ) : (
-                      // It may have arrived: a second copy of an instruction is asked about before it is sent.
-                      <Confirm
-                        size="sm"
-                        label={resend.label}
-                        confirmLabel="Send it again"
-                        question={resend.confirm}
-                        subject={resendOn}
-                        onConfirm={() => i.sent && again(i.sent, resend)}
-                      />
-                    ))}
-                  {dismiss && i.sent.state === "unknown" && (
-                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["dismiss", i.sent.id])} onPress={() => i.sent && dismiss(i.sent)}>
-                      It arrived: remove this
-                    </PressButton>
-                  )}
-                  {takeBack && canEdit(i.sent) && (
-                    <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", i.sent.id, i.sent.text])} onPress={() => i.sent && takeBack(i.sent)}>
-                      Edit it
-                    </PressButton>
-                  )}
-                </Actions>
-              )}
+            <OwnerMessage
+              // One message all the way: what the owner opened on it stays open when its line arrives in the session's log.
+              key={i.sent ? `sent:${i.sent.id}` : i.id}
+              data={data}
+              item={i}
+              newest={i.id === newest}
+              named={filter === null}
+              {...acts}
+            />
+          );
+        if (i.kind === "background")
+          return (
+            <li key={i.id} className="team-line">
+              <BackgroundRow data={data} item={i} />
             </li>
           );
-        }
         if (i.kind === "note")
           return (
             <li key={i.id} className="team-line team-line--note">
@@ -2834,8 +2746,6 @@ export function NeedCard({
 
 // ---- the run ----
 
-const LIMIT_MAX = 1000;
-
 export function RunStatus({
   openMessaging,
   start,
@@ -2845,58 +2755,20 @@ export function RunStatus({
   /** Opens the form that starts a run somewhere else. Without it the form is drawn here. */
   start?: () => void;
 }) {
-  const { data, send, control, outcome } = shared;
+  const { data, control, outcome } = shared;
   const run = data.run;
-  const meter = runMeter(data);
   const live = runOpen(data);
-  // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
-  const limit = usePick(`${run?.id}:${run?.turnLimit}`, String(run?.turnLimit ?? ""), null);
   const { turns, more } = troubledTurns(data);
   const wakes = wakeRows(data);
   const absent = absentParts(data);
-  const wanted = Number(limit.value);
-  const least = Math.max(1, run?.turnsUsed ?? 1);
   const change = (of: Extract<TeamAction, { to: "runs" }>["change"]): TeamAction => ({ to: "runs", change: of });
   return (
     <section className="team-run" aria-label="Run status">
       <h2>Run status</h2>
-      {run && meter && (
-        <>
-          <div className="team-meter">
-            <span>Agent turns used</span>
-            <span>{meter.text}</span>
-          </div>
-          <progress value={Math.min(meter.used, meter.limit)} max={meter.limit} aria-label={`Agent turns used: ${meter.text}`} />
-          <p className="team-meta">{turnsCounted(data)}</p>
-        </>
-      )}
+      <AgentTurns {...shared} />
+      {run && !live && <p className="team-meta">{turnsCounted(data)}</p>}
       {run && live && (
         <>
-          <div className="ui-form-row">
-            <NumberField
-              label="Turn limit"
-              unit="turns"
-              min={least}
-              max={LIMIT_MAX}
-              value={limit.value}
-              help={limit.dropped ? MOVED : undefined}
-              disabled={control("limit").busy}
-              onChange={(e) => limit.choose(e.target.value)}
-            />
-            <PressButton
-              {...control("limit")}
-              disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
-              subject={pressOn(data, change({ action: "limit", run: run.id, turnLimit: wanted }))}
-              onPress={() => {
-                // As the engine will hold it, so that the new limit is known for the one that was set here.
-                limit.choose(String(wanted));
-                send("limit", change({ action: "limit", run: run.id, turnLimit: wanted }));
-              }}
-            >
-              Set limit
-            </PressButton>
-          </div>
-          {outcome("limit")}
           <Actions>
             <PressButton
               {...control("run")}

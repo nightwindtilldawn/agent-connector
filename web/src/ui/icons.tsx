@@ -82,6 +82,42 @@ export const CheckIcon = (p: IconProps) => (
   </Icon>
 );
 
+/** Something that ran to its end. */
+export const DoneIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m8 12.3 2.8 2.8L16 9.5" />
+  </Icon>
+);
+
+/** Something that was stopped before its end. */
+export const StoppedIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.5 9.5h5v5h-5z" />
+  </Icon>
+);
+
+/** A message that arrived. The words beside it say so. */
+export const DeliveredIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m2 13 4.5 4.5L15 7" />
+    <path d="m12 16.5 1 1L21.5 7" />
+  </Icon>
+);
+
+export const EditIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.8z" />
+  </Icon>
+);
+
+export const MinusIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M5 12h14" />
+  </Icon>
+);
+
 export const SendIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 19V5" />

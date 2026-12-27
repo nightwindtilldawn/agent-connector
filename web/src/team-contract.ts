@@ -22,6 +22,7 @@ import type {
   ProgressReport,
   ProjectUpdates,
   RequestKind,
+  BackgroundEvent,
   ScopeRequest,
   TaskEvidence,
   TeamMode,
@@ -394,6 +395,11 @@ export type TeamEntry =
   | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string }
   /** The leader's own words. Agent-reported. */
   | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string }
+  /**
+   * The leader's own client told it how something it ran in the background went. Nobody wrote it: `event` is what the
+   * client's record says of it, by that record's own marker, and `text` the record's words, unchanged.
+   */
+  | { kind: "background"; workstream?: undefined; id: string; at: number; session: string; event: BackgroundEvent; text: string }
   /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
   | {
       kind: "update";

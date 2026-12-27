@@ -80,7 +80,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, i
   await wait(queued, "the message, queued");
   await wait(`/Sent \\d+s ago\\./.test(document.querySelector(".team-line--newest").textContent)`, "how long it has waited");
   await both("queued", queued, () => ask({ step: "feedback-working" }));
-  check(await run(`document.querySelector(".team-line--newest").textContent.includes("to Claude Code · Lead the login work")`), "The queued message doesn't say whom it was written to");
+  check(await run(`document.querySelector(".team-line--newest .team-facts").textContent.includes("ToClaude Code · Lead the login work")`), "The queued message doesn't say whom it was written to");
   await ask({ step: "feedback-let-in" });
   await wait(says("Delivered. No reply visible here yet.", ".team-talk"), "the message, delivered after the turn");
 

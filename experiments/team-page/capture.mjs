@@ -28,11 +28,11 @@
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
-//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --themes light takes one theme, so two walks can go on side by side.
+//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --room conversation shows a run's turns, background tasks and long messages (conversation.cjs), one part of it with --states turns, background or messages; --pictures takes its pictures of any build and checks nothing, and --message <file> writes that text as the long message. --themes light takes one theme, so two walks can go on side by side.
 //         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -47,6 +47,8 @@ const { values: args } = parseArgs({
     states: { type: "string" },
     room: { type: "string", default: "" },
     themes: { type: "string", default: "" },
+    message: { type: "string" },
+    pictures: { type: "boolean", default: false },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
@@ -63,6 +65,7 @@ process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
 process.env.AC_TEST_HOMES = dir;
 
 const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
+const samples = await import("../../test/team-talk-samples.ts");
 const { Projects } = await import("../../src/messaging/projects.ts");
 const { appBearer } = await import("../../app/engine.mjs");
 const { freePort } = await import("../../test/workbench-client.ts");
@@ -209,6 +212,46 @@ const steps = {
   },
   "feedback-hold": () => world.holdsReplies("lead", true),
   "feedback-let-in": () => world.holdsReplies("lead", false),
+  // ---- the conversation's turns, background tasks and long messages (conversation.cjs) ----
+  /** A run of 30 turns whose leader and owner have said a few things. */
+  "conversation-begin": async () => {
+    await steps["feedback-begin"]();
+    for (const name of ["Checkout", "Mobile app"]) world.stream(name);
+    const { designations } = await world.call("lead", "list_tasks");
+    world.runs.start(world.project, { goal: "Make signing up simpler.", leader: designations[0].id, turnLimit: 30 });
+    world.useTurns(1);
+  },
+  "conversation-turns": ({ used }) => world.useTurns(used),
+  "conversation-run": () => {
+    const { id, state, turnLimit, turnsUsed } = world.runs.list(world.project)[0];
+    return { id, state, turnLimit, turnsUsed, runs: world.runs.list(world.project).length, plans: world.plans.waitingFor(id)?.state ?? null };
+  },
+  "conversation-notices": ({ which }) => {
+    const { COMPLETED, FAILED, STOPPED, WAITING, MALFORMED } = samples;
+    if (which === "first") {
+      world.say("lead", "owner", "Did the sign-up fixes pass on main?");
+      world.say("lead", "agent", "The changes are merged. I'll wait for the tests to finish and check the result.");
+      world.notify("lead", COMPLETED);
+      world.say("lead", "agent", "**All tests passed** on `main`. The sign-up fixes work with the rest of the build.");
+    } else {
+      for (const text of [FAILED, STOPPED, WAITING, MALFORMED]) world.notify("lead", text);
+      world.say("lead", "agent", "The mobile build failed on a missing package. I am looking at it.");
+    }
+    world.changed();
+  },
+  /** Somebody writes the same text into the leader's conversation themselves, as it is and inside a fence. */
+  "conversation-pasted": () => {
+    world.say("lead", "owner", samples.COMPLETED);
+    world.say("lead", "agent", "That is the text of a notification. Was there something you wanted me to do with it?");
+    world.changed();
+  },
+  "conversation-says": ({ text }) => {
+    world.say("lead", "agent", text);
+    world.changed();
+  },
+  "conversation-texts": () => ({ long: samples.LONG_MESSAGE, plain: samples.PLAIN_LINES, completed: samples.COMPLETED }),
+  // Without the blank ends a file has: the composer sends none, as it always did (`outgoing` in web/src/team-room.ts).
+  "conversation-long-elsewhere": () => (args.message ? readFileSync(args.message, "utf8").trim() : null),
   // ---- short windows (short.cjs) ----
   /** A run whose leader has said a few things and proposed a plan, which waits for the owner. */
   "short-plan": async () => {
@@ -788,6 +831,7 @@ try {
       TEAM_PREVIEW_STATES: args.states ?? "",
       TEAM_PREVIEW_ROOM: args.room,
       TEAM_PREVIEW_THEMES: args.themes,
+      TEAM_PREVIEW_PICTURES: args.pictures ? "1" : "",
     },
   });
   child.on("message", async ({ id, world: open, step, ...more }) => {

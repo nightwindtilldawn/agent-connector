@@ -4,6 +4,8 @@
 //
 // The left column reads a `Roster`, made by the one adapter in web/src/team-roster.ts from a plain `RosterInput`.
 // `rosterInput` here fills that input from what the Team page already has.
+import type { BackgroundEvent } from "../../src/api-types.ts";
+import { backgroundWords } from "./background-task.ts";
 import type { TeamEntry, TeamPageData, TeamSession, TeamTarget, UpdateKind } from "./team-contract.ts";
 import { organizedInput } from "./team-organized.ts";
 import { type Presence, presenceName, type Roster, type RosterInput, type RosterSession, type RosterWorkstream, rosterOf } from "./team-roster.ts";
@@ -462,6 +464,16 @@ const SENT_NOTE: Record<SentMessage["state"], string> = {
   failed: "Not sent",
   unknown: "Not known whether it was delivered",
 };
+/** The same in a word or two, for the line under a message. Only what the engine said went into its session is called delivered. */
+export const SENT_STATE: Record<SentMessage["state"], string> = {
+  sending: "Sending…",
+  waiting: "Not picked up yet",
+  taken: "Queued",
+  started: "Delivered",
+  refused: "Not delivered",
+  failed: "Not sent",
+  unknown: "Delivery not known",
+};
 /** A message that didn't go through, or of which that isn't known: the owner can send it again or take it back. */
 export const undelivered = (m: Pick<SentMessage, "state">): boolean => m.state === "refused" || m.state === "failed" || m.state === "unknown";
 export const sentNote = (m: Pick<SentMessage, "state" | "reason">): string =>
@@ -644,6 +656,8 @@ export type FeedItem =
   /** Something written to the leader that nothing says the owner wrote. */
   | { kind: "note"; stream?: string; id: string; at: number; text: string; to: string | null }
   | { kind: "said"; stream?: string; id: string; at: number; session: string; text: string }
+  /** A session's client told it how something in the background went. Nobody's words, and never the owner's. */
+  | { kind: "background"; id: string; at: number; session: string; event: BackgroundEvent; text: string }
   /** One session's report, with the earlier ones it replaces folded under it. */
   | { kind: "update"; id: string; at: number; entry: Update; earlier: Update[]; needsOwner: boolean }
   /** Agent Connector's own line: the run began, the plan was approved, the leader changed. */
@@ -737,6 +751,8 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
     } else if (e.kind === "leader-said") {
       if (only === null || e.session === only)
         out.push({ kind: "said", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, session: e.session, text: e.text });
+    } else if (e.kind === "background") {
+      if (only === null || e.session === only) out.push({ kind: "background", id: e.id, at: e.at, session: e.session, event: e.event, text: e.text });
     } else if (only === null) {
       const text = e.kind === "leader-changed" ? leaderChanged(data, e.to) : e.kind === "missing" ? missingText(data, e) : runEvent(e.event);
       const last = out.at(-1);
@@ -771,8 +787,10 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
             ? `${[i.entry, ...i.earlier].map((u) => `${updateText(u).summary} ${u.original ?? ""} ${u.report ? reportWords(u.report) : ""}`).join(" ")} ${sessionName(data, i.entry.session)} ${streamName(data, i.entry.workstream)}`
             : i.kind === "unread"
               ? ""
-              : i.text;
-        const who = i.kind === "said" ? sessionName(data, i.session) : "";
+              : i.kind === "background"
+                ? backgroundWords(i.event)
+                : i.text;
+        const who = i.kind === "said" || i.kind === "background" ? sessionName(data, i.session) : "";
         return `${said} ${who}`.toLowerCase().includes(words);
       })
     : out;
