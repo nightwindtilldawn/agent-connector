@@ -24,6 +24,7 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "agents-only": {type:"boolean",default:false},
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
     "plan-only": { type: "boolean", default: false },
@@ -62,6 +63,16 @@ const { freePort } = await import("../../test/workbench-client.ts");
 const electron = args.electron ?? (await import("electron")).default;
 
 const db = openDb(":memory:");
+if(args["agents-only"]){
+ const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
+ for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
+ for(let i=0;i<30;i++){
+ const day=new Date();day.setDate(day.getDate()-i);
+ const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent+"-preview";
+ insert.run(agent+":m:"+i,agent,model,+day,1000+((i*1349)%3700),170*i);
+ }
+ }
+}
 const instance = randomBytes(16).toString("hex");
 const workbenchKey = randomBytes(32).toString("hex");
 const project = join(dir, "example-project");
@@ -115,7 +126,7 @@ const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 // Desktop setup preview. No installation, stored trust, billing edit or subprocess.
 const { profileQuery } = await import("../../src/execution-profile.ts");
 const { releaseProfile, operations, trialPrompt } = await import("../../src/grok-native-policy.ts");
-const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-example", build:"a".repeat(64),
+const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-4.7", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
   workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
 const {descriptor} = releaseProfile(candidate);
@@ -142,8 +153,13 @@ const helperView=launcher.view.bind(launcher);
 launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
   revision:()=>"preview",
-  view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
-    ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  async listModels(input){
+    if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
+    return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
+  },
+  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
+    ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true})),
+    ...(args["agents-only"]?[{...candidate,setup:"second-install",id:"earlier",mode:"owner",version:"2.0.9",expires:candidate.expires-1000,qualified:true}]:[])]}),
   startupDecision(input){
     if(input.enable && (selected!=="team" || input.binding!=="preview-only" || !input.acceptCharges ||
       input.consent!==followups.get("team").view(true).profile.revision)) throw Error("Wrong preview consent.");
@@ -161,12 +177,13 @@ const nativeReleases={
     selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
+const activePreview = { id:"antigravity-acp-owner",integration:"antigravity-acp",name:"Antigravity CLI",help:"Preview only" };
 const secondReleases={
   revision:()=>"second-preview",
-  view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
+  view:()=>({provider:"Antigravity CLI",catalog:"antigravity-releases.json",revision:"second-preview",selected:args["agents-only"]?"second-owner":null,choices:["owner","coding","collaboration"].map((mode)=>
     ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
-  active:()=>undefined,
-  status:()=>undefined,
+  active:()=>args["agents-only"]?{info:activePreview,view:()=>({...activePreview,session:{state:"open",key:"antigravity-acp:example",workspace:candidate.workspace}})}:undefined,
+  status:()=>({...candidate,model:"sample-model",mode:"owner",current:true,billingReady:true}),
   async change(){},
 };
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
@@ -272,7 +289,7 @@ seedAgents(registry, [
 const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   agent,
   everyMs: 60_000,
-  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source }),
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
 const quotas = new Quotas(
   [
@@ -335,6 +352,7 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_AGENTS:args["agents-only"]?"1":"",
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
       UI_PREVIEW_PLAN: planOnly ? "1" : "",

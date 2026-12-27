@@ -118,11 +118,25 @@ node experiments/grok-acp/grok-setup.mjs review
 
 **One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
 
+### Account models and billing
+
+Before your first review, run the `models` command above to see the model IDs your account offers. Use the exact ID when reviewing a session. For example, `node experiments/grok-acp/grok-setup.mjs review owner --model grok-4.6` suggests that model for the interactive review. Verify the sign-in, model, folder and session type before recording it.
+
+After a review, choose a session type in **Settings → Agents → Grok Build → Integration details**. If more than one setup matches, choose the account and workspace. **Load account models** asks that setup’s verified client for its list. It sends no prompt, starts no conversation and grants no permissions. The list stays in the open Settings view. A selected session or saved startup target stays bound to its original model. To change models, turn off automatic startup and remove any current selection first. Removing a selection stops its session.
+
+The menu shows names only. The group and the notice below the selection explain the likely billing route.
+
+- **Grok** models can use the included allowance on eligible plans. Extra usage may cost money.
+- **Third party** models such as Claude, GPT and Gemini are billed separately from the Grok allowance.
+- **Check plan** covers Composer and unfamiliar model families whose subscription treatment Connector cannot establish.
+
+This guidance follows [Cursor pricing](https://cursor.com/en-US/pricing) and [xAI subscription pricing](https://docs.x.ai/x-subscription/pricing). The client lists model IDs without a per-model entitlement or balance. Connector uses model families for display only. A model in the list may still be unavailable for the account or session. An unreviewed choice shows the command for reviewing it. The new model needs its own review and trust. Billing, tool permissions and startup decisions remain separate.
+
 ### First live sessions
 
 Each step is the owner's, in the app, after `review` and a restart:
 
-1. **Settings → Agents → Grok Build → Integration details** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+1. In **Settings → Agents → Grok Build → Integration details**, choose **Session type** and **Model**. Verify **Account and workspace**, then choose **Use model**. Use **Remove selection** before changing the model or session type.
 2. **Settings → Usage & Billing → Grok** now offers Provider Managed. Review the charges and save the override if you accept them. Return to **Agents**.
 3. **Session duration:** the default is 60 seconds in all, startup included. Set up to 3,600 seconds for the session and 600 for a prompt while no session is open.
 4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration or Team, tick the separate acknowledgement that approved agents can start turns that can be charged.

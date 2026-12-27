@@ -17,6 +17,7 @@ import { trialUnused, type NativeConversation } from "./native-session.ts";
 export interface NativeReleases {
   /** Also supply the single catalog understood by the previous desktop page. */
   legacy?: boolean;
+  listModels?(raw: unknown): Promise<string[]>;
   startupDecision?(raw: unknown): void;
   forgetStartup?(): void;
   startOnDesktop?(): Promise<void>;
@@ -120,7 +121,36 @@ export function nativeReleases(
     if (!review || !duration || policyRevision === undefined) return;
     return fingerprint(["team-start/1", id, review, policyRevision, duration.sessionMs, duration.windowMs]);
   }
+  let checkingModels = false;
+  const listModels = policy.listModels;
   const controller: NativeReleases = {
+    ...(listModels && {
+      async listModels(raw: unknown) {
+        const input = change.parse(raw);
+        const choice = input.id && choices.get(input.id);
+        if (!choice || !choice.mode || checkingModels) throw Error("Choose a reviewed session type.");
+        const { release, mode } = choice;
+        const current = () =>
+          !active &&
+          !busy &&
+          !stopping &&
+          !error &&
+          !stored() &&
+          revision === input.revision &&
+          snapshot() &&
+          release.expires > Date.now() &&
+          reviewed(release, mode);
+        if (!current()) throw Error("Review changed.");
+        checkingModels = true;
+        try {
+          const models = await listModels(release, dataDir, mode, current);
+          if (!current()) throw Error("Review changed.");
+          return models;
+        } finally {
+          checkingModels = false;
+        }
+      },
+    }),
     revision: () => revision,
     legacy: policy === grokPolicy,
     ...(team && {
@@ -225,6 +255,7 @@ export function nativeReleases(
       }
       return {
         ...(startup && { startup }),
+        ...(listModels && { canListModels: true }),
         provider: policy.name,
         catalog: policy.catalog,
         revision,
@@ -234,6 +265,9 @@ export function nativeReleases(
           const { version, model, installation, build, workspace, account, tenant, expires } = r;
           return {
             id,
+            // The same installation can have several reviewed models even
+            // when it does not support live catalog discovery.
+            setup: fingerprint([r.installation, r.file, r.build, r.version, r.home, r.signIn, r.account, r.tenant, r.workspace, r.directories]),
             ...(mode && { mode }),
             version,
             model,
@@ -252,7 +286,8 @@ export function nativeReleases(
   };
   async function select(raw: unknown, origin: "user" | "startup") {
     const input = change.safeParse(raw);
-    if (!input.success || input.data.revision !== revision || busy) throw Error("Refresh the release list before selecting.");
+    if (!input.success || input.data.revision !== revision || busy || (checkingModels && input.data.id !== null))
+      throw Error("Refresh the release list before selecting.");
     const { id } = input.data;
     busy = true;
     try {

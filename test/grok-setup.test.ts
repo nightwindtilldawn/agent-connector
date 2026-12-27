@@ -108,6 +108,28 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
   return { root, data, sessions, client, env, run, open, qualified, reports };
 }
 const none = { releases: [], offered: [], modes: [] };
+
+test("Cursor models keep separate reviews even for the same account, session type and folder", windows, (t) => {
+  const f = setup(t);
+  const record = (model: string) =>
+    f.run(["review", "team", "--model", model, "--client", f.client], [...start, "pass", "peers", "RECORD"], { AGENT_CONNECTOR_GROK_ACP_EXE: "" });
+  for (const alias of ["default", "grok-auto", "gpt-auto", "gpt-5.4 --help", "some/key", "a".repeat(45)]) {
+    assert.equal(record(alias).status, 1);
+  }
+  assert.deepEqual(f.qualified(), none);
+  const first = record("grok-4.7");
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /included allowance/);
+  const second = record("gpt-5.4");
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.match(second.stdout, /billed separately/);
+  const { releases, offered } = f.qualified();
+  assert.deepEqual(
+    releases.map((r) => r.model),
+    ["grok-4.7", "gpt-5.4"],
+  );
+  assert.deepEqual(offered, ["team", "team"]);
+});
 test("Team review is separate and needs explicit peer acceptance", windows, (t) => {
   const f = setup(t);
   const refused = f.run(["review", "team"], [...start, "pass", "no", "RECORD"]);

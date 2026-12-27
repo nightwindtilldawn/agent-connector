@@ -163,6 +163,12 @@ export function conversationUsage(path: string, conversationId: string): UsageEv
 
 const ID = /^[\w-]{1,128}$/;
 
+// Older imports and missing response IDs use gen<index>. Even a real ID
+// with that shape is indistinguishable and must stay uncounted.
+export function identifiedAntigravityResponse(key: string) {
+  return /^antigravity:[\w-]{1,128}:(?!gen-?\d+$).+$/.test(key);
+}
+
 /**
  * Copies new or changed Antigravity usage into the ledger. `seen` remembers
  * each file's size and time, so an unchanged file isn't opened again.

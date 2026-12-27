@@ -2,6 +2,7 @@
 module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, page }) {
   const card = page === "agents" ? "document.querySelector('[aria-label=\"Claude Agent\"]')" : "document.querySelector('[aria-labelledby=api-routes]')";
   if (!(await run("!!" + card))) return; // Also runs against older builds for comparison.
+  if(page==="agents")await run("document.querySelector('[data-profile=claude] .agent-details').open=true;void 0");
   const summary = card + ".querySelector('summary')";
   await run(summary + ".focus()");
   key("Space");

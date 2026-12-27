@@ -22,6 +22,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Grok Build shows session type and model separately. Desktop owners can load the reviewed account’s models, see which may use Grok subscription allowances and which incur separate charges, and review another model without sharing trust across models.
 - **A snapshot store that was left locked recovers by itself.** When git was ended in the middle of a snapshot, because the engine stopped or the command ran out of time, its lock stayed beside the store's index and every later snapshot of that folder failed until someone deleted the file by hand. A snapshot now takes such a leftover off first (`src/workspace-snapshots.ts`). It removes only the lock on the index of the folder's own store in Agent Connector's data folder, and only on Windows, when all of this holds: the same unchanged file was first seen at least 60 seconds ago by the engine's own count; none of the `git.exe` programs that ran then still runs; no program has it open in a way that forbids its deletion, as Git for Windows has its lock while it works; and the handle that deletes it first confirms it is the file that was watched. A lock that a running git command holds stays, and so does every lock of the project's own repository. While a lock stays, the task's card says which case it is, and Team tries again by itself. See "Why a look at a folder fails" in [docs/team.md](docs/team.md).
 - The owner accepted the boundary for checkouts inside a folder on 27 December 2026: a look at a folder ends where a checkout of its own begins, and each checkout is looked at by itself. [docs/team.md](docs/team.md) records it.
 - Grok Build now uses the compact Agents card even while its offline helper is running. **Start with Agent Connector** stays visible. Release selection and session controls are under **Integration details**.
@@ -912,6 +913,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- Settings → Agents now groups each integration’s status, setup, recorded usage and advanced controls in one pane. Model and session choices retain their reviewed installation and account. The usage view separates recorded charges from missing or pending figures. See [Agent settings](docs/agent-settings.md).
 
 - The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
 - When old designations reach their retention limit, housekeeping checks run history once for all former leaders.
