@@ -9,7 +9,7 @@ import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
 import { organizationSaid } from "./session-places.ts";
-import { projectLeaders, rolesHeld } from "./team-compose.ts";
+import { projectLeaders, rolesHeld, runsFor } from "./team-compose.ts";
 import { threadIndex } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
@@ -64,6 +64,7 @@ export async function pausedEverywhere(signal?: AbortSignal): Promise<boolean> {
 
 /** What one read asks for beside the project. */
 export interface TeamAsks {
+  scope?: string | null;
   /** How many of the run's updates, the newest first. */
   updates?: number;
   /** The sessions the workbench's own list has. */
@@ -107,11 +108,17 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const organizing = asks.organized || (board.projects.find((p) => p.project === project)?.organize ?? "off") !== "off";
     const organization = await (organizing ? built(places) : optional(places, signal));
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
-    const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
+    const scoped = runs.execution?.mode === "workstreams";
+    const scope = scoped ? (asks.scope ?? null) : null;
+    const history = runsFor(runs, scope);
+    const run = history.find((r) => r.state !== "ended") ?? history[0];
     // Whose own conversation is read: whoever led the run, and whoever led the whole project by the board's record,
     // since the team's conversation goes on between runs.
-    const first = new Set([...(run?.leaders ?? []).flatMap((l) => l.session ?? []), ...projectLeaders(board, project).map((l) => l.session)]);
-    const earlier = [...new Set(runs.runs.filter((r) => r !== run).flatMap((r) => (r.leaders ?? []).flatMap((l) => l.session ?? [])))];
+    const first = new Set([
+      ...(run?.leaders ?? []).flatMap((l) => l.session ?? []),
+      ...(scoped && !scope ? [] : projectLeaders(board, project, scope).map((l) => l.session)),
+    ]);
+    const earlier = [...new Set(history.filter((r) => r !== run).flatMap((r) => (r.leaders ?? []).flatMap((l) => l.session ?? [])))];
     const led = [...first, ...earlier.filter((s) => !first.has(s)).slice(0, EARLIER_TALKS_READ)];
     const { listed } = asks;
     // Sessions with a part in the project that the workbench's list may not have: the run's, and whoever holds a role.
@@ -131,6 +138,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       answers: {
         board,
         runs,
+        ...(scoped && { scope }),
         plans,
         wakes,
         projectWakes: all?.wakes ?? [],
@@ -179,7 +187,9 @@ async function send(a: TeamAction): Promise<TeamResult> {
     const { state, reason } = (await api.decideProposal(a.proposal, a.decision, a.decision === "confirm" ? a.shown : undefined)).result;
     const [wanted, not] = a.decision === "confirm" ? ["confirmed", "Not confirmed"] : ["declined", "Not declined"];
     if (state !== wanted) return { ok: false, message: `${not}. ${NOT_APPLIED[reason ?? ""] ?? `It needs ${confirmationNeed(reason ?? "")}.`}` };
-  } else if (a.to === "scope") {
+  } else if (a.to === "preview-leader") return { ok: false, message: "Review the workstream change before confirming." };
+  else if (a.to === "apply-leader") await api.applyScope(a.token);
+  else if (a.to === "scope") {
     // Read first, as in the workstream's details. The page asks for changes that end nothing else: one that would isn't made.
     const would = (await api.previewScope(a.request)).result;
     if (would.blocked) return { ok: false, message: "Not done: something on this task is still open. End its offer or its claim first." };

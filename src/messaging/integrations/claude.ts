@@ -278,6 +278,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     "assign_task",
     "review_task",
     "propose_plan",
+    "team_workers",
     "team_overview",
     "organize_sessions",
     "get_guidelines",

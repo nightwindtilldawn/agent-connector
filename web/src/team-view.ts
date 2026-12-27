@@ -146,8 +146,8 @@ export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !=
  * and the run they pressed it in: a run that ended, began or was replaced meanwhile sends nothing. `shown`: what else
  * they were shown with it and answer for (the work a confirmation is about, the leader that stood).
  */
-export const pressOn = (data: Pick<TeamPageData, "project" | "run">, request: unknown, shown: unknown = null): string =>
-  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown]);
+export const pressOn = (data: Pick<TeamPageData, "project" | "run" | "target">, request: unknown, shown: unknown = null): string =>
+  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown, ...(data.target ? [data.target] : [])]);
 
 // ---- the leader ----
 
@@ -256,7 +256,8 @@ export const partName = (data: Pick<TeamPageData, "workstreams">, workstream: st
  */
 export function leaderChange(data: TeamPageData, session: string): { label: string; action: TeamAction } | { label: null; why: string } | null {
   const run = runOpen(data) ? data.run : null;
-  const scope = data.runScope?.workstream ?? null;
+  const scope = data.target?.scope ?? data.runScope?.workstream ?? null;
+  if (data.streams && !data.target) return { label: null, why: "Choose a workstream with a current leader record." };
   const able = data.leaders.filter((l) => l.session === session && !l.lacks.length);
   const unable = planless(data, session) && planAhead(data) ? { label: null, why: `${planlessAs(data, session)} Choose another session.` } : null;
   if (run) {
@@ -268,15 +269,24 @@ export function leaderChange(data: TeamPageData, session: string): { label: stri
         why: "This engine doesn't say which part of the project this run is led for, so nobody can be appointed to lead it here. Restart Agent Connector to update it, or stop the run.",
       };
     const existing = able.find((l) => l.scope === scope && l.designation !== data.leader?.designation);
-    if (existing) return { label: "Let it lead this run", action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation } } };
-    if (scope !== null)
+    if (existing)
+      return {
+        label: "Let it lead this run",
+        action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation, ...(data.target && { epoch: data.target.epoch }) } },
+      };
+    if (scope !== null && !data.target)
       return {
         label: null,
         why: `This run is led for ${partName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
       };
-  } else if (able.some((l) => l.scope === null)) return null;
+  } else if (able.some((l) => l.scope === scope)) return null;
   if (unable) return unable;
   if (!data.roles.lead) return { label: null, why: "This engine offers no role that leads a team run here." };
+  if (data.target && scope)
+    return {
+      label: "Review leader change",
+      action: { to: "preview-leader", request: { kind: "grant", project: data.project, scope, session, role: data.roles.lead.id, epoch: data.target.epoch } },
+    };
   return {
     label: data.leader?.session === session ? `Appoint again as ${data.roles.lead.label}` : "Make leader",
     action: { to: "designate", project: data.project, session, role: data.roles.lead.id, run: run?.id ?? null },
@@ -407,6 +417,8 @@ export function runMeter(data: TeamPageData): RunMeter | null {
 /** What the count is of, as the engine counts it, and what its limit does. */
 export function turnsCounted(data: TeamPageData): string {
   if (!runOpen(data)) return "The run has ended.";
+  if (data.target)
+    return `Each native delivery to a participant in this run, including a wake-up, costs one turn. Owner messages and replies read by polling are free. The limit is ${data.run?.turnLimit} turns for this run only.`;
   const wakes = data.wakes === null ? "" : ", and so does each wake-up";
   return `Each message an agent sends to a session in this project counts as one turn${wakes}. Yours aren't counted, nor is a reply that waits to be read. At ${data.run?.turnLimit}, no more are delivered.`;
 }
@@ -1461,7 +1473,7 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
       out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   for (const w of data.earlierWakes) if (w.state === "uncertain") out.push({ kind: "wake", id: `wake:${w.id}`, workstream: null, wake: w.id });
   for (const e of data.earlier) for (const kinds of [FIRST, ...THEN]) add(ofEarlier(data, e), kinds, e.run.id);
-  return filter === null ? out : out.filter((n) => n.workstream === filter);
+  return filter === null || filter === data.target?.scope ? out : out.filter((n) => n.workstream === filter);
 }
 
 /** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
@@ -1842,7 +1854,8 @@ export const PLAN_STATE: Record<TeamPlanState, string> = {
   approved: "Approved",
   declined: "Declined",
   superseded: "Replaced by a later revision",
-  stale: "Its leader changed",
+  // Stopping a run also makes its pending plan stale. The state alone does not say which happened.
+  stale: "No longer current",
 };
 
 /** Its role to review in the plan's part of the project, by the check a review makes. Holding one isn't being able to use it. */

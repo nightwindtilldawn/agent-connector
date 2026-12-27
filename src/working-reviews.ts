@@ -384,7 +384,18 @@ export class WorkReviews {
    * now. The hierarchy is read from the ledger at this moment, never cached.
    */
   independence(reviewer: Reviewer, task: string): Independence {
-    return this.independenceFrom(reviewer, this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task));
+    // A provisioned helper and the leader who assigned it are on the author side, even before a claim or after retirement.
+    const holders = this.rows<Reviewer>(
+      `SELECT session, integration FROM work_claims WHERE task = ?
+      UNION SELECT session, substr(session,1,instr(session,':')-1) FROM team_worker_requests
+      WHERE task=? AND action IN ('assign','create') AND session IS NOT NULL AND state<>'refused'
+      UNION SELECT caller, substr(caller,1,instr(caller,':')-1) FROM team_worker_requests
+      WHERE task=? AND action IN ('assign','create') AND state NOT IN ('refused','cancelled')`,
+      task,
+      task,
+      task,
+    );
+    return this.independenceFrom(reviewer, holders);
   }
 
   /**

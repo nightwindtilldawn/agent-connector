@@ -37,6 +37,7 @@ import type { Db } from "./db.ts";
 import { askFirst } from "./transaction.ts";
 import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
 import { hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
+import { assertParticipant, executionMode, executionError } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
 import { initiativeKey } from "./workstream-name.ts";
@@ -527,8 +528,16 @@ export class TeamPlans {
     if (!project) throw noPlanRequest();
     const settings = this.deps.settings(project);
     if (settings.team === "off" || settings.mode === "off") throw noPlanRequest();
-    const run = this.deps.runs.openRun(project);
-    if (!run?.leader || run.id !== args.run || run.leader !== args.designation || run.leaderSession !== caller.session) throw noPlanRequest();
+    const run = typeof args.run === "string" ? this.deps.runs.run(args.run) : null;
+    if (
+      !run?.leader ||
+      run.project !== project ||
+      run.state === "ended" ||
+      run.id !== args.run ||
+      run.leader !== args.designation ||
+      run.leaderSession !== caller.session
+    )
+      throw noPlanRequest();
     try {
       caller.mayPropose(run.leader);
     } catch (error) {
@@ -572,7 +581,13 @@ export class TeamPlans {
   leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null {
     const settings = this.deps.settings(project);
     if (settings.team === "off" || settings.mode === "off") return null;
-    const run = this.deps.runs.openRun(project);
+    const matches = this.all<{ id: string }>(
+      `SELECT r.id FROM team_runs r JOIN work_designations d ON d.id=r.leader
+      WHERE r.project=? AND r.state<>'ended' AND d.session=? AND d.state='live'`,
+      project,
+      session,
+    );
+    const run = matches.length === 1 ? this.deps.runs.run(matches[0].id) : null;
     if (!run?.leader || run.leaderSession !== session || !mayPropose(run.leader)) return null;
     const scope = this.scopeOf(run.id);
     const latest = this.one<PlanRow>("SELECT * FROM team_plans WHERE run = ? ORDER BY revision DESC LIMIT 1", run.id);
@@ -1089,6 +1104,19 @@ export class TeamPlans {
    */
   private conflicts(run: TeamRun, proposal: PlanProposal, folder: string | null, review: PlanReviewReadings): PlanConflict[] {
     const found: PlanConflict[] = [];
+    if (executionMode(this.db, run.project) === "workstreams") {
+      for (const t of proposal.tasks) {
+        if (t.agent && t.agent === t.reviewer) found.push({ code: "independent-review", key: t.key, message: "Choose an independent reviewer." });
+        for (const session of [t.agent, t.reviewer])
+          if (session)
+            try {
+              assertParticipant(this.db, run.id, session);
+            } catch (error) {
+              if (!(error instanceof ClaimError)) throw error;
+              found.push({ code: error.code, key: t.key, message: error.message });
+            }
+      }
+    }
     const scope = this.scopeOf(run.id);
     if ("existing" in proposal.workstream) {
       const w = this.one<StreamRow>(`${STREAMS} WHERE w.id = ?`, proposal.workstream.existing);
@@ -1244,6 +1272,12 @@ export class TeamPlans {
   private changed = false;
 
   /** One immediate transaction, or the caller's own when it is already in one. The pages are told after a commit. */
+  latestPlan(run: string) {
+    return (
+      this.one<{ revision: number; state: TeamPlan["state"] }>("SELECT revision,state FROM team_plans WHERE run=? ORDER BY revision DESC LIMIT 1", run) ?? null
+    );
+  }
+
   private tx<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn();
     askFirst(this.db);
@@ -1255,7 +1289,7 @@ export class TeamPlans {
       this.db.exec("COMMIT");
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
+      throw executionError(error);
     }
     if (this.changed) this.deps.onChange?.();
     return out;

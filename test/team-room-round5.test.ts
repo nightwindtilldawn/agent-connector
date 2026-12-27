@@ -373,8 +373,8 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
     return page.slice(from, page.indexOf("\n}\n", from));
   };
   for (const name of ["StartRun", "Leader", "WhatLeadersRead", "StreamNote", "NewStream"]) assert.doesNotMatch(form(name), /useState[<(]/, name);
-  assert.match(form("Leader"), /`leader:\$\{data\.project\}`,\s+\);/);
-  assert.match(form("Leader"), /useUnsaved<string>\(`leader-key:\$\{data\.project\}`\)/);
+  assert.match(form("Leader"), /`leader:\$\{scopeKey\(data\)\}`,\s+\);/);
+  assert.match(form("Leader"), /useUnsaved<string>\(`leader-key:\$\{scopeKey\(data\)\}`\)/);
   assert.match(dialogs[0][0], /openMessaging=\{leaving\(openMessaging\)\}/);
   assert.match(dialogs[1][0], /openSession=\{sample \? undefined : leaving\(openSession\)\}/);
   // Session organization: a placed session is opened from its dialog, and the setting chosen in it but not saved is kept.

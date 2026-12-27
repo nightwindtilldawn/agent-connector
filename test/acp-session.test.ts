@@ -103,6 +103,35 @@ test("a prompt sent during a turn waits and becomes the next turn", async (t) =>
   assert.equal(agent.prompts.length, 3);
 });
 
+test("a queued ACP prompt checks the original assignment immediately before submission", async (t) => {
+  const { agent, integration, id, send } = await setup(t, "owner");
+  await send("first");
+  await agent.prompt(1);
+  let current = true;
+  const submit = (message: string) =>
+    integration.delivery!.dispatch(
+      id,
+      { id: message, text: message },
+      {
+        mayWake: false,
+        beforePrompt: () => (current ? undefined : "The assignment changed."),
+      },
+    );
+  assert.equal((await submit("waiting")).state, "queued");
+  current = false;
+  await send("last");
+  agent.end("end_turn");
+  await agent.prompt(2);
+  assert.deepEqual(
+    agent.prompts.map((p) => p.text),
+    ["first", "last"],
+  );
+  assert.deepEqual(integration.delivery!.observe(id, { id: "waiting", receipt: "waiting", sentAt: 0 }), { failed: "The assignment changed." });
+  agent.end("end_turn");
+  await settle();
+  assert.deepEqual(await submit("stale"), { state: "refused", reason: "The assignment changed." });
+});
+
 test("the queue is bounded, and a refused message leaves the session usable", async (t) => {
   const { agent, integration, id, send, row } = await setup(t, "owner");
   await send("running");

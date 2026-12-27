@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { AgentWriteMode, Board, ProjectWorkSettings, TeamMode } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { CLAIMS_IN_A_RUN, MODES, modeEffects, type OpenRun, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, expectedRuns, MODES, modeEffects, type OpenRun, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "./project-settings.ts";
 import { Actions, Button, Notice, Select } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { useDraft } from "./Workstreams.tsx";
@@ -66,7 +66,7 @@ export function TeamChange({
       title={`Not changed yet · ${setting ? `${setting}: ` : ""}${TEAM_SETTING[team].label} to ${TEAM_SETTING[next].label}`}
       actions={
         <Actions>
-          <Button variant="primary" busy={busy} subject={`${project}:${next}`} onClick={change}>
+          <Button variant="primary" busy={busy} subject={JSON.stringify([project, team, next, run])} onClick={change}>
             Change to {TEAM_SETTING[next].label}
           </Button>
           <Button subject={`${project}:${team}`} disabled={busy} onClick={keep}>
@@ -155,7 +155,7 @@ export function TeamSetting({
           next={next}
           mode={settings?.mode ?? "off"}
           run={run}
-          change={() => act(() => api.setProjectTeam(project, next))}
+          change={() => act(() => api.setProjectTeam(project, next, next === "off" ? expectedRuns(run) : undefined))}
           keep={() => choose(team)}
         />
       )}

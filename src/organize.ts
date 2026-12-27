@@ -650,8 +650,11 @@ export class Organizer {
       const rest = shown.sort((a, b) => listOrder(listedAt(a), listedAt(b))).filter((s) => !after || listOrder(listedAt(s), after) > 0);
       const page = rest.slice(0, ORGANIZE_LIMITS.batch);
       const rows = this.describe(scene, page, this.roles(scene), visible.anonymous);
-      const led = this.one<{ id: string }>("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended'", project)?.id;
-      const ownRun = new Set(led ? this.all<{ task: string }>("SELECT task FROM team_run_tasks WHERE run = ?", led).map((t) => t.task) : []);
+      const ownRun = new Set(
+        this.all<{ task: string }>("SELECT t.task FROM team_run_tasks t JOIN team_runs r ON r.id=t.run WHERE r.project=? AND r.state<>'ended'", project).map(
+          (t) => t.task,
+        ),
+      );
       return {
         project,
         organize: scene.policy,
@@ -677,7 +680,7 @@ export class Organizer {
     // That its work now is what places it isn't said: the task can be one whose holder this leader isn't told of.
     const stands = scene.places.get(row.session);
     const by = row.place.by === "work" ? (stands?.workstream === at ? stands.ground : "records") : row.place.by;
-    // A blocker of its own run's task is read in list_tasks, which answers the wake-up it raised (ADR 0007).
+    // Blockers are read through list_tasks with the caller's own run checks (ADR 0007).
     const blocked = row.tasks.some((t) => t.column === "blocked" && ownRun.has(t.id));
     const wait = this.waitsFor(scene, s);
     const waitsFor = wait && (seen(wait.workstream) ? { workstream: wait.workstream } : this.suggested(scene, [wait]).map(({ name }) => ({ create: name }))[0]);

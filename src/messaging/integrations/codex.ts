@@ -243,6 +243,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "assign_task",
       "review_task",
       "propose_plan",
+      "team_workers",
       "team_overview",
       "organize_sessions",
       "get_guidelines",
@@ -253,10 +254,10 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
     delivery: codexDelivery(db, deps),
     replies: {
       canQueue: () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && (deps?.canSend?.() ?? codexAvailable()),
-      send(thread, text) {
+      send(thread, text, _billingId, _ownerCurrent, beforePrompt) {
         const file = threadFile(db, thread) ?? undefined;
         if (codexIsReviewer(file)) return { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." };
-        return outbox.send(thread, text, file);
+        return outbox.send(thread, text, file, undefined, undefined, beforePrompt);
       },
       status: (thread, id) => outbox.status(thread, id),
     },

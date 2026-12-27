@@ -18,6 +18,8 @@ export interface RecipientPlace {
    * worktree for part of the folder around it.
    */
   where(): Whereabouts;
+  /** The sender's present placement, when the decision depends on both sessions. */
+  whereFrom?(): Whereabouts;
 }
 
 /**
@@ -62,8 +64,21 @@ export interface LimitRequest extends DeliveryRequest {
  */
 export type LimitRefusal = { ok: false; reason: string; forNow?: true };
 
+/** Captured before asynchronous eligibility checks. Only the engine supplies a notice key. */
+export interface DeliveryIntent extends Pick<DeliveryRequest, "from" | "to"> {
+  replyTo?: string | null;
+  resendOf?: string;
+  noticeKey?: string;
+}
+
 export interface Limiter {
   id: string;
+  /** Pin an intent across waits. The returned function checks and records it in the hold or reservation transaction. */
+  capture?(intent: DeliveryIntent): (messageId: string, place: RecipientPlace) => LimitRefusal | null;
+  /** Revalidate a stored intent before consent or a pull, without starting a turn. */
+  validate?(request: DeliveryRequest): LimitRefusal | null;
+  /** Recheck ordinary permissions too at every handoff of a bound delivery. */
+  bound?(messageId: string): boolean;
   /** Inside the dispatch transaction: reserve capacity, or refuse with a reason. */
   reserve(request: LimitRequest): { ok: true } | LimitRefusal;
   /**

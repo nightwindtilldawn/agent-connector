@@ -151,7 +151,14 @@ export interface Delivery {
   dispatch(
     sessionId: string,
     message: { id: string; text: string },
-    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
+    opts: {
+      mayWake: false;
+      billingId?: string;
+      beforeLook?: () => Promise<void>;
+      lastLook?: (looked?: boolean) => string | undefined;
+      /** If a prompt waits in the engine's queue, check again at actual submission. A reason cancels it. */
+      beforePrompt?: () => string | undefined;
+    },
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
@@ -234,6 +241,9 @@ export interface AgentIntegration {
   refuseCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }): string | undefined;
 }
 
+export type ReplyReceipt = (id?: string, uncertain?: boolean) => void;
+export type ReplyCheck = (() => string | undefined) & { record?: () => ReplyReceipt | undefined };
+
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
   /** Exact, explicit statement required on the same desktop-only request. */
@@ -244,7 +254,9 @@ export interface WorkbenchReplies {
     text: string,
     billingId?: string,
     ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
-  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+    /** An owner message conditional on the same leader. Recheck after waits and in any local queue. */
+    beforePrompt?: ReplyCheck,
+  ): { id: string } | { error: string; uncertain?: boolean } | Promise<{ id: string } | { error: string; uncertain?: boolean }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */
   read?(sessionId: string, id: string): ReplyStatus | undefined;
@@ -301,7 +313,7 @@ export class Integrations {
    * and an engine that stops right after the handoff would have none of it. What this returns is told what became of
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
-  replying?: (agent: string, sessionId: string) => ((id?: string) => void) | undefined;
+  replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {

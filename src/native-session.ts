@@ -329,13 +329,14 @@ export function nativeSessionLauncher(options: NativeOptions) {
         interrupt,
         replies: {
           status: replies.status,
-          async send(id, text) {
+          async send(id, text, _billingId, _ownerCurrent, beforePrompt) {
             if (trial && text !== trial.prompt) return { error: "Only the exact synthetic qualification prompt is allowed." };
             if (typeof text !== "string" || !text.trim() || text.length > 32000 || /^\s*[/@!]/.test(text) || text.includes("\0") || !maySend(id))
               return { error: denied };
             sent = true;
             try {
-              const result = await replies.send(id, text);
+              // An enrolled client can still have an engine-owned queue. Keep the original leader check through it.
+              const result = await replies.send(id, text, undefined, undefined, beforePrompt);
               if ("id" in result) {
                 // The ACP session owns the in-flight turn. Only a new owner
                 // message after it becomes idle can start a subsequent turn.

@@ -81,9 +81,12 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
   for (const { task: id } of tasks) {
     const t = teamTask(db, id);
     if (t?.run !== run || !t.approved || ownersStep(t) || host.task(id)?.status !== "open") continue;
-    const offer = db.prepare("SELECT id, session FROM work_offers WHERE task = ? AND state = 'pending' AND maker = 'plan'").get(id) as
-      | { id: string; session: string }
-      | undefined;
+    const offer = db
+      .prepare(`SELECT o.id,o.session FROM work_offers o WHERE o.task=? AND o.state='pending' AND
+      (o.maker='plan' OR (EXISTS(SELECT 1 FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission AND g.revoked IS NULL
+        WHERE r.offer=o.id AND r.run=? AND r.action='assign' AND r.state='assigned')
+      AND NOT EXISTS(SELECT 1 FROM work_claim_requests c WHERE c.task=o.task AND c.session=o.session AND c.state='pending')))`)
+      .get(id, run) as { id: string; session: string } | undefined;
     if (offer) add({ reason: "task-offered", record: offer.id, subject: offer.id, session: offer.session, task: id, since: null });
     const claim = db.prepare("SELECT id, session, acquired_at FROM work_claims WHERE task = ? AND state = 'active'").get(id) as
       | { id: string; session: string; acquired_at: number }

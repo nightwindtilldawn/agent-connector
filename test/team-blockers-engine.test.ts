@@ -1261,7 +1261,7 @@ test("a wake-up that failed after nobody had answered it for long told the leade
     assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
   }));
 
-test("with Team off, or for a session that isn't blocked, a reply of the owner's writes nothing more than it did without Team", async () => {
+test("owner receipt policy preserves Off and records only the uncharged handoff for an unblocked session in Ask", async () => {
   const s = await engine({ scope: "Payroll" });
   try {
     const rows = () => {
@@ -1276,7 +1276,7 @@ test("with Team off, or for a session that isn't blocked, a reply of the owner's
       const [before, from] = [rows(), writes()];
       await s.say("owner", WORKER);
       const after = rows();
-      return [[...after.keys()].filter((name) => after.get(name) !== before.get(name)), writes() - from];
+      return [[...after.keys()].filter((name) => after.get(name) !== before.get(name)), writes() - from] as const;
     };
     const { replying } = s.integrations;
     assert.ok(replying);
@@ -1285,7 +1285,24 @@ test("with Team off, or for a session that isn't blocked, a reply of the owner's
       s.integrations.replying = undefined;
       const without = await reply();
       s.integrations.replying = replying;
-      assert.deepEqual(await reply(), without, `Team ${team}`);
+      const actual = await reply();
+      if (team === "off") {
+        assert.deepEqual(actual, without, "Team Off");
+      } else {
+        assert.deepEqual(
+          actual,
+          [[...without[0], "team_prompt_handoffs", "owner_reply_receipts"].sort(), without[1] + 3],
+          "reserve, attach the receipt and follow delivery",
+        );
+        assert.deepEqual(
+          s.db
+            .prepare("SELECT project,session,run,started,uncertain,typeof(receipt) AS receipt FROM team_active_handoffs")
+            .all()
+            .map((row) => ({ ...row })),
+          [{ project: s.project, session: WORKER, run: null, started: 1, uncertain: 1, receipt: "text" }],
+        );
+        assert.deepEqual(s.db.prepare("SELECT * FROM team_turns").all(), []);
+      }
     }
     // Another folder took the project's place, which any claims transaction would answer by ending the scoped role.
     renameSync(s.folder, `${s.folder}-before`);
