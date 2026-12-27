@@ -237,7 +237,6 @@ function Strip() {
   const finishedAt = useFinished();
 
   useEffect(() => {
-    let timer: number | undefined;
     const reads = stripReads((data) => {
       if (!data) {
         // the engine isn't answering: show nothing rather than an old list
@@ -252,12 +251,7 @@ function Strip() {
       setRequests(data.requests);
       if (data.quotas) setQuotas(data.quotas);
     });
-    reads.load();
-    // A burst of changes (twenty sessions at once) is one reload and one redraw, not twenty.
-    const unsubscribe = subscribe(() => {
-      clearTimeout(timer);
-      timer = window.setTimeout(reads.load, 250);
-    });
+    const unsubscribe = subscribe(reads.load);
     // Ages are in minutes: a redraw every 30 s is enough, and it changes no sizes.
     const clock = window.setInterval(() => setNow(Date.now()), 30_000);
     applyTheme();
@@ -266,7 +260,6 @@ function Strip() {
     return () => {
       reads.close();
       unsubscribe();
-      clearTimeout(timer);
       clearInterval(clock);
       window.removeEventListener("storage", applyTheme);
     };
