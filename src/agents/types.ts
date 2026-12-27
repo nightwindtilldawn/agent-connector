@@ -43,6 +43,11 @@ export interface SessionUpdate {
   parent?: SessionRef | "unknown" | "none";
   /** A subordinate session's role as the harness names it: its task, and the harness's nickname for the agent. */
   role?: SessionRole;
+  /**
+   * What a turn of the session could do to its folder, where the log says: `read-only`, or `write` for anything
+   * more. Kept per session as the most it was ever given (src/headless-runs.ts). It is a record, never a permission.
+   */
+  access?: "read-only" | "write";
 }
 
 export interface SessionRole {
@@ -139,6 +144,11 @@ export interface Agent {
    * record does. Until that's been read, messaging treats the session as not yet classified (src/session-hierarchy.ts).
    */
   reportsOwnership?: true;
+  /**
+   * Whether a session started by this client name ran without anyone at it: a command that takes one prompt, works and
+   * exits (src/headless-runs.ts). The name is the session's own log's, and each agent knows its own.
+   */
+  headless?(client: string | null): boolean;
 }
 
 export function toMs(value: unknown): number | undefined {

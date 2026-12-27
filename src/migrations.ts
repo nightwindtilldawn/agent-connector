@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
+import { headlessSchema } from "./headless-runs.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -3411,10 +3412,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   },
   {
     version: 51,
-    description: "Team: a run's autonomy policy, the record of what was done under it, and what a holder waits on in the background",
+    description:
+      "Team: a run's autonomy policy, the record of what was done under it, what a holder waits on in the background, and what a session's turns could do to its folder",
     up(db) {
       teamAutonomySchema(db);
       teamWaitsSchema(db);
+      headlessSchema(db);
     },
   },
 ];

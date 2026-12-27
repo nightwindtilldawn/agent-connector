@@ -2215,6 +2215,41 @@ export interface TurnRecord {
   commit: string | null;
 }
 
+// Headless runs (src/headless-runs.ts, docs/team-headless-runs.md): sessions a command started with one prompt and
+// nobody at them. GET /api/v1/working-state/headless, all of them or one project's.
+export const HEADLESS_SCHEMA = "headless-runs/1";
+/** `unknown`: its last turn's end can't be told, or no turn of it is on record. Never shown as success. */
+export const HEADLESS_STATES = ["active", "completed", "interrupted", "unknown"] as const;
+export type HeadlessState = (typeof HEADLESS_STATES)[number];
+export interface HeadlessRun {
+  /** The session, as "<agent>:<session id>". */
+  session: string;
+  agent: string;
+  title: string | null;
+  /** The project its folder is shown under, and the workstream the Team page shows it in. Null: none. */
+  project: string | null;
+  workstream: string | null;
+  /** The most any turn of it could do to its folder, by its own log. Null: the log didn't say, or wasn't read for it. */
+  access: "read-only" | "write" | null;
+  /** `review`: every turn of it could only read. Anything else is a `run`. */
+  kind: "review" | "run";
+  state: HeadlessState;
+  /** How its last turn ended, as the turn records have it. Null while it is open, or when none is on record. */
+  ended: TurnEnding | null;
+  /** Turns on record: more than one where the run was resumed. */
+  turns: number;
+  startedAt: number | null;
+  updatedAt: number | null;
+  turnStartedAt: number | null;
+  turnEndedAt: number | null;
+}
+export interface HeadlessRuns {
+  schema: typeof HEADLESS_SCHEMA;
+  runs: HeadlessRun[];
+  /** Older ones beyond those listed. */
+  more: number;
+}
+
 // Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top
 // session the Workbench shows in it, for the owner's Team page and Workbench. It reads the same whatever `policy` is.
 export const ORGANIZATION_SCHEMA = "organization/1";

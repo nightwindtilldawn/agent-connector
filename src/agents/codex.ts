@@ -169,6 +169,8 @@ export const codex: Agent = {
   id: "codex",
   name: "Codex",
   reportsOwnership: true,
+  // `codex exec` and `codex exec resume` name themselves so in a thread's first record.
+  headless: (client) => client === "codex_exec",
 
   discover(sessions) {
     return ["sessions", "archived_sessions"].flatMap((folder) => findFiles(join(config.codexHome, folder), isRollout, undefined, sessions));
@@ -202,6 +204,9 @@ export const codex: Agent = {
     if (!inherited && at !== undefined) sink.session({ sessionId: s.sessionId, at });
 
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
+    // Each turn says what it may do to the folder. Anything but Codex's read-only policy is taken as able to write.
+    if (!inherited && v.type === "turn_context" && typeof payload.sandbox_policy?.type === "string")
+      sink.session({ sessionId: s.sessionId, access: payload.sandbox_policy.type === "read-only" ? "read-only" : "write" });
 
     // What was copied stands before the session's first turn. After that a turn mark is its own, also when the
     // computer's clock was set back to before the session began.

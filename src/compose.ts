@@ -35,6 +35,7 @@ import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
+import { headlessRuns } from "./headless-runs.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -479,6 +480,17 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     sessionMemory,
     workstreams,
     organizer,
+    /** Headless runs (docs/team-headless-runs.md): which sessions a command ran by itself, where they belong and how each ended. */
+    headless: (project?: string | null, visible: (session: string) => boolean = () => true) =>
+      headlessRuns(
+        db,
+        {
+          headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
+          projectOf: (cwd) => sessionProject(projects, cwd),
+          workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
+        },
+        project,
+      ),
     messaging,
     registry,
     /** The housekeeping pass: call it every GRANT_SWEEP_MS. */

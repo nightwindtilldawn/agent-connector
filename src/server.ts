@@ -196,6 +196,8 @@ export interface ServerOptions {
   workstreams?: Workstreams;
   /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
   organizer?: Organizer;
+  /** Sessions a command ran by itself (docs/team-headless-runs.md); without it, its route is off. */
+  headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
   /** Absent by default. Production must never opt into rehearsal services. */
   initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
@@ -250,6 +252,7 @@ export function startServer({
   workGuidelines,
   workstreams,
   organizer,
+  headless,
   initiativeIntake,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
@@ -811,6 +814,12 @@ export function startServer({
             const project = url.searchParams.get("project");
             const visible = (key: string) => desktopOwner || !desktopSession(key);
             return json(res, 200, project ? organizer.view(project, visible) : organizer.places(visible));
+          }
+          // Sessions a command ran by itself, such as a review from a script: where each belongs and how it ended. A read.
+          if (headless && path === "/api/v1/working-state/headless" && method === "GET") {
+            const project = url.searchParams.get("project");
+            const runs = headless(project ?? undefined, (key) => desktopOwner || !desktopSession(key));
+            return json(res, 200, { ...runs, runs: runs.runs.filter((r) => desktopOwner || !desktopSession(r.session)) });
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
             try {
