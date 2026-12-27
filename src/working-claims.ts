@@ -3442,8 +3442,21 @@ export class WorkClaims {
         stalled: open && !!this.planStalled(id),
         work: this.runTasks(id).flatMap((t) => {
           if (!open && !t.needsOwner.length) return [];
-          const listed = open && t.listed ? { reason: t.listed.reason, last: t.listed.last } : null;
-          return [{ task: t.task, reserved: open && !!t.reservedFor, queued: open && t.queued, listed, needsOwner: t.needsOwner }];
+          // Team shows the current edit ahead of any earlier listing. Use its current
+          // available actions here too, without exposing a button or token.
+          const edit = t.can.includes("stop-run") ? (t.applies ? "task-" + t.status : "task-moved") : t.can.includes("approve-task") ? "task-edited" : null;
+          const listed = !open ? null : edit ? { reason: edit, last: null } : t.listed ? { reason: t.listed.reason, last: t.listed.last } : null;
+          const returned = open && t.proposal?.state === "pending" && t.reviews.findLast((r) => r.counts)?.verdict === "changes-requested";
+          return [
+            {
+              task: t.task,
+              reserved: open && !!t.reservedFor,
+              queued: open && t.queued,
+              listed,
+              needsOwner: t.needsOwner,
+              ...(returned && { changesRequested: true as const }),
+            },
+          ];
         }),
       };
     });

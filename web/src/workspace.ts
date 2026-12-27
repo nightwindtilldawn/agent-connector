@@ -26,6 +26,7 @@ import { marksOf, teamListingLabel } from "./team-view.ts";
 export type Review = ReviewView;
 export type Task = BoardTask & {
   planWork?: { run: PlanRun; work: PlanRun["work"][number]; decision: boolean };
+  movedFrom?: PlanRun;
   cancelledDependency?: boolean;
   stream: string;
   milestone: string;
@@ -60,7 +61,11 @@ export const reviewClass = (r: Review) => (r.counts === null ? "No verdict" : r.
 export const reviewLabel = (r: Review) =>
   ({ approved: "Approved", active: "In review", "changes-requested": "Changes requested", lapsed: "Lapsed", stale: "Stale", ended: "Ended" })[r.state];
 export const needsOwner = (t: Task) =>
-  !!t.requests.length || t.offers.some((o) => o.state === "held") || t.reviewDisagreement || t.proposal?.confirmationNeeds === null || !!t.planWork?.decision;
+  !!t.requests.length ||
+  t.offers.some((o) => o.state === "held") ||
+  t.reviewDisagreement ||
+  (t.proposal?.confirmationNeeds === null && !t.planWork?.work.changesRequested) ||
+  !!t.planWork?.decision;
 
 /** Planning counts, never a verdict on whether Team can end its run. */
 export const planOpen = (t: Task) => !!t.proposal || !!t.claim || (t.column !== "done" && t.column !== "cancelled");
@@ -70,11 +75,11 @@ export const runLabel = (run: PlanRun) =>
     .filter(Boolean)
     .join(" · ");
 
-export function planProgress(tasks: readonly Task[], runs: readonly PlanRun[] = []) {
+export function planProgress(tasks: readonly Task[], runs: readonly PlanRun[] = [], moved: readonly Task[] = []) {
   const cancelled = tasks.filter((t) => t.column === "cancelled").length;
   const total = tasks.length - cancelled;
   const done = tasks.filter((t) => t.column === "done" && !planOpen(t)).length;
-  const decisions = tasks.filter(needsOwner).length;
+  const decisions = tasks.filter(needsOwner).length + moved.length;
   const open = tasks.some(planOpen);
   const state = !tasks.length ? "empty" : open ? "open" : !total ? "cancelled" : cancelled ? "closed" : "completed";
   // Navigation and folding keep obligations visible, even beside a full planning meter.
@@ -92,7 +97,7 @@ export function planProgress(tasks: readonly Task[], runs: readonly PlanRun[] = 
             : "",
     count,
     cancelled && total ? `${cancelled} cancelled` : "",
-    decisions ? "Needs you" : "",
+    moved.length ? "Moved work needs you" : decisions ? "Needs you" : "",
     ...runs.map(runLabel),
   ]
     .filter(Boolean)
@@ -103,6 +108,7 @@ export function planProgress(tasks: readonly Task[], runs: readonly PlanRun[] = 
 /** Describe recorded state only. Session activity is separate and never establishes a stall. */
 export function planStatus(t: Task, moving?: boolean): string {
   const work = t.planWork?.work;
+  if (t.movedFrom) return "Moved · Original Team run still open";
   if (work?.listed) return teamListingLabel(work.listed);
   if (work?.needsOwner.includes("late-change")) return "Late change in Team";
   if (t.column === "cancelled") return "Cancelled";
@@ -110,8 +116,9 @@ export function planStatus(t: Task, moving?: boolean): string {
   if (t.column === "blocked") return t.claim ? "Blocked" : "Blocked by owner";
   if (t.reviewDisagreement) return "Review disagreement";
   if (t.proposal) {
-    if (t.proposal.reviews.some(active)) return "In review";
-    if (latestReview(t)?.state === "changes-requested") return "Changes requested";
+    const review = latestReview(t);
+    if (review?.state === "active") return "In review";
+    if (work ? work.changesRequested : review?.state === "changes-requested") return "Changes requested";
     if (t.proposal.confirmationNeeds === "needs-approving-review") return "Awaiting review";
     if (t.proposal.confirmationNeeds === "changes-unread") return "Checking changes";
     return t.proposal.confirmationNeeds ? "Confirmation pending" : "Awaiting confirmation";
@@ -200,9 +207,15 @@ export function workspace(
     const member = runTasks.get(t.id);
     const team = member?.run.project === project ? member : undefined;
     const marks = team ? marksOf({ run: team.run }, { column: t.column, needsOwner: team.work.needsOwner }) : [];
+    const decision =
+      !!team?.work.listed ||
+      marks.some((r) => r === "late-change" || r === "unassignable" || r === "disagreement" || (!!t.proposal && !team?.work.changesRequested));
     return {
       ...t,
-      ...(team && { planWork: { ...team, decision: !!team.work.listed || marks.length > 0 } }),
+      // The board remembers two successive change requests after Team cleared the
+      // disagreement. Retain their reviews but use the live mark for the prompt.
+      ...(team && { planWork: { ...team, decision }, reviewDisagreement: marks.includes("disagreement") }),
+      ...(!team && member?.run.state !== "ended" && member?.work.listed?.reason === "task-moved" && { movedFrom: member.run }),
       stream,
       milestone: link?.milestone || "Tasks",
       blocker: t.claim?.blocker ?? t.blocker,
@@ -228,7 +241,8 @@ export function workspace(
     streams.map(({ id, project }) => {
       const list = scope(id);
       const active = projectRuns(project).filter((r) => r.stream === id || list.some((t) => t.planWork?.run === r));
-      const progress = planProgress(list, active);
+      const moved = tasks.filter((t) => t.movedFrom?.stream === id && t.movedFrom.project === project);
+      const progress = planProgress(list, active, moved);
       const milestones = new Map(
         [...new Set(list.map((t) => t.milestone))].map((name) => {
           const rows = list.filter((t) => t.milestone === name);
@@ -241,7 +255,7 @@ export function workspace(
           ] as const;
         }),
       );
-      return [id, { ...progress, active, milestones }] as const;
+      return [id, { ...progress, active, moved, milestones }] as const;
     }),
   );
   const plan = (id: string) => plans.get(id)!;
@@ -415,6 +429,7 @@ export function workspace(
     plan,
     settled,
     firstStream,
+    decisions: tasks.filter((t) => t.movedFrom || needsOwner(t)),
     projectRuns,
     reviews,
     related,

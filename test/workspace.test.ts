@@ -109,7 +109,7 @@ test("paused, proposed and active Team work stay visible independently of planne
 test("owner decisions and pending proposals survive full meters, while closed review history does not hold work open", () => {
   const held = task({ id: "mixed", column: "done", requests: [{}] as BoardTask["requests"] });
   assert.equal(planning([held]).settled("mixed"), false);
-  const reviewing = { ...proposed([review()]), id: "mixed" };
+  const reviewing = { ...proposed([review({ task: "mixed" })]), id: "mixed" };
   const v = planning([reviewing]);
   assert.equal(planStatus(v.tasks[0]), "In review");
   assert.equal(v.settled("mixed"), false);

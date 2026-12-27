@@ -90,9 +90,14 @@ test("a room is drawn only for a project with Team on, and Team itself can alway
   const setup = read("web/src/TeamSetup.tsx") + read("web/src/team-setup.ts");
   assert.doesNotMatch(setup, /TeamPage|loadTeam|team-source|team-room|team-window|teamRuns|readRoom|localStorage/);
   // The project's page leads there only where that project's own setting is on.
-  const check = workbench.indexOf("const teamOn = teamShown(board.projects.find((p) => p.project === project.id));");
-  assert.ok(check > 0, "the project page reads the project's own setting");
-  assert.ok(workbench.indexOf("{teamOn && onTeam && (") > check);
+  const shortcut = workbench.slice(workbench.indexOf("function openTeam()"), workbench.indexOf("function renderPlan()"));
+  assert.match(
+    shortcut,
+    /onTeam\s*&&\s*teamShown\(board\.projects\.find\(\(p\) => p\.project === project\.id\)\)\s*&&/,
+    "only where the project's own setting allows it",
+  );
+  assert.match(shortcut, /rememberTeamProject\(project\.id\);\s*onTeam\(\);/);
+  assert.match(workbench, /<h1>\{project\.name\}<\/h1>[\s\S]*?\{openTeam\(\)\}\s*<p>Workstreams<\/p>/);
   assert.equal(workbench.match(/Open Team/g)?.length, 1);
   // The app's navigation offers Team from the first launch, whatever any project's setting, between the task
   // workspace and the statistics, and the app reads nothing to do so.

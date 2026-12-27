@@ -505,6 +505,9 @@ test("two change requests in a row are the owner's to settle, and the page says 
     await s.press(data, "reset", "clear-mark:disagreement");
     const after = await s.page();
     assert.deepEqual([s.label(after, "reset"), needs(after, null)], ["Changes requested", []]);
+    const card = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planStatus(card), "Changes requested");
+    assert.equal(planNeedsOwner(card), false, "earlier requests do not revive the cleared decision");
   } finally {
     await s.world.stop();
   }
@@ -1165,6 +1168,8 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
     await s.world.housekeeping();
     let data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Nobody is acting on it", ["stopped"]]);
+    const note = async (key: string) => planStatus(workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id(key)));
+    assert.equal(await note("reset"), "Nobody is acting on it");
     // It names nobody, so there is no offer to make again: the page offers naming a session instead.
     assert.deepEqual(
       taskActs(data, s.task(data, "reset")).map((a) => a.act),
@@ -1180,6 +1185,7 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
       data = await s.page();
       const now = data.taskStates![s.id("stay")].listed;
       assert.deepEqual([now?.reason, now?.last], listed);
+      assert.equal(await note("stay"), "Changed after Team approval");
       assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Changed after approval", ["changed"]], "one card for one thing");
       await s.world.housekeeping();
     }
@@ -1879,6 +1885,14 @@ test("a task the owner set aside keeps its run open: the page says what they did
       const scope = board.planRuns!.find((r) => r.id === s.run.id)!.stream!;
       assert.equal(view.plan(scope).active.length, 1, "the original run stays visible even after moving the task");
       assert.equal(view.settled(scope), false);
+      if (label === "Moved out of this project") {
+        assert.equal(view.plan(scope).decisions, 1);
+        assert.equal(view.plan(scope).total, 0);
+        const moved = view.taskById(s.id("reset"));
+        assert.equal(view.plan(scope).moved[0], moved);
+        assert.equal(view.plan(moved.stream).active.length, 0);
+        assert.match(planStatus(moved), /Original Team run still open/);
+      }
       assert.equal(stoppedAs(data, s.task(data, "reset")), null);
       if (label === "Cancelled") {
         assert.equal(view.plan(scope).total, 0);
@@ -1936,6 +1950,13 @@ test("a finished task that was edited holds its run open until the owner approve
       if (key === "reset") edit(s, key, { title: "Fix the reset email, everywhere" });
     }
     let data = await s.page();
+    const view = workspace(await s.board(), [], [], s.world.streams.snapshot());
+    const progress = view.plan(view.taskById(s.id("reset")).stream);
+    assert.deepEqual(
+      [progress.done, progress.total, progress.settled, progress.decisions],
+      [2, 2, false, 1],
+      "a full plan still shows the unresolved approval",
+    );
     assert.deepEqual(
       [data.run?.state, s.label(data, "stay"), s.label(data, "reset"), s.needsOf(data, "reset"), s.needsOf(data, "stay")],
       ["running", "Done, after its review", "Done, changed after approval", ["changed"], []],

@@ -503,6 +503,7 @@ export function Workspace({
     plan,
     settled,
     firstStream,
+    decisions,
     projectRuns,
     reviews,
     related,
@@ -620,7 +621,7 @@ export function Workspace({
     [folded, fold] = useState<string[]>([]);
   // Default from the current projection. Reopening a once-finished milestone reveals it.
   const [milestoneFolds, setMilestoneFolds] = useState<Record<string, boolean>>({});
-  const milestoneKey = (id: string, name: string) => JSON.stringify([id, name, plan(id).milestones.get(name)?.settled]);
+  const milestoneKey = (id: string, name: string) => JSON.stringify([id, name]);
   // Reveal a newly selected session once, including links opened outside the tree.
   // Later polling must not undo a deliberate collapse.
   const revealed = useRef<string | undefined>(undefined);
@@ -1437,12 +1438,12 @@ export function Workspace({
                   <I name="alert" />
                   Task decisions
                   <span className="count" title="Tasks requiring your decision across all projects">
-                    {tasks.filter(needsOwner).length}
+                    {decisions.length}
                   </span>
                 </>,
                 <>
                   <small>All projects · The top bar counts sessions waiting for your input.</small>
-                  {tasks.filter(needsOwner).map((q) => (
+                  {decisions.map((q) => (
                     <button type="button" key={q.id} className="wb-btn" onClick={() => pick(q, undefined, "Plan")}>
                       {q.title}
                     </button>
@@ -1608,8 +1609,8 @@ export function Workspace({
         <I name="link" size={14} />
         <span>
           {q.id} · {q.title}
+          <small className="planNote">{planStatus(q) || status(q)}</small>
         </span>
-        <small>{planStatus(q) || status(q)}</small>
       </button>
     );
   }
@@ -1684,7 +1685,7 @@ export function Workspace({
           const rows = selected.filter((q) => q.milestone === m);
           const summary = plan(stream.id).milestones.get(m)!;
           const key = milestoneKey(stream.id, m);
-          const hidden = milestoneFolds[key] ?? (summary.settled && filter === "All tasks");
+          const hidden = milestoneFolds[key] ?? (summary.settled && filter === "All tasks" && t?.milestone !== m);
           return (
             <section className="milestone" key={m}>
               <button
@@ -1698,7 +1699,13 @@ export function Workspace({
                 <small>{summary.label}</small>
               </button>
               {!hidden && (
-                <div className="taskList">
+                <div
+                  className="taskList"
+                  onFocusCapture={() => {
+                    // A refresh may finish the last task while its button has focus.
+                    if (milestoneFolds[key] !== false) setMilestoneFolds((old) => ({ ...old, [key]: false }));
+                  }}
+                >
                   {rows.map((q) => {
                     const owner = ownerOf(q),
                       review = latestReview(q);
@@ -2284,7 +2291,9 @@ export function Workspace({
         {q.proposal && (
           <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
             <b>
-              {q.proposal.confirmationNeeds === null ? (
+              {q.planWork?.work.changesRequested && !q.reviewDisagreement ? (
+                "Changes requested"
+              ) : q.proposal.confirmationNeeds === null ? (
                 <>
                   <I name="alert" size={15} /> Owner decision needed
                 </>
@@ -2293,11 +2302,13 @@ export function Workspace({
               )}
             </b>
             <p>
-              {q.proposal.confirmationNeeds !== null
-                ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
-                : q.proposal.onTeamPage
-                  ? ON_TEAM_PAGE
-                  : "Confirm completion or decline proposal " + q.proposal.id + "."}
+              {q.planWork?.work.changesRequested && !q.reviewDisagreement
+                ? "The proposal is back with its worker."
+                : q.proposal.confirmationNeeds !== null
+                  ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
+                  : q.proposal.onTeamPage
+                    ? ON_TEAM_PAGE
+                    : "Confirm completion or decline proposal " + q.proposal.id + "."}
             </p>
             <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />
@@ -2530,14 +2541,14 @@ export function Workspace({
         {(plan(stream.id).active.length > 0 || list.some((q) => q.planWork?.decision)) && openTeam()}
         <section>
           <h3>Task decisions in this workstream</h3>
-          {list.some(needsOwner) ? list.filter(needsOwner).map(taskLink) : "No pending decisions"}
+          {plan(stream.id).decisions ? [...list.filter(needsOwner), ...plan(stream.id).moved].map(taskLink) : "No pending decisions"}
         </section>
         <section>
           <h3>Blockers</h3>
           {list.some(planBlocked) ? list.filter(planBlocked).map(taskLink) : "None reported"}
         </section>
         <Responsibilities
-          key={stream.id}
+          key={"responsibilities:" + stream.id}
           board={board}
           project={stream.project}
           tasks={list}

@@ -852,7 +852,11 @@ const NOT_BY_OFFERING = new Set(["session-unread", "folder-unread", "waits-in-ci
 /** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
 /** Short version of the same engine listing for the Workbench task row. */
 export function teamListingLabel({ reason, last }: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last">) {
-  if (reason === "stalled") return "Stalled · " + (STALLED[last ?? ""]?.label ?? "No response");
+  if (reason === "stalled") {
+    if (last === "task-edited") return "Changed after Team approval";
+    const turn = STALLED[last ?? ""];
+    return turn ? "Stalled · " + turn.label : "Nobody is acting on it";
+  }
   if (reason === "task-cancelled") return "Cancelled · Team still needs this task";
   if (reason === "task-edited") return "Changed after Team approval";
   if (reason === "late-change") return "Late change in Team";
