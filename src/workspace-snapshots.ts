@@ -14,9 +14,9 @@
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
@@ -205,9 +205,9 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
  * - `removed`: it was a leftover and is gone.
  * - `recent`: this very lock was first seen less than the time a leftover must have stood (`STALE_LOCK_MS`) ago.
  * - `running`: a git program that was running when the lock was first seen still runs. It may be the one that wrote it.
- * - `held`: a program has it open: the system refused to move it.
- * - `unconfirmed`: it can't be told whether it is in use. It isn't a plain file, it couldn't be read or moved, the
- *   programs that run couldn't be listed, or the system is one on which none of that proves anything.
+ * - `held`: a program has it open in a way that doesn't allow its deletion, as Git for Windows has its lock while it works.
+ * - `unconfirmed`: it can't be told whether it is in use. It isn't a plain file, it couldn't be read, the programs
+ *   that run couldn't be listed, the deletion wasn't answered, or the system is one on which none of that can be told.
  */
 export type IndexLock = "none" | "removed" | "recent" | "running" | "held" | "unconfirmed";
 
@@ -217,7 +217,7 @@ export class SnapshotLocked extends Error {
   constructor(lock: SnapshotLocked["lock"], staleMs: number) {
     super(
       {
-        held: "its snapshot store is locked, and a program has the lock open: a git command is still at work there",
+        held: "its snapshot store is locked, and a program has the lock open",
         running: "its snapshot store is locked, and a git program that was running when the lock was found still runs: it may be the one that wrote it",
         recent: `its snapshot store is locked, and the lock was found less than ${Math.round(staleMs / 1000)} s ago: the git command that wrote it may still be at work`,
         unconfirmed: "its snapshot store is locked, and it can't be told whether the lock is still in use",
@@ -229,33 +229,132 @@ export class SnapshotLocked extends Error {
 }
 
 /**
- * The git programs that run now, by their process ids, or null where that can't be told: the list failed, or a line
- * of it couldn't be read. Windows alone: a lock is removed nowhere else. Whoever wrote a lock is one of them while
- * it lives, whatever started it and whether or not it still has the lock open.
+ * The git programs that run now, by their process ids, or null where that can't be told. Windows alone: a lock is
+ * removed nowhere else. Whoever wrote a lock is one of them while it lives, whatever started it and whether or not it
+ * still has the lock open. Only programs called git.exe count: that is what writes a store's index.
+ *
+ * It fails closed. Every program is listed, and the list counts only if each of its lines reads as one and this very
+ * process is in it: an empty answer, a sentence in place of rows or a list cut short is no list.
  */
 export function gitPrograms(): Promise<Set<number> | null> {
   if (process.platform !== "win32") return Promise.resolve(null);
   const tasklist = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tasklist.exe");
   return new Promise((done) =>
-    execFile(tasklist, ["/FI", "IMAGENAME eq git.exe", "/FO", "CSV", "/NH"], { timeout: 10_000, windowsHide: true }, (error, out) => {
-      if (error) return done(null);
-      const ids = new Set<number>();
-      for (const line of out.split(/\r?\n/).map((l) => l.trim())) {
-        const row = /^"git\.exe","(\d+)",/i.exec(line);
-        if (row) ids.add(Number(row[1]));
-        // With none running it says so in a sentence. A row that reads otherwise is no answer at all.
-        else if (line.startsWith('"')) return done(null);
-      }
-      done(ids);
-    }),
+    execFile(tasklist, ["/FO", "CSV", "/NH"], { timeout: 15_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (error, out) =>
+      done(error ? null : gitProgramsIn(out, process.pid)),
+    ),
   );
+}
+
+/** `gitPrograms`, of what the list of programs said: null unless every line is a row and `self` is among them. */
+export function gitProgramsIn(out: string, self: number): Set<number> | null {
+  const ids = new Set<number>();
+  let found = false;
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const row = /^"([^"]+)","(\d+)",/.exec(line.trim());
+    if (!row) return null;
+    if (Number(row[2]) === self) found = true;
+    if (row[1].toLowerCase() === "git.exe") ids.add(Number(row[2]));
+  }
+  return found ? ids : null;
+}
+
+/**
+ * Deletes a file through one handle, and only if it is the file that is expected: the handle is opened, what it holds
+ * is compared (the file's number on its volume, its size, and the times it was written and made), and the same handle
+ * marks it for deletion. Nothing can stand in the file's place between the comparison and the deletion, since both are
+ * made of what the handle holds, not of what a path names at that moment.
+ *
+ * The handle asks for the right to delete and lets every other program read, write, delete and move the file
+ * meanwhile. So it can't be opened while a program has the file open without allowing its deletion, as Git for Windows
+ * has its lock while it works (`held`), and where it is opened it keeps nobody from anything: a git command that puts
+ * its lock in the index's place at that moment does so, and the file then isn't the one expected (`changed`).
+ *
+ * Node has no way to delete by a handle, so Windows PowerShell does it with the system's own calls. Anything it
+ * doesn't answer in one of its four words, or in time, is `unknown`, and nothing was deleted.
+ */
+function deleteIfSame(path: string, id: FileId): Promise<"removed" | "held" | "gone" | "changed" | "unknown"> {
+  const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script =
+    "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition $env:AC_LOCK_CODE; [AcLock]::Remove($env:AC_LOCK_PATH, [uint64]$env:AC_LOCK_INDEX, [uint64]$env:AC_LOCK_SIZE, [int64]$env:AC_LOCK_WRITTEN, [int64]$env:AC_LOCK_MADE)";
+  // Node's times count nanoseconds from 1970, the system's count 100 ns from 1601.
+  const ticks = (ns: bigint) => String(ns / 100n + 116_444_736_000_000_000n);
+  const env = {
+    ...process.env,
+    AC_LOCK_CODE: DELETE_IF_SAME,
+    AC_LOCK_PATH: path,
+    AC_LOCK_INDEX: String(id.ino),
+    AC_LOCK_SIZE: String(id.size),
+    AC_LOCK_WRITTEN: ticks(id.mtimeNs),
+    AC_LOCK_MADE: ticks(id.birthtimeNs),
+  };
+  return new Promise((done) =>
+    execFile(
+      powershell,
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { env, timeout: 30_000, windowsHide: true },
+      (error, out) => {
+        const said = error ? "" : out.trim();
+        done(said === "removed" || said === "held" || said === "gone" || said === "changed" ? said : "unknown");
+      },
+    ),
+  );
+}
+
+/** `deleteIfSame`, in the system's own calls: open with the right to delete, compare what the handle holds, delete by the handle. */
+const DELETE_IF_SAME = `
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class AcLock {
+  [StructLayout(LayoutKind.Sequential)]
+  struct Time { public uint Low; public int High; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct Info { public uint Attributes; public Time Made; public Time Read; public Time Written; public uint Volume; public uint SizeHigh; public uint SizeLow; public uint Links; public uint IndexHigh; public uint IndexLow; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct Disposition { [MarshalAs(UnmanagedType.U1)] public bool Delete; }
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, ref Disposition info, uint size);
+  static long Ticks(Time t) { return ((long)t.High << 32) | t.Low; }
+  public static string Remove(string path, ulong index, ulong size, long written, long made) {
+    // DELETE | FILE_READ_ATTRIBUTES; shared for reading, writing and deleting; an existing file; a link itself, not what it leads to.
+    using (SafeFileHandle handle = CreateFileW(path, 0x00010000 | 0x0080, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
+      if (handle.IsInvalid) {
+        int error = Marshal.GetLastWin32Error();
+        return error == 32 ? "held" : error == 2 || error == 3 ? "gone" : "error " + error;
+      }
+      Info info;
+      if (!GetFileInformationByHandle(handle, out info)) return "error " + Marshal.GetLastWin32Error();
+      // A folder or a link is no lock of git's.
+      if ((info.Attributes & (0x10 | 0x400)) != 0) return "changed";
+      if ((((ulong)info.IndexHigh << 32) | info.IndexLow) != index || (((ulong)info.SizeHigh << 32) | info.SizeLow) != size) return "changed";
+      if (Ticks(info.Written) != written || Ticks(info.Made) != made) return "changed";
+      Disposition gone = new Disposition { Delete = true };
+      if (!SetFileInformationByHandle(handle, 4, ref gone, (uint)Marshal.SizeOf(typeof(Disposition)))) return "error " + Marshal.GetLastWin32Error();
+      return "removed";
+    }
+  }
+}
+`;
+
+/** Which file it is, by what stays as it is while nobody writes it: its number on its volume, its size, and when it was written and made. */
+interface FileId {
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  birthtimeNs: bigint;
 }
 
 /** A lock as it was first seen: which file it was, when (by a clock nobody sets), and the git programs that ran then. */
 interface LockSeen {
-  id: string;
+  id: FileId;
   at: number;
-  gits: Set<number> | null;
+  gits: Set<number>;
 }
 
 /**
@@ -265,90 +364,60 @@ interface LockSeen {
  * - None of the git programs that ran when it was first seen still runs (`programs`). Whoever wrote the lock was
  *   one of them. So its writer has ended, also one that outlived the command that started it and no longer has the
  *   lock open because it is about to put it in the index's place.
- * - No program has it open. Git keeps its lock open while it works, and Windows moves no file that is open that
- *   way. So the lock is moved, into a folder made for it alone, where it can replace nothing. One that can't be
- *   moved stays.
- * - What was moved is the file that was watched. Anything else is put back, unless a lock is there again.
- * Elsewhere than on Windows a move says nothing, and no lock is ever removed.
+ * - No program has it open in the way Git for Windows has its lock while it works, without allowing its deletion.
+ * - The file that is deleted is the file that was watched: both are settled on one handle (`remove`, `deleteIfSame`),
+ *   so a lock that another command wrote in its place meanwhile is neither deleted nor kept from anything.
+ * Elsewhere than on Windows none of this can be told, and no lock is ever removed.
  *
  * Not exported, and called with a store's own index alone (`WorkspaceSnapshots.clearLeftoverLock`): the lock of a
  * project's own repository, or any other file, is never looked at. `seen`: what it knows of each index's lock from
- * the looks before. `dir`: the folder the stores are in.
+ * the looks before.
  */
 async function clearIndexLock(
   index: string,
   seen: Map<string, LockSeen>,
   staleMs: number,
   programs: (() => Promise<Set<number> | null>) | null,
-  dir: string,
+  remove: typeof deleteIfSame = deleteIfSame,
 ): Promise<IndexLock> {
   const lock = `${index}.lock`;
-  const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
-  /** Which file stands at a path, by what a move leaves as it is. Null: none. Undefined: no plain file, or unreadable. */
-  const fileAt = (path: string): string | null | undefined => {
+  /** The file that stands at the lock's place. Null: none. Undefined: no plain file, or it can't be read. */
+  const fileAt = (): FileId | null | undefined => {
     try {
-      const found = lstatSync(path, { bigint: true });
-      return found.isFile() ? `${found.ino}:${found.size}:${found.mtimeNs}:${found.birthtimeNs}` : undefined;
+      const found = lstatSync(lock, { bigint: true });
+      return found.isFile() ? { ino: found.ino, size: found.size, mtimeNs: found.mtimeNs, birthtimeNs: found.birthtimeNs } : undefined;
     } catch (error) {
-      return code(error) === "ENOENT" ? null : undefined;
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
     }
   };
+  const same = (a: FileId, b: FileId) => a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.birthtimeNs === b.birthtimeNs;
   const forget = <T>(said: T): T => {
     seen.delete(index);
     return said;
   };
-  const id = fileAt(lock);
+  const id = fileAt();
   if (id === null) return forget("none");
   if (id === undefined) return forget("unconfirmed");
+  if (process.platform !== "win32" || !programs) return forget("unconfirmed");
   const first = seen.get(index);
-  if (first?.id !== id) {
+  if (!first || !same(first.id, id)) {
     // Seen for the first time, or written again since: the time begins here, with the git programs that run now.
-    seen.set(index, { id, at: performance.now(), gits: programs ? await programs() : null });
+    // Without their list nothing would say who may have written it, so nothing is kept and the next look begins.
+    const gits = await programs();
+    if (!gits) return forget("unconfirmed");
+    seen.set(index, { id, at: performance.now(), gits });
     return "recent";
   }
   if (performance.now() - first.at < staleMs) return "recent";
-  if (process.platform !== "win32" || !programs) return "unconfirmed";
-  // Without the list from when it was first seen nothing says who may have written it: the time begins anew.
-  if (!first.gits) return forget("unconfirmed");
   const now = await programs();
   if (!now) return "unconfirmed";
   for (const pid of first.gits) if (now.has(pid)) return "running";
-  // Time passed while the programs were listed.
-  const still = fileAt(lock);
-  if (still !== id) return forget(still === null ? "none" : "recent");
-  let aside: string;
-  try {
-    aside = join(mkdtempSync(join(dir, "leftover-")), "index.lock");
-  } catch {
-    return "unconfirmed";
-  }
-  const tidy = () => {
-    try {
-      rmdirSync(dirname(aside));
-    } catch {}
-  };
-  try {
-    renameSync(lock, aside);
-  } catch (error) {
-    tidy();
-    if (code(error) === "ENOENT") return forget("none");
-    return code(error) === "EBUSY" ? "held" : "unconfirmed";
-  }
-  if (fileAt(aside) !== id) {
-    // Not the file that was watched: back where it was, by a link, which never replaces a lock that is there again.
-    try {
-      linkSync(aside, lock);
-      rmSync(aside);
-    } catch {}
-    tidy();
-    return forget("unconfirmed");
-  }
-  // The index is free from here on. What was moved is nobody's: where it can't be deleted now, it stays in its folder.
-  try {
-    rmSync(aside);
-  } catch {}
-  tidy();
-  return forget("removed");
+  // Whatever happened at the lock's place while the programs were listed: only the file that was watched is deleted.
+  const said = await remove(lock, first.id);
+  if (said === "removed") return forget("removed");
+  if (said === "gone") return forget("none");
+  if (said === "changed") return forget("recent");
+  return said === "held" ? "held" : "unconfirmed";
 }
 
 /** A path named exactly, from the top of the folder. Where the system finds a file by any case, so does this. */
@@ -384,6 +453,8 @@ export class WorkspaceSnapshots {
   private gitPrograms: (() => Promise<Set<number> | null>) | null = process.platform === "win32" ? gitPrograms : null;
   /** Per store's index: the lock that was seen on it, and since when (`clearIndexLock`). */
   private locksSeen = new Map<string, LockSeen>();
+  /** What deletes a lock that is the one watched (`deleteIfSame`). A field so that a test can act right before it. */
+  private removeLock: typeof deleteIfSame = deleteIfSame;
   private lastGc = new Map<string, number>();
   /** Per workspace: earlier states something still compares with (keep). */
   private kept = new Map<string, readonly string[]>();
@@ -419,7 +490,7 @@ export class WorkspaceSnapshots {
    * store or inside the store's git folder. Call it where no git command of this workspace is under way (`serial`).
    */
   private async clearLeftoverLock(cwd: string): Promise<IndexLock> {
-    const found = await clearIndexLock(this.store(cwd).env.GIT_INDEX_FILE, this.locksSeen, this.staleLockMs, this.gitPrograms, this.root);
+    const found = await clearIndexLock(this.store(cwd).env.GIT_INDEX_FILE, this.locksSeen, this.staleLockMs, this.gitPrograms, this.removeLock);
     if (found === "removed") console.warn(`[snapshots] removed a leftover lock from the snapshot index of ${resolve(cwd)}`);
     return found;
   }

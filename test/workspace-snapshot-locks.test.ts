@@ -2,8 +2,8 @@
 // changes the index. When git is ended in the middle, as when the engine stops or a command runs out of time, the lock
 // stays and every later snapshot of that folder fails. The store takes such a leftover off by itself, and only what is
 // surely one: its own index's lock, seen unchanged for longer than a snapshot's git command may run, whose possible
-// writers have all ended, and that no program has open. A lock in use, a lock of the project's own repository and
-// every other file stay as they are.
+// writers have all ended, and that no program has open. It is deleted through one handle that first says it is the
+// file that was watched. A lock in use, a lock of the project's own repository and every other file stay as they are.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { blockerRecovery, blockerSaid, firstLine } from "../src/team-baselines.ts";
-import { gitPrograms, SnapshotLocked, STALE_LOCK_MS, WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
+import { gitPrograms, gitProgramsIn, SnapshotLocked, STALE_LOCK_MS, WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { folderBlockAs } from "../web/src/team-view.ts";
 import { folder, OTHER, setup, WORKER } from "./team-baselines-setup.ts";
 
@@ -27,8 +27,9 @@ after(async () => {
 const windows = process.platform === "win32";
 const HOUR = 60 * 60 * 1000;
 
-/** What a test may set of a store: how long a lock must have been seen, and which git programs are said to run. */
-type Inside = { staleLockMs: number; gitPrograms: (() => Promise<Set<number> | null>) | null };
+/** What a test may set of a store: how long a lock must have been seen, which git programs are said to run, and what deletes a lock. */
+type Removes = (path: string, id: unknown) => Promise<"removed" | "held" | "gone" | "changed" | "unknown">;
+type Inside = { staleLockMs: number; gitPrograms: (() => Promise<Set<number> | null>) | null; removeLock: Removes };
 const inside = (s: WorkspaceSnapshots) => s as unknown as Inside;
 
 /**
@@ -60,8 +61,8 @@ const dated = (file: string, ms: number) => {
 };
 const whole = (s: WorkspaceSnapshots, ws: string) => s.snapshot(ws, { whole: true });
 const lockedAs = (lock: SnapshotLocked["lock"]) => (error: unknown) => error instanceof SnapshotLocked && error.lock === lock;
-/** What a recovery may leave in the stores' folder: nothing by the lock's name, and no folder a lock was moved to. */
-const traces = (dir: string) => readdirSync(dir).filter((name) => name.includes(".lock") || name.startsWith("leftover-"));
+/** What a recovery may leave in the stores' folder: nothing by the lock's name. */
+const traces = (dir: string) => readdirSync(dir).filter((name) => name.includes(".lock"));
 
 /**
  * A real git command that holds the lock on a store's index until its input ends, and then writes the index. It runs
@@ -108,7 +109,7 @@ test("a lock that an ended git command left on the store's index is taken off on
     (await snapshots.changed(ws, first, second)).map((f) => [f.status, f.path]),
     [["M", "src/a.ts"]],
   );
-  assert.deepEqual(traces(dir), [], "nothing of the lock is left, also not where it was moved to");
+  assert.deepEqual(traces(dir), [], "nothing of the lock is left");
   // One that measures a turn (not `whole`) is helped the same way: it gets no word of a lock that is being watched,
   // and at its next snapshot the leftover is gone.
   writeFileSync(lock, "");
@@ -131,11 +132,11 @@ test("a lock that a running git command holds stays, and git still writes its in
     inside(snapshots).gitPrograms = gitPrograms;
     await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
     for (let i = 0; i < 3; i++) await assert.rejects(whole(snapshots, ws), lockedAs("running"));
-    assert.deepEqual(traces(store.dir), [store.lockName], "the lock is where it was, and was moved nowhere");
-    // Were none of them known to run any more, the lock still couldn't be moved while git has it open.
+    assert.deepEqual(traces(store.dir), [store.lockName], "the lock is where it was");
+    // Were none of them known to run any more, the lock still couldn't be deleted while git has it open.
     inside(snapshots).gitPrograms = async () => new Set(running);
     for (let i = 0; i < 3; i++) await assert.rejects(whole(snapshots, ws), lockedAs("held"));
-    assert.deepEqual(traces(store.dir), [store.lockName], "nor is the folder left that it would have been moved to");
+    assert.deepEqual(traces(store.dir), [store.lockName]);
     // Who measures a turn gets no word of a lock, and takes none off either.
     await snapshots.snapshot(ws).catch(() => {});
     assert.equal(existsSync(store.lock), true);
@@ -149,7 +150,7 @@ test("a lock that a running git command holds stays, and git still writes its in
 
 test("a lock stays while a git program that ran when it was first seen still runs, also one that no longer has the lock open", { skip: !windows }, async () => {
   // A git command that outlived the one that started it closes its lock right before it puts it in the index's
-  // place. Between the two the lock can be moved. What keeps it is that its writer still runs.
+  // place. Between the two nothing has the lock open. What keeps it is that its writer still runs.
   const { ws, snapshots, lock, running, dir } = fresh("writer-alive");
   await whole(snapshots, ws);
   running.add(4242).add(77);
@@ -160,7 +161,7 @@ test("a lock stays while a git program that ran when it was first seen still run
   for (let i = 0; i < 4; i++) {
     await assert.rejects(whole(snapshots, ws), lockedAs("running"));
     assert.equal(readFileSync(lock, "utf8"), "the index as the writer wrote it");
-    assert.equal(traces(dir).length, 1, "and it was moved nowhere");
+    assert.equal(traces(dir).length, 1);
   }
   // The writer ended without taking its lock away: now it is a leftover, whatever else runs.
   running.delete(4242);
@@ -212,7 +213,7 @@ test("only the lock on the store's own index is ever taken off: no lock of the p
     storeOf(data, other).lock,
     join(gitDir, "index.lock"),
     join(gitDir, "packed-refs.lock"),
-    // Names a recovery might use for what it moves: what is there under them is somebody's.
+    // Beside the lock, under names of its kind: what is there is somebody's.
     `${lock}.leftover`,
     `${lock}.kept`,
     join(dir, "index.lock"),
@@ -227,39 +228,82 @@ test("only the lock on the store's own index is ever taken off: no lock of the p
   await whole(snapshots, ws);
   assert.equal(existsSync(lock), false, "the store's own leftover is gone");
   for (const file of others) assert.equal(readFileSync(file, "utf8"), `left by ${file}`, `${file} is as it was`);
-  assert.deepEqual(
-    readdirSync(dir).filter((name) => name.startsWith("leftover-")),
-    ["leftover-kept"],
-    "the folder the lock was moved to is gone, and no other",
-  );
   // The other workspace's lock goes when that workspace is looked at, and only then.
   await assert.rejects(whole(snapshots, other), lockedAs("recent"));
   await whole(snapshots, other);
   assert.equal(existsSync(storeOf(data, other).lock), false);
 });
 
-test("where it can't be told whether a lock is in use, it stays: no list of the programs that run, or a folder by that name", async () => {
+test("a lock that another command wrote in the leftover's place right before the deletion is neither deleted nor disturbed", { skip: !windows }, async () => {
+  const { ws, snapshots, lock, dir } = fresh("swapped");
+  await whole(snapshots, ws);
+  const real = inside(snapshots).removeLock;
+  const said: string[] = [];
+  let before = () => {};
+  inside(snapshots).removeLock = async (path, id) => {
+    before();
+    const answer = await real(path, id);
+    said.push(answer);
+    return answer;
+  };
+  // The leftover passed every check. Then, before it is deleted, it is gone and another command's lock is there.
+  writeFileSync(lock, "the leftover");
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  before = () => {
+    rmSync(lock);
+    writeFileSync(lock, "another command's lock");
+  };
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  assert.deepEqual(said, ["changed"], "the deletion saw that it isn't the file that was watched");
+  assert.equal(readFileSync(lock, "utf8"), "another command's lock");
+  // The same file, written since the last look at it (same place, other size and time).
+  before = () => {};
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  before = () => writeFileSync(lock, "another command's lock, written further");
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  assert.deepEqual(said, ["changed", "changed"]);
+  assert.equal(readFileSync(lock, "utf8"), "another command's lock, written further");
+  // Its writer took it away at that moment: there is nothing to delete, and the snapshot is taken.
+  before = () => {};
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  before = () => rmSync(lock);
+  await whole(snapshots, ws);
+  assert.deepEqual(said, ["changed", "changed", "gone"]);
+  // And left alone until then, it is deleted as the leftover it is.
+  before = () => {};
+  writeFileSync(lock, "a leftover again");
+  await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+  await whole(snapshots, ws);
+  assert.deepEqual(said, ["changed", "changed", "gone", "removed"]);
+  assert.deepEqual(traces(dir), []);
+});
+
+test("where it can't be told whether a lock is in use, it stays: no list of the programs that run, no answer to the deletion, or a folder by that name", async () => {
   const { ws, snapshots, lock, running } = fresh("unconfirmed");
   await whole(snapshots, ws);
   writeFileSync(lock, "");
   // A system on which nothing can be told (any but Windows): no lock is removed there, however long it was seen.
   inside(snapshots).gitPrograms = null;
-  for (let i = 0; i < 3; i++) await assert.rejects(whole(snapshots, ws), lockedAs(i ? "unconfirmed" : "recent"));
+  for (let i = 0; i < 3; i++) await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
   assert.equal(existsSync(lock), true);
   if (windows) {
-    // The programs couldn't be listed when it was first seen: nothing says who may have written it. It is watched anew.
+    // The programs couldn't be listed when it was first seen: nothing says who may have written it, so it isn't
+    // watched yet. Once they can be, the time begins.
     let listed: Set<number> | null = null;
     inside(snapshots).gitPrograms = async () => listed;
-    writeFileSync(lock, "seen again");
-    await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
+    for (let i = 0; i < 2; i++) await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
     listed = running;
-    await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
     await assert.rejects(whole(snapshots, ws), lockedAs("recent"));
     // Or they can't be listed when it would be taken off.
     listed = null;
-    await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
-    assert.equal(readFileSync(lock, "utf8"), "seen again");
-    inside(snapshots).gitPrograms = async () => running;
+    for (let i = 0; i < 2; i++) await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
+    listed = running;
+    // Or the deletion gave no answer that can be read.
+    const real = inside(snapshots).removeLock;
+    inside(snapshots).removeLock = async () => "unknown";
+    for (let i = 0; i < 2; i++) await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
+    assert.equal(readFileSync(lock, "utf8"), "");
+    inside(snapshots).removeLock = real;
   }
   // Not a file: git writes none such, so it is nobody's to remove.
   rmSync(lock);
@@ -267,6 +311,24 @@ test("where it can't be told whether a lock is in use, it stays: no list of the 
   writeFileSync(join(lock, "kept.txt"), "kept");
   for (let i = 0; i < 3; i++) await assert.rejects(whole(snapshots, ws), lockedAs("unconfirmed"));
   assert.equal(readFileSync(join(lock, "kept.txt"), "utf8"), "kept");
+});
+
+test("the list of the git programs that run counts only when all of it can be read and this process is in it", () => {
+  const rows = [
+    '"System Idle Process","0","Services","0","8 K"',
+    '"node.exe","4321","Console","1","80,000 K"',
+    '"git.exe","700","Console","1","9,000 K"',
+    '"GIT.EXE","701","Console","1","9,000 K"',
+    '"git-remote-https.exe","702","Console","1","9,000 K"',
+  ];
+  assert.deepEqual([...(gitProgramsIn(rows.join("\r\n") + "\r\n", 4321) ?? [])], [700, 701]);
+  assert.deepEqual(gitProgramsIn(rows.slice(0, 2).join("\n"), 4321), new Set(), "none runs: an empty list, and a list all the same");
+  // No answer, a sentence in place of rows, a list this process isn't in, a row cut short: no list.
+  assert.equal(gitProgramsIn("", 4321), null);
+  assert.equal(gitProgramsIn("INFO: No tasks are running which match the specified criteria.\r\n", 4321), null);
+  assert.equal(gitProgramsIn(rows.join("\r\n"), 5), null);
+  assert.equal(gitProgramsIn(`${rows.join("\r\n")}\r\n"git.exe","70`, 4321), null);
+  assert.equal(gitProgramsIn(`ERROR: something\r\n${rows.join("\r\n")}`, 4321), null);
 });
 
 test("a locked store is told to the owner in words: which it is, with the folder, and that Team tries again", () => {
