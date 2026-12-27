@@ -4,7 +4,7 @@
 // experiments/development/rollback.ts.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -117,6 +117,20 @@ test("a file somebody edited is never taken back, and one that was being written
   a.repo.git(["checkout", "-q", "--", "src/migrations.ts"]);
   await recover(a.carry);
   assert.equal((await carryOut(a.carry, (await planDeployment(a.history, a.ask, next)).id)).state, "done");
+});
+
+// Found by the random kills too: the next command came while the lock of the Git that had moved the files was new.
+test("a Git that a killed command had started is waited for, and the lock of one that was ended is put aside", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  const lock = join(a.folder, ".git", "index.lock");
+  const left = () => readdirSync(join(a.folder, ".git")).filter((f) => f.startsWith("index.lock")).length;
+  for (const ends of [true, false]) {
+    await cut(a, (await planDeployment(a.history, a.ask, a.versions.two)).id, "code: begun");
+    writeFileSync(lock, "");
+    if (ends) setTimeout(() => rmSync(lock), 500);
+    assert.deepEqual([(await recover(a.carry))!.state, a.at(), left()], ["undone", a.versions.one, ends ? 0 : 1]);
+  }
 });
 
 // Reported by the third independent review.

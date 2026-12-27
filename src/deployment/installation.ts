@@ -4,10 +4,13 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { LOCK_FILE } from "./gate.ts";
 import type { Deployment, Version } from "./history.ts";
 
 const GIT_MS = 120_000;
+/** A lock that Git hasn't touched for this long is one it left. */
+const GIT_REST_MS = 2_000;
 const LOCK = "package-lock.json";
 const MODULES = "node_modules";
 /** Without what a Git that started this one may have set. */
@@ -167,9 +170,7 @@ export class Installation {
       (p) => join(this.folder, p.trim()),
       () => null,
     );
-    // A Git that was ended leaves its lock. Only one that is this run's is put aside: younger than the run, and at rest.
-    if (cut && lock && existsSync(lock) && statSync(lock).mtimeMs >= cut.at && Date.now() - statSync(lock).mtimeMs > 2_000)
-      renameSync(lock, `${lock}.left-${Date.now()}`);
+    if (cut && lock) await this.released(lock, cut.at);
     if (cut) {
       const { foreign, added } = await this.halfway(to.commit!, cut.other);
       if (foreign.length) throw new Error(changedBySomebody(foreign));
@@ -191,6 +192,24 @@ export class Installation {
     else await this.git(["switch", "--quiet", "--detach", to.commit!]);
     const now = await this.now();
     if (now.commit !== to.commit || now.changed) throw new Error("The checkout didn't arrive at that version.");
+  }
+
+  /**
+   * Waits for the lock of a Git that a run started which was cut short. That Git may still be at work, and takes its lock
+   * away once it has moved all. One that was ended leaves it: then it is put aside, once it has been at rest for a while.
+   * One from before the run is somebody's, and stays.
+   */
+  private async released(lock: string, since: number): Promise<void> {
+    for (const end = Date.now() + GIT_REST_MS * 10; Date.now() < end; await wait(100)) {
+      const at = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+      if (at === undefined || at < since) return;
+      if (Date.now() - at <= GIT_REST_MS) continue;
+      try {
+        return renameSync(lock, `${lock}.left-${Date.now()}`);
+      } catch {
+        // Somebody has it open: it isn't at rest.
+      }
+    }
   }
 
   /** The installed packages go to `aside`, and the prepared ones take their place. Both are renames: whole, or not done. */
