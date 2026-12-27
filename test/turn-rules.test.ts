@@ -61,7 +61,7 @@ const { grok } = await import("../src/agents/grok.ts");
 const { deepseek } = await import("../src/agents/deepseek.ts");
 const { TurnChanges } = await import("../src/turn-changes.ts");
 const { WorkspaceSnapshots } = await import("../src/workspace-snapshots.ts");
-const { heardTo } = await import("../src/turn-marks.ts");
+const { heardTo, readLongLine } = await import("../src/turn-marks.ts");
 const { TurnRecords, followTurns, readThrough, tidyTurns } = await import("../src/turn-records.ts");
 const { claudeTurnEvidence } = await import("../src/messaging/integrations/claude.ts");
 const { codexIntegration } = await import("../src/messaging/integrations/codex.ts");
@@ -74,10 +74,12 @@ const { ProcessEvidence } = await import("../src/live.ts");
 const T = Date.UTC(2025, 11, 20, 12);
 const DAY = 24 * 60 * 60_000;
 const SEED = Number(process.env.AC_TURN_RULES_SEED ?? 20261223);
-/** The engine's chunk here, so that a line too long for it is a small one. */
-const CHUNK = 8192;
 const FOLDERS = ["ws-a", "ws-b", "ws-c"].map((n) => join(root, n));
 for (const dir of FOLDERS) mkdirSync(dir, { recursive: true });
+// readLongLine keeps 1/64 of a chunk per JSON string. Allow for UTF-8 and escaped Windows separators in
+// the folder, even under a deep temporary root. Only the generated note should meet the cut.
+const KEPT = Math.max(128, ...FOLDERS.map((dir) => Buffer.byteLength(JSON.stringify(dir)) - 2));
+const CHUNK = KEPT * 64;
 const iso = (ms: number) => new Date(T + ms).toISOString();
 
 /** Repeatable random numbers (mulberry32). */
@@ -308,9 +310,27 @@ type Feature = (typeof FEATURES)[number];
 
 const lineOf = (v: object) => JSON.stringify(v) + "\n";
 /** Too long to hold, for one text in it: read with the text cut. With characters a cut could break, at its edge. */
-const long = (r: Random, v: Record<string, any>) => ({ v: 1, ...v, note: "x".repeat(r.int(100, 135)) + '\\"\u00e9\u{1f600}\n'.repeat(CHUNK / 8) });
+const long = (r: Random, v: Record<string, any>) => ({ v: 1, ...v, note: "x".repeat(r.int(KEPT - 28, KEPT + 7)) + '\\"\u00e9\u{1f600}\n'.repeat(CHUNK / 8) });
 /** Too long to hold however it is cut: nothing in it is long, there is only too much of it. */
 const unreadable = (v: Record<string, any>) => ({ ...v, rows: Array(CHUNK).fill(1) });
+
+test("long generated lines preserve the working directory while cutting the oversized text", () => {
+  const r = random(SEED);
+  const read = (value: object) => {
+    const bytes = Buffer.from(lineOf(value));
+    assert.ok(bytes.length > CHUNK);
+    return readLongLine((into, at) => bytes.copy(into, 0, at), 0, bytes.length, CHUNK).record;
+  };
+  for (const cwd of FOLDERS) {
+    const value = long(r, { cwd });
+    const record = read(value);
+    assert.ok(record);
+    const kept = JSON.parse(record);
+    assert.equal(kept.cwd, cwd);
+    assert.ok(kept.note.length < value.note.length && value.note.startsWith(kept.note));
+    assert.equal(read(unreadable({ cwd })), undefined);
+  }
+});
 
 /** A session id made of the history's name: Codex and Grok only take ids of this form. */
 const idOf = (name: string) => `0190aaaa-0000-7000-8000-${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
@@ -1329,6 +1349,7 @@ test("what is recorded and measured of a session's turns is what happened, or sa
   const { read, unread } = all;
   assert.ok(lived >= 600 && read.turns + unread.turns >= 1500, `${lived} histories, ${read.turns + unread.turns} turns`);
   assert.equal(compared, lived, "each is read whole and in parts");
+  context.diagnostic(`Compared ${compared} histories with seed ${SEED} and a ${CHUNK}-byte chunk.`);
   assert.equal(read.lost, 0);
   assert.ok(unread.lost >= 50, `${unread.lost} turns that a line nobody could read touched`);
   // Of the turns a line that nobody could read touched, it is known what is said: apart from them.
