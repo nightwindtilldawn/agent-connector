@@ -8,7 +8,8 @@
 // it is about: results/rollback-foreign-before.json is the same with the code of 0ffcb62d. `meanwhile` kills nothing:
 // somebody else writes one of the files at every point the command passes, or while it asks the owner again
 // (results/rollback-meanwhile-before.json: the code of 499bbbe1). `inside` is the same for the files of the checkpoints
-// and those the command prepares (results/rollback-inside-before.json: the code of 0b0401a4). `random` kills at any moment,
+// and those the command prepares, and looks whether what the command itself put aside can be gone back to afterwards
+// (results/rollback-inside-before.json: the code of 0b0401a4, rollback-wayback-before.json: that of 942eb72d). `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts.
 // `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
@@ -22,7 +23,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { type Carry, carryOut, recover } from "../../src/deployment/carry.ts";
-import { copyLedger, LEDGER, tablesOf } from "../../src/deployment/checkpoint.ts";
+import { copyLedger, LEDGER, tablesOf, verifyCheckpoint } from "../../src/deployment/checkpoint.ts";
 import * as gate from "../../src/deployment/gate.ts";
 import { DeploymentHistory } from "../../src/deployment/history.ts";
 import { LocalHost } from "../../src/deployment/host.ts";
@@ -275,7 +276,8 @@ async function crossed(kind: Kind, point: string, file: string): Promise<Crossed
   });
 }
 
-const INSIDE = ["the ledger it put aside", "the ledger it prepared", "the ledger to go back to", "the setting to go back to"] as const;
+/** The first two are the way back from what the command does. The others are only what it takes something from. */
+const INSIDE = ["the ledger it put aside", "the setting it put aside", "the ledger it prepared", "the ledger to go back to", "the setting to go back to"] as const;
 interface Inside {
   kind: Kind;
   point: string;
@@ -283,6 +285,12 @@ interface Inside {
   state: string;
   /** Whether what they changed is in the live files at the end. */
   arrived: boolean;
+  /** Whether what the command put aside is whole at the end, by a reading of its own. */
+  whole: boolean;
+  /** Whether the record says that it isn't. */
+  said: boolean;
+  /** Whether a plan that goes back to it, with its data, has nothing in its way. Null: nothing was carried out. */
+  back: boolean | null;
   is: Crossed["is"];
 }
 /** The same, and what they write is a file of a checkpoint, or one that the command prepared. Null: it isn't there at that point. */
@@ -296,6 +304,7 @@ async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<
       const run = a.history.running()!;
       const file = {
         "the ledger it put aside": join(folder(run.checkpoint), LEDGER),
+        "the setting it put aside": join(folder(run.checkpoint), "files", "session-limits.json"),
         "the ledger it prepared": join(a.dataDir, "checkpoints", `${run.id}.work`, LEDGER),
         "the ledger to go back to": join(folder(earlier), LEDGER),
         "the setting to go back to": join(folder(earlier), "files", "session-limits.json"),
@@ -308,7 +317,13 @@ async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<
       db.close();
     });
     if (!done) return null;
-    return { kind, point, what, state, arrived: has(join(a.dataDir, LEDGER)) || has(join(a.dataDir, "session-limits.json")), is: which(a, kind, target) };
+    const [is, arrived] = [which(a, kind, target), has(join(a.dataDir, LEDGER)) || has(join(a.dataDir, "session-limits.json"))];
+    const run = a.history.list(1)[0]!;
+    const made = a.history.checkpoints().find((x) => x.id === run.checkpoint)!;
+    const [whole, said] = [(await verifyCheckpoint(made)) === null, made.problem !== null];
+    const carried = state === "done" || state === "failed";
+    const back = carried ? !((await planRestoration(a.history, a.ask, run.id, { data: true })).body as PlanBody).blockers.length : null;
+    return { kind, point, what, state, arrived, whole, said, back, is };
   });
 }
 
@@ -318,15 +333,15 @@ const ends = (all: ReadonlyArray<{ state: string }>) => ({
 });
 const settledRight = (o: { state: string; is: Crossed["is"] }) =>
   o.state === "done" ? o.is === "approved" : o.state === "undone" ? o.is === "before" : o.state.startsWith("stopped");
-/** A job for each of these files at each point of a command, from that point until the gate is opened, and while the owner is asked again. */
-async function between(from: string, of: (kind: Kind) => { do: string; files: readonly string[] }) {
+/** A job for each of these files at each point of a command between these two, and while the owner is asked again. */
+async function between(from: string, until: string, of: (kind: Kind) => { do: string; files: readonly string[] }) {
   const kinds = ["deployment", "restoration"] as const;
   const points = await pool<{ passed: string[] }>(kinds.map((kind) => ({ do: "points", kind })));
   return kinds.flatMap((kind, i) => {
     const { passed } = points[i]!;
     const { files, ...job } = of(kind);
     // A deployment asks again only where its upgrade changes records, and the one here doesn't.
-    const at = [...passed.slice(passed.indexOf(from), passed.indexOf("start: the gate is open")), ...(kind === "restoration" ? [ASKED] : [])];
+    const at = [...passed.slice(passed.indexOf(from), passed.indexOf(until)), ...(kind === "restoration" ? [ASKED] : [])];
     return at.flatMap((point) => files.map((file) => ({ ...job, kind, point, file })));
   });
 }
@@ -439,37 +454,49 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
   },
   meanwhile: async () => {
     const all = await pool<Crossed>(
-      await between("stop: the engine has ended", (kind) => ({ do: "crossed", files: kind === "restoration" ? [LEDGER, "session-limits.json", "kept-records.db"] : [LEDGER, "kept-records.db"] })),
+      await between("stop: the engine has ended", "start: the gate is open", (kind) => ({ do: "crossed", files: kind === "restoration" ? [LEDGER, "session-limits.json", "kept-records.db"] : [LEDGER, "kept-records.db"] })),
       10,
     );
     const those = (which: (o: Crossed) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.file}: ${o.state.slice(0, 60)}`);
     const lost = those((o) => !o.aside && !o.kept);
     const untried = those((o) => !o.aside && o.started === true);
-    const late = all.filter((o) => !o.aside);
+    const [early, late] = [all.filter((o) => o.aside), all.filter((o) => !o.aside)];
     return {
-      results: { cases: all.length, inTheCheckpoint: all.length - late.length, later: { of: late.length, ...ends(late) }, lost: lost.length, startedOnUntried: untried.length, each: all },
+      results: { cases: all.length, inTheCheckpoint: { of: early.length, ...ends(early) }, later: { of: late.length, ...ends(late) }, lost: lost.length, startedOnUntried: untried.length, each: all },
       verdicts: [
         { what: "what somebody else wrote, and the checkpoint doesn't have, is there at the end", held: !lost.length, measured: lost },
         { what: "and it is in no file that the gate is opened on for the approved version", held: !untried.length, measured: untried },
-        { what: "what the checkpoint has was tried and asked about: the command is done, or what they wrote is still there", held: all.every((o) => !o.aside || o.state === "done" || o.kept), measured: those((o) => o.aside && o.state !== "done" && !o.kept) },
+        { what: "where the checkpoint has it, the command is done, or it is still there", held: all.every((o) => !o.aside || o.state === "done" || o.kept), measured: those((o) => o.aside && o.state !== "done" && !o.kept) },
         { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
       ],
     };
   },
   inside: async () => {
-    const jobs = await between("checkpoint: done", (kind) => ({ do: "inside", files: kind === "restoration" ? INSIDE : INSIDE.slice(0, 1) }));
+    // Also after the version was started: until the command looks at its checkpoint for the last time.
+    const jobs = await between("checkpoint: done", "verify: before it is recorded", (kind) => ({ do: "inside", files: kind === "restoration" ? INSIDE : INSIDE.slice(0, 2) }));
     const all = (await pool<Inside | null>(jobs, 10)).filter((o) => o !== null);
     const those = (which: (o: Inside) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.what}: ${o.state.slice(0, 60)}`);
     const arrived = those((o) => o.arrived);
     // Until the try begins. From then on the checkpoint's ledger isn't read any more by a command that goes on.
     const before = (o: Inside) => o.what === "the ledger it put aside" && /^(checkpoint: done|upgrade: begun|stage: begun)$/.test(o.point);
     const passed = those((o) => before(o) && o.state === "done");
+    const own = all.filter((o) => o.what.endsWith("it put aside"));
+    const stranded = those((o) => o.state === "done" && !o.back);
+    const unsaid = those((o) => o.whole === o.said);
+    const right = (o: Inside) => settledRight(o) || (o.state === "failed" && o.is === "approved" && !o.whole && o.said);
     return {
-      results: { cases: all.length, ...ends(all), arrived: arrived.length, triedOnAChangedOne: passed.length, each: all },
+      results: {
+        cases: all.length,
+        whatItPutAside: { of: own.length, ...ends(own) },
+        theOthers: { of: all.length - own.length, ...ends(all.filter((o) => !own.includes(o))) },
+        ...{ arrived: arrived.length, triedOnAChangedOne: passed.length, doneWithNoWayBack: stranded.length, unsaid: unsaid.length, each: all },
+      },
       verdicts: [
         { what: "nothing that somebody changed in a checkpoint or among what was prepared is put in place", held: !arrived.length, measured: arrived },
         { what: "no version is tried on a checkpoint that somebody changed, and started then", held: !passed.length && all.some(before), measured: passed },
-        { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
+        { what: "none is said to be done whose own checkpoint can't be gone back to", held: !stranded.length, measured: stranded },
+        { what: "the record says of its own checkpoint whether it can be used, as a reading afterwards finds it", held: !unsaid.length, measured: unsaid },
+        { what: "it ends as approved, or with the version and the schema from before, or says why not", held: all.every(right), measured: those((o) => !right(o)) },
       ],
     };
   },

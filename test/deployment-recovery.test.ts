@@ -280,6 +280,77 @@ test("a checkpoint that somebody changed isn't what a version is tried on", asyn
   assert.match(d.detail!, /ledger\.db isn't what was put aside there/);
 });
 
+// Reported by the sixth independent review: what a run puts aside is the way back, and has to be one when it replaces something.
+/** The checkpoint of the run that is under way, or was last. */
+const own = (a: App) => a.history.checkpoints().find((x) => x.id === a.history.list(1)[0]!.checkpoint)!;
+/** Somebody takes something out of that checkpoint's ledger. */
+function damage(a: App, sql: string) {
+  const db = new DatabaseSync(join(own(a).folder, "ledger.db"));
+  db.exec(sql);
+  db.close();
+}
+
+test("nothing is started on a ledger, or replaced, once what was put aside can't be gone back to", async (t) => {
+  // The version rewrites what the ledger has, and only the checkpoint has it as it was.
+  const a = installed(t);
+  await a.host.start();
+  a.write("a");
+  const plan = await planDeployment(a.history, a.ask, small(a, 1));
+  const first = slowly(
+    a,
+    () => a.write("B"),
+    () => damage(a, "DELETE FROM agent_messages WHERE text = 'B'"),
+  );
+  const d = await carryOut(first.carry, plan.id);
+  assert.deepEqual([d.state, first.asked.length, a.at(), a.messages()], ["undone", 2, a.versions.one, ["a", "B"]]);
+  assert.match(d.detail!, /^What was put aside before it can't be gone back to: Its ledger isn't the one that was copied/);
+  assert.match(own(a).problem!, /isn't the one that was copied/, "and the page says that it can't be used");
+  // A restoration replaces the ledger itself.
+  const next = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+  a.named("First name");
+  const back = await planRestoration(a.history, a.ask, next.id);
+  const second = slowly(
+    a,
+    () => a.named("Before the stop"),
+    () => damage(a, "DELETE FROM workstreams"),
+  );
+  const r = await carryOut(second.carry, back.id);
+  assert.deepEqual([r.state, second.asked.length, a.at(), a.schema(), a.named()], ["undone", 2, a.versions.two, 2, "Before the stop"]);
+  assert.ok(await a.host.running());
+});
+
+test("where what was put aside is damaged only after that, the run says that there is no way back", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("before");
+  const plan = await planDeployment(a.history, a.ask, a.versions.two);
+  const d = await carryOut({ ...a.carry, at: (point) => point === "start: the gate is open" && damage(a, "DELETE FROM agent_messages") }, plan.id);
+  assert.deepEqual([d.state, a.at(), a.schema(), a.messages()], ["failed", a.versions.two, 2, ["before"]]);
+  assert.match(d.detail!, /^The checkpoint from before can be used: What was put aside before it can't be gone back to/);
+  assert.deepEqual(
+    d.checksAfter.filter((c) => !c.ok).map((c) => c.name),
+    ["The checkpoint from before can be used"],
+  );
+  assert.ok(own(a).problem);
+});
+
+test("a restoration that has replaced the ledger is finished with what it had prepared, whatever became of its checkpoint", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  const limits = join(a.dataDir, "session-limits.json");
+  const approved = readFileSync(limits, "utf8");
+  const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+  writeFileSync(limits, '{ "minutes": 20 }\n');
+  const { folder } = own(a);
+  await cut(a, (await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] })).id, "data: the ledger is replaced");
+  writeFileSync(join(folder, "files", "session-limits.json"), '{ "minutes": 10 }\n');
+  assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.schema(), readFileSync(limits, "utf8")], ["done", a.versions.one, 1, approved]);
+  assert.deepEqual(
+    readdirSync(a.dataDir).filter((f) => f.endsWith(".next")),
+    [],
+  );
+});
+
 test("a version is started only on the ledger it was tried on, also where somebody writes while the owner is asked again", async (t) => {
   const a = installed(t);
   await a.host.start();

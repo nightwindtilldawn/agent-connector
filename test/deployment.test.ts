@@ -26,7 +26,7 @@ test("a deployment upgrades the ledger, records what it did, and going back brin
   assert.deepEqual([d.state, d.detail, a.at(), a.schema(), a.messages()], ["done", null, a.versions.two, 2, ["before"]]);
   assert.deepEqual(
     [d.by, d.authorization.kind, d.checksAfter.map((c) => c.ok), d.steps.at(-1)?.step],
-    [{ kind: "session", session: "claude:deployer" }, "approved", [true, true, true, true, true, true], "verify"],
+    [{ kind: "session", session: "claude:deployer" }, "approved", [true, true, true, true, true, true, true], "verify"],
   );
   assert.ok(d.downFrom! < d.downTo! && d.startedAt <= d.downFrom! && d.downTo! <= d.endedAt!);
   a.write("after");

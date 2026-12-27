@@ -20,6 +20,10 @@
 // The same goes for the checkpoints and for what the run prepares from them: each file it reads there has a digest on
 // record from before it was tried or shown to the owner, and any other one ends the run.
 //
+// The checkpoint made after the stop is also the way back. It is read again in full right before anything of the owner's is
+// replaced or a version is started on it, and where it can't be used the run is undone. Once that has happened it can only
+// be said: the run ends as failed then, with the reason.
+//
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -339,6 +343,17 @@ class Run {
     const at = { ledger: join(taken.folder, LEDGER), files: join(taken.folder, "files") };
     return { ...at, has: { [at.ledger]: ledger.sha256, [join(at.files, KEPT)]: files[KEPT]?.sha256 ?? null } };
   }
+  /**
+   * Whether what this run put aside can still be gone back to: it is the only place that has what is replaced. What is
+   * wrong with it goes on record, and is the answer in a sentence. Null: all of it is as it was made.
+   */
+  private async wayBack(): Promise<string | null> {
+    const { history } = this.c;
+    const taken = history.checkpoints().find((x) => x.id === history.of(this.id)!.checkpoint)!;
+    const problem = await verifyCheckpoint(taken);
+    history.verified(taken.id, problem);
+    return problem && `What was put aside before it can't be gone back to: ${problem}`;
+  }
   /** Each of these files, by its path, is exactly what is on record of it. */
   private async exactly(files: Record<string, string | null>): Promise<void> {
     for (const [path, sha] of Object.entries(files))
@@ -507,16 +522,19 @@ class Run {
   /**
    * Puts all of it in place, each file by one rename. What was there is in the checkpoint just made. Done twice, it
    * changes nothing more. A file is replaced only where it is the one that was found: what somebody wrote since stops it,
-   * also when it goes on after it was cut short.
+   * also when it goes on after it was cut short. What takes long is done before that is looked at: each file is copied
+   * beside the one it replaces, and what was put aside is read again.
    */
   private async data(): Promise<void> {
     const { dataDir } = this.c;
     const [staged, found] = [this.staged(), this.stopped()];
+    const should = placed(staged);
+    const now = await this.now(Object.keys(should));
+    for (const [name, sha] of Object.entries(should)) if (now[name] !== sha && sha !== null) await beside(this.origin(name), join(dataDir, name), sha);
+    const broken = (await this.pastTheTurn()) ? null : await this.wayBack();
     // All of them first, while nothing is replaced yet. Then each once more before its turn.
-    const foreign = await this.foreign();
-    if (foreign) throw new Error(foreign);
-    const [should, now] = [placed(staged), await this.now(Object.keys(placed(staged)))];
-    await this.exactly(Object.fromEntries(Object.keys(should).flatMap((name) => (now[name] === should[name] ? [] : [[this.origin(name), should[name]!]]))));
+    const wrongBefore = broken ?? (await this.foreign());
+    if (wrongBefore) throw new Error(wrongBefore);
     for (const [name, sha] of Object.entries(should)) {
       const to = join(dataDir, name);
       const there = (await this.now([name]))[name]!;
@@ -529,7 +547,7 @@ class Run {
           mkdirSync(dirname(aside), { recursive: true });
           await (sha === null ? renamed(to, aside) : copyFileSync(to, aside));
         }
-        if (sha !== null) await put(this.origin(name), to, sha);
+        if (sha !== null) await renamed(`${to}.next`, to);
       }
       this.c.at?.(`data: ${name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting"} is replaced`);
     }
@@ -587,8 +605,10 @@ class Run {
     let whole = false;
     try {
       await this.step("start", async () => {
-        const unclear = await this.unclear(true);
-        if (unclear) throw new Error(unclear);
+        // The last moment to say no, unless this restoration has replaced the ledger already.
+        const broken = (await this.pastTheTurn()) ? null : await this.wayBack();
+        const wrongBefore = broken ?? (await this.unclear(true));
+        if (wrongBefore) throw new Error(wrongBefore);
         whole = true;
         c.say("Starting it again.");
         gate.open(c.dataDir);
@@ -629,7 +649,7 @@ class Run {
       await this.step("back", async () => {
         if (this.steps("code", "begun")) await installation.move(body.from, { at: this.deployment.startedAt, other: body.to.commit!, keep: work });
         if (this.steps("packages", "begun")) installation.restorePackages(join(work, "version"), join(work, "former"));
-        for (const name of [LEDGER, KEPT]) rmSync(join(c.dataDir, `${name}.next`), { force: true }); // a copy that was never put in place
+        for (const name of [LEDGER, KEPT, ...body.settings]) rmSync(join(c.dataDir, `${name}.next`), { force: true }); // a copy that was never put in place
         const schema = schemaOf(join(c.dataDir, LEDGER));
         if (this.steps("code", "begun") && schema !== body.schema.now) throw new Error(`The ledger has schema ${schema}, and not ${body.schema.now}.`);
       });
@@ -643,6 +663,8 @@ class Run {
         detail += ` Starting it again failed: ${(error as Error).message}`;
       }
     }
+    // Nothing was replaced, so it isn't needed. Whether it could be used is still said wherever it is shown.
+    if (c.history.of(this.id)!.checkpoint) await this.wayBack();
     // The packages it had taken for going back are there for the next time.
     const [taken, former] = [join(work, "version", "node_modules"), this.formerPackages()];
     if (former && existsSync(taken) && !existsSync(former)) {
@@ -688,6 +710,8 @@ class Run {
     } catch (error) {
       add("The ledger is whole", false, (error as Error).message);
     }
+    const broken = await this.wayBack();
+    add("The checkpoint from before can be used", !broken, broken ?? "All of it was read again.");
     return out;
   }
 }
@@ -700,12 +724,12 @@ function sync(path: string): void {
     closeSync(file);
   }
 }
-async function put(from: string, to: string, sha: string): Promise<void> {
+/** A copy beside the file it is to replace, so that what is left is one rename. One that a run cut short had made is still good. */
+async function beside(from: string, to: string, sha: string): Promise<void> {
   const next = `${to}.next`;
-  copyFileSync(from, next);
+  if (!existsSync(next) || (await shaOf(next)) !== sha) copyFileSync(from, next);
   sync(next);
   if ((await shaOf(next)) !== sha) throw new Error(`${from} isn't what was put aside there, or wasn't copied whole.`);
-  await renamed(next, to);
 }
 async function renamed(from: string, to: string): Promise<void> {
   for (let tries = 0; ; tries++) {
