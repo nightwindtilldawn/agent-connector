@@ -16,6 +16,8 @@ Open **Workbench → Projects → Earlier decisions**. This entry appears only f
 
 Review the confirmation before proceeding. If you use a browser-only layout, switch to the shared grouping to make changes. These actions leave current Team and Workbench placements intact. The history remains available afterward.
 
+Closing the last proposal or detaching the last link removes that obstacle to **Archive**. **Undo previous grouping** has a stricter rule. It preserves workstreams touched since that grouping, including ones with a later decision. Leave those out of the undo and archive them separately when ready.
+
 ## Turning it on
 
 Project details, Edit policies, **Session organization**. It is offered once Team is on for the project.

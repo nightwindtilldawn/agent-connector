@@ -194,7 +194,6 @@ export interface ServerOptions {
   workstreams?: Workstreams;
   /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
   organizer?: Organizer;
-  /** Absent by default. Production must never opt into rehearsal services. */
 
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {

@@ -157,6 +157,13 @@ test("old suppression still blocks suggestions and a pending decision prevents u
   const before = streams.snapshot();
   assert.throws(() => streams.apply(undo), /still has associations/);
   assert.deepEqual(streams.snapshot(), before);
+  // A later close releases direct archive. It cannot make a workstream untouched since the batch again.
+  const close = { action: "resolve-earlier", decision: "close", receipt: "receipt", expectedRevision: r.revision };
+  const fingerprint = streams.apply({ ...close, preview: true }).fingerprint;
+  const { snapshot } = streams.apply({ ...close, fingerprint });
+  assert.throws(() => streams.apply({ ...undo, expectedRevision: snapshot.revision }), /still has associations/);
+  assert.deepEqual(streams.snapshot(), snapshot);
+  assert.equal(streams.apply({ action: "archive", workstream: r.streams[0], expectedRevision: snapshot.revision }).changed, true);
   db.close();
 });
 test("fresh eligibility, atomic refusal and ABA even after a new preview", () => {

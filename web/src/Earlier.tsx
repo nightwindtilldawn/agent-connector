@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EarlierDecision, EarlierDecisions } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import type { Organization } from "./organization.ts";
@@ -32,21 +32,28 @@ const scope = (item: { project: string; generation: number | null }) => item.pro
 
 export function Earlier({ org, revision, busy, writable }: { org: Organization; revision: number; busy: boolean; writable: boolean }) {
   const [history, show] = useState<EarlierDecisions>();
-  const [problem, report] = useState("");
+  const [readProblem, failed] = useState("");
+  const [result, report] = useState<{ text: string; error?: boolean }>();
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (result) feedback.current?.focus();
+  }, [result]);
   const [limit, more] = useState(25);
   useEffect(() => {
     const controller = new AbortController();
     api.earlierDecisions(controller.signal).then(
       (data) => {
         if (controller.signal.aborted) return;
-        if (data.revision === revision) show(data);
-        else {
-          report("The grouping changed. Reopen to read the latest history.");
+        if (data.revision === revision) {
+          show(data);
+          failed("");
+        } else {
+          failed("The grouping changed. Reopen to read the latest history.");
           void org.refresh();
         }
       },
       () => {
-        if (!controller.signal.aborted) report("Couldn’t read the history. Reopen to try again.");
+        if (!controller.signal.aborted) failed("Couldn’t read the history. Reopen to try again.");
       },
     );
     return () => controller.abort();
@@ -60,16 +67,17 @@ export function Earlier({ org, revision, busy, writable }: { org: Organization; 
         subject={JSON.stringify([revision, receipt, decision])}
         label={label}
         question={question}
-        disabled={!writable || busy}
+        disabled={!writable || busy || history?.revision !== revision}
         onConfirm={async () => {
-          report("");
+          report(undefined);
           try {
             const request = { action: "resolve-earlier" as const, receipt, decision };
             const { fingerprint } = await org.change({ ...request, preview: true }, revision);
             if (!fingerprint) throw new Error("Couldn’t verify this decision. Reopen the history.");
             await org.change({ ...request, fingerprint }, revision);
+            report({ text: { close: "Proposal closed.", detach: "Association detached.", reset: "Suppression lifted." }[decision] });
           } catch (error) {
-            report(error instanceof Error ? error.message : "Couldn’t save this decision.");
+            report({ text: error instanceof Error ? error.message : "Couldn’t save this decision.", error: true });
             await org.refresh();
           }
         }}
@@ -82,8 +90,13 @@ export function Earlier({ org, revision, busy, writable }: { org: Organization; 
         These records come from the retired initiative system. Closing or detaching one leaves current placements, access and Team settings unchanged.
       </Footnote>
       {!writable && <Notice>To change these records, use the shared grouping in the Workbench.</Notice>}
-      {problem && <Notice tone="danger">{problem}</Notice>}
-      {!history && !problem && <p role="status">Reading history…</p>}
+      {result && (
+        <div ref={feedback} tabIndex={-1}>
+          <Notice tone={result.error ? "danger" : "success"}>{result.text}</Notice>
+        </div>
+      )}
+      {readProblem && <Notice tone="danger">{readProblem}</Notice>}
+      {history?.revision !== revision && !readProblem && <p role="status">Reading history…</p>}
       {history && (
         <>
           {history.items.slice(0, limit).map((item) => {
@@ -134,7 +147,7 @@ export function Earlier({ org, revision, busy, writable }: { org: Organization; 
             {history.publications.map((p) => (
               <p key={p.revision}>
                 {scope(p)} · {p.spelling} · {p.stream} · Shared at revision {p.revision}
-                {p.ended !== null && " · Ended at " + p.ended}
+                {p.ended === null ? " · No withdrawal recorded. No longer shared." : " · Ended at " + p.ended}
                 <br />
                 Recorded audience · {audience(p.audience)}
               </p>

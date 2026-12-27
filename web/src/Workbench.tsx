@@ -2747,15 +2747,7 @@ export function Workspace({
         />
       );
     if (modal === EARLIER && state.snapshot)
-      return (
-        <Earlier
-          key={state.snapshot.revision}
-          org={org}
-          revision={state.snapshot.revision}
-          busy={state.busy}
-          writable={!state.problem && arranged.saves === "engine"}
-        />
-      );
+      return <Earlier org={org} revision={state.snapshot.revision} busy={state.busy} writable={!state.problem && arranged.saves === "engine"} />;
     if (modal === IMPORT)
       return (
         <ImportGrouping org={org} state={state} nameOf={importedName} projectOf={(id) => (record(id)?.id === id ? record(id).name : id || "No project")} />
