@@ -1091,7 +1091,15 @@ export function TeamPage({
               <Notice
                 key={r.id}
                 tone={r.message === SAMPLE_ONLY || r.done ? "info" : "danger"}
-                title={r.done ? "Your last change was made" : task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                title={
+                  r.unknown
+                    ? "Change outcome unknown"
+                    : r.done
+                      ? "Your last change was made"
+                      : task
+                        ? `Not done, for “${task}”`
+                        : "Your last change wasn't made"
+                }
                 actions={
                   <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
                     OK
