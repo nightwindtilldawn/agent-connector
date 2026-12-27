@@ -6,11 +6,10 @@ import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { sessionTails } from "./session-labels.ts";
-import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
-import { InitiativePanel } from "./InitiativePanel.tsx";
+import { Earlier } from "./Earlier.tsx";
 import { NewSession } from "./NewSession.tsx";
 const NEW_SESSION = "New session";
-const INITIATIVES = "Initiative decisions";
+const EARLIER = "Earlier decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { ScopeControls } from "./ScopeControls.tsx";
@@ -390,19 +389,10 @@ export function Workspace({
   const { layout } = arranged;
   /** Whether the engine's grouping is drawn, so that ids are workstreams' own. */
   const shared = "schema" in layout;
-  const [proposals, receiveInbox] = useState<import("../../src/api-types.ts").InitiativeView | null>();
   const currentRevision = state.snapshot?.revision;
-  // Undefined starts the read. Null means this engine has no service.
-  const inactive = proposals === null;
-  useEffect(() => {
-    if (inactive || currentRevision === undefined) return;
-    return watchQuery(changes, api.initiatives, receiveInbox, () => receiveInbox(undefined));
-  }, [changes, inactive, currentRevision]);
   const [organized, receivePlaces] = useState<AutomaticPlaces | null>(null);
   // An engine from before session organization has no such route, and places nothing by itself.
   useEffect(() => watchQuery(changes, api.automaticPlaces, receivePlaces, () => undefined), [changes]);
-  const initiatives = !state.problem && proposals && proposals.items.length && proposals.revision === currentRevision ? proposals : undefined;
-  const waitingProposals = initiatives?.items.filter((r) => r.state === "pending").length ?? 0;
   const locked = !arranged.saves || state.busy;
   const [notice, notify] = useState("");
   const [hushed, hush] = useState<string | null>(null);
@@ -490,9 +480,8 @@ export function Workspace({
     return () => clearTimeout(timer);
   }, [now, input]);
   const data = useMemo(
-    () =>
-      workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided, shared ? initiatives : undefined, organized?.places),
-    [board, input, requests, layout, aliases, registered, now, guided, shared, initiatives, organized],
+    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided, organized?.places),
+    [board, input, requests, layout, aliases, registered, now, guided, organized],
   );
   const {
     projects,
@@ -1494,14 +1483,10 @@ export function Workspace({
                 </>,
                 "attentionList",
               )}
-              {initiatives && (
-                <button type="button" className="wb-btn initiativeEntry" onClick={() => popup(INITIATIVES)}>
-                  <I name="folder" />
-                  {INITIATIVES}
-                  <span className="count" data-waiting={waitingProposals > 0} title="Pending organization proposals">
-                    {waitingProposals}
-                  </span>
-                </button>
+              {state.snapshot?.hasEarlierDecisions && (
+                <Button size="sm" onClick={() => popup(EARLIER)}>
+                  {EARLIER}
+                </Button>
               )}
               {hasOperations(operations) && (
                 <button
@@ -2451,9 +2436,6 @@ export function Workspace({
     return row && canPlaceSession(key) ? JSON.stringify([row.project, data.placementOf(key), choiceOf(key)]) : undefined;
   }
   function detailBody() {
-    const initiativeProject =
-      !state.problem && shared && proposals && proposals.revision === currentRevision ? proposals.settings.find((p) => p.project === loc.project) : undefined;
-
     if (s)
       return inspector(
         // Only a top session is placed. One under a session that isn't listed here is no top session either.
@@ -2503,25 +2485,14 @@ export function Workspace({
             guidelines={guidelines}
             act={act}
           />
-          {((initiativeProject && state.snapshot) || (loc.project && shared && arranged.saves === "engine")) && (
+          {loc.project && shared && arranged.saves === "engine" && (
             <section className="projectOrganization">
               <h3>Organization</h3>
               <small>Workstream placement changes no permissions.</small>
               {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
-              {initiativeProject && state.snapshot && (
-                <InitiativeSettingsPanel
-                  project={initiativeProject}
-                  expected={state.snapshot.revision}
-                  streams={state.snapshot.workstreams}
-                  key={JSON.stringify([loc.project, state.snapshot.revision])}
-                  refresh={() => changes.dispatchEvent(new Event("change"))}
-                />
-              )}
-              {loc.project && shared && arranged.saves === "engine" && (
-                <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
-                  {SUGGEST}
-                </button>
-              )}
+              <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
+                {SUGGEST}
+              </button>
             </section>
           )}
         </>
@@ -2775,19 +2746,15 @@ export function Workspace({
           }}
         />
       );
-    if (modal === INITIATIVES)
-      return initiatives && state.snapshot ? (
-        <InitiativePanel
-          view={initiatives}
-          streams={state.snapshot.workstreams}
-          say={notify}
-          refresh={async () => {
-            await org.refresh();
-            changes.dispatchEvent(new Event("change"));
-          }}
+    if (modal === EARLIER && state.snapshot)
+      return (
+        <Earlier
+          key={state.snapshot.revision}
+          org={org}
+          revision={state.snapshot.revision}
+          busy={state.busy}
+          writable={!state.problem && arranged.saves === "engine"}
         />
-      ) : (
-        <p>Refresh to see current proposals.</p>
       );
     if (modal === IMPORT)
       return (

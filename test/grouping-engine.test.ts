@@ -131,6 +131,34 @@ test("owner-confirmed grouping, same-revision replay, rollback and guarded undo"
   assert.deepEqual(streams.snapshot(), out.snapshot);
   db.close();
 });
+test("old suppression still blocks suggestions and a pending decision prevents undo from archiving its destination", () => {
+  const { db, streams, apply, visible, top, other, suggest } = batchSetup();
+  db.prepare("INSERT INTO initiative_incarnations VALUES('old',?,1)").run(project);
+  db.prepare("INSERT INTO initiative_suppression VALUES('old',?,1,1)").run(top);
+  assert(!suggest().rows.some((row) => row.session === top));
+  assert.throws(() => streams.apply(apply));
+  db.exec("UPDATE initiative_suppression SET suppressed=0");
+  const r = streams.apply(apply).groupReceipt!;
+  db.exec("INSERT INTO initiative_intake VALUES('a','1','digest','receipt','old','propose','pending',1)");
+  db.prepare("INSERT INTO initiative_proposals VALUES('receipt','old','test:gone','test','provider',1,'Label','label',?,'pending',1,?)").run(
+    r.streams[0],
+    r.revision,
+  );
+  const undo = {
+    action: "undo-grouping",
+    project,
+    visible,
+    receipt: r.id,
+    unpin: [top, other],
+    archive: r.streams,
+    expectedRevision: r.revision,
+    preview: true,
+  };
+  const before = streams.snapshot();
+  assert.throws(() => streams.apply(undo), /still has associations/);
+  assert.deepEqual(streams.snapshot(), before);
+  db.close();
+});
 test("fresh eligibility, atomic refusal and ABA even after a new preview", () => {
   const { db, streams, apply, call, visible, top, w } = batchSetup();
   const before = streams.snapshot();

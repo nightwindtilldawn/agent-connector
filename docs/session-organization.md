@@ -6,6 +6,16 @@ Session organization keeps a project's sessions in the right workstreams, so you
 
 It is for display only. It wakes no session, makes no model call, reads no conversation, and changes no task, claim, role or permission.
 
+## Earlier decisions
+
+Open **Workbench → Projects → Earlier decisions**. This entry appears only for histories from the retired initiative system. Clear the search box if you are looking at search results. The history includes earlier project registrations, even for projects and sessions that are no longer present. You can inspect the original request, workstream, outcome, settings, publications and suppressions. Pending proposals and attached sessions appear first. Use **Show more records** for older entries.
+
+- **Close proposal** marks an old proposal expired. A restart lost the grant that would have allowed its original approval. To place a session now, use **Display under** on that session.
+- **Detach association** ends an old link. It leaves a suppression for that session and project registration. Close pending proposals and detach links to release a workstream they prevent you from archiving.
+- **Lift suppression** removes just that registration's hold on grouping suggestions. It is available for a declined proposal or an ended association. Other protections still apply.
+
+Review the confirmation before proceeding. If you use a browser-only layout, switch to the shared grouping to make changes. These actions leave current Team and Workbench placements intact. The history remains available afterward.
+
 ## Turning it on
 
 Project details, Edit policies, **Session organization**. It is offered once Team is on for the project.

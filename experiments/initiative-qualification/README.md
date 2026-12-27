@@ -1,5 +1,7 @@
 # Initiative qualification evidence checker
 
+> Archived experiment. Use the [pinned source and fixtures](../initiative-archive.md) for all commands and file paths below.
+
 Offline measurement support for the [A5 specification](https://github.com/nightwindtilldawn/agent-connector/blob/0e9f266/docs/ongoing-initiative-organization.md). Use only generated project evidence. The checker does not open ledgers, invoke providers, submit actions or qualify a release.
 
 Requires Node 24 or later. Run `node experiments/initiative-qualification/check.ts schedule` to emit 12,000 predeclared JSON lines. The published SHA-256 bit chooses arm order, while index parity assigns fixture A or B to control. Restart both ledgers independently for each pair from the identical baseline. Vary only the named private fact. Run `node --test test/initiative-qualification.test.ts` before collecting measurements.
