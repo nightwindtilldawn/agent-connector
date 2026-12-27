@@ -5,11 +5,11 @@
 // - An engine without the Team routes answers 404: the page then says Team isn't in this build.
 // - With `?team-sample=<state>` in the address, the page shows made-up data instead (web/src/team-sample.ts, loaded
 //   only then), reads nothing and sends nothing. That switch is for screenshots of states no engine answers yet.
-import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { BOARD_COLUMNS, TASK_STATUSES, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
 import { organizationSaid } from "./session-places.ts";
-import { projectLeaders, rolesHeld, runsFor } from "./team-compose.ts";
+import { projectLeaders, rolesHeld, runColumn, runsFor } from "./team-compose.ts";
 import { threadIndex } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
@@ -105,6 +105,15 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
       api.workspace(signal),
     ]);
+    // Fail this read, keeping any previous page stale, before an unsupported
+    // status can become a Ready task or reach a label the page doesn't have.
+    // Earlier engines provide only the board for a run's tasks.
+    const members = new Set<string>();
+    for (const run of runs.runs) {
+      for (const task of run.tasks) members.add(task.task);
+      for (const work of run.work ?? []) runColumn(work);
+    }
+    if (board.tasks.some((t) => members.has(t.id) && (!TASK_STATUSES.includes(t.status) || !BOARD_COLUMNS.includes(t.column)))) return { state: "failed" };
     // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
     // look gone. Elsewhere the page can do without it.
     const organizing = asks.organized || (board.projects.find((p) => p.project === project)?.organize ?? "off") !== "off";
