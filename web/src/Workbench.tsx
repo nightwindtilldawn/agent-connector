@@ -1243,26 +1243,29 @@ export function Workspace({
     const key = "reviewGroup" + id,
       open = expanded.includes(key),
       n = all.filter(active).length;
+    const trackFocus = (toggle: boolean) => ({
+      onFocus() {
+        navFocus.current = { id, closed: settled(id), toggle };
+      },
+      onBlur() {
+        const prior = navFocus.current;
+        // A detached button also blurs. Let the layout effect transfer that focus first.
+        queueMicrotask(() => {
+          if (navFocus.current === prior) navFocus.current = null;
+        });
+      },
+    });
     return (
       <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
         <div
           data-reveal={collapsed(id) && !st.archived ? id : undefined}
-          onFocus={(e) => {
-            navFocus.current = { id, closed: settled(id), toggle: e.target.classList.contains("streamToggle") };
-          }}
-          onBlur={() => {
-            const prior = navFocus.current;
-            // A detached button also blurs. Let the layout effect transfer that focus first.
-            queueMicrotask(() => {
-              if (navFocus.current === prior) navFocus.current = null;
-            });
-          }}
           {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
           className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}
         >
           <button
             type="button"
             className="wb-btn square streamToggle"
+            {...trackFocus(true)}
             aria-expanded={!collapsed(id)}
             aria-label={"Toggle " + st.name}
             onClick={() => toggle(folded, fold, id)}
@@ -1272,6 +1275,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn streamLink"
+            {...trackFocus(false)}
             onClick={() => visit(id)}
             draggable={shared && !locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
             onDragStart={(e) => {

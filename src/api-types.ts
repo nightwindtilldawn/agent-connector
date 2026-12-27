@@ -1341,7 +1341,7 @@ export type RoleScopes = {
 };
 
 /** Owner's Workbench only. A run can still have obligations when its planning list is empty.
- * Ended runs contribute only decisions that survive the run. No plan text, reports or action tokens. */
+ * Ended runs supply current marks for surviving claims and decisions. No plan text, reports or action tokens. */
 export interface PlanRun {
   id: string;
   project: string;

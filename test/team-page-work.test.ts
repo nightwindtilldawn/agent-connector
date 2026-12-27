@@ -1590,6 +1590,14 @@ test("work a review sent back is its session's in a run that ended too: letting 
     const returned = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
     assert.equal(planNeedsOwner(returned), false, "a stop cannot revive a cleared disagreement");
     assert.equal(planStatus(returned), "Changes requested");
+    assert.deepEqual(await act({ to: "proposal", proposal: returned.proposal!.id, decision: "decline" }, ""), { ok: true });
+    const board = await s.board();
+    const raw = board.tasks.find((t) => t.id === s.id("reset"))!;
+    assert.ok(raw.claim && !raw.proposal && raw.reviewDisagreement, "the surviving claim still has both historical verdicts");
+    const continuing = workspace(board, [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(continuing), false, "declining a proposal does not restore the cleared Team mark");
+    assert.equal(planStatus(continuing), "Claimed");
+    assert.deepEqual(await kinds(), []);
   } finally {
     await s.world.stop();
   }
