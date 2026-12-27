@@ -2,6 +2,7 @@
 // Never resolve membership by matching titles, folders, labels or Git remotes: a session's project is the id the
 // engine gives it (SessionView.project), and its workstream comes from the owner's placement, the engine's verified
 // match or the board's records, in that order.
+import { folderLabels } from "./folder-labels.ts";
 import type {
   AutomaticPlace,
   Board,
@@ -180,6 +181,23 @@ export function workspace(
   for (const id of [...placed].sort(byName)) if (id && !roots.has(id)) roots.set(id, id);
   if (!roots.size || placed.has("") || board.tasks.some((t) => !t.project)) roots.set("", "");
   const projects = [...roots].map(([id, path]) => ({ id, path: id, name: id ? projectName(path || id) : "No project" }));
+  // The same names appear in the rail, assignment destinations and the final
+  // move review. Distinguish collisions using the actual project roots.
+  const rootsByName = new Map<string, string[]>();
+  for (const p of projects) {
+    const key = p.name.toLowerCase();
+    const group = rootsByName.get(key);
+    if (group) group.push(p.id);
+    else rootsByName.set(key, [p.id]);
+  }
+  for (const ids of rootsByName.values()) {
+    if (ids.length < 2) continue;
+    const labels = folderLabels(ids);
+    for (const p of projects) {
+      const label = labels.get(p.id);
+      if (label && p.id) p.name += " · " + (label.duplicate ? label.parent : p.id);
+    }
+  }
   const streams: { id: string; project: string; name: string; archived: boolean }[] = (shared?.workstreams ?? []).map((w) => ({
     id: w.id,
     project: w.project,

@@ -59,9 +59,26 @@ export function SettingsGroup({
 }
 
 /** A row that opens a subpage, with a one-line summary of what's there. */
-export function NavRow({ id, label, summary, tone, onOpen }: { id?: string; label: string; summary?: ReactNode; tone?: Tone; onOpen: () => void }) {
+export function NavRow({
+  id,
+  disabled,
+  icon,
+  label,
+  summary,
+  tone,
+  onOpen,
+}: {
+  id?: string;
+  disabled?: boolean;
+  icon?: ReactNode;
+  label: string;
+  summary?: ReactNode;
+  tone?: Tone;
+  onOpen: () => void;
+}) {
   return (
-    <button type="button" id={id} className="ui-nav-row" onClick={onOpen}>
+    <button type="button" id={id} className="ui-nav-row" disabled={disabled} onClick={onOpen}>
+      {icon}
       <span className="ui-nav-text">
         <span className="ui-row-label">{label}</span>
         {summary && <span className={cls("ui-row-help", tone && tone !== "neutral" && tone !== "info" && `tone-${toneClass[tone]}`)}>{summary}</span>}

@@ -1,0 +1,122 @@
+/* Keep role names and session titles readable in both the inspector and a nested dialog. */
+.wb-roles,
+.wb-role-dialog,
+.wb-role-delegation {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-roles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-normal);
+  color: var(--color-fg-primary);
+}
+
+.wb-project-roles {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  padding-top: var(--space-4);
+}
+
+.wb-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-inline);
+}
+
+.wb-workstream-roles .wb-role-head {
+  justify-content: space-between;
+}
+
+.wb-role-head h3 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.wb-role-row.ui-button {
+  width: 100%;
+  justify-content: space-between;
+  text-align: start;
+  line-height: var(--line-height-normal);
+  color: var(--color-fg-secondary);
+}
+
+.wb-role-person {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-controls);
+}
+
+.wb-role-person strong,
+.wb-role-meta strong {
+  color: var(--color-fg-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.wb-role-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-height-lg);
+  height: var(--control-height-lg);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-inset);
+}
+
+.wb-role-meta {
+  display: block;
+  font-size: var(--font-size-sm);
+  color: var(--color-fg-secondary);
+}
+
+.wb :is(.wb-roles, .wb-role-dialog, .wb-role-delegation) summary::after {
+  content: none;
+}
+
+.wb-role-dialog .ui-copy-field code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wb-role-dialog .ui-dialog-body > * {
+  flex-shrink: 0;
+}
+
+/* When a wrapped footer could fill a short window, scroll the complete dialog instead. */
+@media (max-height: 360px) {
+  .wb-role-dialog.ui-dialog .ui-dialog-box {
+    overflow-y: auto;
+  }
+
+  .wb-role-dialog .ui-dialog-body {
+    flex: none;
+    overflow: visible;
+  }
+}
+.wb-role-dialog .ui-dialog-body {
+  container-type: inline-size;
+}
+
+.wb-role-dialog section.ui-card {
+  margin: 0;
+  background: var(--color-bg-surface);
+}
+
+.wb-role-dialog .ui-card-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wb-role-dialog .ui-field select.ui-input,
+.wb-role-delegation .ui-field select.ui-input {
+  margin: 0;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-2);
+  min-height: var(--control-height-lg);
+  height: auto;
+  font-size: var(--font-size-md);
+}

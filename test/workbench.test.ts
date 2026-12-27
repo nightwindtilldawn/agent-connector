@@ -65,6 +65,22 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.doesNotMatch(purged, /button|dialog/);
 });
 
+test("identically named workstreams in sibling projects are distinct during selection and review", async () => {
+  const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
+  const roots = ["C:/east/source/shop", "C:/west/source/shop"];
+  const board = { tasks: [], projects: [], designations: [] };
+  const workstreams = roots.map((project, i) => ({ id: "w" + i, name: "Release", project, state: "active" }));
+  const layout = { schema: "workstreams/1", revision: 1, workstreams, tasks: [], sessions: [], bindings: [], matches: [], suggestions: [] };
+  const view = workspace(board as unknown as Board, [], [], layout as unknown as WorkstreamsSnapshot);
+  const html = renderToStaticMarkup(
+    createElement(PlaceSessions, { view, shared: true, start: "w1", keys: ["x"], picked: ["x"], saves: true, locked: false, place() {} }),
+  );
+  assert.ok(html.includes("shop · east\\source / Release"));
+  assert.ok(html.includes("shop · west\\source / Release"));
+  assert.ok(html.includes("Each chosen session will show under shop · west\\source / Release"));
+  assert.equal(view.projects[0].id, roots[0]);
+});
+
 test("a move tells sessions of one title apart, and waits for a review when a chosen one can't be moved from there any more", async () => {
   const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
   const project = "C:\\synthetic\\alpha";
@@ -75,10 +91,10 @@ test("a move tells sessions of one title apart, and waits for a review when a ch
   const view = workspace(board as unknown as Board, rows as unknown as SessionView[], [], layout as unknown as WorkstreamsSnapshot);
   const props = { view, shared: true, start: "general:" + project, picked: keys, saves: true, locked: false, place() {} };
   const render = (now: string[]) => renderToStaticMarkup(createElement(PlaceSessions, { ...props, keys: now }));
-  const move = /<button[^>]*>Move 2 sessions<\/button>/;
+  const move = /<button[^>]*>Review move<\/button>/;
 
   const html = render(keys);
-  for (const key of keys) assert.ok(html.includes(`aria-label="Move Same title · ${key}"`) && html.includes(`<code>${key}</code>`), key);
+  for (const key of keys) assert.ok(html.includes(`aria-label="Move Same title · ${key}"`) && html.includes(`<code title="${key}">${key}</code>`), key);
   assert.doesNotMatch(html.match(move)![0], /aria-disabled/);
   assert.doesNotMatch(html, /Review again/);
 
@@ -312,33 +328,37 @@ test("right panel bounds reserve the center after accounting for the sidebar", a
   }
 });
 test("responsibilities follow claims and exact reviews, with project grants separately identified", async () => {
-  const { Responsibilities } = await vite.ssrLoadModule("/src/Responsibilities.tsx");
+  const { ProjectRoles } = await vite.ssrLoadModule("/src/ScopeControls.tsx");
+  const { Responsibilities, responsibilities } = await vite.ssrLoadModule("/src/Responsibilities.tsx");
   const t = { id: "t", title: "Inside", claim: { holder: "provider:owner", id: "c" }, proposal: { id: "p", claim: "c", revision: 2 } };
   const review = { task: "t", reviewer: "other:r", id: "r", claim: "c", proposal: "p", revision: 2, state: "active", counts: null };
   const grant = { id: "g", session: "other:lead", state: "live", label: "Leader", project: "A", actions: [{ action: "offer", usable: false }] };
   const render = (board: object, project = "A") =>
     renderToStaticMarkup(
       createElement(Responsibilities, {
-        project,
-        board,
-        tasks: [t],
-        reviews: [review, { ...review, id: "history", proposal: "old", state: "approved", counts: false }, { ...review, task: "outside", reviewer: "wrong" }],
+        work: responsibilities(
+          [t],
+          [review, { ...review, id: "history", proposal: "old", state: "approved", counts: false }, { ...review, task: "outside", reviewer: "wrong" }],
+        ),
         identity: (id: string) => id,
         inspect() {},
       }),
-    );
+    ) +
+    (project
+      ? renderToStaticMarkup(createElement(ProjectRoles, { project, board, identity: String, face: () => null, titleOf: String, provider: String }))
+      : "");
   const html = render({
     roles: [],
     designations: [grant, { ...grant, session: "other:wrong", project: "B" }, { ...grant, session: "other:ended", state: "ended" }],
   });
   assert.match(
     html,
-    /Claim holders.*provider:owner.*Reviewers.*other:r.*In review.*Earlier reviews.*old.*Advisory now.*Project-wide roles.*Leader.*other:lead.*offer.*unavailable/,
+    /Claim holders.*provider:owner.*Reviewers.*other:r.*In review.*Earlier reviews.*Advisory now.*old.*Project roles.*Leader.*other:lead.*offer.*unavailable/,
   );
   assert.doesNotMatch(html, /wrong|other:ended|Give role/);
   assert.match(render({}), /Roles unavailable/);
   assert.match(render({ roles: [], designations: [] }), /No live project roles/);
-  assert.doesNotMatch(render({}, ""), /Project-wide roles/);
+  assert.doesNotMatch(render({}, ""), /Project roles/);
 });
 
 test("the workbench reads every integration Stop result, including older replies without the optional note", async () => {
