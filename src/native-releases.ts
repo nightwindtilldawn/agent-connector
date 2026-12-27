@@ -152,9 +152,10 @@ export function nativeReleases(
           stored()
         )
           throw Error("Review Team startup again.");
+        const selection = active.id;
         writeTransaction(db, () => {
-          db.prepare("INSERT INTO native_startup(provider,selection,binding) VALUES (?,?,?)").run(policy.provider, active.id, decision.binding);
-          audit.record({ kind: "user" }, "native-startup", active.id, "enabled", decision.binding);
+          db.prepare("INSERT INTO native_startup(provider,selection,binding) VALUES (?,?,?)").run(policy.provider, selection, decision.binding);
+          audit.record({ kind: "user" }, "native-startup", selection, "enabled", decision.binding);
         });
         warning = undefined;
         revision = randomUUID();

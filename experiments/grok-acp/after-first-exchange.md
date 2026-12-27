@@ -28,7 +28,7 @@ A prompt may never exceed the session. Both limits are fixed at launch. The firs
 
 Owner text requests one model turn per prompt. Coding, collaboration and Team request `--max-turns 3`, allowing up to three model turns **per prompt**. Neither time nor turn limits cap spending.
 
-Subscription Only remains the default. The Grok Provider Managed override applies across the provider. Startup requires `ownerLaunch` in all three modes. Only collaboration enrolls the running endpoint as Provider Managed without `ownerLaunch`, so an eligible peer can initiate a potentially billable turn without another owner send. The receiving agent's own billing checks apply separately to replies. Approve that exposure before enabling collaboration.
+Subscription Only remains the default. The Grok Provider Managed override applies across the provider. Startup requires `ownerLaunch` in all four modes. Collaboration and Team enroll the running endpoint as Provider Managed without `ownerLaunch`, so an eligible peer can initiate a potentially billable turn without another owner send. The receiving agent's own billing checks apply separately to replies. Approve that exposure separately for each mode.
 
 ## Offline evidence and limits
 
