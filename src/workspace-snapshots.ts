@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { linkedWorktreeOf, repositoryOf, sameFile } from "./messaging/git-project.ts";
+import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
 /** How long one git command of a snapshot may take. */
@@ -175,7 +175,9 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
           return at ? [{ at: resolve(at), lines }] : [];
         });
       const main = records[0];
-      const own = main ? (main.lines.includes("bare") ? main.at : repositoryOf(main.at)) : null;
+      // Git names the main one by its repository's folder, less a last ".git": a checkout's root, or, for a bare
+      // repository and for one kept elsewhere (a submodule's), the repository's own folder.
+      const own = main ? (main.lines.includes("bare") ? main.at : (repositoryOf(main.at) ?? repositoryAt(main.at))) : null;
       if (!own) return done([]);
       const inside = records.flatMap(({ at, lines }) => {
         if (lines.some((line) => line === "prunable" || line.startsWith("prunable "))) return [];
@@ -215,6 +217,8 @@ export class WorkspaceSnapshots {
   private queues = new Map<string, Promise<unknown>>();
   /** Workspaces found too large, with why: not tried again this run. */
   private tooLarge = new Map<string, string>();
+  /** How many files a workspace may hold and still be tracked. A field so that a test needn't write that many. */
+  private maxFiles = MAX_FILES;
   private lastGc = new Map<string, number>();
   /** Per workspace: earlier states something still compares with (keep). */
   private kept = new Map<string, readonly string[]>();
@@ -247,9 +251,10 @@ export class WorkspaceSnapshots {
   /**
    * The workspace's files now, as a tree id in its shadow store. Files git can't take in (locked, or a nested
    * repository with no commit) stay as they were in the last one. `whole`: that is a failure instead, for whoever
-   * may not take an unread file for an unchanged one.
+   * may not take an unread file for an unchanged one. `trial`: a workspace that turns out to hold too many files
+   * isn't noted as one that is skipped from then on: whoever only tries decides nothing for those who measure.
    */
-  snapshot(cwd: string, { whole = false } = {}): Promise<string> {
+  snapshot(cwd: string, { whole = false, trial = false } = {}): Promise<string> {
     return this.serial(cwd, async () => {
       const why = this.skipReason(cwd);
       if (why) throw new Error(`not tracked: ${why}`);
@@ -277,9 +282,9 @@ export class WorkspaceSnapshots {
         if (whole) throw error;
       });
       const files = Number((await run(["ls-files", "--cached", "-z"], env)).split("\0").filter(Boolean).length);
-      if (files > MAX_FILES) {
-        this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${MAX_FILES.toLocaleString()} files`);
-        throw new Error(`not tracked: over ${MAX_FILES} files`);
+      if (files > this.maxFiles) {
+        if (!trial) this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${this.maxFiles.toLocaleString()} files`);
+        throw new Error(`not tracked: over ${this.maxFiles} files`);
       }
       return (await run(["write-tree"], env)).trim();
     });

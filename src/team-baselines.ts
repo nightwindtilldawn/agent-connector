@@ -200,7 +200,12 @@ export function trackedFiles(folder: string, repository: string, ms = SCAN_LIMIT
  * The submodules of a folder of a repository's checkout, by their path from the folder: the entries of its index that
  * are a commit of another repository, and those of each submodule that is checked out there, however deep. Read like
  * `trackedFiles`, each from the checkout's own index. A submodule is one whatever is in it: with a commit that holds
- * no file, git lists nothing under it. It throws when an index can't be read, or not all of them in time.
+ * no file, git lists nothing under it.
+ *
+ * Git itself says what each one holds: a submodule that has a .git is asked, however its repository is set up, and
+ * not only one this code would take for a checkout (`checkoutRoot` reads less than git does, on purpose). One without
+ * a .git isn't checked out, and has no index to hold another. It throws when an index can't be read, or not all of
+ * them in time: nothing is left out unsaid.
  */
 export async function submoduleRoots(folder: string, repository: string, ms = SCAN_LIMITS.ms): Promise<string[]> {
   const until = performance.now() + ms;
@@ -217,7 +222,7 @@ export async function submoduleRoots(folder: string, repository: string, ms = SC
         for (const path of links) {
           found.push(of.prefix + path);
           const at = join(of.at, path);
-          if (checkoutRoot(at)) next.push({ at, repository: at, prefix: `${of.prefix}${path}/` });
+          if (existsSync(join(at, ".git"))) next.push({ at, repository: at, prefix: `${of.prefix}${path}/` });
         }
     }
     level = next;
@@ -1156,20 +1161,35 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const key = folderKey(root);
     const line = this.lines.get(key) ?? { tail: Promise.resolve(), next: null };
     this.lines.set(key, line);
-    const mine = line.tail.then(() => this.timed(key, root, () => this.reach(root, key, async () => {})));
-    line.tail = mine.then(
+    // A look that is waiting to begin says as much as a try would, and one try serves all who ask meanwhile.
+    const under = line.next?.then(
       () => {},
       () => {},
     );
+    const shared = under ?? this.tries.get(key);
+    if (shared) return shared;
+    const mine = line.tail
+      .then(() => this.timed(key, root, () => this.reach(root, key, async () => {}, true)))
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => this.tries.delete(key));
+    this.tries.set(key, mine);
+    line.tail = mine;
     await mine;
   }
+
+  /** Per checkout, by its key: the try at a look that is waiting or under way (`tryNow`). */
+  private readonly tries = new Map<string, Promise<void>>();
 
   /**
    * What every look begins with: the folder's snapshot, and the rest of the folder looked through, with the snapshot
    * held while that goes on, since the store may be tidied meanwhile. It fails with which of them stopped it.
+   * `trial`: for a try, which decides nothing about the folder (`WorkspaceSnapshots.snapshot`).
    */
-  private async reach<T>(folder: string, key: string, then: (tree: string, left: Look["left"]) => Promise<T>): Promise<T> {
-    const tree = await this.deps.snapshots.snapshot(folder, { whole: true }).catch((error) => {
+  private async reach<T>(folder: string, key: string, then: (tree: string, left: Look["left"]) => Promise<T>, trial = false): Promise<T> {
+    const tree = await this.deps.snapshots.snapshot(folder, { whole: true, trial }).catch((error) => {
       const said = firstLine(error);
       throw new LookFailure(
         ranOut(error) ? { code: "too-slow", step: "snapshot", ms: SNAPSHOT_MS, folder } : { code: "snapshot-failed", folder, error: said },

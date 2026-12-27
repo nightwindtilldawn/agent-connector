@@ -440,6 +440,59 @@ test("a submodule inside a submodule is the folder's own too, also one whose com
   assert.deepEqual(await submoduleRoots(join(project, "mod"), project), ["inner"]);
   // Where they can't all be read in time, the look fails, and says git was too slow.
   await assert.rejects(submoduleRoots(project, project, 0));
+  // Git says what the outer one holds, however its repository is set up. Two ways git takes and this code's own
+  // reading of a checkout doesn't: a comment after its work tree, and the work tree in the worktree's own config.
+  const mod = join(project, "mod");
+  const config = join(project, ".git/modules/mod/config");
+  const was = readFileSync(config, "utf8");
+  const still = async (how: string) => {
+    assert.equal(git(mod, "rev-parse", "--show-toplevel").toString().trim().toLowerCase(), mod.replaceAll("\\", "/").toLowerCase(), how);
+    assert.equal(checkoutRoot(mod), false, how);
+    const roots = await submoduleRoots(project, project);
+    const through = await scanWatched(project, SCAN_LIMITS, "", await trackedFiles(project, project), { submodules: roots });
+    assert.ok("found" in through, how);
+    assert.deepEqual([roots, through.found.has("mod/inner/.env"), through.nested], [["mod", "mod/inner"], true, []], how);
+  };
+  writeFileSync(config, was.replace(/^(\s*worktree = .*)$/m, "$1 # where it is checked out"));
+  assert.notEqual(readFileSync(config, "utf8"), was);
+  await still("a comment after core.worktree");
+  writeFileSync(config, was);
+  const tree = git(mod, "config", "core.worktree").toString().trim();
+  git(mod, "config", "extensions.worktreeConfig", "true");
+  git(mod, "config", "--worktree", "core.worktree", tree);
+  git(mod, "config", "--local", "--unset", "core.worktree");
+  assert.doesNotMatch(readFileSync(config, "utf8"), /worktree = /);
+  await still("core.worktree in config.worktree");
+});
+
+test("the worktrees of a submodule's own repository are left out of the submodule's snapshot", async (t) => {
+  const { root, project } = nested(t);
+  const mod = join(project, "mod");
+  git(mod, "worktree", "add", "-q", "side", "-b", "side");
+  // Git names that repository's main worktree by its folder under the project's .git, which has no .git in it.
+  assert.match(git(mod, "worktree", "list", "--porcelain").toString().split("\n")[0], /\.git\/modules\/mod$/);
+  assert.deepEqual(await nestedWorktrees(mod), ["side"]);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  const held = async () => (await snapshots.paths(mod, await snapshots.snapshot(mod, { whole: true }))).sort();
+  assert.deepEqual(await held(), ["lib.txt"]);
+});
+
+test("a snapshot that is only tried notes nothing of a workspace with too many files, and one that measures does", async (t) => {
+  const root = folder(t, "ac-team-trial-snapshot-");
+  const project = join(root, "project");
+  mkdirSync(project);
+  for (const name of ["a.txt", "b.txt", "c.txt"]) put(project, name);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  (snapshots as unknown as { maxFiles: number }).maxFiles = 2;
+  await assert.rejects(snapshots.snapshot(project, { whole: true, trial: true }), /over 2 files/);
+  assert.equal(snapshots.skipReason(project), undefined, "whoever tried decided nothing");
+  // Once it holds fewer, it is measured as any workspace.
+  rmSync(join(project, "c.txt"));
+  assert.match(await snapshots.snapshot(project, { whole: true }), /^[0-9a-f]{40}$/);
+  put(project, "c.txt");
+  put(project, "d.txt");
+  await assert.rejects(snapshots.snapshot(project, { whole: true }), /over 2 files/);
+  assert.equal(snapshots.skipReason(project), "over 2 files");
 });
 
 test("the project's own files that stood where a worktree now is read as deleted, in the snapshot and in the look", async (t) => {
@@ -776,6 +829,19 @@ test("what a plan's card asks of a folder is tried and not kept: no look is coun
   assert.equal(await teamBaselines.suitability(WORKER), null);
   assert.equal(inside.outcomes.size, 1, "it did try");
   assert.deepEqual(kept(), before, "and nothing of it is kept");
+  // Several sessions of one plan that work in the same folder: one try serves them all, and it is a trial.
+  const store = (teamBaselines as unknown as { deps: { snapshots: WorkspaceSnapshots } }).deps.snapshots;
+  const taken: Array<{ whole?: boolean; trial?: boolean } | undefined> = [];
+  const snapshot = store.snapshot.bind(store);
+  store.snapshot = (cwd, options) => {
+    taken.push(options);
+    return snapshot(cwd, options);
+  };
+  inside.outcomes.clear();
+  assert.deepEqual(await Promise.all([1, 2, 3, 4].map(() => teamBaselines.suitability(WORKER))), [null, null, null, null]);
+  assert.deepEqual(taken, [{ whole: true, trial: true }]);
+  store.snapshot = snapshot;
+  assert.deepEqual(kept(), before);
   // A try that fails says why, as a look would, and still keeps nothing.
   inside.outcomes.clear();
   inside.deps.limits = { entries: 1, ms: 10_000 };

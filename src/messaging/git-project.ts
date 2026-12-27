@@ -100,6 +100,11 @@ export function repositoryOf(dir: string): string | null {
   return attempt(() => standing(dir))?.repository ?? null;
 }
 
+/** A folder that is itself a repository's Git folder (a HEAD, objects and refs), or null. */
+export function repositoryAt(dir: string): string | null {
+  return attempt(() => repositoryFolder(dir)) === true ? dir : null;
+}
+
 /** A folder as a checkout's root (`checkoutRoot`): its repository's Git folder, and whether it is a linked worktree of it. Null for any other folder. */
 function standing(dir: string): { linked: boolean; repository: string } | null {
   const git = join(dir, ".git");
