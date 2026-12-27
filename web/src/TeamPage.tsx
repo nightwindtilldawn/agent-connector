@@ -1501,10 +1501,12 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
         return (
           <li key={t.id}>
             <span className="team-task-title">{t.title}</span>
-            <Badge tone={at.tone}>{at.label}</Badge>
-            <PressButton size="sm" variant="quiet" aria-label={`Open “${t.title}”`} subject={t.id} onPress={() => seeTask(t.id)}>
-              Open
-            </PressButton>
+            <Actions align="end">
+              <Badge tone={at.tone}>{at.label}</Badge>
+              <PressButton size="sm" variant="quiet" aria-label={`Open “${t.title}”`} subject={t.id} onPress={() => seeTask(t.id)}>
+                Open
+              </PressButton>
+            </Actions>
           </li>
         );
       })}
