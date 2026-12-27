@@ -765,12 +765,15 @@ export class Workstreams {
   /** Every checkout verified since the last look was saved, by root: by that look, a preview or a refused write alike. */
   private glimpsed = new Map<string, Glimpse>();
   private lastActivity?: { key: string; page: WorkstreamActivity };
+  private readonly earlierTables: boolean;
 
   constructor(db: Db, deps: WorkstreamDeps) {
     this.db = db;
     this.deps = deps;
     this.audit = new AuditLog(db);
     this.clock = deps.clock ?? Date.now;
+    // A ledger opened partway through the original Workstreams upgrades predates migration 32.
+    this.earlierTables = !!this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'");
   }
 
   /** Read by the owner on demand, even for a project that has since been removed or registered again.
@@ -778,8 +781,10 @@ export class Workstreams {
   earlier(): EarlierDecisions {
     this.db.exec("BEGIN");
     try {
+      const revision = this.revision();
+      if (!this.earlierTables) return { revision, items: [], policies: [], publications: [], suppressions: [] };
       return {
-        revision: this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision,
+        revision,
         items: this.all(`SELECT i.receipt,coalesce(r.root,i.incarnation) project,r.generation,
           coalesce(p.session,a.session) session,coalesce(p.provider,a.provider) provider,p.label,w.name,
           coalesce(a.stream,p.stream) stream,p.state proposal,p.expires,a.origin,
@@ -1400,7 +1405,7 @@ export class Workstreams {
     switch (action) {
       case "resolve-earlier": {
         const { receipt, decision } = a;
-        if (typeof receipt !== "string" || !receipt || (decision !== "close" && decision !== "detach" && decision !== "reset"))
+        if (!this.earlierTables || typeof receipt !== "string" || !receipt || (decision !== "close" && decision !== "detach" && decision !== "reset"))
           throw invalid("Choose a decision from Earlier decisions.");
         return (revision, _at, confirm) => {
           // No old caller grant survives restart. Close as expired, never approve or infer a decline.
@@ -1499,7 +1504,7 @@ export class Workstreams {
           // Its position, its tasks, its sessions and their matches stay as they are, to be read under Archived and
           // restored. Storage suspends its bindings with it (migration 29): an archived workstream matches nothing new.
           if (
-            this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'") &&
+            this.earlierTables &&
             this.one(
               "SELECT 1 FROM initiative_associations WHERE stream=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND state='pending'",
               id,
@@ -2081,8 +2086,10 @@ export class Workstreams {
   private view(): WorkstreamsSnapshot {
     // Only probe for history. Ordinary project registration creates an empty root, as it did in schema 32.
     const { revision, earlier } = this.one<{ revision: number; earlier: number }>(
-      `SELECT revision, EXISTS(SELECT 1 FROM initiative_incarnations UNION ALL SELECT 1 FROM initiative_intake
-       UNION ALL SELECT 1 FROM initiative_suppression UNION ALL SELECT 1 FROM initiative_publications) earlier FROM workstream_revision`,
+      this.earlierTables
+        ? `SELECT revision, EXISTS(SELECT 1 FROM initiative_incarnations UNION ALL SELECT 1 FROM initiative_intake
+           UNION ALL SELECT 1 FROM initiative_suppression UNION ALL SELECT 1 FROM initiative_publications) earlier FROM workstream_revision`
+        : "SELECT revision, 0 earlier FROM workstream_revision",
     )!;
     return {
       schema: WORKSTREAMS_SCHEMA,

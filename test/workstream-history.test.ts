@@ -191,6 +191,18 @@ test("earlier records can be read and resolved after restart without a live gran
   again.close();
 });
 
+test("opening a ledger before migration 32 needs no history tables and accepts no decisions", () => {
+  const db = openDb(
+    ":memory:",
+    MIGRATIONS.filter((m) => m.version <= 29),
+  );
+  const ws = new Workstreams(db, { sessions: () => "unknown", projects: { contactProject: () => null } });
+  assert.equal(ws.snapshot().hasEarlierDecisions, undefined);
+  assert.deepEqual(ws.earlier(), { revision: 0, items: [], policies: [], publications: [], suppressions: [] });
+  assert.throws(() => ws.apply({ action: "resolve-earlier", decision: "close", receipt: "missing", preview: true, expectedRevision: 0 }), { code: "invalid" });
+  db.close();
+});
+
 test("an ordinary project registration alone never shows the earlier decisions entry", () => {
   const db = openDb(":memory:");
   const ws = new Workstreams(db, { sessions: () => "unknown", projects: { contactProject: () => null } });
