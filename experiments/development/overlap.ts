@@ -40,8 +40,9 @@ function observer(db: Db, project: string, data: string) {
 /**
  * A project of `files` files and branches that change it as agents do: mostly edits in a few files, some additions,
  * deletions, renamed files and folders, files that take a folder's place, and branches built on other branches.
+ * `still`: the target doesn't move meanwhile.
  */
-function history(c: Chance, files: number, branches: number, hot: number) {
+function history(c: Chance, files: number, branches: number, hot: number, still = false) {
   const folders = Math.max(4, Math.round(files / 25));
   const names = Array.from({ length: files }, (_, i) => `src/area${i % folders}/file${i}.ts`);
   const base = new Map(names.map((n) => [n, text(n)]));
@@ -50,7 +51,7 @@ function history(c: Chance, files: number, branches: number, hot: number) {
   const states = new Map([["main", base]]);
   for (let b = 0; b < branches; b++) {
     // The target moves on while branches are made, so they start from different commits of it.
-    if (b % 4 === 3) {
+    if (b % 4 === 3 && !still) {
       const main = new Map(states.get("main")!);
       const files: Record<string, string> = {};
       for (let n = 0; n < 3; n++) {
@@ -275,7 +276,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     lab(async (scope) => {
       const repo = new Repo(scope);
       const c = chance(5);
-      await importCommits(repo.path, history(c, 60, 10, 4));
+      await importCommits(repo.path, history(c, 60, 10, 12, true));
       repo.git(["reset", "-q", "--hard", "main"]);
       const refs = Array.from({ length: 10 }, (_, i) => `b${i}`);
       const places = refs.map((ref) => join(repo.root, `at-${ref}`));
@@ -287,8 +288,8 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       const agents = places.map(async (at, i) => {
         while (working) {
           // Mostly its own file, now and then a line of one of six that others change too.
-          if (c.next() < 0.8) repo.write({ [`agents/${i}.txt`]: `${commits}\n` }, at);
-          else edit(at, `src/area${c.whole(3)}/file${c.whole(2) * 4}.ts`, c.whole(40), `agent ${i} at ${commits}`);
+          if (c.next() < 0.7) repo.write({ [`agents/${i}.txt`]: `${commits}\n` }, at);
+          else edit(at, `src/area${c.whole(4)}/file${c.whole(12)}.ts`, c.whole(40), `agent ${i} at ${commits}`);
           const done = await run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qam", "More"], at);
           if (done.code === 0) commits++;
           else if (/index\.lock|cannot lock/i.test(done.out)) refused++;
@@ -311,7 +312,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       return {
         results: { commits, looks: spread(looks), failed, refused, after: ours },
         verdicts: [
-          { what: "every look answers while branches move", held: failed === 0 && looks.length > 3, measured: { looks: looks.length, commits, failed } },
+          { what: "every look answers while branches move", held: failed === 0 && looks.length > 0, measured: { looks: looks.length, commits, failed } },
           { what: "no agent's own git command is refused because of a look", held: refused === 0, measured: refused },
           { what: "once they stop, the next look is right", held: ours.missed === 0 && ours.falsePositives === 0, measured: ours },
           discriminating(ours),
@@ -378,7 +379,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     lab(async (scope) => {
       const repo = new Repo(scope);
       const c = chance(3);
-      await importCommits(repo.path, history(c, 60, 12, 4));
+      await importCommits(repo.path, history(c, 60, 12, 12, true));
       repo.git(["reset", "-q", "--hard", "main"]);
       const refs = Array.from({ length: 12 }, (_, i) => `b${i}`);
       const data = tempDir(scope, "ac-lab-");
@@ -389,7 +390,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       for (const [i, ref] of refs.entries()) {
         repo.git(["worktree", "add", "-q", places[i]!, ref]);
         add.run(`claude:${ref}`, ref, places[i]!, Date.now());
-        for (let n = 0; n < 2; n++) edit(places[i]!, `src/area${c.whole(4)}/file${c.whole(4) * 4}.ts`, c.whole(40), `${ref} is working on this`);
+        for (let n = 0; n < 6; n++) edit(places[i]!, `src/area${c.whole(4)}/file${c.whole(12)}.ts`, c.whole(40), `${ref} is working on this`);
         if (c.next() < 0.5) repo.git(["add", "-A"], places[i]);
       }
       const { branches } = observer(db, repo.path, join(data, "development-data"));

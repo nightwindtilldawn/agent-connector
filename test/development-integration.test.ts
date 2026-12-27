@@ -1,0 +1,298 @@
+// Integrations (src/development/integration.ts) on real Git repositories and with real commands: the order, a conflict
+// that holds back only what needs it, whose failure it is, when a result goes stale, resolutions, and a restart.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { runCommand, type Runner } from "../src/development/command.ts";
+import type { CheckCommand, IntegrationView } from "../src/development/types.ts";
+import { lines } from "./development-repo.ts";
+import { development } from "./development-world.ts";
+
+const ALPHA = "claude:alpha";
+const BETA = "codex:beta";
+const LEAD = "claude:lead";
+
+/** Passes when each named file says one of what is allowed: `node check.mjs`. */
+const CHECK = `import { existsSync, readFileSync } from "node:fs";
+const read = (f) => (existsSync(f) ? readFileSync(f, "utf8").trim() : "");
+const [a, b] = [read("a.flag"), read("b.flag")];
+if (read("broken.flag")) { console.error("not ok 1 - broken by itself"); process.exit(1); }
+if (a && b) { console.error("not ok 2 - a and b don't go together"); process.exit(1); }
+console.log("ok");
+`;
+const check = (command = "node check.mjs", id = "test"): CheckCommand => ({ id, label: "Tests", command, minutes: 2 });
+
+async function world(t: TestContext, settings: { checks?: CheckCommand[]; setup?: CheckCommand | null } = {}, run?: Runner) {
+  const w = development(t, { files: { "check.mjs": CHECK, "src/a.txt": lines(), "src/b.txt": lines() }, settings: { checks: [check()], ...settings }, run });
+  /** A branch with its worktree, registered by a session and reported complete. */
+  const finished = async (ref: string, files: Record<string, string | null>, session = `claude:${ref}`, more: { needs?: string[]; from?: string } = {}) => {
+    const at = w.repo.branch(ref, files, more.from ?? "main");
+    await w.branches.register(w.caller(session), { branch: ref, needs: more.needs ?? [] });
+    await w.branches.complete(w.caller(session), ref, w.repo.head(ref));
+    return at;
+  };
+  const integrate = async (refs: string[] | null = null): Promise<IntegrationView> => {
+    const { id } = await w.integrations.start(w.repo.path, refs);
+    await w.integrations.settled(w.repo.path);
+    return w.integrations.view(id)!;
+  };
+  return { ...w, finished, integrate };
+}
+const outcomes = (v: IntegrationView) => v.inputs.map((i) => `${i.ref} ${i.outcome}`);
+
+test("finished branches are combined in the order they build on each other, and nothing of the project moves", async (t) => {
+  const w = await world(t);
+  await w.finished("ui", { "ui.txt": "ui\n" }, ALPHA, { needs: ["api"] });
+  await w.finished("api", { "api.txt": lines(), "more.txt": lines() }, BETA);
+  w.repo.branch("not-finished", { "other.txt": "x\n" });
+  const before = w.repo.fingerprint();
+  const v = await w.integrate();
+  assert.deepEqual([v.state, v.stale, outcomes(v)], ["passed", null, ["api merged", "ui merged"]]);
+  assert.match(v.inputs[0]!.why, /another builds on it/);
+  // The combination is what merging them by hand gives.
+  const by = w.repo.branch("by-hand", null);
+  w.repo.git(["merge", "-q", "--no-edit", "api"], by);
+  w.repo.git(["merge", "-q", "--no-edit", "ui"], by);
+  assert.equal(v.tree, w.repo.git(["rev-parse", "by-hand^{tree}"]));
+  assert.deepEqual(
+    v.results.map((r) => [r.check, r.tree, r.passed]),
+    [["test", v.tree, true]],
+  );
+  w.repo.git(["worktree", "remove", "--force", by]);
+  w.repo.git(["branch", "-D", "by-hand"]);
+  assert.deepEqual(readdirSync(w.folder), [], "its checkouts are gone");
+  assert.throws(() => w.repo.git(["cat-file", "-e", v.commit!]), "the project has none of its commits");
+  assert.notEqual(before, "");
+});
+
+test("an integration writes no file of the project or its checkouts", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "one.txt": "1\n" });
+  await w.finished("two", { "two.txt": "2\n" });
+  const before = w.repo.fingerprint();
+  assert.equal((await w.integrate()).state, "passed");
+  assert.equal(w.repo.fingerprint(), before);
+});
+
+test("a branch that conflicts is left out with what builds on it, and the rest goes on", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "src/a.txt": lines({ 5: "one" }) });
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }), "two.txt": "2\n" });
+  await w.finished("on-two", { "on-two.txt": "x\n" }, "claude:on-two", { needs: ["two"] });
+  await w.finished("apart", { "apart.txt": "x\n" });
+  const v = await w.integrate();
+  assert.deepEqual([v.state, outcomes(v).sort()], ["conflict", ["apart merged", "on-two waiting", "one merged", "two conflict"]]);
+  const two = v.inputs.find((i) => i.ref === "two")!;
+  assert.deepEqual([two.against, two.conflicts], ["one", [{ path: "src/a.txt", kind: "contents" }]]);
+  assert.deepEqual(
+    v.results.map((r) => [[...r.of].sort(), r.passed]),
+    [[["apart", "one"], true]],
+    "what went in was checked",
+  );
+  assert.equal(w.notices.waiting(w.repo.path, "claude:apart"), 0);
+});
+
+test("whose failure it is: the target's, one branch's, or two that only fail together", async (t) => {
+  await t.test("the target's own", async (t) => {
+    const w = await world(t);
+    w.repo.commit({ "broken.flag": "x\n" }, "Main breaks");
+    await w.finished("one", { "one.txt": "1\n" });
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.failures], ["passed", [{ check: "test", cause: "target", refs: [] }]], "none of them is to blame");
+  });
+  await t.test("one branch's own", async (t) => {
+    const w = await world(t);
+    await w.finished("good", { "a.flag": "1\n" });
+    await w.finished("bad", { "broken.flag": "1\n" }, BETA);
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.failures], ["failed", [{ check: "test", cause: "branch", refs: ["bad"] }]]);
+    assert.deepEqual([w.notices.waiting(w.repo.path, BETA), w.notices.waiting(w.repo.path, "claude:good")], [1, 0]);
+    assert.match(v.results.find((r) => r.of.includes("bad"))!.tail, /broken by itself/);
+  });
+  await t.test("two together", async (t) => {
+    const w = await world(t);
+    w.leads(LEAD);
+    await w.finished("a", { "a.flag": "1\n" }, ALPHA);
+    await w.finished("b", { "b.flag": "1\n" }, BETA);
+    for (const n of [1, 2, 3]) await w.finished(`apart${n}`, { [`apart${n}.txt`]: "x\n" });
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.failures.map((f) => [f.cause, [...f.refs].sort()])], ["failed", [["together", ["a", "b"]]]]);
+    const waiting = [ALPHA, BETA, LEAD, "claude:apart1"].map((s) => w.notices.waiting(w.repo.path, s));
+    assert.deepEqual(waiting, [1, 1, 1, 0]);
+    const trees = v.results.filter((r) => r.passed !== null).map((r) => r.tree);
+    assert.ok(trees.length <= 12, `${trees.length} runs for five branches`);
+  });
+  await t.test("two of them, each by itself", async (t) => {
+    const w = await world(t);
+    await w.finished("bad", { "broken.flag": "1\n" });
+    await w.finished("fine", { "fine.txt": "1\n" });
+    await w.finished("base", { "base.txt": "1\n" });
+    // Its failure is its own, though it can't be tried without what it builds on.
+    await w.finished("on-base", { "a.flag": "1\n", "b.flag": "1\n" }, BETA, { needs: ["base"] });
+    const v = await w.integrate();
+    assert.deepEqual(v.failures.map((f) => [f.cause, ...f.refs].join(" ")).sort(), ["branch bad", "branch on-base"]);
+  });
+});
+
+test("a check that fails once and passes on the same tree is flaky, and nobody's fault", async (t) => {
+  let runs = 0;
+  const w = await world(t, {}, async (command, options) =>
+    ++runs === 1 ? { passed: false, exit: 1, ms: 5, tail: "timed out" } : runCommand(command, options),
+  );
+  await w.finished("one", { "one.txt": "1\n" });
+  const v = await w.integrate();
+  assert.deepEqual([v.state, v.failures, v.results.map((r) => r.passed)], ["passed", [{ check: "test", cause: "flaky", refs: [] }], [false, true]]);
+});
+
+test("a result is stale once a branch, the target or a check changes, and the same commits aren't checked twice", async (t) => {
+  const w = await world(t);
+  const at = await w.finished("one", { "one.txt": "1\n" });
+  const first = await w.integrate();
+  assert.equal((await w.integrate()).id, first.id, "nothing changed: the answer is there");
+  w.repo.commit({ "one.txt": "2\n" }, "More", at);
+  await w.look();
+  assert.equal(w.integrations.view(first.id)!.stale, "one moved on");
+  assert.throws(() => w.db.prepare("UPDATE development_integrations SET stale = NULL").run(), /keeps its result/);
+  const second = await w.integrate(["one"]);
+  assert.notEqual(second.id, first.id);
+  w.repo.commit({ "main.txt": "x\n" }, "Main moves on");
+  await w.look();
+  assert.equal(w.integrations.view(second.id)!.stale, "main moved on");
+  const third = await w.integrate(["one"]);
+  w.projects.save(w.repo.path, { ...w.projects.of(w.repo.path), checks: [check("node check.mjs --again")] }, w.projects.of(w.repo.path).revision);
+  await w.look();
+  assert.match(w.integrations.view(third.id)!.stale!, /checks/);
+});
+
+test("a check that passed on a tree isn't run on that tree again", async (t) => {
+  const ran: string[] = [];
+  const w = await world(t, {}, async (command, options) => {
+    ran.push(command);
+    return runCommand(command, options);
+  });
+  await w.finished("one", { "one.txt": "1\n" });
+  await w.integrate();
+  // Another commit with the same files: another integration, the same tree.
+  w.repo.git(["commit", "-q", "--amend", "-m", "Said better"], join(w.repo.root, "worktrees", "one"));
+  const v = await w.integrate(["one"]);
+  assert.deepEqual([v.state, v.results.map((r) => r.reused), ran.length], ["passed", [true], 1]);
+});
+
+test("a conflict is settled by a commit the owner approved, for these commits only", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  const one = await w.finished("one", { "src/a.txt": lines({ 5: "one" }) }, ALPHA);
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  const v = await w.integrate();
+  assert.equal(v.state, "conflict");
+  // BETA settles it in a checkout of its own.
+  const at = w.repo.branch("settled", null, "one");
+  assert.throws(() => w.repo.git(["merge", "two"], at));
+  const commit = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }), "extra.txt": "x\n" }, "One and two", at);
+  await assert.rejects(w.integrations.resolve(w.caller(BETA), v.id, w.repo.head("one")), /both conflicting branches/);
+  await assert.rejects(w.integrations.resolve(w.caller("claude:stranger"), v.id, commit), /proposes a resolution/);
+  const proposed = await w.integrations.resolve(w.caller(BETA), v.id, commit);
+  assert.deepEqual(proposed.files, [
+    { path: "extra.txt", asked: false },
+    { path: "src/a.txt", asked: true },
+  ]);
+  assert.equal((await w.integrate()).id, v.id, "a proposal changes nothing");
+  await assert.rejects(w.integrations.decide(proposed.id, true, w.repo.head("two")), /isn't the commit you were shown/);
+  w.later(1000);
+  await w.integrations.decide(proposed.id, true, commit);
+  await w.integrations.settled(w.repo.path);
+  const [again] = w.integrations.list(w.repo.path);
+  assert.deepEqual([again!.state, outcomes(again!)], ["passed", ["one merged", "two resolved"]]);
+  assert.match(w.integrations.view(v.id)!.stale!, /resolutions changed/);
+  // One of the two moves: the approval was for another commit.
+  w.repo.commit({ "src/a.txt": lines({ 5: "one, later" }) }, "More", one);
+  await w.look();
+  assert.equal(w.integrations.resolutions(w.repo.path)[0]!.state, "stale");
+  assert.throws(() => w.db.prepare("UPDATE development_resolutions SET state = 'approved'").run(), /exact commit/);
+  const later = await w.integrate(["one", "two"]);
+  assert.equal(later.state, "conflict");
+});
+
+test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {
+  let stops = true;
+  const ran: string[] = [];
+  const w = await world(t, { checks: [check(), check("node check.mjs second", "second")] }, async (command, options) => {
+    ran.push(command);
+    if (stops && command.endsWith("second")) return new Promise(() => {}); // the engine is gone before it ends
+    return runCommand(command, options);
+  });
+  await w.finished("one", { "one.txt": "1\n" });
+  const { id } = await w.integrations.start(w.repo.path);
+  while (ran.length < 2) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(readdirSync(w.folder).length, 1);
+  stops = false;
+  const next = w.restart();
+  await next.integrations.recover();
+  assert.deepEqual([next.integrations.view(id)!.state, readdirSync(w.folder)], ["interrupted", []]);
+  const again = await next.integrations.start(w.repo.path);
+  await next.integrations.settled(w.repo.path);
+  const v = next.integrations.view(again.id)!;
+  assert.deepEqual(
+    [v.state, v.results.map((r) => [r.check, r.reused])],
+    [
+      "passed",
+      [
+        ["test", true],
+        ["second", false],
+      ],
+    ],
+  );
+});
+
+test("only one runs at a time, and it stops when its branch moves", async (t) => {
+  const w = await world(t, { checks: [check('node -e "setTimeout(() => {}, 60000)"')] });
+  const at = await w.finished("one", { "one.txt": "1\n" });
+  await w.finished("two", { "two.txt": "1\n" });
+  const first = await w.integrations.start(w.repo.path, ["one"]);
+  await assert.rejects(w.integrations.start(w.repo.path, ["two"]), /is running/);
+  while (!w.integrations.view(first.id)!.commit) await new Promise((r) => setTimeout(r, 20));
+  w.repo.commit({ "one.txt": "2\n" }, "More", at);
+  const began = Date.now();
+  await w.look();
+  await w.integrations.settled(w.repo.path);
+  assert.ok(Date.now() - began < 20_000, "its command was ended");
+  const v = w.integrations.view(first.id)!;
+  assert.deepEqual([v.state, v.stale], ["interrupted", "one moved on"]);
+});
+
+test("a command is ended at its limit with what it started, and its checkout never deletes through a link", async (t) => {
+  const w = await world(t);
+  const kept = join(w.repo.root, "real-modules");
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(join(kept, "keep.txt"), "x");
+  await w.source.prepare();
+  const at = join(w.folder, "linked");
+  await w.source.checkout(w.repo.head("main"), at);
+  symlinkSync(kept, join(at, "node_modules"), "junction");
+  await w.source.discard(at);
+  assert.deepEqual([existsSync(at), readdirSync(kept)], [false, ["keep.txt"]]);
+  const began = Date.now();
+  const ran = await runCommand(`node -e "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' })"`, {
+    cwd: w.repo.path,
+    ms: 1000,
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual([ran.passed, ran.exit], [false, null]);
+  assert.ok(Date.now() - began < 20_000, "nothing it started still holds its output");
+  assert.match(
+    (await runCommand("node -e \"console.log('no'); process.exit(3)\"", { cwd: w.repo.path, ms: 9000, signal: new AbortController().signal })).tail,
+    /no/,
+  );
+});
+
+test("a session starts one only where it leads, or where nobody leads, with its own finished branch", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  await assert.rejects(w.integrations.startAs(w.caller(BETA)), /Report your own branch/);
+  w.leads(LEAD);
+  await assert.rejects(w.integrations.startAs(w.caller(ALPHA)), /Only the session that leads/);
+  const { id } = await w.integrations.startAs(w.caller(LEAD));
+  await w.integrations.settled(w.repo.path);
+  assert.deepEqual([w.integrations.view(id)!.state, w.integrations.view(id)!.by], ["passed", LEAD]);
+});

@@ -584,12 +584,14 @@ export class Branches {
   async complete(caller: AgentCaller, ref: unknown, commit: unknown): Promise<BranchView> {
     const { project, session } = this.admitted(caller);
     const head = typeof ref === "string" && BRANCH_NAME.test(ref) ? await this.deps.source(project).commit(`refs/heads/${ref}`) : null;
+    // Reported right after its last commit: that one is looked at first.
+    if (head && commit === head.commit && this.row(project, String(ref))?.commit_id !== commit) await this.observe(project);
     const row = writeTransaction(this.db, () => {
       this.admitted(caller);
       const row = this.row(project, String(ref));
       if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "Register the branch first.");
       if (commit !== null && head?.commit !== commit) throw new DevelopmentError("stale", "The branch isn't at that commit now.");
-      if (commit !== null && row.commit_id !== commit) throw new DevelopmentError("stale", "That commit hasn't been compared yet. Try again shortly.");
+      if (commit !== null && row.commit_id !== commit) throw new DevelopmentError("stale", "The branch moved while it was looked at. Try again.");
       this.db
         .prepare("UPDATE development_branches SET completed = ?, state = ? WHERE id = ?")
         .run(commit as string | null, commit === null ? "active" : "complete", row.id);

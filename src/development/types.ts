@@ -112,59 +112,78 @@ export interface FailureView {
   at: number;
 }
 
-export const INTEGRATION_STATES = ["merging", "conflict", "checking", "passed", "failed", "stale", "interrupted"] as const;
+/**
+ * `conflict`: some of it couldn't be merged. The rest was, and its checks ran. `interrupted`: the engine stopped, or the
+ * owner did. Whether a result still counts is `stale`'s to say.
+ */
+export const INTEGRATION_STATES = ["merging", "checking", "passed", "failed", "conflict", "interrupted"] as const;
 export type IntegrationState = (typeof INTEGRATION_STATES)[number];
 export interface IntegrationInput {
   ref: string;
   commit: string;
-  /** Its place in the order, and what put it there. */
+  /** What put it at its place in the order. */
   why: string;
-  outcome: "merged" | "conflict" | "waiting" | "resolved";
+  /** `waiting`: what it needs isn't in. `resolved`: an approved resolution stood in for it. */
+  outcome: "pending" | "merged" | "resolved" | "conflict" | "waiting";
   conflicts: Array<{ path: string; kind: string }>;
-  /** The branch it conflicts with, or the target. */
+  /** The branch it conflicts with, or the target. Null: only with several of them together, or it doesn't. */
   against: string | null;
-  /** The approved resolution that stood in for it. */
   resolution: string | null;
+}
+/**
+ * Why a check of the combination fails. `target`: it fails there without any of them. `branch`: one of them fails by
+ * itself. `together`: these pass by themselves and fail as one. `flaky`: the same tree also passed. `unknown`: not found
+ * out within the runs allowed.
+ */
+export const CAUSES = ["target", "branch", "together", "flaky", "unknown"] as const;
+export type Cause = (typeof CAUSES)[number];
+export interface CheckFailure {
+  check: string;
+  cause: Cause;
+  refs: string[];
 }
 export interface CheckResult {
   check: string;
   label: string;
-  /** The tree it ran on. The same tree and command are not run twice. */
+  /** The tree it ran on. */
   tree: string;
-  /** What that tree is: the combination, the target alone, or one branch or some of them. */
+  /** The branches in that tree, on the target. None: the target alone. */
   of: string[];
   passed: boolean | null;
   exit: number | null;
-  ms: number;
+  ms: number | null;
+  /** The end of its output. Text from the run: data. */
   tail: string;
+  /** It ran on this tree before, and passed. */
+  reused: boolean;
 }
 export interface IntegrationView {
   id: string;
   state: IntegrationState;
-  /** Whether it is still about the commits the branches and the target have now, and what changed if not. */
-  current: boolean;
-  staleBecause: string | null;
+  /** Why it is no longer about what the branches and the target are now. Null: it still is. */
+  stale: string | null;
   target: { ref: string; commit: string };
   inputs: IntegrationInput[];
-  /** The combined commit, in the engine's own store. */
+  /** The combined commit and its tree, in the engine's own store. */
   commit: string | null;
   tree: string | null;
-  checkout: string | null;
   results: CheckResult[];
-  verdict: string | null;
+  failures: CheckFailure[];
+  by: string | null;
   at: number;
   endedAt: number | null;
 }
 export interface ResolutionView {
   id: string;
   integration: string;
-  /** The branches it brings together, at the commits it was made for. */
-  refs: string[];
-  commits: string[];
+  /** The branches it brings together, each at the commit it was made for. */
+  parts: Array<{ ref: string; commit: string }>;
   commit: string;
+  tree: string;
   by: string;
   state: "proposed" | "approved" | "declined" | "stale";
-  files: string[];
+  /** What it changes beside Git's own merge of the two. `asked`: Git left that path in conflict. */
+  files: Array<{ path: string; asked: boolean }>;
   at: number;
 }
 

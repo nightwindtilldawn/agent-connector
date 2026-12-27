@@ -7,7 +7,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 
 /** A branch as it is now. */
 export interface Head {
@@ -76,6 +77,14 @@ export interface SourceControl {
   combined(tree: string, parents: readonly string[]): Promise<string>;
   /** Whether `commit` has `ancestor` in its history. */
   contains(commit: string, ancestor: string): Promise<boolean>;
+  /** The files that differ between two trees, for each pair. */
+  differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]>;
+  /** Names a commit in the engine's store, so that it stays there. Null: forgets the name. */
+  keep(name: string, commit: string | null): Promise<void>;
+  /** A checkout of the engine's own, at a path that isn't there yet. */
+  checkout(commit: string, path: string): Promise<void>;
+  /** Removes one of those. What a link in it leads to stays. */
+  discard(path: string): Promise<void>;
 }
 
 /** Merges done side by side. */
@@ -307,7 +316,6 @@ export class GitRepository implements SourceControl {
     return answers;
   }
 
-  /** The files that differ between two trees, for each pair. */
   async differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]> {
     if (!pairs.length) return [];
     const said = await this.own(["diff-tree", "--stdin", "-r", "--no-renames", "--name-status", "-z"], {
@@ -417,6 +425,22 @@ export class GitRepository implements SourceControl {
       () => true,
       () => false,
     );
+  }
+
+  async keep(name: string, commit: string | null): Promise<void> {
+    const ref = `refs/agent-connector/${name}`;
+    await this.own(commit ? ["update-ref", ref, commit] : ["update-ref", "-d", ref]);
+  }
+
+  async checkout(commit: string, path: string): Promise<void> {
+    mkdirSync(dirname(path), { recursive: true });
+    await this.own(["worktree", "add", "-q", "--detach", path, commit], { ms: 5 * GIT_MS });
+  }
+
+  async discard(path: string): Promise<void> {
+    // Never `git worktree remove --force`: it deletes through a junction, such as a linked node_modules. This unlinks one.
+    await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await this.own(["worktree", "prune"]);
   }
 
   /** The engine's store on disk, in bytes, without the objects it borrows. */

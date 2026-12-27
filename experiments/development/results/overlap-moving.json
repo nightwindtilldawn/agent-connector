@@ -12,7 +12,7 @@
       "held": false,
       "measured": {
         "looks": 3,
-        "commits": 366,
+        "commits": 47,
         "failed": 0
       }
     },
@@ -26,30 +26,35 @@
       "held": true,
       "measured": {
         "all": 45,
-        "truth": 45,
-        "said": 45,
+        "truth": 20,
+        "said": 20,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
         "recall": 1
       }
+    },
+    {
+      "what": "the history has both answers in it (between 15% and 85% conflict)",
+      "held": true,
+      "measured": "20 of 45"
     }
   ],
   "results": {
     "moving": {
-      "commits": 366,
+      "commits": 47,
       "looks": {
         "n": 3,
-        "median": 4665.8,
-        "p95": 5243.8,
-        "max": 5243.8
+        "median": 3609,
+        "p95": 5178.7,
+        "max": 5178.7
       },
       "failed": 0,
       "refused": 0,
       "after": {
         "all": 45,
-        "truth": 45,
-        "said": 45,
+        "truth": 20,
+        "said": 20,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,

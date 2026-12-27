@@ -12,8 +12,8 @@
       "held": true,
       "measured": {
         "all": 66,
-        "truth": 65,
-        "said": 65,
+        "truth": 27,
+        "said": 27,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
@@ -21,16 +21,21 @@
       }
     },
     {
+      "what": "the history has both answers in it (between 15% and 85% conflict)",
+      "held": true,
+      "measured": "27 of 66"
+    },
+    {
       "what": "commits alone would have missed some (the baseline)",
       "held": true,
       "measured": {
         "all": 66,
-        "truth": 65,
-        "said": 23,
+        "truth": 27,
+        "said": 18,
         "falsePositives": 0,
-        "missed": 42,
+        "missed": 9,
         "precision": 1,
-        "recall": 0.354
+        "recall": 0.667
       }
     },
     {
@@ -41,11 +46,11 @@
   ],
   "results": {
     "work": {
-      "ms": 7599.2,
+      "ms": 4490.4,
       "beforeTheCommit": {
         "all": 66,
-        "truth": 65,
-        "said": 65,
+        "truth": 27,
+        "said": 27,
         "falsePositives": 0,
         "missed": 0,
         "precision": 1,
@@ -53,12 +58,12 @@
       },
       "fromCommitsAlone": {
         "all": 66,
-        "truth": 65,
-        "said": 23,
+        "truth": 27,
+        "said": 18,
         "falsePositives": 0,
-        "missed": 42,
+        "missed": 9,
         "precision": 1,
-        "recall": 0.354
+        "recall": 0.667
       }
     }
   }

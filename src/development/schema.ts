@@ -79,18 +79,27 @@ export function developmentSchema(db: Db): void {
 
     CREATE TABLE development_integrations (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, key TEXT NOT NULL, -- the digest of what it was made from
-      state TEXT NOT NULL CHECK (state IN ('merging', 'conflict', 'checking', 'passed', 'failed', 'stale', 'interrupted')),
+      state TEXT NOT NULL CHECK (state IN ('merging', 'checking', 'passed', 'failed', 'conflict', 'interrupted')),
       target TEXT NOT NULL, target_commit TEXT NOT NULL, inputs TEXT NOT NULL CHECK (json_type(inputs) = 'array'),
-      commit_id TEXT, tree TEXT, checkout TEXT, stale TEXT, verdict TEXT, engine TEXT NOT NULL, -- the engine run that works on it
-      at INTEGER NOT NULL, ended_at INTEGER
+      commit_id TEXT, tree TEXT, failures TEXT NOT NULL DEFAULT '[]' CHECK (json_type(failures) = 'array'),
+      stale TEXT, engine TEXT NOT NULL, -- the engine run that works on it
+      by_session TEXT, at INTEGER NOT NULL, ended_at INTEGER,
+      CHECK ((state IN ('merging', 'checking')) = (ended_at IS NULL)), CHECK (state <> 'passed' OR commit_id IS NOT NULL)
     ) WITHOUT ROWID;
     CREATE INDEX development_integrations_project ON development_integrations(project, at);
-    -- A command's result on a tree. The same tree and command say the same, so a result can serve a later integration.
+    CREATE UNIQUE INDEX development_integrations_one ON development_integrations(project) WHERE ended_at IS NULL;
+    -- What a result was about never changes, and one that went stale never counts again.
+    CREATE TRIGGER development_integrations_fixed BEFORE UPDATE ON development_integrations
+      WHEN NEW.key IS NOT OLD.key OR NEW.target_commit IS NOT OLD.target_commit OR (OLD.stale IS NOT NULL AND NEW.stale IS NOT OLD.stale)
+        OR (OLD.ended_at IS NOT NULL AND (NEW.state IS NOT OLD.state OR NEW.commit_id IS NOT OLD.commit_id OR NEW.failures IS NOT OLD.failures))
+      BEGIN SELECT RAISE(ABORT, 'A finished integration keeps its result.'); END;
     CREATE TABLE development_checks (
-      integration TEXT NOT NULL REFERENCES development_integrations(id), seq INTEGER NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL, command TEXT NOT NULL,
+      integration TEXT NOT NULL REFERENCES development_integrations(id), seq INTEGER NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL,
+      command TEXT NOT NULL, -- the digest of the setup and the check
       tree TEXT NOT NULL, parts TEXT NOT NULL CHECK (json_type(parts) = 'array'), passed INTEGER CHECK (passed IN (0, 1)), code INTEGER,
-      ms INTEGER, tail TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY (integration, seq)
+      ms INTEGER, tail TEXT NOT NULL DEFAULT '', reused INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (integration, seq)
     ) WITHOUT ROWID;
+    CREATE INDEX development_checks_tree ON development_checks(tree, command, passed);
     -- A commit that brings branches together which conflict. It counts only with the owner's approval, for these commits.
     CREATE TABLE development_resolutions (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, integration TEXT NOT NULL REFERENCES development_integrations(id),
