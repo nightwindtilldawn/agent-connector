@@ -1340,15 +1340,21 @@ test("contact: a selection never bypasses disabled messaging or a denied directi
 });
 
 test("Messages offers Send Again only where the engine takes it: for a wake-up it says where that is handled instead", async () => {
-  // Were there another sender of the engine's own, the page's sentence about team runs might not be true of it.
-  assert.deepEqual(ENGINE_SENDERS, ["team-wakes"]);
+  // Were there another sender of the engine's own, the page would need a sentence that is true of it.
+  assert.deepEqual(ENGINE_SENDERS, ["team-wakes", "development"]);
   const t = setup();
   t.alpha.integration.tools = ["send_message"];
   const wake = t.messenger.engineSender("team-wakes");
+  const notice = t.messenger.engineSender("development");
+  const says = {
+    engine: /for a team run\. .*Needs you.* on the project(&#x27;|')s Team page\./,
+    development: /about a branch or its checks\. .*Development on the project/,
+  };
   const senders = {
     session: (key: string) => t.send(A1, toB2, "Please review it.", { key }),
     user: (key: string) => t.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: key, to: toB2, text: "Please review it." }),
     engine: (key: string) => wake({ key, to: toB2, text: "There is work waiting for this session." }),
+    development: (key: string) => notice({ key, to: toB2, text: "There is something about your branch." }),
   };
   const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
   try {
@@ -1371,8 +1377,8 @@ test("Messages offers Send Again only where the engine takes it: for a wake-up i
         const html = renderToStaticMarkup(createElement(MessageDetails, { m, rows, name: () => "Someone", mobileFeedback: null }));
         const taken = (await t.messenger.sendAgain(sent.id, about)).state !== "denied";
         assert.equal(/>Send Again</.test(html), taken, `${about}: the button is there exactly if the engine takes it`);
-        assert.equal(taken, sender !== "engine", about);
-        assert.equal(/for a team run\. .*Needs you.* on the project(&#x27;|')s Team page\./.test(html), sender === "engine", about);
+        assert.equal(taken, !(sender in says), about);
+        for (const [by, words] of Object.entries(says)) assert.equal(words.test(html), sender === by, `${about}: what it says of ${by}`);
       }
   } finally {
     await vite.close();

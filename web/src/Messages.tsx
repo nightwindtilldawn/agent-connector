@@ -654,8 +654,10 @@ export function MessageDetails({
   const exchangeHeading = useRef<HTMLHeadingElement>(null);
   const longBody = !!m.text && (m.text.length > 600 || m.text.split("\n").length > 8);
   const undelivered = m.state === "failed" || m.state === "uncertain";
-  // The engine's own messages are its team wake-ups. It sends none of them again on request (Messenger.sendRequest).
+  // The engine's own messages are its team wake-ups and its notices about branches and checks. It sends none of them
+  // again on request (Messenger.sendRequest): each says where it is handled instead.
   const byEngine = !("agent" in m.from) && m.from.kind === "system";
+  const aboutBranch = !("agent" in m.from) && m.from.component === "development";
   const canAttemptAgain = undelivered && m.text !== null && !byEngine;
   return (
     <div ref={keepMessagePosition} className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
@@ -694,7 +696,9 @@ export function MessageDetails({
         )}
         {undelivered && byEngine && (
           <p className="msg-note">
-            Agent Connector sent this for a team run. If it needs anything from you, that is under “Needs you” on the project's Team page.
+            {aboutBranch
+              ? "Agent Connector sent this about a branch or its checks. What it is about is under Development on the project's Team page, and the session is told there again."
+              : "Agent Connector sent this for a team run. If it needs anything from you, that is under “Needs you” on the project's Team page."}
           </p>
         )}
         {canAttemptAgain &&

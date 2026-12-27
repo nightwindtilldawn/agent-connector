@@ -80,7 +80,10 @@ export async function handleMessagingWorkbench(
         ...message,
         ...(message.state === "held" ? messenger.heldInfo(message) : {}),
         resendOriginKnown: message.from.kind !== "agent-session" || !!originIntegration,
-        from: message.from.kind === "agent-session" ? { agent: message.from.agent, sessionId: message.from.sessionId } : { kind: message.from.kind },
+        from:
+          message.from.kind === "agent-session"
+            ? { agent: message.from.agent, sessionId: message.from.sessionId }
+            : { kind: message.from.kind, ...(message.from.kind === "system" && { component: message.from.component }) },
         exchange: details(message.exchangeId),
       }));
     return reply(200, messages);

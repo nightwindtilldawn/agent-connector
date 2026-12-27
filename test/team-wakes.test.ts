@@ -779,7 +779,7 @@ test("storage: one waiting and one outstanding wake-up per recipient, a settled 
 
 test("the engine's own sender is handed out once, by name, and no request can send as Agent Connector", async () => {
   const s = setup();
-  assert.deepEqual([...ENGINE_SENDERS], ["team-wakes"]);
+  assert.deepEqual([...ENGINE_SENDERS], ["team-wakes", "development"]);
   // setup() took it: nothing else gets one, and there is none for another name.
   assert.throws(() => s.messenger.engineSender("team-wakes"), /already taken/);
   assert.throws(() => s.messenger.engineSender("messenger" as never), /Not one of the engine's own senders/);
