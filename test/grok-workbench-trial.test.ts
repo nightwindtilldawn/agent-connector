@@ -433,6 +433,18 @@ for (const check of ["next view", "idle poll"]) {
   });
 }
 
+test("model discovery is desktop-only and rejects stale and selected releases", windows, async (t) => {
+  const f = await setup(t, "owner");
+  const browser = await f.pairedBrowser();
+  const route = launch + "/models";
+  const [view] = (await f.request(launch)).releaseLists;
+  const body = { revision: view.revision, id: view.selected };
+  assert.equal((await browser(route, body)).status, 403);
+  await f.request(route, { ...body, revision: "stale" }, 409);
+  await f.request(route, body, 409);
+  assert.equal((await f.request(launch)).releaseLists[0].selected, view.selected);
+});
+
 test("duration changes require a desktop owner", windows, async (t) => {
   const f = await setup(t, "owner");
   const path = launch + "/limits";

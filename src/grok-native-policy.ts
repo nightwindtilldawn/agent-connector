@@ -49,6 +49,13 @@ const account = z
   .string()
   .max(128)
   .regex(/^[A-Za-z0-9_-]+(?:\|[A-Za-z0-9_-]+)?$/);
+// Cursor's unified client also offers models from other providers. Accept concrete
+// client IDs only, never a routing alias, option, path, or custom model destination.
+export const clientModel = z
+  .string()
+  .max(100)
+  .regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/)
+  .refine((value) => !/(?:^|[.-])(?:auto|default|latest)(?:[.-]|$)/.test(value));
 export const releaseInput = z.strictObject({
   installation: localPath,
   home: localPath,
@@ -58,11 +65,14 @@ export const releaseInput = z.strictObject({
     .regex(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/)
     .max(64),
   build: hash,
-  model: z
-    .string()
-    .regex(/^grok-[a-z0-9]+(?:[.-][a-z0-9]+)*$/)
-    .max(100)
-    .refine((m) => m !== "grok-auto"),
+  // Keep earlier catalog entries readable. Discovery and new setup reject routing aliases.
+  model: clientModel.or(
+    z
+      .string()
+      .max(100)
+      .regex(/^grok-[a-z0-9]+(?:[.-][a-z0-9]+)*$/)
+      .refine((m) => m !== "grok-auto"),
+  ),
   account,
   tenant: principal,
   expires: z.number().int().positive(),

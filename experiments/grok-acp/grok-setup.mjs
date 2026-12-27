@@ -3,7 +3,7 @@
 //   node experiments/grok-acp/grok-setup.mjs check     show the folders and what is ready. Changes nothing but the folders
 //   node experiments/grok-acp/grok-setup.mjs login     your private sign-in, kept in a folder of its own
 //   node experiments/grok-acp/grok-setup.mjs models    list the models the signed-in account offers. No model request
-//   node experiments/grok-acp/grok-setup.mjs review [owner] [coding] [collaboration] [team] [--workspace <folder>] [--reconciled]
+//   node experiments/grok-acp/grok-setup.mjs review [owner] [coding] [collaboration] [team] [--model <id>] [--workspace <folder>] [--reconciled]
 //                                                      record your review of the session types. Agent Connector must be closed
 //
 // It selects no release, trusts nothing, changes no billing setting and starts no session: those stay in
@@ -29,12 +29,13 @@ function stop(reason, code = 1) {
   process.exit(code);
 }
 if (process.platform !== "win32") stop("this setup is for Windows.");
-const VALUED = ["--workspace", "--client"];
+const VALUED = ["--workspace", "--client", "--model"];
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
 const { config } = await source("config.ts");
 const { GROK_BUILD } = await source("grok-managed.ts");
-const { trialConfig } = await source("grok-native-policy.ts");
+const { modelCost }=await source("grok-model-info.ts");
+const { trialConfig, clientModel } = await source("grok-native-policy.ts");
 const { grokPolicy } = await source("grok-policy.ts");
 const { plainGrokProfile, separateGrokFolders } = await source("grok-installed.ts");
 
@@ -214,12 +215,14 @@ async function begin({ ask, askUntil, rule }) {
   console.log("  valid until: " + new Date(principal.expires).toLocaleString());
   if ((await ask("Is this your own account? Type yes:")).toLowerCase() !== "yes") stop("the account was not confirmed. Nothing was recorded.");
 
-  const model =
-    (await askUntil(
-      "\nModel, exactly as the models command listed it. Enter for grok-4.7:",
-      (a) => a === "" || (/^grok-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(a) && a !== "grok-auto" && a.length <= 40),
-      "A name like grok-4.7, as listed, of at most 40 characters. grok-auto is not accepted.",
-    )) || "grok-4.7";
+  const suggested=flag("--model");
+  const validModel = value => value && value.length<=40 && clientModel.safeParse(value).success;
+  if(args.includes("--model") && (!validModel(suggested) || args.filter(a=>a==="--model").length!==1)) stop("Choose one exact model ID from the models command.");
+  const model = (await askUntil(
+    "\nModel ID from the models command. Enter for " + (suggested ?? "grok-4.7") + ":",
+    a => a === "" || validModel(a),
+    "Use an exact account model ID of at most 40 characters. Automatic routing is unavailable.",
+  )) || suggested || "grok-4.7";
   return {
     binding: { installation: CLIENT, home: HOME, workspace: WORKSPACE, version: GROK_BUILD.version, build: clientBuild, model, account: principal.account, tenant },
     firstExchange:
@@ -237,6 +240,7 @@ async function begin({ ask, askUntil, rule }) {
 function covers({ binding: { model }, until }) {
   console.log("  client:      Grok Build " + GROK_BUILD.version + " at " + CLIENT);
   console.log("  model:       " + model);
+  console.log("  billing:     " + modelCost(model));
   console.log("  workspace:   " + WORKSPACE);
   console.log("  valid until: " + until);
   console.log("\nFor every session type:");

@@ -12,6 +12,10 @@
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
+import { modelCost, modelName } from "../../src/grok-model-info.ts";
+import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
+import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
+import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
@@ -39,6 +43,7 @@ import {
   Confirm,
   CopyField,
   Disclosure,
+  Dialog,
   FieldMessage,
   FolderField,
   Footnote,
@@ -46,7 +51,6 @@ import {
   Notice,
   NumberField,
   Segmented,
-  Select,
   SettingRow,
   SettingsGroup,
   StatusItem,
@@ -367,7 +371,9 @@ export function SettingsDialog({
               {section === "billing" && <BillingSettings ref={guard} />}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-              {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
+              {section === "agents" && (
+                <Agents guard={guard} changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={(key) => leave(() => onOpenSession(key))} />
+              )}
             </div>
           </SettingsHeaderSlot.Provider>
         </div>
@@ -670,16 +676,18 @@ const TRUST: Record<NonNullable<HookStatus["trust"]>, [DotTone, string]> = {
 };
 
 /**
- * Every agent, one card each, the same layout; only what each supports. Entering the page reads every agent's
+ * Each agent has one pane. Hidden panes retain their drafts. Entering the page reads every agent's
  * state; the refresh button in the header reads it again. A refresh only replaces what the engine reports: what
  * is being typed on a card (a workspace folder, review limits) stays.
  */
 function Agents({
+  guard,
   changes,
   hooks,
   setHooks,
   onOpenSession,
 }: {
+  guard: RefObject<LeaveGuard | null>;
   changes: EventTarget;
   hooks: Hooks | null;
   setHooks: (h: Hooks) => void;
@@ -771,7 +779,7 @@ function Agents({
     />
   );
   const otherClients = (
-    <>
+    <Disclosure summary="Setup instructions">
       <p>
         For a Team review, quit Agent Connector and run this from its project folder. Replace the folder with your project workspace, then restart the app after
         review.
@@ -779,118 +787,91 @@ function Agents({
       <CopyField label="Team review" value={'node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\\path\\to\\workspace"'} />
 
       <CardHelp>Grok CLI and Grok Bot sessions and usage are read automatically. These clients are read-only.</CardHelp>
-    </>
+    </Disclosure>
   );
   const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
-  return (
-    <div className="ui-page">
-      <PageRefresh
-        label="Refresh agent status"
-        busy={checking}
-        disabled={selecting}
-        refresh={refresh}
-        progress="Checking agents…"
-        done="Agent status updated."
-      />
-      <Footnote intro>
-        Approval requests can show here as well as in the agent; the first answer counts. Agent Connector never approves anything itself, and each agent's own
-        permission rules stay as they are.
-      </Footnote>
-      {problem && (
-        <Notice tone="danger" title="Status not updated">
-          {problem}
-        </Notice>
-      )}
-
-      <AgentCard
-        agent="claude"
-        name="Claude Code"
-        warn={hookState(claude)[0] === "warning"}
-        states={
-          <>
-            {hookState(claude)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(claude)[1]} />}
-            <StatusItem tone={claudePlugin[0]} label="Reply plugin" value={claudePlugin[1]} />
-          </>
-        }
-        approvals={<HookSwitch agent="claude" name="Claude Code" status={claude ?? null} onChange={setHooks} />}
-        can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
-        details={
-          <>
-            <p>Approval requests come through a hook in Claude Code's settings. Off, Claude Code asks only in its terminal.</p>
-            {claude?.settings && <CopyField label="Settings file" value={claude.settings} />}
-            <p>
-              Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
-            </p>
-            {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
-          </>
-        }
-      />
-
-      <ApiAgentCard />
-
-      <AgentCard
-        agent="codex"
-        name="Codex"
-        warn={hookState(codex)[0] === "warning" || codexTrust?.[0] === "warning"}
-        states={
-          <>
-            {hookState(codex)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(codex)[1]} />}
-            {codexTrust && <StatusItem tone={codexTrust[0]} label="Hook trust in Codex" value={codexTrust[1]} />}
-            <StatusItem tone="success" label="Questions and replies" value="Always on" />
-          </>
-        }
-        notice={
-          codexTrust?.[0] === "warning" ? (
+  const antigravity = (l: LauncherView) => (l.integration ?? l.id) === "antigravity-acp";
+  const anti = releases.find((r) => r.provider.startsWith("Antigravity"));
+  const others = launchers.filter((l) => !grok(l) && !antigravity(l));
+  const panes = [
+    {
+      id: "claude",
+      title: "Claude Code",
+      content: (
+        <AgentCard
+          agent="claude"
+          name="Claude Code"
+          warn={hookState(claude)[0] === "warning"}
+          states={
             <>
-              {codex?.trust === "modified" ? "The hook changed since you trusted it" : "Codex hasn't been told to trust the hook"}, so Codex skips it and its
-              requests don't show here. In Codex, open a chat, click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>.
+              {hookState(claude)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(claude)[1]} />}
+              <StatusItem tone={claudePlugin[0]} label="Reply plugin" value={claudePlugin[1]} />
             </>
-          ) : undefined
-        }
-        approvals={<HookSwitch agent="codex" name="Codex" status={codex ?? null} onChange={setHooks} />}
-        can={["Sessions and usage", "Permission requests (app and CLI)", "Questions", "Replies"]}
-        details={
-          <>
-            <p>
-              Approval requests come through a hook in Codex's hooks file. Codex runs a hook only once you trust it: in Codex, click{" "}
-              <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose
-              approvals go to another reviewer is never held here.
-            </p>
-            {codex?.settings && <CopyField label="Hooks file" value={codex.settings} />}
-            <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
-          </>
-        }
-      />
-
-      <AgentCard
-        agent="deepseek"
-        name="DeepSeek Harness"
-        warn={dsh[0] === "warning"}
-        states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
-        approvalsNote="A running plugin can show questions and permission requests. Replies are disabled in every billing mode."
-        can={["Sessions and balance", "Permission requests and questions (plugin)"]}
-        details={
-          <>
-            <p>
-              This checks the Connector plugin on disk. Harness updates are separate. Session activity cannot confirm which plugin version Harness loaded. Check
-              the marked entry and file permissions before reinstalling a missing or different plugin.
-            </p>
-            {integrations && (
+          }
+          status={"Reply plugin · " + claudePlugin[1]}
+          hook={{ agent: "claude", status: claude, onChange: setHooks }}
+          can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
+          details={
+            <>
+              <p>Approval requests come through a hook in Claude Code's settings. Off, Claude Code asks only in its terminal.</p>
+              {claude?.settings && <CopyField label="Settings file" value={claude.settings} />}
+              <p>
+                Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
+              </p>
+              {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
+              <ApiAgentCard />{" "}
+            </>
+          }
+        />
+      ),
+    },
+    {
+      id: "codex",
+      title: "Codex",
+      content: (
+        <AgentCard
+          agent="codex"
+          name="Codex"
+          warn={hookState(codex)[0] === "warning" || codexTrust?.[0] === "warning"}
+          states={
+            <>
+              {hookState(codex)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(codex)[1]} />}
+              {codexTrust && <StatusItem tone={codexTrust[0]} label="Hook trust in Codex" value={codexTrust[1]} />}
+              <StatusItem tone="success" label="Questions and replies" value="Always on" />
+            </>
+          }
+          notice={
+            codexTrust?.[0] === "warning" ? (
               <>
-                <p>
-                  Connector build {integrations.deepseekPlugin.expected ?? "unknown"} · Configured build {integrations.deepseekPlugin.configured ?? "unknown"}
-                </p>
-                <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
-                <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
+                {codex?.trust === "modified" ? "The hook changed since you trusted it" : "Codex hasn't been told to trust the hook"}, so Codex skips it and its
+                requests don't show here. In Codex, open a chat, click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>.
               </>
-            )}
-          </>
-        }
-      />
-
-      {grokRelease ? (
+            ) : undefined
+          }
+          status={"Approval hook · " + hookState(codex)[1]}
+          hook={{ agent: "codex", status: codex, onChange: setHooks }}
+          can={["Sessions and usage", "Permission requests (app and CLI)", "Questions", "Replies"]}
+          details={
+            <>
+              <p>
+                Approval requests come through a hook in Codex's hooks file. Codex runs a hook only once you trust it: in Codex, click{" "}
+                <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose
+                approvals go to another reviewer is never held here.
+              </p>
+              {codex?.settings && <CopyField label="Hooks file" value={codex.settings} />}
+              <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
+            </>
+          }
+        />
+      ),
+    },
+    {
+      id: "grok",
+      title: "Grok Build",
+      content: grokRelease ? (
         <NativeReleasePicker
+          agent="grok"
           runningHelper={runningHelper}
           releases={grokRelease}
           launcher={launchers.find((l) => grok(l) && l.native)}
@@ -911,18 +892,103 @@ function Agents({
         <AgentCard
           agent="grok"
           name="Grok Build"
+          status="History only"
           states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
           can={["Sessions and usage (read-only)"]}
           details={launchers.some(grok) ? launchers.filter(grok).map(launch) : undefined}
         />
+      ),
+    },
+    {
+      id: "deepseek",
+      title: "DeepSeek",
+      content: (
+        <AgentCard
+          agent="deepseek"
+          name="DeepSeek"
+          status={"Plugin · " + dsh[1]}
+          warn={dsh[0] === "warning"}
+          states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
+          approvalsNote="A running plugin can show questions and permission requests. Replies are disabled in every billing mode."
+          can={["Sessions and balance", "Permission requests and questions (plugin)"]}
+          details={
+            <>
+              <p>
+                This checks the Connector plugin on disk. Harness updates are separate. Session activity cannot confirm which plugin version Harness loaded.
+                Check the marked entry and file permissions before reinstalling a missing or different plugin.
+              </p>
+              {integrations && (
+                <>
+                  <p>
+                    Connector build {integrations.deepseekPlugin.expected ?? "unknown"} · Configured build {integrations.deepseekPlugin.configured ?? "unknown"}
+                  </p>
+                  <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
+                  <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
+                </>
+              )}
+            </>
+          }
+        />
+      ),
+    },
+    {
+      id: "antigravity",
+      title: "Antigravity",
+      content: anti ? (
+        <NativeReleasePicker
+          agent="antigravity"
+          releases={anti}
+          launcher={launchers.find(antigravity)}
+          busy={selecting}
+          setBusy={setSelecting}
+          onChanged={loadLaunchers}
+        >
+          {launchers.filter(antigravity).map(launch)}
+        </NativeReleasePicker>
+      ) : (
+        <AgentPage
+          agent="antigravity"
+          title="Antigravity"
+          status="History only"
+          details={<>Desktop activity is read from local history.{launchers.filter(antigravity).map(launch)}</>}
+        />
+      ),
+    },
+    {
+      id: "muse",
+      title: "Muse",
+      content: <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />,
+    },
+    ...releases
+      .filter((r) => r !== anti && r !== grokRelease)
+      .map((r) => ({
+        id: r.provider,
+        title: r.provider,
+        content: <NativeReleasePicker agent={r.provider} releases={r} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />,
+      })),
+    ...others.map((l) => ({
+      id: l.id,
+      title: l.name,
+      content: <AgentPage agent={l.id} title={l.name} status={l.session?.state ?? "Not connected"} details={launch(l)} />,
+    })),
+  ];
+  return (
+    <AgentWorkspace guard={guard} panes={panes} refreshing={checking}>
+      <PageRefresh
+        label="Refresh agent status"
+        busy={checking}
+        disabled={selecting}
+        refresh={refresh}
+        progress="Checking agents…"
+        done="Agent status updated."
+      />
+
+      {problem && (
+        <Notice tone="danger" title="Status not updated">
+          {problem}
+        </Notice>
       )}
-      {releases
-        .filter((list) => list !== grokRelease)
-        .map((list) => (
-          <NativeReleasePicker key={list.provider} releases={list} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />
-        ))}
-      {launchers.filter((l) => !grok(l)).map(launch)}
-    </div>
+    </AgentWorkspace>
   );
 }
 
@@ -939,14 +1005,8 @@ function useReleaseClock(deadlines: number[]) {
   return now;
 }
 
-const nativeModes = {
-  team: "Team",
-  owner: "Owner conversation",
-  collaboration: "Agent collaboration",
-  coding: "Coding with approval",
-} as const;
-
 function NativeReleasePicker({
+  agent,
   runningHelper,
   children,
   details,
@@ -956,6 +1016,7 @@ function NativeReleasePicker({
   setBusy,
   onChanged,
 }: {
+  agent: string;
   children?: ReactNode;
   details?: ReactNode;
   runningHelper?: boolean;
@@ -969,15 +1030,19 @@ function NativeReleasePicker({
   const hasModes = choices.some((c) => c.mode);
   const releaseLabel = (c: NativeReleaseView["choices"][number]) =>
     (hasModes ? (c.mode ? nativeModes[c.mode] : "Single trial") + " · " : "") + c.version + " · " + c.model;
-  const [draft, setDraft] = useState<{ revision: string; id: string }>();
+  const [draft, setDraft] = useState<Draft>();
   const [failure, setFailure] = useState("");
   const now = useReleaseClock(choices.map((c) => c.expires));
   const ready = (c: NativeReleaseView["choices"][number]) => c.qualified && Number.isSafeInteger(c.expires) && c.expires > now;
-  const chosen = choices.find((c) => c.id === (selected ?? (draft?.revision === revision ? draft.id : undefined)));
+  const choice = resolveChoice(releases, ready, draft);
+  const { chosen } = choice;
+  const [review, setReview] = useState<string>();
+  useAgentDraft(agent, !!draft && draft.revision === revision && selected === null);
   const available = !releases.error && choices.some(ready);
   async function apply(id: string | null) {
     if (busy || (id !== null && (mismatch || !chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
     setBusy(true);
+    setReview(undefined);
     setFailure("");
     try {
       await api.selectRelease(revision, id);
@@ -1017,93 +1082,106 @@ function NativeReleasePicker({
       setBusy(false);
     }
   };
-  const controls = (
-    <>
-      <CardHelp>
-        {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
-        {startup ? "Only Team supports automatic startup. Other selections reset on restart." : "Selection resets when the engine restarts."} Trust and billing
-        each require separate approval.
-      </CardHelp>
-      <CardSection>
-        {releases.error && <Notice tone="warning">{releases.error}</Notice>}
-        {selected === null && !available && (
-          <CardHelp>
-            Awaiting independent qualification. An independent operator must verify the installation, model, sign-in and workspace together and record the
-            result in <code>{releases.catalog ?? "native-releases.json"}</code>. Restart the engine to load qualified releases.
-          </CardHelp>
-        )}
-        {enabled && !selected && (
-          <Notice tone="info">
-            Automatic startup is set for{" "}
-            {target ? (
-              <bdi>
-                {releaseLabel(target)} · {target.account} · {target.tenant} · {target.workspace}
-              </bdi>
+
+  let startupSetting: ReactNode;
+  if (startup) {
+    const id = startup.integration + "-startup";
+    const subject = JSON.stringify([revision, consent, startup.binding, enabled, unknownStartup, duration?.sessionMs]);
+    const canEnable =
+      activeTeam &&
+      !!duration &&
+      !!launcher?.profile?.consented &&
+      !!consent &&
+      !!startup.binding &&
+      chosen?.mode === "team" &&
+      ready(chosen) &&
+      !releases.error;
+
+    const help = unknownStartup
+      ? "Check the saved decision before restarting."
+      : enabled
+        ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
+        : canEnable
+          ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
+          : "To start a fresh Team session, finish Team setup in Integration details.";
+
+    startupSetting = (
+      <Confirm
+        label="Start with Agent Connector"
+        subject={subject}
+        disabled={busy || !canEnable || enabled || unknownStartup}
+        trigger={(ask, ref) => (
+          <SettingRow id={id} label="Start with Agent Connector" help={help}>
+            {unknownStartup ? (
+              <Button subject={subject} variant="secondary" disabled={busy} onClick={() => setStartup(false)}>
+                Turn off automatic startup
+              </Button>
             ) : (
-              "an unavailable release"
+              <Switch
+                ref={ref}
+                subject={subject}
+                checked={enabled}
+                state
+                labelledBy={id}
+                describedBy={id + "-help"}
+                disabled={busy || (!enabled && !canEnable)}
+                onChange={(on) => (on ? ask() : void setStartup(false))}
+              />
             )}
-            . Turn it off before choosing another release.
-          </Notice>
+          </SettingRow>
         )}
-        {selected === null && choices.length > 0 && (
-          <Select
-            label={hasModes ? "Session, release and model" : "Release and model"}
-            value={chosen?.id ?? ""}
-            disabled={busy || !available || unknownStartup}
-            onChange={(e) => setDraft({ revision, id: e.target.value })}
-          >
-            <option value="">Choose a release…</option>
-            {choices
-              .filter((c) => !startup || ready(c))
-              .map((c) => (
-                <option key={c.id} value={c.id} disabled={!ready(c) || (enabled && c.id !== startup?.target)}>
-                  {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
-                  {ready(c) ? "" : " (unavailable)"}
-                </option>
-              ))}
-          </Select>
-        )}
-        {chosen && (
+        confirmLabel="Allow future starts"
+        question={
           <>
-            <StatusList>
-              <StatusItem
-                tone={ready(chosen) ? "success" : "warning"}
-                label={releaseLabel(chosen)}
-                value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
-              />
-              <StatusItem
-                tone="neutral"
-                label="Native account"
-                value={
-                  <bdi>
-                    {chosen.account} · {chosen.tenant}
-                  </bdi>
-                }
-              />
-            </StatusList>
-            <Disclosure summary="Release details">
-              <CopyField label="Installation" value={chosen.installation} />
-              <CopyField label="Build" value={chosen.build} />
-            </Disclosure>
-            <CopyField label="Workspace" value={chosen.workspace} />
-            {chosen.mode && (
-              <Notice tone="warning">
-                Each message can incur additional charges.{" "}
-                {chosen.mode === "team"
-                  ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
-                  : chosen.mode === "collaboration"
-                    ? "Approved agents can start billable turns and receive replies."
-                    : chosen.mode === "coding"
-                      ? "Review each file request. The client still has your Windows account’s access."
-                      : "Only you can send messages."}
-              </Notice>
-            )}
+            Allow a new Team session every time the desktop engine starts until the review expires?{" "}
+            {chosen && (
+              <bdi>
+                {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
+              </bdi>
+            )}{" "}
+            {chosen && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns.
+            Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
           </>
-        )}
-        {selected !== null && !chosen && (
-          <FieldMessage tone="warning">The selected release is unavailable. Remove the selection before choosing another.</FieldMessage>
-        )}
-        <Actions>
+        }
+        onConfirm={() => setStartup(true)}
+      />
+    );
+  }
+  const selectionKey = JSON.stringify([revision, selected, chosen?.id, enabled, startup?.target]);
+  const disabled = busy || mismatch || !chosen || !ready(chosen) || !available;
+  const open = launcher?.session?.state === "open";
+  const title = agent === "antigravity" ? "Antigravity" : provider;
+  return (
+    <AgentPage
+      agent={agent}
+      title={title}
+      connected={open}
+      warn={!!startup?.warning || unknownStartup || !!releases.error}
+      status={
+        (open
+          ? activeTeam
+            ? "Team connected"
+            : "Connected"
+          : launcher?.session?.state === "starting"
+            ? "Starting…"
+            : runningHelper
+              ? "Offline helper only"
+              : "Not connected") + (chosen ? " · " + chosen.tenant : "")
+      }
+      fields={
+        <ReleaseFields
+          key={JSON.stringify([revision, selected])}
+          agent={agent}
+          releases={releases}
+          choice={choice}
+          disabled={busy || unknownStartup || !!releases.error}
+          setBusy={setBusy}
+          change={setDraft}
+        />
+      }
+      footer={
+        <>
+          <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
           {selected !== null ? (
             <Confirm
               key={revision}
@@ -1118,143 +1196,103 @@ function NativeReleasePicker({
               onConfirm={() => apply(null)}
             />
           ) : (
-            available && (
-              <Button busy={busy} disabled={mismatch || !chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
-                Select release
+            <Actions>
+              <Button
+                disabled={busy || !draft}
+                onClick={() => {
+                  setDraft(undefined);
+                  setFailure("");
+                }}
+              >
+                Cancel
               </Button>
-            )
+              <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
+                Save changes
+              </Button>
+            </Actions>
           )}
-        </Actions>
-        {!startup && failure && <Notice tone="danger">{failure}</Notice>}
-      </CardSection>
-      {children}
+        </>
+      }
+      details={
+        <>
+          <CardHelp>Trust and billing each require separate approval. Selecting a model doesn’t open a session.</CardHelp>
+          {chosen && (
+            <>
+              <CopyField label="Account" value={chosen.account} />
+              <CopyField label="Workspace" value={chosen.workspace} />
+              <CopyField label="Model ID" value={chosen.model} />
+              <CopyField label={"Installation · " + chosen.version} value={chosen.installation} />
+              <CopyField label="Build" value={chosen.build} />
+              <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
+            </>
+          )}
+          {!available && (
+            <CardHelp>
+              Awaiting independent qualification. Verify the installation, model, sign-in and workspace together in{" "}
+              <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
+            </CardHelp>
+          )}
+          {startup && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
+          {children}
+          {activeTeam && (
+            <CardHelp>
+              Enable Provider Managed and trust Team to allow automatic startup. Each session needs its own roles. Changing billing or limits turns startup off.
+            </CardHelp>
+          )}
+          {details}
+        </>
+      }
+    >
+      {startupSetting}
+      {failure && <Notice tone="danger">{failure}</Notice>}
+      {releases.error && <Notice tone="warning">{releases.error}</Notice>}
       {startup?.warning && <Notice tone="warning">{startup.warning}</Notice>}
-    </>
-  );
-  if (details && !startup)
-    return (
-      <AgentCard
-        agent="grok"
-        name={provider}
-        states={<StatusItem tone="neutral" label="Release" value={selected ? "Selected" : "Off"} />}
-        can={["Sessions and usage"]}
-        details={
-          <>
-            {controls}
-            {details}
-          </>
-        }
-      />
-    );
-  if (startup) {
-    const id = startup.integration + "-startup";
-    const subject = JSON.stringify([revision, consent, startup.binding, enabled, unknownStartup, duration?.sessionMs]);
-    const canEnable =
-      activeTeam &&
-      !!duration &&
-      !!launcher?.profile?.consented &&
-      !!consent &&
-      !!startup.binding &&
-      chosen?.mode === "team" &&
-      ready(chosen) &&
-      !releases.error;
-    const open = launcher?.session?.state === "open";
-    const help = unknownStartup
-      ? "Check the saved decision before restarting."
-      : enabled
-        ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
-        : canEnable
-          ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
-          : "To start a fresh Team session, finish Team setup in Integration details.";
-    return (
-      <AgentCard
-        agent={startup.integration}
-        name={provider}
-        can={["Messaging", "Plans", "Team leader, worker and reviewer"]}
-        warn={!!startup.warning || unknownStartup || !!releases.error}
-        states={
-          <StatusItem
-            label="Hosted session"
-            tone={open ? "success" : "neutral"}
-            value={
-              open
-                ? activeTeam
-                  ? "Team connected"
-                  : "Connected"
-                : launcher?.session?.state === "starting"
-                  ? "Starting…"
-                  : runningHelper
-                    ? "Offline helper only"
-                    : "Not connected"
-            }
-          />
-        }
-        setting={
-          <Confirm
-            label="Start with Agent Connector"
-            subject={subject}
-            disabled={busy || !canEnable || enabled || unknownStartup}
-            trigger={(ask, ref) => (
-              <SettingRow id={id} label="Start with Agent Connector" help={help}>
-                {unknownStartup ? (
-                  <Button subject={subject} variant="secondary" disabled={busy} onClick={() => setStartup(false)}>
-                    Turn off automatic startup
-                  </Button>
-                ) : (
-                  <Switch
-                    ref={ref}
-                    subject={subject}
-                    checked={enabled}
-                    state
-                    labelledBy={id}
-                    describedBy={id + "-help"}
-                    disabled={busy || (!enabled && !canEnable)}
-                    onChange={(on) => (on ? ask() : void setStartup(false))}
-                  />
-                )}
-              </SettingRow>
+      {enabled && !selected && (
+        <CardHelp>Startup is set for {target ? modelName(target.model) : "an unavailable release"}. Turn it off before changing setups.</CardHelp>
+      )}
+      {selected !== null && !chosen && <FieldMessage tone="warning">The selected release is unavailable. Remove it before choosing another.</FieldMessage>}
+      {chosen && (
+        <Dialog
+          title="Review setup"
+          open={review === selectionKey}
+          onClose={() => setReview(undefined)}
+          footer={
+            <Actions>
+              <Button onClick={() => setReview(undefined)}>Cancel</Button>
+              <Button variant="primary" subject={selectionKey} disabled={disabled} onClick={() => void apply(chosen.id)}>
+                Save changes
+              </Button>
+            </Actions>
+          }
+        >
+          <div className="agent-report">
+            <strong>
+              {modelName(chosen.model)} · {chosen.mode ? nativeModes[chosen.mode] : "Single trial"}
+            </strong>
+            <bdi>
+              {chosen.account} · {chosen.tenant}
+            </bdi>
+            <bdi>{chosen.workspace}</bdi>
+            <bdi>
+              {chosen.installation} · {chosen.version} · {chosen.model}
+            </bdi>
+            {chosen.mode && (
+              <Notice tone="warning">
+                {startup ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
+                {chosen.mode === "team"
+                  ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
+                  : chosen.mode === "collaboration"
+                    ? "Approved agents can start billable turns and receive replies."
+                    : chosen.mode === "coding"
+                      ? "Review each file request. The client still has your Windows account’s access."
+                      : "Only you can send messages."}
+              </Notice>
             )}
-            confirmLabel="Allow future starts"
-            question={
-              <>
-                Allow a new Team session every time the desktop engine starts until the review expires?{" "}
-                {chosen && (
-                  <bdi>
-                    {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
-                  </bdi>
-                )}{" "}
-                Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns. Connector cannot cap charges.
-                Previous tasks, roles and conversations are never resumed.
-              </>
-            }
-            onConfirm={() => setStartup(true)}
-          />
-        }
-        feedback={failure && <Notice tone="danger">{failure}</Notice>}
-        details={
-          <>
-            <StatusList>
-              <StatusItem
-                label="Team"
-                tone={activeTeam && open ? "success" : "neutral"}
-                value={activeTeam && open ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
-              />
-            </StatusList>
-            {controls}
-            <p>
-              Enable Provider Managed and trust Team before turning on automatic startup. Each new session needs its own Team roles. Changes to billing or
-              session limits turn off automatic startup.
-            </p>
-            {details}
-          </>
-        }
-      />
-    );
-  }
-  return (
-    <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
-      {controls}
-    </Card>
+            <CardHelp>This selects the reviewed setup. It doesn’t start a session, change billing, assign roles or turn on startup.</CardHelp>
+          </div>
+        </Dialog>
+      )}
+    </AgentPage>
   );
 }
 
@@ -1734,81 +1772,83 @@ function LauncherCard({
             : "The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed."}
         </Notice>
       )}
-      <CardSection>
-        <form
-          className="ui-form-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (open) {
-              if (session.key) onOpenSession(session.key);
-              return;
-            }
-            if (native || locked || recovery || starting || !workspace.trim()) return;
-            void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
-          }}
-        >
-          {!native && (
-            <FolderField
-              label={profile ? "Folder used as a label" : "Workspace folder"}
-              name="workspace"
-              placeholder="Full path, such as D:\work\project"
-              value={folder}
-              onChange={(event) => setWorkspace(event.target.value)}
-              readOnly={open}
-              disabled={busy !== null || starting}
-            />
-          )}
-          <Actions>
-            {native && !open ? (
-              <Confirm
-                key={profile?.revision + (locked ? "-locked" : "-ready")}
-                label={opening ? "Opening…" : "Open hosted session"}
-                disabled={!!locked || busy !== null || !!session}
-                question={
-                  <>
-                    Start {native.model} as{" "}
-                    <bdi>
-                      {native.account} · {native.tenant}
-                    </bdi>
-                    ?{" "}
-                    {native.mode
-                      ? nativeModes[native.mode] +
-                        ". " +
-                        (native.mode === "collaboration" || native.mode === "team" ? "Approved agents can initiate billable turns. " : "") +
-                        "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
-                      : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
-                    Agent Connector cannot cap charges.
-                  </>
-                }
-                confirmLabel="Start session"
-                onConfirm={() => {
-                  if (locked || session || busy || native.expires <= Date.now()) return;
-                  return run("open", () => api.openLaunched(launcher.id, native.workspace, profile?.revision, true));
-                }}
+      <SessionActions visible={!!native && !!session}>
+        <CardSection>
+          <form
+            className="ui-form-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (open) {
+                if (session.key) onOpenSession(session.key);
+                return;
+              }
+              if (native || locked || recovery || starting || !workspace.trim()) return;
+              void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
+            }}
+          >
+            {!native && (
+              <FolderField
+                label={profile ? "Folder used as a label" : "Workspace folder"}
+                name="workspace"
+                placeholder="Full path, such as D:\work\project"
+                value={folder}
+                onChange={(event) => setWorkspace(event.target.value)}
+                readOnly={open}
+                disabled={busy !== null || starting}
               />
-            ) : (
-              <Button
-                type="submit"
-                variant={locked && !open ? "secondary" : "primary"}
-                busy={opening}
-                disabled={!opening && (!!recovery || busy !== null || (!native && !folder.trim()) || (!open && locked))}
-              >
-                {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
-              </Button>
             )}
-            {session && (
-              <Button
-                busy={busy === "close"}
-                disabled={busy !== null && busy !== "close"}
-                onClick={() => void run("close", () => api.closeLaunched(launcher.id))}
-              >
-                {busy === "close" ? "Closing…" : "Close session"}
-              </Button>
-            )}
-          </Actions>
-        </form>
-        {error && <Notice tone="danger">{error}</Notice>}
-      </CardSection>
+            <Actions>
+              {native && !open ? (
+                <Confirm
+                  key={profile?.revision + (locked ? "-locked" : "-ready")}
+                  label={opening ? "Opening…" : "Open hosted session"}
+                  disabled={!!locked || busy !== null || !!session}
+                  question={
+                    <>
+                      {launcher.integration === "grok-acp" && modelCost(native.model)} Start {native.model} as{" "}
+                      <bdi>
+                        {native.account} · {native.tenant}
+                      </bdi>
+                      ?{" "}
+                      {native.mode
+                        ? nativeModes[native.mode] +
+                          ". " +
+                          (native.mode === "collaboration" || native.mode === "team" ? "Approved agents can initiate billable turns. " : "") +
+                          "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
+                        : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
+                      Agent Connector cannot cap charges.
+                    </>
+                  }
+                  confirmLabel="Start session"
+                  onConfirm={() => {
+                    if (locked || session || busy || native.expires <= Date.now()) return;
+                    return run("open", () => api.openLaunched(launcher.id, native.workspace, profile?.revision, true));
+                  }}
+                />
+              ) : (
+                <Button
+                  type="submit"
+                  variant={locked && !open ? "secondary" : "primary"}
+                  busy={opening}
+                  disabled={!opening && (!!recovery || busy !== null || (!native && !folder.trim()) || (!open && locked))}
+                >
+                  {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
+                </Button>
+              )}
+              {session && (
+                <Button
+                  busy={busy === "close"}
+                  disabled={busy !== null && busy !== "close"}
+                  onClick={() => void run("close", () => api.closeLaunched(launcher.id))}
+                >
+                  {busy === "close" ? "Closing…" : "Close session"}
+                </Button>
+              )}
+            </Actions>
+          </form>
+          {error && <Notice tone="danger">{error}</Notice>}
+        </CardSection>
+      </SessionActions>
       {(launcher.limits || launcher.duration) && (
         <CardSection>
           <LauncherLimits key={String((launcher.duration ?? launcher.limits)?.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
@@ -1835,101 +1875,132 @@ function LauncherCard({
   );
 }
 
-/** One agent: its name and status, its states, approvals where it has a switch, what it can do here, and details on request. */
 function AgentCard({
-  setting,
-  feedback,
   agent,
   name,
+  status,
   states,
   warn,
   notice,
-  approvals,
+  hook,
   approvalsNote,
   can,
   details,
 }: {
   agent: string;
   name: string;
+  status: string;
   states: ReactNode;
-  setting?: ReactNode;
-  feedback?: ReactNode;
   warn?: boolean;
   notice?: ReactNode;
-  approvals?: ReactNode;
+  hook?: { agent: "claude" | "codex"; status?: HookStatus; onChange: (h: Hooks) => void };
   approvalsNote?: string;
   can: string[];
   details?: ReactNode;
 }) {
-  const labelId = `agent-${agent}-approvals`;
+  const [draft, setDraft] = useState<{ base: string; enabled: boolean }>();
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const base = JSON.stringify(hook?.status) ?? "";
+  const pending = draft?.base === base ? draft : undefined;
+  const current = !!hook?.status?.installed && !hook.status.outdated;
+  const id = "agent-" + agent + "-approvals";
+  useAgentDraft(agent, !!pending);
+  async function save() {
+    if (!hook || !pending || busy || hook.status?.error) return;
+    setBusy(true);
+    setReview(false);
+    setError("");
+    try {
+      hook.onChange(await api.setHook(hook.agent, pending.enabled));
+      setDraft(undefined);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <Card
+    <AgentPage
+      agent={agent}
       title={name}
-      mark={<AgentLogo agent={agent} size={18} />}
-      status={
-        warn ? (
-          <Badge tone="warning" icon>
-            Needs attention
-          </Badge>
-        ) : undefined
+      status={status}
+      warn={warn}
+      details={
+        <>
+          <StatusList>{states}</StatusList>
+          <CardHelp>{can.join(" · ")}</CardHelp>
+          <CardHelp>Approval requests may appear here and in the agent. The first answer counts. Agent Connector never approves anything itself.</CardHelp>
+          {details}
+        </>
+      }
+      footer={
+        hook && (
+          <>
+            <CardHelp>{pending ? "Unsaved changes" : "Approval settings"}</CardHelp>
+            <Actions>
+              <Button
+                disabled={!pending || busy}
+                onClick={() => {
+                  setDraft(undefined);
+                  setError("");
+                }}
+              >
+                Cancel
+              </Button>
+              <Button variant="primary" busy={busy} disabled={!pending} onClick={() => setReview(true)}>
+                Save changes
+              </Button>
+            </Actions>
+          </>
+        )
       }
     >
-      <StatusList>{states}</StatusList>
       {notice && (
         <Notice tone="warning" live={false}>
           {notice}
         </Notice>
       )}
-      {(setting || approvals) && (
-        <CardSection>
-          {setting ?? (
-            <SettingRow id={labelId} label="Receive approval requests" help="Answer this agent's permission requests in Agent Connector.">
-              {approvals}
-            </SettingRow>
+      {hook && (
+        <SettingRow id={id} label="Receive approval requests" help="Answer this agent’s permission requests in Agent Connector.">
+          {!hook.status ? (
+            <span className="ui-switch-state" role="status">
+              Reading…
+            </span>
+          ) : (
+            <Switch
+              checked={pending?.enabled ?? current}
+              state={hook.status?.error ? "Can't read" : hook.status?.outdated && !pending ? "Update" : true}
+              labelledBy={id}
+              describedBy={id + "-help"}
+              disabled={busy || !!hook.status.error}
+              onChange={(enabled) => {
+                setReview(false);
+                setDraft(enabled === current ? undefined : { base, enabled });
+              }}
+              title={hook.status?.error ?? undefined}
+            />
           )}
-        </CardSection>
+        </SettingRow>
       )}
-      {feedback}
       {approvalsNote && <CardHelp>{approvalsNote}</CardHelp>}
-      <p className="ui-card-meta">
-        <span className="ui-card-meta-label">Here: </span>
-        {can.join(" · ")}
-      </p>
-      {details && <Disclosure summary="Integration details">{details}</Disclosure>}
-    </Card>
-  );
-}
-
-/** Turns an agent's approval hook on or off (Claude Code's settings.json, Codex's hooks.json). */
-function HookSwitch({ agent, name, status, onChange }: { agent: "claude" | "codex"; name: string; status: HookStatus | null; onChange: (h: Hooks) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (!status) return <span className="ui-switch-state">Reading…</span>;
-  const on = status.installed && !status.outdated;
-  const flip = async () => {
-    const enable = !on;
-    setBusy(true);
-    setError(null);
-    try {
-      onChange(await api.setHook(agent, enable));
-    } catch (e) {
-      setError(`Could not change ${name}'s settings: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const label = status.error ? "Can't read" : status.outdated ? "Update" : on ? "On" : "Off";
-  return (
-    <>
-      <Switch
-        checked={on}
-        state={label}
-        labelledBy={`agent-${agent}-approvals`}
-        disabled={busy || !!status.error}
-        onChange={flip}
-        title={status.error ?? (status.outdated ? "Turn on to update the hook" : undefined)}
-      />
       {error && <FieldMessage tone="danger">{error}</FieldMessage>}
-    </>
+      <Dialog
+        title="Review setup"
+        open={review && !!pending}
+        onClose={() => setReview(false)}
+        footer={
+          <Actions>
+            <Button onClick={() => setReview(false)}>Cancel</Button>
+            <Button variant="primary" subject={base} onClick={save}>
+              Save changes
+            </Button>
+          </Actions>
+        }
+      >
+        {pending?.enabled ? "Enable" : "Disable"} the approval hook in {name}? The agent’s own permission rules stay in effect.
+      </Dialog>
+    </AgentPage>
   );
 }

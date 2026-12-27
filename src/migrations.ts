@@ -13,7 +13,7 @@ import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
-import { seedUnverifiedNames } from "./initiative-names.ts";
+import { seedUnverifiedNames } from "./workstream-reservations.ts";
 
 export interface Migration {
   version: number;

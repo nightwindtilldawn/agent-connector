@@ -17,6 +17,9 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
 import { catalogPath, enabledConversations, nativeReleases, selectionId } from "../src/native-releases.ts";
 import { Requests } from "../src/requests.ts";
+import { parseAccountModels } from "../src/grok-models.ts";
+import { grokPolicy } from "../src/grok-policy.ts";
+import { modelGroup, modelName, modelCost } from "../src/grok-model-info.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 import { askAboutTempDrive } from "./temp-drive.ts";
@@ -71,6 +74,81 @@ async function setup(t: TestContext, signIn = "synthetic noncredential marker") 
 }
 
 const modes = ["owner", "collaboration", "coding", "team"] as const;
+
+test("the account menu accepts concrete model names, ignores aliases and keeps billing guidance separate", () => {
+  const output = [
+    "Login not for display",
+    "Available models:",
+    " - default",
+    " * grok-4.7 (default)",
+    " - grok-4.6",
+    " - gpt-5.4",
+    " - composer-2.5",
+    " - claude-opus-4-8",
+    " - gemini-4-neon",
+    " - other-example",
+    " - gpt-5.4",
+    " - --flag",
+    " - grok-auto",
+    " - gpt-latest",
+    " - gpt-5/path",
+    " - not a model",
+  ].join("\r\n");
+  const names = parseAccountModels(output);
+  assert.deepEqual(names, ["grok-4.7", "grok-4.6", "gpt-5.4", "composer-2.5", "claude-opus-4-8", "gemini-4-neon", "other-example"]);
+  assert.deepEqual(names.map(modelGroup), ["grok", "grok", "external", "unknown", "external", "external", "unknown"]);
+  assert.equal(modelName(names[0]), "Grok 4.7");
+  assert.equal(modelName(names[2]), "GPT 5.4");
+  assert.match(modelCost(names[3]), /unverified/);
+  assert.throws(() => parseAccountModels(" - grok-4.7"));
+  assert.throws(() => parseAccountModels("Available models:\n - default"));
+});
+
+test("discovery rechecks the exact review and never selects, grants, or crosses scopes", windows, async (t) => {
+  const f = await setup(t);
+  const preview = await prepareRelease(f.input, "owner");
+  const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "synthetic-" + op }]));
+  await f.record({ ...preview, results, reviewer: "test", firstExchange: "test", reviewedAt: Date.now() - 200 });
+  let reads = 0;
+  const gate = Promise.withResolvers<string[]>();
+  const engine = nativeReleases(f.db, f.registry, config.dataDir, async () => assert.fail("no launch"), undefined, {
+    ...grokPolicy,
+    async listModels(r, _dir, mode, valid) {
+      assert.equal(r.model, f.input.model);
+      assert.equal(mode, "owner");
+      assert.ok(valid());
+      return ++reads === 1 ? ["gpt-5.4"] : gate.promise;
+    },
+  });
+  const { revision } = engine.view();
+  const input = { revision, id: preview.id };
+  for (const invalid of [
+    { ...input, revision: "old" },
+    { ...input, model: "gpt-5.4" },
+    { ...input, id: selectionId(preview.release, "team") },
+    { ...input, id: null },
+  ]) {
+    await assert.rejects(engine.listModels!(invalid));
+  }
+  assert.equal(reads, 0);
+  // The actual installation adapter refuses this fixture's unqualified build.
+  const actual = f.load();
+  await assert.rejects(actual.listModels!({ ...input, revision: actual.revision() }), /Unknown models command/);
+  assert.deepEqual(await engine.listModels!(input), ["gpt-5.4"]);
+  assert.equal(engine.view().selected, null);
+  assert.equal(
+    engine.view().choices.some((c) => c.model === "gpt-5.4"),
+    false,
+  );
+  assert.equal(releaseQualified(f.registry, { ...preview.release, model: "gpt-5.4" }, "owner"), false);
+  const pending = engine.listModels!(input);
+  await assert.rejects(engine.listModels!(input));
+  await assert.rejects(engine.change(input));
+  writeFileSync(f.path, JSON.stringify({ schema: "native-releases/1", releases: [] }));
+  gate.resolve(["gpt-5.4"]);
+  await assert.rejects(pending, /Review changed/);
+  assert.equal(reads, 2);
+});
 for (const mode of modes) {
   test(`${mode} needs an independent review, an enabled selector and separate desktop consent`, windows, async (t) => {
     const f = await setup(t);
