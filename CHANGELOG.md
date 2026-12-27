@@ -984,6 +984,21 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - A failed acceptance check now holds automatic Team completion even after reviewer approval. Workers can submit a corrected proposal for fresh review. Owners see the checks and reviewer summary before deciding.
+- **Stop in Claude Code** checks that the same outer turn and session are still running after the plugin takes
+  the request. It leaves a replacement turn alone, including when its start and the click share a timestamp.
+  Reload the Claude Code plugin to pick up the fix.
+- **Message delivery** no longer stays queued indefinitely on a receipt alone. An unconfirmed handoff becomes
+  uncertain after an hour, with ten extra minutes for plugin channels. Confirmed active waits can continue.
+  Connector checks for late evidence for up to 24 hours from that transition and never resends automatically.
+  The existing text and metadata retention settings still apply.
+- **DeepSeek fork usage** excludes the parent's calls even when the first line arrives separately or Connector
+  restarts mid-read. Historical totals haven't been recalculated. Claude history and run plans now preserve a
+  user's quoted interruption notice as a prompt.
+- **Plugin updates** verify the new DeepSeek module before switching the configuration and pruning old copies.
+  Relay setup checks both clients first and reports a partial update if the second configuration fails to publish.
+- **DeepSeek questions and approvals** require a fresh plugin check-in. The updated plugin identifies its own
+  open requests and confirms when it receives a response. Older plugins can confirm only the host process.
+  Update the Harness plugin with `npm run dsh-plugin:install` to get the new receipts.
 
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 
