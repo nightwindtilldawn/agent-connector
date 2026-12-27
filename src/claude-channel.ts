@@ -104,6 +104,29 @@ export class ClaudeChannel {
     return this.reachable(now).has(id);
   }
 
+  /** A session check-in alone cannot attest to a particular submit, especially across a plugin reload. */
+  submitting(sessionId: string, id: string, now: number): boolean {
+    if (!validId(sessionId) || !validId(id)) return false;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "sessions", `${sessionId}.json`), "utf8"));
+      return (
+        typeof v.at === "number" &&
+        v.ended === undefined &&
+        v.at <= now &&
+        now - v.at < CHECK_IN_LIFETIME_MS &&
+        Array.isArray(v.pending) &&
+        v.pending.includes(id)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Allow cleanup's grace interval for a late receipt before considering a quiet channel overdue. */
+  get pendingTimeoutMs() {
+    return this.promptLifetime + KEEP_SETTLED_MS;
+  }
+
   /** Whether the session's plugin checked in recently and announced `feature` (e.g. "stop"). */
   supports(sessionId: string, feature: string, now = Date.now()): boolean {
     if (!validId(sessionId)) return false;
@@ -219,7 +242,7 @@ export class ClaudeChannel {
     if (typeof readPrompt(path)?.text === "string") throw new Error("Channel cleanup needs a retry.");
   }
 
-  /** Removes a prompt file that never became whole, if it still holds what was seen in it all along. */
+  /** Remove a stale file only if it still holds what we saw. A newer receipt wins. */
   private drop(path: string, text: string) {
     try {
       if (readFileSync(path, "utf8") === text) rmSync(path, { force: true });
@@ -252,7 +275,14 @@ export class ClaudeChannel {
             const v = JSON.parse(text);
             const settled = v.startedAt !== undefined || v.refused !== undefined;
             if (settled) remove(path, KEEP_SETTLED_MS);
-            else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
+            else {
+              // Older Claude plugins dropped expiresAt on claim. Bound those receipts too, without guessing an
+              // expiry for unclaimed words. A plugin can still publish a definitive result after cleanup.
+              const expiresAt = v.expiresAt ?? (typeof v.takenAt === "number" ? v.takenAt + this.promptLifetime : undefined);
+              if (typeof expiresAt === "number" && expiresAt + KEEP_SETTLED_MS < now && !this.submitting(session, name.slice(0, -5), now)) {
+                this.drop(path, text);
+              }
+            }
           } catch {
             // Being written: next tidy. A write that never finished is no receipt and tells nobody anything: once it
             // is gone, whoever asks about the prompt hears that nothing is known of it, and settles it that way.
