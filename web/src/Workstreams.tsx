@@ -470,10 +470,14 @@ export function PlaceSessions({
   );
   const [reviewing, showReview] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const returning = useRef(false);
   useLayoutEffect(() => {
     if (reviewing) {
       heading.current?.focus();
       heading.current?.scrollIntoView({ block: "start" });
+    } else if (returning.current) {
+      returning.current = false;
+      menu.current?.focus();
     }
   }, [reviewing]);
   if (reviewing && !ready) showReview(false);
@@ -564,8 +568,8 @@ export function PlaceSessions({
         <div className="actions">
           <Button
             onClick={() => {
+              returning.current = true;
               showReview(false);
-              requestAnimationFrame(() => menu.current?.focus());
             }}
           >
             Back
