@@ -8,7 +8,7 @@ import type { AgentIntegration, ReplyReceipt } from "./messaging/integration.ts"
 import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
-import { BillingRequests, requireSync } from "./billing-requests.ts";
+import { BillingRequests, pendingStops, requireSync } from "./billing-requests.ts";
 
 // Only the trusted adapter supplies proof. Its maximum must cover the entire
 // operation (including retries and fallback), never a plan window or balance.
@@ -154,7 +154,8 @@ export class Billing {
       estimated: Number(row.estimated),
       reserved: Number(row.reserved),
       pending: Number(row.pending) + Number(!!included),
-      blocked: !!included || !!row.blocked || (!!row.pending && (!fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
+      blocked:
+        !!included || !!row.blocked || (!!row.pending && (this.requests.stopPending(provider) || !fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
     };
   }
   view(integrations: AgentIntegration[], readings: QuotaReading[] = [], editable = false): BillingView {
@@ -472,7 +473,8 @@ export class Billing {
       if (usableEstimate && !rows) this.db.prepare("UPDATE billing_tasks SET estimate=?,observed=? WHERE id=?").run(sample.cents, sample.at, id);
       if (t.stopping) return "stop";
       let reason: string | undefined;
-      if (!usableEstimate || !fresh(t.observed)) reason = "unreliable usage";
+      if (rows && pendingStops(this.db).has(id)) reason = "retry interrupted stop";
+      else if (!usableEstimate || !fresh(t.observed)) reason = "unreliable usage";
       else {
         const r = this.effective(t.provider),
           totals = this.totals(t.provider, t.month);
@@ -506,9 +508,17 @@ export class Billing {
       id,
       source,
       (s) => {
-        const action = this.observe(id, s, beforeRead);
-        if (action === "done") active.delete(id);
-        return action;
+        const pending = pendingStops(this.db);
+        try {
+          const action = this.observe(id, s, beforeRead);
+          if (action !== "continue") pending.delete(id);
+          if (action === "done") active.delete(id);
+          return action;
+        } catch (error) {
+          // watch cancels on observation failure, even if persisting the stop fails too.
+          pending.add(id);
+          throw error;
+        }
       },
       log,
       recover,

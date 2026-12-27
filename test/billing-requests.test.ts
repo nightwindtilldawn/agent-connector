@@ -313,6 +313,115 @@ test("owner stop jumps the queue and prevents a concurrent sibling from dispatch
   assert.equal(await f.requests.forward(request(b), current, ignore), "blocked");
 });
 
+const failStop = `CREATE TEMP TRIGGER fail_stop BEFORE UPDATE OF stopping ON billing_tasks
+  WHEN NEW.stopping=1 BEGIN SELECT RAISE(ROLLBACK,'stop failed'); END`;
+
+for (const failure of ["delivery", "monitor", "conflict"]) {
+  test("a rolled back stop after " + failure + " blocks every gateway until recovery and settlement", async (t) => {
+    const f = fixture(t);
+    f.change({ ...rule, taskCents: 30 });
+    const [a, b] = await Promise.all([f.open(), f.open()]);
+    const other = new Billing(f.db).requests;
+    assert.equal(await other.forward(request(b), current, ignore), "sent");
+    f.db.exec(failStop);
+    if (failure === "delivery") {
+      assert.equal(
+        await f.requests.forward(request(a), current, () => {
+          throw Error("lost answer");
+        }),
+        "uncertain",
+      );
+    } else {
+      assert.equal(await f.requests.forward(request(a), current, ignore), "sent");
+      if (failure === "monitor") {
+        const read = f.meter.read;
+        f.meter.read = async (id, signal) => {
+          if (id === a) throw Error("lost meter");
+          return read(id, signal);
+        };
+        await f.tick();
+        f.meter.read = read;
+        assert.deepEqual(f.cancelled, [a]);
+      } else {
+        assert.equal(await other.forward(request(a, "retry", 12), current, ignore), "unavailable");
+      }
+    }
+    const stopping = () => f.db.prepare("SELECT stopping FROM billing_tasks WHERE id=?").get(a)?.stopping;
+    assert.equal(stopping(), 0);
+    assert.equal(f.state().blocked, true);
+    f.db.exec("DROP TRIGGER fail_stop");
+    assert.ok("error" in (await f.run()));
+    const blocked = async () => {
+      for (const task of [a, b]) assert.equal(await other.forward(request(task, "helper", 2), current, ignore), "blocked");
+    };
+    await blocked();
+    await f.tick(failure === "monitor" ? 5000 : 1000);
+    assert.equal(stopping(), 1);
+    assert.equal(other.snapshot(a).unresolved, 1);
+    assert.deepEqual(f.cancelled, [a]);
+    await blocked();
+    assert.equal(await other.report(a, "retry", usage("late")), "counted");
+    // Keep the sibling's telemetry current across the two five-second cancellation polls.
+    assert.equal(await other.report(b, "retry", usage("sibling", 0)), "counted");
+    assert.equal(f.state().blocked, true);
+    f.meter.read = async (id) => reading(id, id === a ? 10 : 0, id === a ? "actual" : "estimate");
+    await f.tick(5000);
+    assert.equal(f.state().charged, 10);
+    assert.equal(f.state().blocked, false);
+    assert.equal(await other.forward(request(b, "recovered", 2), current, ignore), "sent");
+  });
+}
+
+test("a failed explicit stop vetoes both queued requests and callbacks from the same committed batch", async (t) => {
+  const f = fixture(t);
+  const [a, b] = await Promise.all([f.open(), f.open()]);
+  const other = new Billing(f.db).requests;
+  f.db.exec(failStop);
+  let calls = 0;
+  const send = () => {
+    calls++;
+  };
+  let queued: ReturnType<typeof other.forward> | undefined;
+  const first = f.requests.forward(request(a), current, () => {
+    queued = other.forward(request(b, "queued", 2), current, send);
+    f.requests.stop(a);
+  });
+  const second = other.forward(request(b), current, send);
+  assert.deepEqual(await Promise.all([first, second]), ["sent", "blocked"]);
+  assert.equal(await queued, "blocked");
+  assert.equal(calls, 0);
+  assert.equal(other.snapshot(b).requests, 1);
+  f.db.exec("DROP TRIGGER fail_stop");
+  await f.tick();
+  assert.equal(other.snapshot(a).unresolved, 1);
+  assert.equal(other.snapshot(b).unresolved, 1);
+});
+
+test("a busy WAL writer prevents the stop transaction from starting without losing cancellation", async (t) => {
+  const paths = temporary(t);
+  const f = fixture(t, openDb(paths.ledger));
+  const task = await f.open();
+  await f.requests.forward(request(task), current, ignore);
+  const competing = new DatabaseSync(paths.ledger);
+  try {
+    competing.exec("BEGIN IMMEDIATE");
+    assert.equal(f.requests.stop(task), false);
+  } finally {
+    competing.close();
+  }
+  try {
+    const other = new Billing(f.db).requests;
+    assert.equal(await other.forward(request(task, "retry2"), current, ignore), "blocked");
+    assert.equal(await other.report(task, "retry", usage("late")), "counted");
+    assert.ok("error" in (await f.run()));
+    await f.tick();
+    assert.deepEqual(f.cancelled, [task]);
+    assert.equal(f.db.prepare("SELECT stopping FROM billing_tasks WHERE id=?").get(task)?.stopping, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
 test("a policy rewrite after admission leaves the committed request unresolved and unsent", async (t) => {
   const f = fixture(t);
   const task = await f.open();

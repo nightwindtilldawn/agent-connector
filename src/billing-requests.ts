@@ -26,6 +26,19 @@ interface Item {
   fail(): void;
 }
 const queues = new WeakMap<Db, Item[]>();
+// A failed write cannot be our only record of cancellation. Keep the intent across every
+// wrapper until the monitor sees a committed stop or settlement. On restart, recovery stops
+// all unfinished prompts before the first admission, including any whose stop rolled back.
+const stops = new WeakMap<Db, Set<string>>();
+export function pendingStops(db: Db) {
+  let pending = stops.get(db);
+  if (!pending) {
+    pending = new Set();
+    stops.set(db, pending);
+  }
+  return pending;
+}
+
 function enqueue<T>(db: Db, run: () => T): Promise<T | "unavailable"> {
   let queue = queues.get(db);
   if (!queue) {
@@ -114,6 +127,13 @@ export class BillingRequests {
   private parent(task: string) {
     return this.db.prepare("SELECT * FROM billing_tasks WHERE id=? AND request_metered=1").get(task) as Parent | undefined;
   }
+  stopPending(provider: string) {
+    for (const task of pendingStops(this.db)) {
+      const parent = this.parent(task);
+      if (parent?.provider === provider && parent.charged === null) return true;
+    }
+    return false;
+  }
   snapshot(task: string) {
     const row = this.db
       .prepare(`SELECT COUNT(*) AS requests, COUNT(*) FILTER(WHERE state<>'reported') AS pending,
@@ -133,6 +153,8 @@ export class BillingRequests {
     };
   }
   private pause(task: string, reason: string) {
+    // The entire batch can still roll back, even after this UPDATE succeeds.
+    if (this.parent(task)?.charged === null) pendingStops(this.db).add(task);
     const result = this.db.prepare("UPDATE billing_tasks SET stopping=1 WHERE id=? AND request_metered=1 AND charged IS NULL").run(task);
     if (result.changes) this.audit.record(system, "billing-request", task, "stopped", reason);
     else if (this.parent(task)?.charged != null) this.audit.record(system, "billing-request", task, "after-settlement", reason);
@@ -140,7 +162,18 @@ export class BillingRequests {
   }
   // Stop must also veto earlier admissions still waiting for the batch or for their dispatch callback.
   stop(task: string) {
-    writeTransaction(this.db, () => this.pause(task, "stopped or delivery uncertain"));
+    if (!key(task)) return false;
+    const pending = pendingStops(this.db);
+    pending.add(task);
+    try {
+      requireSync(this.db);
+      writeTransaction(this.db, () => this.pause(task, "stopped or delivery uncertain"));
+      pending.delete(task);
+      return true;
+    } catch {
+      // Even BEGIN IMMEDIATE can fail. The monitor retries when the writer is available.
+      return false;
+    }
   }
   private fits(task: string, parent: Parent, additional: number) {
     if (parent.stopping || parent.charged !== null || parent.month !== new Date().toISOString().slice(0, 7)) return false;

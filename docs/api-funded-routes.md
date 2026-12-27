@@ -66,7 +66,8 @@ Migration 50 preserves earlier reservations and leaves them outside this path. N
 5. Stop, withdrawal of permission, stale usage or uncertain delivery retain the outstanding ceilings. Startup
    stops unfinished prompts before integrations start, even if the original adapter is absent. A crash between
    commit and dispatch can leave an unused hold. The Engine never guesses whether a send succeeded. A late
-   report can still be recorded against the original attempt. The provider stays paused while stopped prompts
+   report can still be recorded against the original attempt. If a stop write fails, every gateway on the
+   connection honors the stop while the monitor retries it. The provider stays paused while stopped prompts
    await a definitive charge, including across a month boundary.
 
 Settlement requires a trusted final charge for that prompt, with no outstanding requests before or after
