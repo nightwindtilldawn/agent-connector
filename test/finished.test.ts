@@ -4,6 +4,67 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Session } from "../web/src/api.ts";
 import { FINISHED_KEEP_MS, finishedRows, noteFinished, readFinished } from "../web/src/finished.ts";
+import { stripReads } from "../web/src/strip-reads.ts";
+
+test("strip reads make progress under continuous changes, coalesce bursts and ignore late results after cleanup", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const real = globalThis.fetch;
+  const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "0".repeat(64) } });
+  try {
+    const waiting: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
+    const signals: AbortSignal[] = [];
+    globalThis.fetch = async (url, init) => {
+      signals.push(init!.signal!);
+      if (url === "/api/quotas") throw new TypeError("optional read failed");
+      if (url === "/api/requests") return Response.json([]);
+      assert.equal(url, "/api/sessions");
+      const reply = Promise.withResolvers<Response>();
+      waiting.push(reply);
+      return reply.promise; // even a read that ignores abort must not publish
+    };
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    for (const reject of [false, true]) {
+      const shown: unknown[] = [];
+      const reads = stripReads((value) => shown.push(value));
+      for (const state of ["running", "idle"]) {
+        // A one-second read, with a new change every 50 ms. Only one follow-up is needed.
+        for (let i = 0; i < 20; ++i) {
+          reads.load();
+          t.mock.timers.tick(50);
+        }
+        assert.equal(waiting.length, 1, "only one read in flight");
+        assert.ok(
+          signals.every((s) => !s.aborted),
+          "changes cannot starve the active read",
+        );
+        const sessions = [{ key: "test:one", state }];
+        waiting.shift()!.resolve(Response.json(sessions));
+        await tick();
+        assert.deepEqual(shown.splice(0), [{ sessions, requests: [], quotas: null }]);
+        assert.equal(waiting.length, 1, "one queued read starts as soon as the previous one finishes");
+      }
+      waiting.shift()!.reject(new TypeError("current failure"));
+      await tick();
+      assert.deepEqual(shown.splice(0), [null]);
+      assert.equal(waiting.length, 0);
+      reads.load();
+      t.mock.timers.tick(250);
+      reads.load();
+      reads.close();
+      assert.ok(signals.splice(0).every((s) => s.aborted));
+      if (reject) waiting.shift()!.reject(new TypeError("failure after disposal"));
+      else waiting.shift()!.resolve(Response.json([]));
+      t.mock.timers.tick(1000);
+      await tick();
+      assert.deepEqual([shown, waiting], [[], []]);
+    }
+  } finally {
+    globalThis.fetch = real;
+    if (kept) Object.defineProperty(globalThis, "localStorage", kept);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
 import { activityHeight } from "../web/src/activity.ts";
 
 const session = (key: string, state: Session["state"], extra: Partial<Session> = {}) =>

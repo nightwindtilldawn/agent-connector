@@ -1,7 +1,38 @@
 import assert from "node:assert/strict";
+import { openDb } from "../src/db.ts";
+import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { test } from "node:test";
 import { GROK_TEAM_TOOLS } from "../src/messaging/integrations/grok-acp-relay.ts";
 import { peerCall, peerReport } from "../src/messaging/integrations/grok-peer-frames.ts";
+
+test("Team startup migration follows wake reconciliation and grants no authority on upgrade", () => {
+  for (const version of [47, 48]) {
+    const db = openDb(
+      ":memory:",
+      MIGRATIONS.filter((m) => m.version <= version),
+    );
+    try {
+      assert.deepEqual(
+        migrate(
+          db,
+          MIGRATIONS.filter((m) => m.version <= 49),
+        ),
+        version === 47 ? [48, 49] : [49],
+      );
+      assert.equal(db.prepare("SELECT count(*) n FROM native_startup").get()!.n, 0);
+      assert.equal(db.prepare("SELECT count(*) n FROM team_unresolved_deliveries").get()!.n, 0);
+      assert.deepEqual(
+        migrate(
+          db,
+          MIGRATIONS.filter((m) => m.version <= 49),
+        ),
+        [],
+      );
+    } finally {
+      db.close();
+    }
+  }
+});
 
 function announcement(tool: string) {
   const title = "agent_connector__" + tool;

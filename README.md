@@ -16,6 +16,11 @@ npm start          # builds the page, starts the engine, serves http://127.0.0.1
 npm run open       # opens the workbench in your browser with a one-time sign-in link
 ```
 
+After updating a checkout, if `package-lock.json` changed, quit Agent Connector from the tray before running
+`npm ci`. This replaces `node_modules` with the locked dependencies. On the next launch, `start.cmd` uses
+Electron's own installer to fetch a missing executable. It leaves an existing installation in place.
+If the build fails, check the error above the launcher's recovery message.
+
 **As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
 by the clock; Windows may tuck the icon into the overflow (^). Closing the window hides it to the tray; **Quit** is
 in the tray icon's menu. Opening it again brings the window forward. The app uses the engine if one is running
@@ -55,6 +60,12 @@ Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.
 ([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
 `npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
+
+`node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
+experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.
+It reads source without running those scripts. CI checks that the file selections agree and every shard runs once.
+Classify new tests outside discovery in [the inventory](test/inventory.ts) after reviewing their side effects.
+Tests needing installed clients, accounts or other authorization stay separate. A listing grants no permission to run them.
 
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
 sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than

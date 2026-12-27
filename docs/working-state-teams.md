@@ -146,6 +146,14 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **Increment 2's rules still decide.** A report on a note is accepted where a note is. A progress change is still refused while the owner's status isn't `open`. A proposal is still bound to its claim and revision.
 - **Reports are what the agent says.** Nothing in one is recorded as verified. The board frames it as agent-reported.
 
+### Verification scope
+
+Each verification entry may name a `criterion` by its zero-based position in this task revision. An unrelated diagnostic can instead set `exploratory: true`. The worker reports this distinction to the reviewer and owner. The engine neither interprets command text nor runs it.
+
+For both ordinary and independent workstream Team runs, any `failed` entry on the current proposal holds automatic completion, including an older entry with no scope. Only an explicitly exploratory check is exempt. No approval or passing entry in that proposal cancels the hold. A missing verification list, an empty list and `not-run` supply no passing result. They preserve the existing criterion, evidence, review and change requirements. The owner can still confirm under the existing policy.
+
+The worker can replace the proposal with current evidence. A replacement needs its own review. Until completion the task remains open and its dependents wait. Previous proposals retain their history. No past completion is reopened. Reviewers must check for omitted failures and misclassified exploratory checks. Connector cannot establish the truth of a worker's account. Older engines can reject unfamiliar report fields and hold the task for a missing report. Upgrade the engine and refresh the UI together before using the new fields.
+
 ## 7. Peer review
 
 - **A review advises the owner.** It is a verdict on one completion proposal, `approved` or `changes-requested`, with findings (`review/1`). A review closes nothing and completes nothing.

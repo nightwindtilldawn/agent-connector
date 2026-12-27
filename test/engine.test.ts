@@ -239,6 +239,25 @@ test("Codex: a thread archived in Codex leaves the list, and its tokens still co
   assert.equal(counted(), before, "the move neither drops nor doubles its tokens");
 });
 
+test("a Claude process supplies a missing title only for its own session in lists and links", async (t) => {
+  const { listSessions } = await import("../src/queries.ts");
+  const { Integrations } = await import("../src/messaging/integration.ts");
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const add = db.prepare("INSERT INTO sessions (key, agent, session_id, title, updated_at) VALUES (?, ?, ?, ?, 1)");
+  add.run("claude:same", "claude", "same", null);
+  add.run("codex:same", "codex", "same", null);
+  add.run("deepseek:same", "deepseek", "same", "Stored");
+  add.run("claude:gone", "claude", "gone", null);
+  const live = new Map([["same", { sessionId: "same", pid: 1, name: "Process", status: "running" as const }]]);
+  const read = (key?: string) => listSessions(db, new Integrations(), live, new Set(), key ? 1 : 10, new Set(), key);
+  const expected = { "claude:same": "Process", "codex:same": null, "deepseek:same": "Stored", "claude:gone": null };
+  assert.deepEqual(Object.fromEntries(read().map((s) => [s.key, s.title])), expected);
+  for (const [key, title] of Object.entries(expected)) assert.equal(read(key)[0].title, title);
+  db.exec("UPDATE sessions SET title = 'Named' WHERE key = 'claude:same'");
+  assert.equal(read("claude:same")[0].title, "Named");
+});
+
 test("a page of sessions is the newest ones, by key when two are as new, each with its own totals and model", async () => {
   const { listSessions } = await import("../src/queries.ts");
   const { Integrations } = await import("../src/messaging/integration.ts");

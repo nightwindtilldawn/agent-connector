@@ -102,8 +102,7 @@ export function publishPlanTool(db: Db, published?: (session: string) => void): 
     name: "publish_plan",
     description:
       "Shows your plan for the current task to the person, in Agent Connector's Plan panel for this session. Send the whole checklist each time: it replaces the one shown before. Call it when you start work with several steps and again whenever a step's status changes. Only the person sees it; it changes nothing else.",
-    guidance:
-      "For work with several steps, call publish_plan with your checklist and again whenever a step changes, so the person can follow your progress in Agent Connector.",
+    guidance: "Use publish_plan for multi-step checklists and updates.",
     inputSchema: {
       type: "object",
       properties: {

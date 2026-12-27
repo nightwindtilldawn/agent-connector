@@ -751,6 +751,7 @@ export function startServer({
                   reviewSeparation: body?.reviewSeparation,
                   reviewTrust: body?.reviewTrust,
                   team: body?.team,
+                  shown: { mode: body?.expectedMode, team: body?.expectedTeam, claims: body?.expectedClaims },
                   expectedRuns: body?.expectedRuns,
                   organize: body?.organize,
                   limits: body?.limits,

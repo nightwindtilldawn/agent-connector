@@ -9,7 +9,7 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { CLAIMS_IN_A_RUN, expectedRuns, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, modePreview, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OrganizeSetting } from "./SessionOrganization.tsx";
 import { ORGANIZE_SETTING } from "./session-places.ts";
@@ -28,6 +28,7 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
   const next = draft as AgentWriteMode;
   // Off ends the project's team run too, and the board has no runs. With Team off there is none, and nothing is read.
   const run = useOpenRun(project, team && next === "off" && mode !== "off", changes);
+  const preview = next === mode ? undefined : modePreview(board, project, next, run);
   const select = useRef<HTMLSelectElement>(null);
   return (
     <>
@@ -41,7 +42,7 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
           ))}
         </select>
       </label>
-      {next === mode ? (
+      {!preview ? (
         <>
           <small>{MODES[mode].says}</small>
           {team && mode === "ask" && <small>{CLAIMS_IN_A_RUN}</small>}
@@ -62,10 +63,11 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
             {/* Either button leaves with this note, so the keyboard goes back to the setting. A refused change keeps the note. */}
             <Action
               primary
-              subject={JSON.stringify([project, mode, next, run])}
+              subject={JSON.stringify([project, next, preview])}
+              off={next === "off" && team && run === "unread"}
               act={() => {
                 select.current?.focus();
-                act(() => api.setProjectMode(project, next, next === "off" && team ? expectedRuns(run) : undefined));
+                act(() => api.setProjectMode(project, next, preview));
               }}
             >
               Change to {MODES[next].label}
@@ -176,7 +178,7 @@ export function ProjectSettings({
           <small>{`Reviews advise you. ${onlyYou}.`}</small>
         ) : null}
         {reviews && mode !== "off" && (settings?.team ?? "off") !== "off" && (
-          <small>In a team run, the review its plan names completes a task by itself, unless something about it needs you.</small>
+          <small> In a team run, approval by the reviewer named in the plan completes a task unless something still needs your decision.</small>
         )}
         <details className="policyEditor">
           <summary>Edit policies</summary>

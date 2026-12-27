@@ -753,6 +753,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     return reason ? { ok: false, reason } : { ok: true, needsWake: false };
   };
 
+  const pendingActive = (id: string, messageId: string) => id === info.sessionId && pipe.open && active?.messageId === messageId;
   const delivery: Delivery = {
     nativeBlocked: offline ? HOSTED_BLOCK : undefined,
     availability,
@@ -876,10 +877,11 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       changed();
       return { state: "queued", receipt: message.id };
     },
+    pendingActive,
     observe(id, { id: messageId, receipt }) {
       if (id !== info.sessionId || receipt !== messageId) return "unknown";
       if (receipts.has(messageId)) return "observed";
-      return pipe.open && active?.messageId === messageId ? "pending" : "unknown";
+      return pendingActive(id, messageId) ? "pending" : "unknown";
     },
     // A different routing identity will never become active on this pipe. Settle its pending replies
     // through Messenger's eligibility check instead of waiting for the unknown-turn timeout.

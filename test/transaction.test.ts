@@ -2,7 +2,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openDb } from "../src/db.ts";
+import { migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { readTransaction, writeTransaction } from "../src/transaction.ts";
+
+test("a migration aborted by SQLite keeps the original error, schema and version", (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  let reason: unknown;
+  const up = () => {
+    db.exec("CREATE TABLE example (a UNIQUE); INSERT INTO example VALUES (1)");
+    try {
+      db.exec("INSERT OR ROLLBACK INTO example VALUES (1)");
+    } catch (error) {
+      reason = error;
+      throw error;
+    }
+  };
+  assert.throws(
+    () => migrate(db, [{ version: SCHEMA_VERSION + 1, description: "failed migration", up }]),
+    (e) => e === reason,
+  );
+  assert.equal(db.isTransaction, false);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, SCHEMA_VERSION);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'example'").get(), undefined);
+});
 
 for (const [name, within] of [
   ["write", writeTransaction],

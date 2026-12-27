@@ -1,11 +1,12 @@
 // The tests' own ledgers (test/ledger.ts) are the ledgers the engine makes.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openDb, type Db } from "../src/db.ts";
-import { SCHEMA_VERSION } from "../src/migrations.ts";
+import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
 import { freshLedger } from "./ledger.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-ledger-"));
@@ -34,6 +35,55 @@ test("a test's ledger is the one openDb makes, with a key of its own", (t) => {
     assert.match(keyOf(copy), /^[0-9a-f]{64}$/);
   }
   assert.equal(new Set([made, ...copies].map(keyOf)).size, 3);
+});
+
+test("openDb upgrades a supported earlier ledger, keeping existing rows", (t) => {
+  const file = join(root, "supported.db");
+  const db = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version < SCHEMA_VERSION),
+  );
+  db.exec("INSERT INTO files(path, agent) VALUES ('one', 'test')");
+  assert.ok(versionOf(db) < SCHEMA_VERSION);
+  db.close();
+  const upgraded = openDb(file);
+  t.after(() => upgraded.close());
+  assert.equal(versionOf(upgraded), SCHEMA_VERSION);
+  assert.equal(upgraded.prepare("SELECT path FROM files").get()?.path, "one");
+});
+
+for (const altered of [false, true]) {
+  test(`openDb leaves a newer ${altered ? "altered" : "ordinary"} ledger untouched and closed`, (t) => {
+    const file = join(root, `future-${altered}.db`);
+    const db = openDb(file);
+    db.exec(`INSERT INTO files(path, agent) VALUES ('one', 'test'); PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    if (altered) db.exec("PRAGMA journal_mode = DELETE; DROP INDEX events_at");
+    const inspect = (d: Db) => ({
+      mode: d.prepare("PRAGMA journal_mode").get()?.journal_mode,
+      version: versionOf(d),
+      schema: schemaOf(d),
+      rows: rowsOf(d),
+      key: keyOf(d),
+    });
+    const before = inspect(db);
+    db.close();
+    assert.throws(() => openDb(file), /newer than this Agent Connector/);
+    const moved = file + ".moved";
+    renameSync(file, moved);
+    const reopened = new DatabaseSync(moved, { readOnly: true });
+    t.after(() => reopened.close());
+    assert.deepEqual(inspect(reopened), before);
+  });
+}
+
+test("openDb releases its connection when initialization fails", () => {
+  let opened: Db | undefined;
+  const fail = (db: Db) => {
+    opened = db;
+    throw new Error("migration failed");
+  };
+  assert.throws(() => openDb(":memory:", [{ version: 2, description: "deliberate failure", up: fail }]), /migration failed/);
+  assert.equal(opened?.isOpen, false);
 });
 
 test("a test's ledger never replaces one that is there", (t) => {

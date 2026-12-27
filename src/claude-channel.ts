@@ -57,6 +57,8 @@ export class ClaudeChannel {
 
   /** Prompt files `tidy` read and found not whole: what was in them, and since when by the time `tidy` was given. */
   private readonly malformed = new Map<string, { text: string; since: number }>();
+  /** A plugin overwrites its check-in in place. Give each submission its own bounded grace on a partial read. */
+  private readonly unreadable = new Map<string, number>();
 
   constructor(dir: string, promptLifetime = PROMPT_LIFETIME_MS) {
     this.dir = dir;
@@ -102,6 +104,35 @@ export class ClaudeChannel {
 
   canReach(id: string, now = Date.now()) {
     return this.reachable(now).has(id);
+  }
+
+  /** Used only to defer expiry. A readable check-in must name this exact submission. */
+  submitting(sessionId: string, id: string, now: number): boolean {
+    if (!validId(sessionId) || !validId(id)) return false;
+    const key = `${sessionId}:${id}`;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "sessions", `${sessionId}.json`), "utf8"));
+      this.unreadable.delete(key);
+      return (
+        typeof v?.at === "number" &&
+        v.ended === undefined &&
+        // The pass samples its clock before reading the file. Allow a check-in during this pass.
+        v.at <= now + 1000 &&
+        now - v.at < CHECK_IN_LIFETIME_MS &&
+        Array.isArray(v.pending) &&
+        v.pending.includes(id)
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      const since = this.unreadable.get(key) ?? now;
+      this.unreadable.set(key, since);
+      return now >= since && now - since < CHECK_IN_LIFETIME_MS;
+    }
+  }
+
+  /** Allow cleanup's grace interval for a late receipt before considering a quiet channel overdue. */
+  get pendingTimeoutMs() {
+    return this.promptLifetime + KEEP_SETTLED_MS;
   }
 
   /** Whether the session's plugin checked in recently and announced `feature` (e.g. "stop"). */
@@ -219,7 +250,7 @@ export class ClaudeChannel {
     if (typeof readPrompt(path)?.text === "string") throw new Error("Channel cleanup needs a retry.");
   }
 
-  /** Removes a prompt file that never became whole, if it still holds what was seen in it all along. */
+  /** Remove a stale file only if it still holds what we saw. A newer receipt wins. */
   private drop(path: string, text: string) {
     try {
       if (readFileSync(path, "utf8") === text) rmSync(path, { force: true });
@@ -252,7 +283,14 @@ export class ClaudeChannel {
             const v = JSON.parse(text);
             const settled = v.startedAt !== undefined || v.refused !== undefined;
             if (settled) remove(path, KEEP_SETTLED_MS);
-            else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
+            else {
+              // Older Claude plugins dropped expiresAt on claim. Bound those receipts too, without guessing an
+              // expiry for unclaimed words. A plugin can still publish a definitive result after cleanup.
+              const expiresAt = v.expiresAt ?? (typeof v.takenAt === "number" ? v.takenAt + this.promptLifetime : undefined);
+              if (typeof expiresAt === "number" && expiresAt + KEEP_SETTLED_MS < now && !this.submitting(session, name.slice(0, -5), now)) {
+                this.drop(path, text);
+              }
+            }
           } catch {
             // Being written: next tidy. A write that never finished is no receipt and tells nobody anything: once it
             // is gone, whoever asks about the prompt hears that nothing is known of it, and settles it that way.
@@ -265,6 +303,7 @@ export class ClaudeChannel {
       }
     } catch {} // no replies/ folder yet
     for (const path of this.malformed.keys()) if (!broken.has(path)) this.malformed.delete(path);
+    for (const [key, since] of this.unreadable) if (now < since || now - since >= 24 * 60 * 60 * 1000) this.unreadable.delete(key);
     try {
       for (const session of readdirSync(join(this.dir, "stops"))) {
         const folder = join(this.dir, "stops", session);

@@ -18,6 +18,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
+
+- Claude Code and Codex receive startup advice for tasks, independent reviews, plans, memory and organization within the relay’s existing 1,000-character limit.
+
+- Project settings check the confirmation against the saved mode, affected claims and open runs before ending work. If another window changed them, review the updated settings and confirm again. Older pages need a refresh before turning Team off or restricting claims.
+- Tests for Codex startup now report a failed handoff or a missing start signal and release the simulated client on failure.
+- The project-read operator removes its unused temporary folder if setup fails. It keeps evidence whenever task shutdown is uncertain.
+- Generated turn-history tests now preserve long Windows working directories while still exercising oversized log lines.
+- CI checks local test discovery against every Windows shard and flags unclassified tests. The default suite includes two offline checks of Claude invocation evidence.
 - **Team can look at a main checkout that holds many worktrees.** A task named for a session in the project's main checkout was never offered: the folder held 285 worktrees and 217,000 files and folders, over the 100,000 a look may read, and the card said only "Its folder can't be looked at". A look now passes by the checkouts inside a folder, by what Git says they are and not by a folder name, and a snapshot leaves the linked worktrees inside it out. A folder counts as a checkout only where a Git folder names it back and its files read as Git reads them, so a `.git` file alone hides nothing. Files of the project that stood where a worktree now is read as deleted, and a submodule is looked through however deep it is and whatever it holds. The limits are unchanged. The folder's own tracked files, deletions, files that always need you and submodules are looked at as before, and each worktree is still measured by itself. See [Checkouts inside a folder](docs/team.md#checkouts-inside-a-folder).
 - **A task that waits for its folder says why.** The card names the folder and what stopped the look: too many files, with the subfolder that holds most of them, a step that took too long, a folder that can't be read, or a snapshot Git couldn't take. It says what to do. A folder that holds too much is listed at the next pass, not after 10 minutes. A plan's card says the same of each session it names to do a task, before you approve.
 - **Workbench keeps cancelled tasks in the history and out of plan totals.** Closed work distinguishes completed plans, plans closed with cancellations and fully cancelled plans. Open Team runs and outstanding decisions stay visible. Task rows explain assignment, reviews, reported stalls and cancelled prerequisites.
@@ -887,6 +896,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
+- When old designations reach their retention limit, housekeeping checks run history once for all former leaders.
+- Team runs now read recorded role actions directly from the role registry, removing a circular dependency on task claims.
+
 - **CI runs the tests in eight parts at once**, where it ran them in four. A run takes as long as its slowest part, and with four the slowest took 13 to 17 minutes. Node gives each test file to exactly one part by its place in the list of files, so every test still runs once. The job `check` is green only when every part passed, as before, and `npm run check` is unchanged. A part still takes as long as its slowest file, and two files set that: `test/team-baselines.test.ts` took about 14 minutes by itself and `test/team-work.test.ts` about 6. They are now seven files and three, cut between tests by how long each took, with what the parts share in `test/team-baselines-setup.ts` and `test/team-work-setup.ts`. No test was changed, added or removed.
 - A project's page in the workbench no longer has the "Project view" switch with Team inside it. Where Team is on, it has an "Open Team" button that opens the Team room on that project.
 - **A message that was uncertain fails when its client then definitely refuses it.** The journal watched an `uncertain` message for a day and recognized only that it had arrived after all. It now also takes in the client's definite refusal: the message is `failed`, with the client's reason, and is never sent again. This holds for every message, with Team on or off. Limits that were reserved for the message stay counted. A Claude Code receipt that is there and can't be read for a moment, because the client is writing it, no longer makes its message uncertain: it is asked about again. One the channel has read and found not whole, with the same contents at its own looks for five minutes, is removed, and its message is then uncertain as before, so it can be sent again and its text is cleared on time. A prompt file that can't be read at all, because another program holds it, is never removed for that. See [docs/stage-7-design.md](docs/stage-7-design.md).
@@ -982,6 +995,33 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 ### Fixed
+
+- A failed acceptance check now holds automatic Team completion even after reviewer approval. Workers can submit a corrected proposal for fresh review. Owners see the checks and reviewer summary before deciding.
+- **Stop in Claude Code** checks that the same outer turn and session are still running after the plugin takes
+  the request. It leaves a replacement turn alone, including when its start and the click share a timestamp.
+  Reload the Claude Code plugin to pick up the fix and report long-running submissions. An older plugin cannot confirm which prompt is still active after the delivery deadline.
+- **Message delivery** no longer stays queued indefinitely on a receipt alone. An unconfirmed handoff becomes
+  uncertain after an hour, with ten extra minutes for plugin channels. Confirmed active waits can continue.
+  Connector checks for late evidence for up to 24 hours from that transition and never resends automatically.
+  The existing text and metadata retention settings still apply.
+- **Team wake-ups** keep their 30-minute answer deadline across sleep. If delivery becomes uncertain after a
+  workstream wake-up settles, the owner can check the client and confirm that the queue has drained.
+  The ledger moves to version 48. See [upgrade and rollback](docs/team-workstreams.md#upgrade-restart-and-rollback).
+- **DeepSeek fork usage** excludes the parent's calls even when the first line arrives separately or Connector
+  restarts mid-read. Historical totals haven't been recalculated. Claude history and run plans now preserve a
+  user's quoted interruption notice as a prompt.
+- **Plugin updates** verify the new DeepSeek module before switching the configuration and pruning old copies.
+  Relay setup checks both clients first and reports a partial update if the second configuration fails to publish.
+  Both installers refuse symbolic links and hard-linked settings so an update cannot silently separate shared files.
+- **DeepSeek questions and approvals** require a fresh plugin check-in. The updated plugin identifies its own
+  open requests and confirms when it receives a response. Older plugins can confirm only the host process.
+  Update the Harness plugin with `npm run dsh-plugin:install` to get the new receipts.
+- Session replies keep edits made while a previous reply is sending. The update prompt explains which drafts survive a reload. A running session that allows Stop keeps that control when it stops accepting replies.
+- Team progress includes cancelled and moved tasks and counts completed work at the approved revision. A missing write receipt triggers a fresh read. Unknown task states leave the last view marked stale.
+- Older strip refreshes can no longer replace or clear newer results. Streamed diagrams wait for a matching closing fence. Messages builds the expanded reader only when opened.
+- Desktop startup recovers when the engine disconnects during a readiness check. If the web build fails, `start.cmd` explains when to refresh dependencies with `npm ci`.
+- Opening a newer ledger leaves its schema and journal mode alone and releases the file. Migration, billing and Team wake-up failures now preserve the original SQLite error.
+- A Claude process name can no longer appear on another agent's session with the same ID.
 
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 

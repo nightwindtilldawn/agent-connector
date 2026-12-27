@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { LauncherView, NativeReleaseView } from "./api-types.ts";
 import { Billing } from "./billing.ts";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
 import { grokPolicy } from "./grok-policy.ts";
@@ -151,15 +152,10 @@ export function nativeReleases(
           stored()
         )
           throw Error("Review Team startup again.");
-        db.exec("BEGIN IMMEDIATE");
-        try {
+        writeTransaction(db, () => {
           db.prepare("INSERT INTO native_startup(provider,selection,binding) VALUES (?,?,?)").run(policy.provider, active.id, decision.binding);
           audit.record({ kind: "user" }, "native-startup", active.id, "enabled", decision.binding);
-          db.exec("COMMIT");
-        } catch (error) {
-          db.exec("ROLLBACK");
-          throw error;
-        }
+        });
         warning = undefined;
         revision = randomUUID();
       },

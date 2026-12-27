@@ -3,6 +3,9 @@
 // later stages add tools (Stage 8's memory_*) without changing the relay.
 import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 
+/** Total MCP startup text, measured in the same UTF-16 units as the relay's response check. */
+export const MAX_INSTRUCTIONS = 1000;
+
 /** Catalog opt-in only. Every operation still needs the live session's binding. */
 export const PROJECT_MEMORY_TOOLS = [
   "project_memory_status",
@@ -10,6 +13,23 @@ export const PROJECT_MEMORY_TOOLS = [
   "project_memory_search",
   "project_memory_get",
   "project_memory_contribute",
+] as const;
+
+export const WORKING_STATE_TOOLS = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"] as const;
+
+/** Explicit opt-in for integrations that offer the complete Workbench catalog. Listing and call checks still apply. */
+export const WORKBENCH_TOOLS = [
+  "whoami",
+  "list_sessions",
+  "send_message",
+  "get_replies",
+  "publish_plan",
+  ...WORKING_STATE_TOOLS,
+  "team_workers",
+  "team_overview",
+  "organize_sessions",
+  "get_guidelines",
+  ...PROJECT_MEMORY_TOOLS,
 ] as const;
 
 export interface ToolCall {

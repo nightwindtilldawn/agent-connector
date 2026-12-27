@@ -1,10 +1,11 @@
 import { contacts, releaseHelp, releaseLabel, outcome } from "./heldContacts.ts";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkbenchMessage as Entry, MessageState } from "../../src/messaging/workbench-types.ts";
 import { AGENTS, api, messaging, type HeldMessage, type Session } from "./api.ts";
 import { CopyButton, Markdown } from "./markdown.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { watchQuery } from "./watchQuery.ts";
+import { Actions, Button, Dialog } from "./ui/index.ts";
 
 type Participant = Entry["from"];
 type NameOf = (p: Participant) => string;
@@ -478,10 +479,13 @@ export function MessagesPage({
 }
 
 export function MessageContent({ text }: { text: string | null }) {
+  return text === null ? <p className="msg-note">Content unavailable</p> : <ReadableMessage text={text} />;
+}
+
+function ReadableMessage({ text }: { text: string }) {
   const body = useRef<HTMLDivElement>(null);
-  const reader = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
-  const title = useId();
   useLayoutEffect(() => {
     const node = body.current;
     if (!node) return;
@@ -497,31 +501,26 @@ export function MessageContent({ text }: { text: string | null }) {
     observer.observe(node);
     return () => observer.disconnect();
   }, [text]);
-  if (text === null) return <p className="msg-note">Content unavailable</p>;
   return (
     <div className="msg-content">
-      <div ref={body} className="msg-body">
+      <div ref={body} className="msg-body" tabIndex={-1}>
         <Markdown text={text} />
       </div>
       <div className="msg-reading-actions">
-        <CopyButton text={text} label="Copy message" />
-        {clipped && (
-          <button className="copy-button" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
-            Expand
-          </button>
-        )}
+        <Actions>
+          <CopyButton text={text} label="Copy message" />
+          {clipped && (
+            <Button size="sm" variant="quiet" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+              Expand
+            </Button>
+          )}
+        </Actions>
       </div>
-      <dialog ref={reader} className="msg-reader" aria-labelledby={title}>
-        <header>
-          <h2 id={title}>Message</h2>
-          <button className="set-button" onClick={() => reader.current?.close()}>
-            Close
-          </button>
-        </header>
+      <Dialog open={open} title="Message" wide onClose={() => setOpen(false)} returnFocus={body}>
         <div className="msg-body" tabIndex={0}>
           <Markdown text={text} />
         </div>
-      </dialog>
+      </Dialog>
     </div>
   );
 }

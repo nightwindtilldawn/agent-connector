@@ -1938,6 +1938,50 @@ test("an approval the ledger holds is held to every rule a verdict is given unde
   }
 });
 
+test("board history has an independent cap per task, preserves ties and rechecks each reviewer's relationship", async (t) => {
+  const s = setup();
+  t.after(s.done);
+  s.open();
+  s.tasks("a", "b");
+  const designation = await s.reviewer("reader");
+  const a = s.propose("first", "a");
+  const b = s.propose("second", "b");
+  const first = ok(s.take(s.caller("reader"), designation, a.proposal)).review as string;
+  // Repeated lapses with a tied timestamp, on one task only. Keep the storage rules for each row.
+  const lapse = s.db.prepare("UPDATE work_reviews SET state = 'lapsed', ended_at = lapses_at, reason = 'expired' WHERE id = ?");
+  const take = s.db.prepare(`INSERT INTO work_reviews
+    (id, proposal, claim, task, project, revision, session, integration, principal, designation, state, taken_at, lapses_at)
+    SELECT ?, proposal, claim, task, project, revision, session, integration, principal, designation, 'active', taken_at, lapses_at
+    FROM work_reviews WHERE id = ?`);
+  lapse.run(first);
+  const ids = [first];
+  for (let i = 0; i < 200; i++) {
+    const id = "history-" + i;
+    take.run(id, first);
+    lapse.run(id);
+    ids.push(id);
+  }
+  const only = s.reviewed("reader", designation, b.proposal);
+  const contexts = () => s.claims.board(true).tasks.map((card) => card.context!);
+  const [many, single] = contexts();
+  assert.equal(many.more, true);
+  assert.deepEqual(
+    many.history.map((r) => r.id),
+    ids.sort().slice(0, 200),
+  );
+  assert.equal(single.more, false);
+  assert.deepEqual(
+    single.history.map((r) => r.id),
+    [only],
+  );
+  assert.equal(many.history[0].independence, "same-integration");
+  s.owner.set("claude:reader", "claude:first");
+  assert.deepEqual(
+    contexts().map((c) => c.history[0].independence),
+    ["none", "same-integration"],
+  );
+});
+
 test("only the owner's workspace reads earlier finding criteria, once per referenced revision and only from readable history", async () => {
   const s = setup();
   try {

@@ -46,6 +46,7 @@ import {
   type WakeState,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { openingWorkers } from "./team-worker-schema.ts";
 import type { AgentAccess } from "./messaging/access.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
@@ -244,6 +245,7 @@ type Decision = { send: CauseRow[] } | { hold: WakeHold } | "gone" | "ask";
 /** A wake-up this read answers: none of the causes it went for arose after the read began. */
 const SINCE = "NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.wake = team_wakes.id AND c.state = 'sent' AND c.armed > ?)";
 const OUTSTANDING = "(state IN ('sending', 'sent') OR (state = 'uncertain' AND dismissed_at IS NULL))";
+const SET_UNANSWERED = "UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE id = ? AND state = 'sent'";
 /** The journal's words for a message its recipient's client has. */
 const ARRIVED: readonly (MessageState | null)[] = ["queued", "observed"];
 /** The holds that go by the session's client: what comes before them is read from the ledger alone. */
@@ -356,16 +358,7 @@ export class TeamWakes {
 
   /** Joins the caller's open transaction, or runs its own. */
   private tx<T>(fn: () => T): T {
-    if (this.db.isTransaction) return fn();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const out = fn();
-      this.db.exec("COMMIT");
-      return out;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return this.db.isTransaction ? fn() : writeTransaction(this.db, fn);
   }
 
   private nextArmed(): number {
@@ -869,7 +862,7 @@ export class TeamWakes {
     const sent = this.db
       .prepare("SELECT w.*, m.state = 'observed' AS taken FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message WHERE w.state = 'sent'")
       .all() as unknown as Array<WakeRow & { sent_at: number; handed_at: number; taken: number | null }>;
-    const unanswered = this.db.prepare("UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE id = ? AND state = 'sent'");
+    const unanswered = this.db.prepare(SET_UNANSWERED);
     for (const w of sent)
       if (
         !this.recent(w.sent_at, now, this.deps.unansweredMs ?? UNANSWERED_MS) ||
@@ -1682,7 +1675,7 @@ export class TeamWakes {
    * recipient read its tasks during the handoff this process just finished. It answers the wake-up whether the client
    * queued it or nobody can tell. Runs inside a transaction.
    */
-  private record(row: WakeRow, journal: MessageState | null, now: number, read: number | null): boolean {
+  private record(row: WakeRow, journal: MessageState | null, now: number, read: number | null, journalAt?: number | null): boolean {
     const arrived = ARRIVED.includes(journal);
     if (journal === "failed") {
       this.db.prepare("UPDATE team_wakes SET state = 'refused', settled_at = ? WHERE id = ?").run(now, row.id);
@@ -1697,6 +1690,10 @@ export class TeamWakes {
       return true;
     }
     if (row.state === "sent" && journal === "uncertain") {
+      // After sleep the follower can run first. A wake already due unanswered before the journal lost
+      // confirmation stays due. Uncertainty recorded during its answer window still holds it indefinitely.
+      if (row.sent_at !== null && journalAt != null && Math.min(now, journalAt) - row.sent_at >= (this.deps.unansweredMs ?? UNANSWERED_MS))
+        return this.db.prepare(SET_UNANSWERED).run(now, row.id).changes > 0;
       this.db.prepare("UPDATE team_wakes SET state = 'uncertain' WHERE id = ?").run(row.id);
       return true;
     }
@@ -1737,9 +1734,10 @@ export class TeamWakes {
     const outstanding = (
       this.db
         .prepare(
-          `SELECT w.*, m.state AS journal FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message WHERE ${OUTSTANDING.replaceAll("state", "w.state").replaceAll("dismissed_at", "w.dismissed_at")}`,
+          `SELECT w.*, m.state AS journal, m.updated_at AS journalAt FROM team_wakes w
+            LEFT JOIN agent_messages m ON m.id = w.message WHERE ${OUTSTANDING.replaceAll("state", "w.state").replaceAll("dismissed_at", "w.dismissed_at")}`,
         )
-        .all() as unknown as Array<WakeRow & { journal: MessageState | null }>
+        .all() as unknown as Array<WakeRow & { journal: MessageState | null; journalAt: number | null }>
     ).filter((r) => !this.inFlight.has(r.id));
     const failed = this.db
       .prepare(
@@ -1750,7 +1748,7 @@ export class TeamWakes {
     if (!outstanding.length && !failed.length) return 0;
     return this.tx(() => {
       let n = 0;
-      for (const row of outstanding) if (this.record(row, row.journal, now, null)) n++;
+      for (const row of outstanding) if (this.record(row, row.journal, now, null, row.journalAt)) n++;
       for (const row of failed) if (this.back(row, now)) n++;
       return n;
     });

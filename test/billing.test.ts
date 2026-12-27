@@ -97,6 +97,15 @@ function clock(t: TestContext) {
     await setImmediate();
   };
 }
+test("a policy write aborted by SQLite reports the cause and rolls back the edit", (t) => {
+  const f = fixture(t);
+  const before = f.view();
+  f.db.exec("CREATE TRIGGER abort_edit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ROLLBACK, 'audit unavailable'); END");
+  assert.throws(() => f.save(strict), /audit unavailable/);
+  assert.equal(f.db.isTransaction, false);
+  assert.deepEqual(f.view(), before);
+});
+
 test("default, opt-in, explicit overrides and owner-only control", async (t) => {
   const f = fixture(t);
   assert.equal(f.view().rule.mode, "subscription");

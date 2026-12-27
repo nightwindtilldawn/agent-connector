@@ -386,7 +386,7 @@ test("B7: everyone the engine says is in the run is in the left column, also whe
     archived.workstreams.map((w) => [w.id, w.note]),
     [
       ["ws-login", "0 of 3 done, 2 in review"],
-      ["ws-mobile", "0 of 3 done, 1 blocked, 1 in review · archived"],
+      ["ws-mobile", "0 of 3 done, 1 blocked, 1 in review, 1 changed after approval · archived"],
       ["ws-docs", "1 of 1 done"],
       // One with nothing of the run in it is left out once it is archived.
     ],

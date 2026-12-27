@@ -18,8 +18,12 @@ const POLL_MS = 1000;
 const CHECK_IN_EVERY = 5; // polls
 /** A stop request older than this is answered "expired": the click was meant for a turn that has likely ended. */
 const STOP_LIFETIME_MS = 15_000;
-/** Clock slack between the engine (which stamps a request) and this session. */
-const STOP_SLACK_MS = 1000;
+
+interface OuterTurn {
+  id: string;
+  session?: string;
+  startedAt?: number;
+}
 
 interface StopRequest {
   id?: unknown;
@@ -31,12 +35,13 @@ interface StopRequest {
  * Whether to stop the running turn for this request. Only a turn that was already running when the user asked
  * is stopped: a click can never stop a newer turn.
  */
-function stopDecision(request: StopRequest, turn: { id: string; startedAt: number } | null, now: number): { abort: true } | { refused: string } {
-  if (typeof request.at !== "number") return { refused: "malformed request" };
-  if (now - request.at > STOP_LIFETIME_MS) return { refused: "expired before the session saw it" };
-  if (!turn) return { refused: "no turn was running" };
-  if (turn.startedAt > request.at + STOP_SLACK_MS) return { refused: "a newer turn had started; it was left running" };
-  return { abort: true };
+function stopRefusal(request: StopRequest, session: string, turn: OuterTurn | null, now: number): string | undefined {
+  if (typeof request.at !== "number" || !Number.isSafeInteger(request.at) || request.at > now) return "invalid request time";
+  if (now - request.at > STOP_LIFETIME_MS) return "expired before the session saw it";
+  if (!turn) return "no turn was running";
+  if (turn.session !== session || turn.startedAt === undefined) return "could not confirm the running turn";
+  // A start in the same millisecond as the click could be a replacement.
+  if (turn.startedAt >= request.at) return "the turn may have changed. It was left running";
 }
 
 interface Prompt {
@@ -50,13 +55,21 @@ interface Prompt {
 export const register: Register = (on) => {
   // The outer turn running now: its id is what $.turn.abort takes. A turn that starts while one runs (a
   // subagent's) is left alone, so a stop ends the user's turn, not one step inside it.
-  let turn: { id: string; startedAt: number } | null = null;
+  let turn: OuterTurn | null = null;
   on("turn.start", async ($, e, next) => {
     const id = (e as { turnId?: unknown }).turnId;
-    if (!turn && typeof id === "string") turn = { id, startedAt: await $.clock.now() };
+    if (!turn && typeof id === "string" && id) {
+      // Reserve this identity before yielding. A concurrent completion can retire it while we read the clock.
+      const outer: OuterTurn = { id };
+      turn = outer;
+      try {
+        outer.session = await $.session.id();
+        outer.startedAt = await $.clock.now();
+      } catch {} // The turn still runs. Without both facts it cannot be stopped from here.
+    }
     return next(e);
   });
-  on("turn.complete", async ($, e, next) => {
+  on("turn.complete", async (_$, e, next) => {
     const id = (e as { turnId?: unknown }).turnId;
     if (turn && (id === undefined || id === turn.id)) turn = null;
     return next(e);
@@ -75,6 +88,8 @@ export const register: Register = (on) => {
     let busy = false;
     let ticks = 0;
     let last = "";
+    // An unresolved submit can be a long, genuine wait for the outer turn to finish.
+    const submitting = new Map<string, string>();
 
     $.clock.every(POLL_MS, () => {
       if (busy) return;
@@ -86,7 +101,8 @@ export const register: Register = (on) => {
           const now = await $.clock.now();
           if (ticks++ % CHECK_IN_EVERY === 0 || id !== last) {
             last = id;
-            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 2, features: ["stop"] }));
+            const pending = [...submitting].filter(([, session]) => session === id).map(([prompt]) => prompt);
+            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 2, features: ["stop"], pending }));
           }
           // Stop requests first: a click should take effect within a second, before anything new is submitted.
           const stops = `${channel}/stops/${id}`;
@@ -96,19 +112,29 @@ export const register: Register = (on) => {
               const path = `${stops}/${entry.name}`;
               const request = JSON.parse(await $.fs.read(path)) as StopRequest;
               if (request.handledAt !== undefined) continue;
-              const base = { id: request.id, at: request.at, handledAt: now };
-              const decision = stopDecision(request, turn, now);
-              if ("refused" in decision || !turn) {
-                await $.fs.write(path, JSON.stringify({ ...base, refused: "refused" in decision ? decision.refused : "no turn was running" }));
+              const base = { id: request.id, at: request.at, handledAt: await $.clock.now() };
+              const target = turn;
+              const refused = stopRefusal(request, id, target, base.handledAt);
+              if (refused || !target) {
+                await $.fs.write(path, JSON.stringify({ ...base, refused }));
                 continue;
               }
               await $.fs.write(path, JSON.stringify(base)); // claimed: a reload in between never acts twice
               try {
-                await $.turn.abort({ turnId: turn.id });
-                await $.fs.write(path, JSON.stringify({ ...base, stoppedAt: await $.clock.now() }));
+                const checkedAt = await $.clock.now();
+                const session = await $.session.id();
+                // Compare the captured object too. A later turn could reuse the same id.
+                if (session !== id || turn !== target || stopRefusal(request, id, target, checkedAt)) {
+                  await $.fs.write(path, JSON.stringify({ ...base, refused: "could not confirm the same turn was still running in time" }));
+                  continue;
+                }
+                await $.turn.abort({ turnId: target.id });
               } catch (error) {
                 await $.fs.write(path, JSON.stringify({ ...base, refused: String(error) }));
+                continue;
               }
+              // If writing a successful result fails, leave the claim. A refusal would be misleading.
+              await $.fs.write(path, JSON.stringify({ ...base, stoppedAt: await $.clock.now() }));
             }
           }
           const folder = `${channel}/prompts/${id}`;
@@ -122,7 +148,7 @@ export const register: Register = (on) => {
           }
           waiting.sort((a, b) => Number(a.prompt.at) - Number(b.prompt.at));
           for (const { path, prompt } of waiting) {
-            const base = { id: prompt.id, at: prompt.at };
+            const base = { id: prompt.id, at: prompt.at, expiresAt: prompt.expiresAt };
             if (typeof prompt.expiresAt === "number" && prompt.expiresAt <= now) {
               await $.fs.write(path, JSON.stringify({ ...base, takenAt: now, refused: "expired" }));
               continue;
@@ -136,13 +162,24 @@ export const register: Register = (on) => {
             };
             // Never await it here: it waits for the session to be idle, and the
             // check-ins must go on meanwhile.
-            void $.prompt.submit({ text: String(prompt.text), asUser: true }).then(
-              async (result) => {
+            const submit = async () => {
+              if (typeof prompt.id === "string") submitting.set(prompt.id, id);
+              try {
+                let result: unknown;
+                try {
+                  result = await $.prompt.submit({ text: String(prompt.text), asUser: true });
+                } catch (error) {
+                  return await settle({ refused: String(error) });
+                }
                 const dropped = (result as { drop?: unknown }).drop;
                 await settle(dropped === undefined ? { startedAt: await $.clock.now() } : { refused: String(dropped) });
-              },
-              (error) => settle({ refused: String(error) }),
-            );
+              } catch {
+                // A lost result after submission is not a refusal.
+              } finally {
+                if (typeof prompt.id === "string") submitting.delete(prompt.id);
+              }
+            };
+            void submit();
           }
         } catch {
           // One failed pass is tried again on the next tick.
@@ -155,6 +192,7 @@ export const register: Register = (on) => {
   });
 
   on("session.end", async ($, e, next) => {
+    if (turn?.session === e.sessionId) turn = null;
     try {
       const { channel } = JSON.parse(await $.fs.read(`${$.plugin.root}/channel.json`));
       if (typeof channel === "string" && channel) {

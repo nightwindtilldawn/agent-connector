@@ -1,6 +1,6 @@
 # ADR 0008 · Session organization: agents say what a session is for, Agent Connector decides what happens with it
 
-**Direction approved by the owner on 25 December 2026, with twelve revisions that this version makes. Off by default. Not merged and not deployed.** It is a part of Team ([ADR 0007](0007-team-coordination-loop.md)), built on the [workstreams of W1 to W6](../workbench-workstreams-and-board-transition.md). It replaces the transport and timing qualification of [A1 to A5](../ongoing-initiative-organization.md).
+**Direction approved by the owner on 25 December 2026, with twelve revisions that this version makes. Integrated through #291 and off by default. Deployment is a separate decision.** It is a part of Team ([ADR 0007](0007-team-coordination-loop.md)), built on the [workstreams of W1 to W6](../workbench-workstreams-and-board-transition.md). It replaces the transport and timing qualification of [A1 to A5](../ongoing-initiative-organization.md).
 
 **The goal:** the owner doesn't sort sessions into workstreams by hand. Agent Connector keeps a project organized, shows it in Team and in the Workbench alike, and steps back wherever the owner placed something.
 
@@ -29,6 +29,18 @@ One more per-project setting, `organize`, beside `team`: `off` (the default), `s
 | Name reservations (migration 32) | Every name a project ever used, by a normalized key | Reused for duplicates |
 | `initiative_associations`, `_proposals`, `_suppression` | Written by no engine that ever ran. Their triggers refuse the archive of a workstream with a place in it, and hold a session off after any change of its place | Not used: both rules are against what the owner asked for. One table replaces the three |
 | A1 to A5: discovery, admission, intake, publications, the 1,000 ms release | Never wired | Not used. Their removal waits until this is verified, and for the owner's word |
+
+## Compatibility boundaries
+
+Use `Organizer` in `src/compose.ts` and the working-state organization routes in `src/server.ts` for current placement. Check a session's project and the owner's manual placement before acting. When an older engine lacks organization data, the Workbench still uses the owner's layout.
+
+| Consumer | What to preserve |
+|---|---|
+| `experiments/initiative-decisions/run.mjs` | The harness injects `initiativeIntake` for the earlier initiative inbox and settings. Normal startup omits it. The inbox probe returns `null` and a decision POST returns 404 without it. |
+| `web/src/Workbench.tsx`, `workspace.ts`, `InitiativePanel.tsx` and `InitiativeSettings.tsx` | The old inbox is optional. A null response stops the probe. Keep this compatibility separate from automatic placements and their undo history. |
+| `src/workstreams.ts`, `src/initiative-names.ts` and migration 32 | Preserve historical names, associations, pending proposals, suppression and protection on existing ledgers. Archive, manual placement and undo must still respect them. |
+
+Removing the earlier discovery, admission, intake or publication paths requires an owner decision after verifying the replacement. Review the optional routes, UI and harness together before removal. Keep the name reservations and migration history. Run the initiative ledger and intake, workstreams and organization fixtures against empty, populated and mixed histories.
 
 ## Team shows the whole project (M1)
 

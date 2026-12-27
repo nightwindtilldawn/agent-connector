@@ -12,7 +12,7 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { onFolded, onGrew } from "./rich/grew.ts";
-import { composeTeam, type TeamContext } from "./team-compose.ts";
+import { composeTeam, standingVerdict, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
@@ -116,6 +116,7 @@ import {
   streamName,
   type StreamRow,
   streamRows,
+  runProgress,
   type TaskAct,
   taskActs,
   taskState,
@@ -132,7 +133,8 @@ import {
   workOf,
 } from "./team-view.ts";
 import { messageKey, unsaved, usedDraft } from "./team-unsaved.ts";
-import { ReportView } from "./ReportView.tsx";
+import { ReportedChecks, ReportView } from "./ReportView.tsx";
+import { verificationLines } from "./report-view.ts";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
 import { TeamNow } from "./TeamNow.tsx";
 import {
@@ -1096,7 +1098,15 @@ export function TeamPage({
               <Notice
                 key={r.id}
                 tone={r.message === SAMPLE_ONLY || r.done ? "info" : "danger"}
-                title={r.done ? "Your last change was made" : task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                title={
+                  r.unknown
+                    ? "Change outcome unknown"
+                    : r.done
+                      ? "Your last change was made"
+                      : task
+                        ? `Not done, for “${task}”`
+                        : "Your last change wasn't made"
+                }
                 actions={
                   <PressButton size="sm" subject={r.id} onPress={() => room.dismiss(here, r.id)}>
                     OK
@@ -1488,8 +1498,8 @@ export function NewStream({
 /** How far the run's tasks are, for all of it and for each workstream, with each one's tasks on request. */
 function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow[]; seeTask: (task: string) => void }) {
   const [all, ...streams] = rows;
-  const counted = (t: TeamTask) => !t.moved && t.column !== "cancelled";
-  const loose = data.tasks.filter((t) => counted(t) && t.workstream === null);
+  const loose = data.tasks.filter((t) => t.workstream === null);
+  const unplaced = runProgress(data.run, loose);
   const list = (tasks: TeamTask[]) => (
     <ul className="team-progress-tasks">
       {tasks.map((t) => {
@@ -1497,10 +1507,12 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
         return (
           <li key={t.id}>
             <span className="team-task-title">{t.title}</span>
-            <Badge tone={at.tone}>{at.label}</Badge>
-            <PressButton size="sm" variant="quiet" aria-label={`Open “${t.title}”`} subject={t.id} onPress={() => seeTask(t.id)}>
-              Open
-            </PressButton>
+            <Actions align="end">
+              <Badge tone={at.tone}>{at.label}</Badge>
+              <PressButton size="sm" variant="quiet" aria-label={`Open “${t.title}”`} subject={t.id} onPress={() => seeTask(t.id)}>
+                Open
+              </PressButton>
+            </Actions>
           </li>
         );
       })}
@@ -1512,7 +1524,9 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
       {all.total === 0 ? (
         <p className="team-meta">
           {data.run
-            ? `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
+            ? data.run.state === "ended"
+              ? "This run ended without tasks."
+              : `${data.organization ? "The run has no tasks yet" : "No tasks yet"}. They are created when you approve the leader's plan.`
             : data.organization
               ? "No run yet. Tasks outside a run are followed in Plan, in the Workbench."
               : "No run yet, so there are no tasks to follow."}
@@ -1526,15 +1540,20 @@ function Progress({ data, rows, seeTask }: { data: TeamPageData; rows: StreamRow
             </span>
           </div>
           <ProgressBar value={all.done} max={all.total} label={`Tasks done: ${all.done} of ${all.total}`} tone={all.done === all.total ? "success" : "info"} />
+          {all.exceptions && (
+            <p className="team-meta">
+              {all.exceptions}.{runOpen(data) && " Only tasks done at their approved revision in this project count toward completion."}
+            </p>
+          )}
           {streams
             .filter((r) => r.total > 0)
             .map((r) => (
               <Disclosure key={r.id} summary={r.name} meta={`${r.done} of ${r.total}`} className="team-progress-stream">
-                {list(tasksIn(data, r.id).filter(counted))}
+                {list(tasksIn(data, r.id))}
               </Disclosure>
             ))}
           {loose.length > 0 && (
-            <Disclosure summary="No workstream" meta={`${loose.filter((t) => t.column === "done").length} of ${loose.length}`} className="team-progress-stream">
+            <Disclosure summary="No workstream" meta={`${unplaced.done} of ${unplaced.total}`} className="team-progress-stream">
               {list(loose)}
             </Disclosure>
           )}
@@ -2117,7 +2136,13 @@ export function Tasks({
         </>
       ) : (
         <EmptyState>
-          {data.run ? "No tasks here yet. They are created when you approve a plan." : data.organization ? "No run yet." : "No run yet, so no tasks."}
+          {data.run
+            ? data.tasks.length || data.run.state === "ended"
+              ? "No tasks here in this run."
+              : "No tasks here yet. They are created when you approve a plan."
+            : data.organization
+              ? "No run yet."
+              : "No run yet, so no tasks."}
           {data.organization && " This lists a run's tasks. Those outside a run are in Plan, in the Workbench."}
         </EmptyState>
       )}
@@ -2149,6 +2174,27 @@ const Found = ({ lines }: { lines: FoundLine[] }) =>
       )}
     </li>
   ));
+
+function ProposalChecks({ data, task }: { data: TeamPageData; task: TeamTask }) {
+  const work = workOf(data, task);
+  const proposal = work?.proposal;
+  if (task.settling || !work || !proposal || (proposal.state !== "pending" && proposal.state !== "confirmed") || proposal.verification === undefined)
+    return null;
+  const review = standingVerdict(work);
+  const checks = verificationLines(proposal.verification ?? []);
+  return (
+    <div>
+      <h3>Worker verification</h3>
+      {checks.length ? <ReportedChecks lines={checks} /> : <p className="team-meta">No checks reported.</p>}
+      {review && (
+        <p className="team-meta">
+          {review.verdict === "approved" ? "Reviewer approved the proposal." : "Reviewer requested changes."}{" "}
+          {review.summary ? <MarkdownLine text={review.summary} /> : "No review summary provided."}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function TaskRow({
   task,
@@ -2268,7 +2314,8 @@ function TaskRow({
       ) : (
         <p className="team-meta">No criteria.</p>
       )}
-      {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
+      <ProposalChecks data={data} task={task} />
+      {runOpen(data) && changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
       {adrift && !stopped && !aside && <FieldMessage tone="warning">{adrift}</FieldMessage>}
       {reasons.length > 0 && (
         <div>
@@ -2732,6 +2779,7 @@ export function NeedCard({
           <Found lines={found} />
         </ul>
       )}
+      {said.settles.includes("confirm") && <ProposalChecks data={data} task={task} />}
       {held && <FieldMessage tone="info">{held}</FieldMessage>}
       {notTold && <FieldMessage tone="info">{notTold}</FieldMessage>}
       {settling}
