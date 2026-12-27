@@ -57,7 +57,7 @@ export class ClaudeChannel {
 
   /** Prompt files `tidy` read and found not whole: what was in them, and since when by the time `tidy` was given. */
   private readonly malformed = new Map<string, { text: string; since: number }>();
-  /** A plugin overwrites its check-in in place. An interrupted read defers expiry for at most one lifetime. */
+  /** A plugin overwrites its check-in in place. Give each submission its own bounded grace on a partial read. */
   private readonly unreadable = new Map<string, number>();
 
   constructor(dir: string, promptLifetime = PROMPT_LIFETIME_MS) {
@@ -109,9 +109,10 @@ export class ClaudeChannel {
   /** Used only to defer expiry. A readable check-in must name this exact submission. */
   submitting(sessionId: string, id: string, now: number): boolean {
     if (!validId(sessionId) || !validId(id)) return false;
+    const key = `${sessionId}:${id}`;
     try {
       const v = JSON.parse(readFileSync(join(this.dir, "sessions", `${sessionId}.json`), "utf8"));
-      this.unreadable.delete(sessionId);
+      this.unreadable.delete(key);
       return (
         typeof v?.at === "number" &&
         v.ended === undefined &&
@@ -123,8 +124,8 @@ export class ClaudeChannel {
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      const since = this.unreadable.get(sessionId) ?? now;
-      this.unreadable.set(sessionId, since);
+      const since = this.unreadable.get(key) ?? now;
+      this.unreadable.set(key, since);
       return now >= since && now - since < CHECK_IN_LIFETIME_MS;
     }
   }
@@ -302,7 +303,7 @@ export class ClaudeChannel {
       }
     } catch {} // no replies/ folder yet
     for (const path of this.malformed.keys()) if (!broken.has(path)) this.malformed.delete(path);
-    for (const [session, since] of this.unreadable) if (now < since || now - since >= 24 * 60 * 60 * 1000) this.unreadable.delete(session);
+    for (const [key, since] of this.unreadable) if (now < since || now - since >= 24 * 60 * 60 * 1000) this.unreadable.delete(key);
     try {
       for (const session of readdirSync(join(this.dir, "stops"))) {
         const folder = join(this.dir, "stops", session);

@@ -108,6 +108,22 @@ test("an interrupted plugin check-in preserves the card only while its last proo
   readonlyCard(requests, "uncertain");
 });
 
+test("a submitted answer keeps its read-only receipt through a partial heartbeat until the proof expires", (t) => {
+  const f = setup(t);
+  f.start().ask();
+  const { tick, requests } = f.scan();
+  assert.equal(requests.decide(requests.list()[0].id, decision), undefined);
+  readonlyCard(requests, "queued");
+  const id = requests.cards()[0].id;
+  writeFileSync(f.check, "{");
+  tick();
+  readonlyCard(requests, "queued");
+  assert.equal(requests.cards()[0].id, id);
+  f.time.now += CHECK_IN_LIFETIME_MS;
+  tick();
+  readonlyCard(requests, "uncertain");
+});
+
 test("a silent host cannot take a stale decision. A genuine long wait recovers even after scanner restart", async (t) => {
   const f = setup(t);
   const { host, ask } = f.start();

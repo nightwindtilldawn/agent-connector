@@ -186,7 +186,13 @@ export class DeepSeekAsks {
       return "waiting";
     } catch {
       // Keep the same card through a transient read failure. Never accept a decision on cached evidence.
-      if (scanning && entry.phase === "waiting" && entry.waitingAt !== undefined && now >= entry.waitingAt && now - entry.waitingAt < CHECK_IN_LIFETIME_MS)
+      if (
+        scanning &&
+        (entry.phase === "waiting" || entry.phase === "queued") &&
+        entry.waitingAt !== undefined &&
+        now >= entry.waitingAt &&
+        now - entry.waitingAt < CHECK_IN_LIFETIME_MS
+      )
         return "waiting";
       return "uncertain";
     }

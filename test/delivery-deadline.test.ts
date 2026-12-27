@@ -149,6 +149,29 @@ test("Codex receipt alone times out, an active long turn can still take its queu
   assert.equal(again.journal.get("m-2")!.state, "uncertain");
 });
 
+test("an earlier partial check-in cannot consume another submission's grace interval", (t) => {
+  const { dir, start, put } = fixture(t);
+  const channel = new ClaudeChannel(dir);
+  const m = start(channelDelivery(channel, "Claude Code"));
+  const check = join(dir, "sessions", thread + ".json");
+  mkdirSync(join(dir, "sessions"));
+  writeFileSync(check, "{");
+  assert.equal(channel.submitting(thread, "first", DAY), true);
+  const now = DAY + 2 * HOUR;
+  put(m, "second", DAY);
+  const folder = join(dir, "prompts", thread);
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, "second.json");
+  writeFileSync(file, JSON.stringify({ id: "second", takenAt: DAY, expiresAt: DAY + HOUR }));
+  writeFileSync(check, '{"at":');
+  m.follow(now);
+  channel.tidy(now);
+  assert.equal(m.journal.get("second")!.state, "queued");
+  assert.ok(existsSync(file));
+  assert.equal(channel.submitting(thread, "first", now), false);
+  assert.equal(channel.submitting(thread, "second", now + CHECK_IN_LIFETIME_MS), false);
+});
+
 for (const race of ["after the pass began", "while the check-in is being written"])
   test(`a long submission survives a check-in ${race}, but a broken writer cannot keep it alive`, (t) => {
     const { dir, start, put } = fixture(t);
