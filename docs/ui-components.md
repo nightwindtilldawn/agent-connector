@@ -206,7 +206,8 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
 | `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
 | `NavRow` | A row that opens a subpage, with a one-line summary |
-| `Card` | An agent, provider or launched session: logo `mark`, `title` and `status` in the head, then its parts. Every agent card has the same order: status list, notice, settings, what it can do, details. |
+| `Card` | A provider or launched session with `mark`, `title` and `status`. [Agent settings](agent-settings.md) uses a shared profile and keeps existing control groups under Integration details. |
+| `Picker` | A compact choice with icons, optional descriptions and automatic search above four options. Supply a unique stable ID per option, an accessible label, a visible label and the selected ID. Arrow keys, Home and End navigate. Enter chooses and Escape returns focus. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. `chevron="end"` puts the arrow after the title, for a line that reads as a sentence and opens to its details (a message's delivery, a background task). |
 | `Footnote` | A page's closing note; `intro` for its opening line |

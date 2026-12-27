@@ -122,6 +122,20 @@ export interface LauncherInfo {
 }
 
 export type NativeConversationMode = "owner" | "collaboration" | "coding" | "team";
+export interface ModelUsage {
+  agent: string;
+  model: string;
+  period: number;
+  requests: number | null;
+  input: number;
+  output: number;
+}
+
+export interface AgentUsage {
+  models: ModelUsage[];
+  charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
+}
+
 export interface NativeReleaseView {
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */

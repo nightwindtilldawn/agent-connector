@@ -904,6 +904,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Settings → Agents now groups each integration’s status, setup, recorded usage and advanced controls in one pane. Model and session choices retain their reviewed installation and account. The usage view separates recorded charges from missing or pending figures. See [Agent settings](docs/agent-settings.md).
+
 - The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
 - When old designations reach their retention limit, housekeeping checks run history once for all former leaders.
 - Team runs now read recorded role actions directly from the role registry, removing a circular dependency on task claims.

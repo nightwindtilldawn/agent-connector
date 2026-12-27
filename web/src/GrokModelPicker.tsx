@@ -1,157 +1,197 @@
-import { modelCost, modelGroup, modelGroups, modelName } from "../../src/grok-model-info.ts";
-import { useState } from "react";
+import { modelCost, modelName, modelGroup } from "../../src/grok-model-info.ts";
+import { useState, useContext } from "react";
 import type { NativeReleaseView } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-import { Actions, Button, CardHelp, CopyField, Disclosure, FieldMessage, Select } from "./ui/index.ts";
+import { AgentLogo } from "./AgentLogo.tsx";
+import { UsageContext, Period } from "./AgentUsage.tsx";
+import { amount, aggregate } from "./agent-usage.ts";
+import { SessionInfo } from "./AgentWorkspace.tsx";
+import { nativeModes, preview, group, type resolveChoice, type Draft } from "./release-choice.ts";
+import { Button, CopyField, Disclosure, FieldMessage, Picker, TeamIcon, CheckIcon } from "./ui/index.ts";
 
-export const nativeModes = {
-  team: "Team",
-  owner: "Owner conversation",
-  collaboration: "Agent collaboration",
-  coding: "Coding with approval",
-} as const;
-type Choice = NativeReleaseView["choices"][number];
-const kind = (c: Choice) => c.mode ?? "trial";
-const group = (c: Choice) => c.setup ?? c.id;
-const folder = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+const descriptions: Record<string, string> = {
+  team: "Can lead, work or review.",
+  owner: "Just you and the agent.",
+  collaboration: "Messages with approved agents.",
+  coding: "Review each file request.",
+  trial: "One supervised attempt.",
+};
+const logo = (id: string) =>
+  ({ gpt: "codex", claude: "claude", gemini: "gemini", composer: "composer", deepseek: "deepseek", muse: "muse", grok: "grok" })[id.split("-")[0]];
+const sources = { grok: "Grok", external: "Third-party", unknown: "Check plan" };
+const coverage = {
+  grok: "Eligible plans use allowance first.",
+  external: "Billed separately from the Grok subscription.",
+  unknown: "Check your plan. Coverage is unverified.",
+};
 
-export function GrokModelPicker({
+export function ReleaseFields({
   releases,
-  ready,
+  choice,
+  agent,
   disabled,
   setBusy,
-  onChoose,
+  change,
 }: {
   releases: NativeReleaseView;
-  ready: (choice: Choice) => boolean;
+  choice: ReturnType<typeof resolveChoice>;
+  agent: string;
   disabled: boolean;
-  setBusy: (busy: boolean) => void;
-  onChoose: (id: string) => void;
+  setBusy: (v: boolean) => void;
+  change: (draft: Draft) => void;
 }) {
-  const { choices, startup, revision } = releases;
-  const [mode, setMode] = useState("");
-  const [setup, setSetup] = useState("");
-  const [model, setModel] = useState("");
-  const [catalog, setCatalog] = useState<{ setup: string; models: string[] }>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const allowed = choices.filter(ready);
-  const permitted = (c: Choice) => !startup?.enabled || startup.target === c.id;
-  const candidates = allowed.filter((c) => kind(c) === mode && permitted(c));
+  const { usage } = useContext(UsageContext);
+  const { startup, revision } = releases;
+  const { allowed, state, modes, candidates, scope, locked, chosen } = choice;
+  const { mode, model, setup } = state;
   const groups = [...new Map(candidates.map((c) => [group(c), c])).values()];
-  const scope = candidates.filter((c) => group(c) === setup);
-  const anchor = scope[0];
-  const names = [...new Set([...scope.map((c) => c.model), ...(anchor?.mode && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
+  const anchor = locked ? chosen : scope[0];
+  const grok = agent === "grok";
+  const blocked = disabled || locked;
+  const [catalog, setCatalog] = useState<{ setup: string; models: string[] }>();
+  const [loading, setLoading] = useState(false),
+    [error, setError] = useState("");
+  const names = locked
+    ? chosen
+      ? [chosen.model]
+      : []
+    : [...new Set([...scope.map((c) => c.model), ...(anchor?.mode && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
   const labels = names.map(modelName);
-  const needsReview = anchor && model && !scope.some((c) => c.model === model);
-  function chooseSetup(next: Choice[]) {
-    const first = next[0];
-    const unique = first && next.every((c) => group(c) === group(first));
-    setSetup(unique ? group(first) : "");
-    setModel(next.length === 1 ? first.model : "");
-    onChoose(next.length === 1 ? first.id : "");
-    setError("");
-  }
+  const source = model ? modelGroup(model) : modelGroup(names[0] ?? "grok-0");
+  const rows = usage?.models.filter((m) => m.agent === agent) ?? [];
+  const needsReview = !locked && anchor && model && !chosen;
   async function discover() {
-    if (!anchor?.mode || loading || disabled || startup?.enabled) return;
-    setBusy(true);
+    if (!anchor?.mode || blocked || loading || startup?.enabled) return;
     setLoading(true);
+    setBusy(true);
     setError("");
     try {
       const { models } = await api.accountModels(revision, anchor.id);
-      if (model && !scope.some((c) => c.model === model) && !models.includes(model)) setModel("");
       setCatalog({ setup, models });
+      if (needsReview && !models.includes(model)) change({ ...state, model: "" });
     } catch (e) {
       setCatalog(undefined);
-      if (!scope.some((c) => c.model === model)) setModel("");
+      if (needsReview) change({ ...state, model: "" });
       setError((e as Error).message);
     } finally {
-      setLoading(false);
       setBusy(false);
+      setLoading(false);
     }
   }
   return (
     <>
-      <div className="ui-form-row">
-        <Select
-          label="Session type"
-          name="grok-mode"
-          value={mode}
-          disabled={disabled || loading}
-          onChange={(e) => {
-            const value = e.target.value;
-            setMode(value);
-            chooseSetup(allowed.filter((c) => kind(c) === value && permitted(c)));
-          }}
-        >
-          <option value="">Choose a session type…</option>
-          {[...new Set(allowed.map(kind))].map((value) => (
-            <option key={value} value={value} disabled={!allowed.some((c) => kind(c) === value && permitted(c))}>
-              {value === "trial" ? "Single trial" : nativeModes[value]}
-            </option>
-          ))}
-        </Select>
-        {groups.length > 1 && (
-          <Select
-            label="Account and workspace"
-            name="grok-setup"
-            value={setup}
-            disabled={disabled || loading}
-            onChange={(e) => chooseSetup(candidates.filter((c) => group(c) === e.target.value))}
-          >
-            <option value="">Choose a setup…</option>
-            {groups.map((c, i) => (
-              <option key={group(c)} value={group(c)}>
-                {i + 1}. {c.tenant} · {folder(c.workspace).slice(0, 28)} · {c.account.slice(-6)}
-              </option>
-            ))}
-          </Select>
-        )}
-        <Select
-          label="Model"
-          name="grok-model"
-          value={anchor ? model : ""}
-          disabled={!anchor || disabled || loading}
-          onChange={(e) => {
-            const value = e.target.value;
-            setModel(value);
-            onChoose(scope.find((c) => c.model === value)?.id ?? "");
-          }}
-        >
-          <option value="">Choose a model…</option>
-          {Object.entries(modelGroups).map(([key, group]) => {
-            const groupNames = names.filter((id) => modelGroup(id) === key);
+      <div className="agent-heading">
+        {grok ? "Model source" : "Session setup"}
+        <Period />
+      </div>
+      {grok && (
+        <div className="agent-sources">
+          {(Object.keys(sources) as (keyof typeof sources)[]).map((key) => {
+            const ids = names.filter((id) => modelGroup(id) === key);
+            if (key === "unknown" && !ids.length) return null;
+            const stats = aggregate(rows.filter((r) => modelGroup(r.model) === key));
             return (
-              groupNames.length > 0 && (
-                <optgroup key={key} label={group.label}>
-                  {groupNames.map((id) => (
-                    <option key={id} value={id}>
-                      {labels.indexOf(modelName(id)) === labels.lastIndexOf(modelName(id)) ? modelName(id) : id}
-                    </option>
-                  ))}
-                </optgroup>
-              )
+              <Button
+                key={key}
+                aria-pressed={source === key}
+                className={"agent-source agent-source-" + key}
+                disabled={blocked || !ids.length}
+                onClick={() => {
+                  if (key !== source) change({ ...state, model: ids[0] });
+                }}
+              >
+                {key === "external" ? (
+                  <span className="agent-stack">
+                    {["claude", "codex", "gemini"].map((a) => (
+                      <AgentLogo key={a} agent={a} />
+                    ))}
+                  </span>
+                ) : (
+                  <AgentLogo agent={key === "grok" ? "grok" : "composer"} size={24} />
+                )}
+                <span>
+                  <strong>{sources[key]}</strong>
+                  <small>{stats ? amount(stats.tokens) + " tokens" : ids.length ? "Usage unavailable" : "No models loaded"}</small>
+                </span>
+                <span className="agent-check">{key === source && <CheckIcon />}</span>
+              </Button>
             );
           })}
-        </Select>
+        </div>
+      )}
+      {!locked && groups.length > 1 && (
+        <Picker
+          label="Account and workspace"
+          name="grok-setup"
+          value={setup}
+          placeholder="Choose account and workspace"
+          disabled={disabled}
+          options={groups.map((c, i) => ({
+            id: group(c),
+            label: "Setup " + (i + 1) + " · " + c.tenant,
+            detail: c.workspace.split(/[\\/]/).at(-1)?.slice(0, 32) + " · …" + c.account.slice(-6),
+          }))}
+          onChange={(id) => change(preview(allowed, revision, mode, id))}
+        />
+      )}
+      <div className="agent-fields">
+        <div>
+          <strong>Model</strong>
+          <Picker
+            name="grok-model"
+            label="Model"
+            disabled={blocked || !anchor || !names.length}
+            value={anchor ? model : ""}
+            placeholder={names.length ? "Choose a model" : "Unavailable"}
+            options={names
+              .filter((id) => !grok || modelGroup(id) === source)
+              .map((id) => {
+                const stats = aggregate(rows.filter((r) => r.model === id));
+                return {
+                  id,
+                  label: labels.indexOf(modelName(id)) === labels.lastIndexOf(modelName(id)) ? modelName(id) : id,
+                  icon: <AgentLogo agent={logo(id) ?? agent} />,
+                  detail: stats ? amount(stats.tokens) + " tokens" : undefined,
+                };
+              })}
+            onChange={(id) => change({ ...state, model: id })}
+          />
+          <small>{grok && model ? coverage[source] : "Each message may incur charges."}</small>
+        </div>
+        <div>
+          <strong>
+            Session type <SessionInfo />
+          </strong>
+          <Picker
+            name="grok-mode"
+            label="Session type"
+            value={mode}
+            disabled={blocked || !modes.length}
+            placeholder="Unavailable"
+            options={Object.entries(nativeModes)
+              .filter(([id]) => (locked ? id === mode : modes.some((m) => m === id)))
+              .map(([id, label]) => ({ id, label, detail: descriptions[id], icon: <TeamIcon /> }))}
+            onChange={(id) => {
+              setError("");
+              change(preview(allowed, revision, id));
+            }}
+          />
+          <small>
+            {descriptions[mode] ?? "No reviewed session available."}{" "}
+            {!modes.includes("team") && mode !== "team" && (grok ? "Team requires a separate review." : "This client has no approved Team tools.")}
+          </small>
+        </div>
       </div>
-      {anchor?.mode && releases.canListModels && !startup?.enabled && (
-        <Actions>
+      {!locked && anchor?.mode && releases.canListModels && !startup?.enabled && (
+        <div className="agent-discover">
           <Button variant="quiet" size="sm" disabled={disabled && !loading} busy={loading} subject={anchor.id} onClick={discover}>
             {catalog?.setup === setup ? "Refresh account models" : "Load account models"}
           </Button>
-          <CardHelp>
-            {catalog?.setup === setup ? "Only reviewed models can start a session." : "Showing reviewed models. Loading the account list sends no prompt."}
-          </CardHelp>
-        </Actions>
+          <small>Only reviewed models can start.</small>
+        </div>
       )}
       {error && <FieldMessage tone="danger">{error}</FieldMessage>}
-      {anchor && !scope.some((c) => c.model === model) && (
-        <CardHelp>
-          {anchor.tenant} · {folder(anchor.workspace)}
-        </CardHelp>
-      )}
-      {needsReview && anchor.mode && (
+      {needsReview && grok && anchor.mode && (
         <>
           <FieldMessage tone="warning">{modelCost(model)}</FieldMessage>
           <FieldMessage tone="info">

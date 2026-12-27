@@ -96,6 +96,10 @@ app
       console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
       return app.exit(0);
     }
+    if(process.env.UI_PREVIEW_AGENTS){
+      await require("./agents.cjs")({run,wait,shot,sleep,w});
+      return app.exit(0);
+    }
     const failures = [];
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");
@@ -167,9 +171,11 @@ app
             await run(`${form}.querySelector('.billing-save .ui-button:not(.ui-button--primary)')?.click(); void 0`);
           }
           if (page === "agents") {
-            const countGrok = "[...document.querySelectorAll('#settings-panel .ui-card')].filter(c=>c.getAttribute('aria-label')?.startsWith('Grok')).length";
+            await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
+            await wait("document.querySelector('.agent-pane:not([hidden]) [data-profile=grok]')");
+            const countGrok = "[...document.querySelectorAll('#settings-panel .agent-profile')].filter(c=>c.getAttribute('aria-label')?.startsWith('Grok')).length";
             const grokDetails = "(document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')?.closest('details'))";
-            const picker = "document.querySelector('#settings-panel .ui-card[aria-label=\"Grok Build\"]')";
+            const picker = "document.querySelector('#settings-panel .agent-profile[aria-label=\"Grok Build\"]')";
             const auto = picker + ".querySelector('[role=switch][aria-labelledby=grok-acp-startup]')";
             const integration = picker + ".querySelector('details')";
             if (await run(countGrok) !== 1) failures.push(theme+" "+size+" expected one Grok card");
@@ -180,8 +186,8 @@ app
               const card = ${picker};
               const outside = selector => [...card.querySelectorAll(selector)].filter(el=>!el.closest('details')).length;
               const details = card.querySelector('details');
-              return {status:outside('.ui-status'), rows:outside('.ui-row'), switches:outside('[role=switch]'),
-                meta:outside('.ui-card-meta'), fields:outside('select,input'), open:details.open,
+              return {status:outside('.agent-hero'), rows:outside('.ui-row'), switches:outside('[role=switch]'),
+                meta:outside('.agent-usage'), fields:outside('select,input'), open:details.open,
                 disclosure:details.querySelector('summary span').textContent.trim(),
                 overflow:card.scrollWidth>card.clientWidth+1, help:!!document.getElementById(${auto}.getAttribute('aria-describedby'))?.textContent};
             })()`);
@@ -197,6 +203,8 @@ app
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
             const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
             if (await run("!!" + duration)) {
+              await run("document.querySelector('.agent-nav [data-agent=duration-preview]').click();void 0");
+              await run(duration+".closest('.agent-details').open=true;void 0");
               await run(duration + ".focus()");
               w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
               w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
@@ -208,16 +216,19 @@ app
               await wait(editor + ".querySelector('input') === document.activeElement", "session duration field focus");
               if (await run(editor + ".scrollWidth > " + editor + ".clientWidth + 1")) failures.push(theme + " " + size + " duration overflow");
               await shot(`${LABEL}-${theme}-${size}-duration`);
-              await run(editor + ".open = false; void 0");
+              await run(editor + ".open = false; document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
             }
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=false;void 0");
             if(await run(picker+" !== null")){
-              if (await run(picker+".innerText.includes('Automatic startup is set for')")) {
-                if (await run(picker+".querySelector('option[value=collaboration]').disabled !== true || "+picker+".querySelector('option[value=team]').disabled")) failures.push("Another release can reuse Team startup");
+              if (await run(picker+".innerText.includes('Startup is set for')")) {
+                await run(picker+".querySelector('[name=grok-mode]').click();void 0");
+                await wait(picker+".querySelector('[role=option][value=team]')");
+                if(await run(picker+".querySelectorAll('[role=option]').length!==1"))failures.push("Another release can reuse Team startup");
+                await run(picker+".querySelector('[name=grok-mode]').click();void 0");
                 await run(picker+".scrollIntoView({block:'start'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-team-attached`);
                 await run(auto+".click();void 0");
-                await wait("!"+picker+".querySelector('option[value=collaboration]').disabled", "startup target cleared");
+                await wait(auto+".getAttribute('aria-checked')==='false'", "startup target cleared");
               }
               await run(picker+".scrollIntoView({block:'center'});void 0");
               if (await run(picker+".innerText.includes('Offline helper only')")) {
@@ -226,14 +237,29 @@ app
                 await shot(`${LABEL}-${theme}-${size}-grok-helper`);
                 await run(integration+".open=true;void 0");
               }
-              const select = picker+".querySelector('select[name=grok-mode]')";
+              const select = picker+".querySelector('[name=grok-mode]')";
+              const choose=async (trigger,value)=>{
+                await wait("!"+trigger+".disabled");
+                await run(trigger+".click();void 0");
+                const row=picker+".querySelector('[role=option][value=\""+value+"\"]')";
+                await wait(row);
+                await run(row+".click();void 0");
+                await wait(trigger+".value==='"+value+"'");
+              };
+              const save=async ()=>{
+                await run(button("Save changes")+".click();void 0");
+                const confirm=picker+".querySelector('dialog[open] .ui-button--primary')";
+                await wait(confirm,"Review before saving");
+                await run(confirm+".click();void 0");
+                await wait(button("Remove selection"),"Saved selection");
+              };
               const button = label => `[...${picker}.querySelectorAll('button')].find(b=>b.textContent.includes('${label}'))`;
               if(await run(select+" !== null")){
-                await run(`${select}.value='trial'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait(`!${button("Use model")}.disabled`);
+                await choose(select,"trial");
+                await wait(`!${button("Save changes")}.disabled`);
                 await run(picker+".scrollIntoView({block:'center'}); void 0");
                 await shot(`${LABEL}-${theme}-${size}-release`);
-                await run(button("Use model")+".click();void 0");
+                await save();
               }
               await wait(picker+".innerText.includes('Remove selection')");
               const trust = "document.querySelector('#profile-grok-native-risk')";
@@ -244,11 +270,11 @@ app
               await run(button("Remove selection")+".click();void 0");
               await wait(picker+".querySelector('.ui-confirm button')","remove confirmation");
               await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
-              await wait(select);
-              if (await run(select + ".querySelector('option[value=collaboration]') !== null")) {
-                await run(`${select}.value='collaboration'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait(`!${button("Use model")}.disabled`);
-                await run(button("Use model")+".click();void 0");
+              await wait("!"+select+".disabled");
+              {
+                await choose(select,"collaboration");
+                await wait(`!${button("Save changes")}.disabled`);
+                await save();
                 const card = "document.querySelector('#profile-grok-native-collaboration-risk')?.closest('[aria-label]')";
                 await wait(card);
                 const trustButton = `[...${card}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation'))`;
@@ -264,38 +290,45 @@ app
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");
                 await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
-                await wait(select);
+                await wait("!"+select+".disabled");
               }
-              if(await run(select + ".querySelector('option[value=team]') !== null")){
-                await run(`${select}.value='team'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait("!"+button("Use model")+".disabled");
-                const model=picker+".querySelector('select[name=grok-model]')";
-                const chooseModel=async value=>run(`${model}.value='${value}'; ${model}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+              {
+                await choose(select,"team");
+                await wait("!"+button("Save changes")+".disabled");
+                const model=picker+".querySelector('[name=grok-model]')";
+                const chooseModel=value=>choose(model,value);
                 await run(button("Load account models")+".click();void 0");
-                await wait(model+".querySelector('option[value=\"grok-4.6\"]')","account models");
-                const options=await run(`[...${model}.options].slice(1).map(o=>[o.label,o.parentElement.label])`);
-                if(options.length!==7 || options[0][0]!=="Grok 4.7" || options[1][0]!=="Grok 4.6" ||
-                  !options[0][1].includes("subscription eligible") || !options.some(([name,group])=>name==="GPT 5.4" && group.includes("billed separately")) ||
-                  !options.some(([name,group])=>name==="Composer 2.5" && group.includes("Check plan")) ||
-                  options.some(([name])=>name.includes("·") || name.includes("personal") || name.includes("Workspace"))) failures.push("Model labels and groups: "+JSON.stringify(options));
+                await wait(button("Refresh account models"));
+                const options=[];
+                for(const source of ["grok","unknown","external"]){
+                 await run(picker+".querySelector('.agent-source-"+source+"').click();void 0");
+                 await run(model+".click();void 0");
+                 await wait(picker+".querySelector('[role=option]')");
+                 options.push(...await run("[..."+picker+".querySelectorAll('[role=option]')].map(o=>[o.innerText,'"+source+"'])"));
+                 await run(model+".click();void 0");
+                }
+                if(options.length!==10||options[0][0]!=="Grok 4.7"||options[1][0]!=="Grok 4.6"||options[0][1]!=="grok"||
+                !options.some(([name,group])=>name==="GPT 5.4"&&group==="external")||
+                !options.some(([name,group])=>name==="Composer 2.5"&&group==="unknown")||
+                options.some(([name])=>name.includes("Workspace")||name.includes("personal")))failures.push("Model labels and groups: "+JSON.stringify(options));
                 await chooseModel("gpt-5.4");
-                await wait(button("Use model")+".disabled && "+picker+".innerText.includes('billed separately')","external billing before selection");
+                await wait(button("Save changes")+".disabled && "+picker+".innerText.toLowerCase().includes('billed separately')","external billing before selection");
                 await run(model+".scrollIntoView({block:'center'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-cursor-external`);
                 const reviewCommand=await run(`[...${picker}.querySelectorAll('code')].map(el=>el.textContent).find(s=>s.includes(' --model gpt-5.4'))`);
                 if (!reviewCommand?.includes(" --client 'C:\\Example\\Grok Build\\grok.exe' --workspace 'D:\\Example\\Workspace'")) failures.push("Missing reviewed installation or workspace");
-                await run(`${select}.value='trial'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await choose(select,"trial");
                 await wait(model+".value==='grok-4.7'", "trial reset");
-                if(await run(model+".options.length!==2 || !!"+button("Refresh account models"))) failures.push("Trial inherited conversation discovery");
-                await run(`${select}.value='team'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
-                await wait(model+".options.length===8","Team account list");
+                if(await run(picker+".querySelector('.agent-source-external').disabled!==true || !!"+button("Refresh account models"))) failures.push("Trial inherited conversation discovery");
+                await choose(select,"team");
+                await wait(button("Refresh account models"),"Team account list");
                 await chooseModel("grok-4.6");
-                if(!await run(button("Use model")+".disabled && "+picker+".innerText.includes('separate review')")) failures.push("Discovery inherited approval");
+                if(!await run(button("Save changes")+".disabled && "+picker+".innerText.includes('separate review')")) failures.push("Discovery inherited approval");
                 await chooseModel("grok-4.7");
-                await wait("!"+button("Use model")+".disabled && "+picker+".innerText.includes('included allowance')","reviewed Grok model");
+                await wait("!"+button("Save changes")+".disabled && "+picker+".innerText.includes('allowance first')","reviewed Grok model");
                 await run(model+".scrollIntoView({block:'center'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-cursor-models`);
-                await run(button("Use model")+".click();void 0");
+                await save();
                 await wait("document.querySelector('#profile-grok-native-team-risk')","Team profile");
                 if (await run(countGrok) !== 1) failures.push("Team selection added a Grok card");
                 await run(picker+".scrollIntoView({block:'start'});void 0");
@@ -342,7 +375,7 @@ app
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");
                 await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
-                await wait(select);
+                await wait("!"+select+".disabled");
               }
             }
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
@@ -388,7 +421,9 @@ app
             const wide = await run(`(() => {
               const panel = document.querySelector('#settings-panel');
               const edge = panel.getBoundingClientRect().right + 1;
-              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
+              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed' &&
+              // The narrow integration rail scrolls horizontally. Its own edge still has to fit.
+              !(el.closest('.agent-nav') && !el.matches('.agent-nav') && getComputedStyle(el.closest('.agent-nav')).overflowX === 'auto'))
                 .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
             })()`);
             if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
@@ -517,6 +552,7 @@ app
 
         // Agents: a draft in the workspace field survives a refresh, and a failed one.
         await open("agents");
+        await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
         await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
         await run(`(() => {
           const field = document.querySelector('#settings-panel input[name=workspace]');

@@ -1,0 +1,34 @@
+// Display only. The launcher and its reviewed choices determine which
+// settings can be changed. Client-owned sessions have no global model setting.
+import { modelGroup, modelGroups } from "../../src/grok-model-info.ts";
+
+interface Profile {
+  sessions: string;
+  hint: string;
+  source?: (model: string) => string;
+  billingIds?: readonly string[];
+  unavailable?: boolean;
+}
+const projectSession: Profile = {
+  sessions: "Assigned in Team",
+  hint: "Choose the model in New session. Assign eligible sessions on the Team page.",
+};
+const personal: Profile = {
+  sessions: "Personal",
+  hint: "Team tools are unavailable for this connection. Use the original client for direct interaction.",
+};
+const profiles = new Map<string, Profile>([
+  ["claude", projectSession],
+  ["codex", projectSession],
+  [
+    "grok",
+    {
+      ...personal,
+      source: (id) => modelGroups[modelGroup(id)].label,
+      billingIds: ["grok-acp", "grok-native", "grok-native-owner", "grok-native-coding", "grok-native-collaboration", "grok-native-team"],
+    },
+  ],
+  ["antigravity", { ...personal, billingIds: ["antigravity-acp", "antigravity-acp-owner", "antigravity-acp-coding", "antigravity-acp-collaboration"] }],
+  ["muse", { sessions: "Unavailable", hint: "This client has no approved session launcher. Team tools aren’t available.", unavailable: true }],
+]);
+export const profileFor = (agent: string) => profiles.get(agent) ?? personal;

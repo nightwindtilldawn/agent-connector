@@ -510,6 +510,8 @@ export const api = {
   summary: (since?: number) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`),
   changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
   /** Usage per period, session and model (Statistics): `edges` are the periods' bounds, increasing. */
+  agentUsage: (edges: number[], signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").AgentUsage>(`/api/stats?view=agents&edges=${edges.join(",")}`, signal),
   stats: (edges: number[], signal?: AbortSignal) => get<Stats>(`/api/stats?edges=${edges.join(",")}`, signal),
   async conversation(key: string, signal?: AbortSignal, source?: string) {
     const result = await get<ConversationItem[] | ({ items: ConversationItem[]; supported: boolean } & Partial<PlanView>)>(

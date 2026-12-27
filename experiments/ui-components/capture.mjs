@@ -24,6 +24,7 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "agents-only": {type:"boolean",default:false},
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
     "plan-only": { type: "boolean", default: false },
@@ -62,6 +63,16 @@ const { freePort } = await import("../../test/workbench-client.ts");
 const electron = args.electron ?? (await import("electron")).default;
 
 const db = openDb(":memory:");
+if(args["agents-only"]){
+ const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
+ for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
+ for(let i=0;i<30;i++){
+ const day=new Date();day.setDate(day.getDate()-i);
+ const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent+"-preview";
+ insert.run(agent+":m:"+i,agent,model,+day,1000+((i*1349)%3700),170*i);
+ }
+ }
+}
 const instance = randomBytes(16).toString("hex");
 const workbenchKey = randomBytes(32).toString("hex");
 const project = join(dir, "example-project");
@@ -144,7 +155,7 @@ const nativeReleases={
   revision:()=>"preview",
   async listModels(input){
     if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
-    return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new"];
+    return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
   },
   view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true}))]}),
@@ -339,6 +350,7 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_AGENTS:args["agents-only"]?"1":"",
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
       UI_PREVIEW_PLAN: planOnly ? "1" : "",
