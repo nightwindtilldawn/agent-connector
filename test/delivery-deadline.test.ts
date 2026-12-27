@@ -149,6 +149,37 @@ test("Codex receipt alone times out, an active long turn can still take its queu
   assert.equal(again.journal.get("m-2")!.state, "uncertain");
 });
 
+for (const race of ["after the pass began", "while the check-in is being written"])
+  test(`a long submission survives a check-in ${race}, but a broken writer cannot keep it alive`, (t) => {
+    const { dir, start, put } = fixture(t);
+    const channel = new ClaudeChannel(dir);
+    const m = start(channelDelivery(channel, "Claude Code"));
+    const folder = join(dir, "prompts", thread);
+    const check = join(dir, "sessions", thread + ".json");
+    const file = join(folder, "live.json");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(join(dir, "sessions"));
+    put(m, "live", 1000);
+    writeFileSync(file, JSON.stringify({ id: "live", takenAt: 1500, expiresAt: PROMPT_LIFETIME_MS + 1000 }));
+    const now = 2 * DAY;
+    writeFileSync(check, race.startsWith("after") ? JSON.stringify({ at: now + 1, pending: ["live"] }) : '{"at":');
+    m.follow(now);
+    channel.tidy(now);
+    assert.equal(m.journal.get("live")!.state, "queued");
+    assert.ok(existsSync(file));
+    writeFileSync(check, JSON.stringify({ at: now + 5, pending: ["live"] }));
+    assert.equal(channel.submitting(thread, "live", now + 6), true);
+    assert.equal(channel.submitting(thread, "other", now + 6), false);
+    writeFileSync(check, "{");
+    channel.tidy(now + 9);
+    assert.ok(existsSync(file));
+    const expired = now + CHECK_IN_LIFETIME_MS + 10;
+    m.follow(expired);
+    channel.tidy(expired);
+    assert.equal(m.journal.get("live")!.state, "uncertain");
+    assert.ok(!existsSync(file));
+  });
+
 test("channel startup before or after claim preserves an exact live submission, expires orphaned claims and honors late evidence", (t) => {
   const { dir, start, put } = fixture(t);
   const channel = new ClaudeChannel(dir);

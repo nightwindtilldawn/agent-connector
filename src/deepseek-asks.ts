@@ -130,6 +130,7 @@ interface Entry {
   ask: Ask;
   parsed: ParsedRequest;
   digest: string;
+  waitingAt?: number;
   submittedAt?: number;
   phase?: Phase;
   since: number;
@@ -158,11 +159,14 @@ export class DeepSeekAsks {
   }
 
   /** A session name alone can outlive its host. Old plugins only identify the process, newer ones the instance and exact ask. */
-  private check(entry: Entry, now: number): "waiting" | "delivered" | "uncertain" {
+  private check(entry: Entry, now: number, scanning = false): "waiting" | "delivered" | "uncertain" {
     const { ask } = entry;
     if (!Number.isSafeInteger(ask.host) || !ask.host || ask.host < 0) return "uncertain";
     try {
       const session = JSON.parse(readFileSync(join(this.dir, "sessions", ask.sessionId + ".json"), "utf8"));
+      // A scan can span a heartbeat. Judge the record at the read, including when an owner clicks.
+      now = Math.max(now, this.now());
+      entry.waitingAt = undefined;
       if (
         session.host !== ask.host ||
         session.ended !== undefined ||
@@ -171,11 +175,19 @@ export class DeepSeekAsks {
         now - session.at >= CHECK_IN_LIFETIME_MS
       )
         return "uncertain";
-      if (ask.protocol === undefined && ask.instance === undefined && session.instance === undefined) return "waiting";
+      if (ask.protocol === undefined && ask.instance === undefined && session.instance === undefined) {
+        entry.waitingAt = session.at;
+        return "waiting";
+      }
       if (ask.protocol !== 2 || !ask.instance || ask.instance !== session.instance) return "uncertain";
       if (entry.submittedAt !== undefined && Array.isArray(session.consumed) && session.consumed.includes(ask.id)) return "delivered";
-      return session.waiting?.[ask.id] === entry.digest ? "waiting" : "uncertain";
+      if (session.waiting?.[ask.id] !== entry.digest) return "uncertain";
+      entry.waitingAt = session.at;
+      return "waiting";
     } catch {
+      // Keep the same card through a transient read failure. Never accept a decision on cached evidence.
+      if (scanning && entry.phase === "waiting" && entry.waitingAt !== undefined && now >= entry.waitingAt && now - entry.waitingAt < CHECK_IN_LIFETIME_MS)
+        return "waiting";
       return "uncertain";
     }
   }
@@ -279,7 +291,7 @@ export class DeepSeekAsks {
       }
       const submitted = existsSync(join(folder, id + ".answer"));
       if (submitted) entry.submittedAt ??= now;
-      const proof = entry.phase === "delivered" ? "delivered" : this.check(entry, now);
+      const proof = entry.phase === "delivered" ? "delivered" : this.check(entry, now, true);
       let phase: Phase = proof;
       if (proof === "waiting" && entry.submittedAt !== undefined) {
         phase = open && submitted && now - entry.submittedAt < CHECK_IN_LIFETIME_MS ? "queued" : "uncertain";
