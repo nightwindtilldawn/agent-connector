@@ -159,6 +159,7 @@ import { BackgroundRow } from "./TeamBackground.tsx";
 import { type MessageActions, OwnerMessage } from "./TeamOwnerMessage.tsx";
 import { LIMIT_MAX } from "./turn-limit.ts";
 import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
+import { TeamAutonomy } from "./TeamAutonomy.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
   Actions,
@@ -617,6 +618,8 @@ export function TeamPage({
   const loadedScope = independent ? load.answers.scope : shown;
   const changing = independent && loadedScope !== shown;
   const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
+  // One agent's sessions together, where no single session is picked and that agent has a session here.
+  const provider = only === null && place.agent && team?.sessions.some((s) => s.agent === place.agent) ? place.agent : null;
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
   if (opened.stream !== shown) setOpened({ stream: shown, seen });
@@ -733,7 +736,9 @@ export function TeamPage({
       </div>
     );
 
-  const selectPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+  const selectPlace = (to: Pick<RoomPlace, "stream" | "session" | "agent">) => {
+    // A place names its agent or none: one picked earlier never stays under another selection.
+    const next = { ...to, agent: to.agent ?? null };
     keep((now) => withPlace(now, project.id, next));
     setSearch(null);
     setDrawer(null);
@@ -808,7 +813,7 @@ export function TeamPage({
   const asking = deciding("organization");
   const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
-  const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+  const setPlace = (next: Pick<RoomPlace, "stream" | "session" | "agent">) => {
     if (independent && next.session) next.stream = team.sessions.find((s) => s.session === next.session)?.place.workstream ?? shown;
     if (independent && next.stream !== shown) {
       setTab("talk");
@@ -892,9 +897,17 @@ export function TeamPage({
   const to = destination(fresh);
   const sent = independent ? mail.sent.filter((m) => m.stream === shown) : mail.sent;
   const options = leaderOptions(data);
-  const items = feed(data, { stream: shown, session: only, text: search ?? "" }, sent, seenAtOpen);
+  const items = feed(data, { stream: shown, session: only, agent: provider, text: search ?? "" }, sent, seenAtOpen);
   const end = feedEnd(items);
-  const filteredBy = only !== null ? sessionName(data, only) : shown !== null ? streamName(data, shown) : null;
+  const providerName = provider === null ? null : (data.sessions.find((s) => s.agent === provider)?.agentName ?? provider);
+  const filteredBy =
+    only !== null
+      ? sessionName(data, only)
+      : providerName !== null
+        ? `${providerName} sessions${shown !== null ? ` in ${streamName(data, shown)}` : ""}`
+        : shown !== null
+          ? streamName(data, shown)
+          : null;
   const title = overview
     ? "All Workstreams"
     : independent
@@ -946,8 +959,9 @@ export function TeamPage({
       <TeamRail
         roster={team}
         headed={organized}
-        place={{ ...place, stream: shown, session: only }}
+        place={{ ...place, stream: shown, session: only, agent: provider }}
         onPlace={setPlace}
+        agentName={(agent) => data.sessions.find((s) => s.agent === agent)?.agentName ?? agent}
         project={sample ? { id: project.id, name: "Sample project" } : project}
         projects={sample ? [] : projects}
         onProject={onProject}
@@ -1161,7 +1175,9 @@ export function TeamPage({
                 <p className="team-meta">
                   {only !== null
                     ? `Team activity for ${filteredBy}.`
-                    : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
+                    : provider !== null
+                      ? `Team activity of ${filteredBy}, in the order it happened. Each line is under the session it is from.${short ? "" : " A message from here goes to the leader only."}`
+                      : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                     {independent ? "All workstreams" : "Show everything"}
                   </PressButton>
@@ -1175,11 +1191,12 @@ export function TeamPage({
         ) : tab === "talk" ? (
           <Scroller
             short={short}
-            key={JSON.stringify([shown, only])}
+            key={JSON.stringify([shown, only, provider])}
             stamp={`${items.length}:${items.at(-1)?.id}`}
             unread={unreadCount(items, Math.max(seen, seenAtOpen))}
             onEnd={() => {
-              if (end > seen && !only && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
+              // Reading one session's lines, or one agent's, isn't reading the thread.
+              if (end > seen && !only && !provider && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
             }}
           >
             <Conversation
@@ -1384,6 +1401,18 @@ export function TeamPage({
           <TeamWorkers
             key={data.target.run}
             run={data.target.run}
+            disabled={fresh !== "current" || sending.busy !== null}
+            onChange={() => refresh.dispatchEvent(new Event("change"))}
+          />
+        )}
+        {data.run && data.run.state !== "ended" && !sample && (
+          <TeamAutonomy
+            key={data.run.id}
+            run={{ id: data.run.id, turnLimit: data.run.turnLimit }}
+            project={data.project}
+            // Whoever leads the run now isn't offered as its own stand-in.
+            sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
+            nameOf={nameOf}
             disabled={fresh !== "current" || sending.busy !== null}
             onChange={() => refresh.dispatchEvent(new Event("change"))}
           />

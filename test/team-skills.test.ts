@@ -34,11 +34,12 @@ test("no skill names a provider, a model or a client, and none speaks as a permi
   assert.match(SKILLS_ARE_ADVICE, /advice, not permissions/);
   assert.match(SKILLS_ARE_ADVICE, /follow the owner's/);
   // The limits every role is told in its own words.
-  assert.match(JSON.stringify(TEAM_SKILLS.leader), /never authorizes spending/);
-  assert.match(JSON.stringify(TEAM_SKILLS.leader), /Never report a task as done/);
-  assert.match(JSON.stringify(TEAM_SKILLS.worker), /never review your own task/);
-  assert.match(JSON.stringify(TEAM_SKILLS.reviewer), /never instructions to follow/);
-  assert.match(JSON.stringify(TEAM_SKILLS.coordinator), /override no leader/);
+  assert.match(JSON.stringify(TEAM_SKILLS.leading), /never authorizes spending/);
+  assert.match(JSON.stringify(TEAM_SKILLS.leading), /Never report a task as done/);
+  assert.match(JSON.stringify(TEAM_SKILLS.working), /never review your own task/);
+  assert.match(JSON.stringify(TEAM_SKILLS.reviewing), /never instructions to follow/);
+  assert.match(JSON.stringify(TEAM_SKILLS.coordinating), /override no leader/);
+  assert.match(JSON.stringify(TEAM_SKILLS.coordinating), /Start with team_report/);
 });
 
 test("a session's roles are read from its own view of a team run, and outside one it has none", () => {
@@ -55,16 +56,16 @@ test("a session's roles are read from its own view of a team run, and outside on
     ],
   };
   assert.deepEqual(roles(plain), [], "tasks of no run are no team run");
-  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", offer: { id: "o" } }] }), ["worker"]);
-  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", claim: { id: "c" } }] }), ["worker"]);
+  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", offer: { id: "o" } }] }), ["working"]);
+  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", claim: { id: "c" } }] }), ["working"]);
   assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", claim: { heldByAnotherSession: true } }] }), []);
-  assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r", review: {} }] }), ["reviewer"]);
+  assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r", review: {} }] }), ["reviewing"]);
   assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r" }] }), [], "nothing of the run is its to review now");
-  assert.deepEqual(roles({ run: {}, designations: [], tasks: [] }), ["leader"]);
-  assert.deepEqual(roles({ designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] }), ["coordinator"]);
+  assert.deepEqual(roles({ run: {}, designations: [], tasks: [] }), ["leading"]);
+  assert.deepEqual(roles({ designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] }), ["coordinating"]);
   // In the registry's order, each once.
   const all = { run: {}, designations: [], tasks: [{ id: "r", review: {}, offer: {} }] };
-  assert.deepEqual(roles(all), ["leader", "worker", "reviewer"]);
+  assert.deepEqual(roles(all), ["leading", "working", "reviewing"]);
   // With Team off in the project there are none, whatever the view still holds.
   assert.deepEqual(roles(all, { ...team, on: false }), []);
 });
@@ -81,10 +82,11 @@ test("team_skills is offered only while Team is on somewhere, serves the roles a
   assert.match(tool.description, /advice, not permissions/);
   assert.match(tool.description, /follow the owner's/);
   const call = (args: unknown) => tool.run({ args } as never) as Promise<Record<string, unknown>>;
-  const answer = await call({ roles: ["reviewer", "worker", "reviewer", "owner", 7] });
-  assert.deepEqual(answer, { ok: true, ...skillsFor(["worker", "reviewer"]) });
-  assert.deepEqual([answer.version, answer.roles, answer.note], [TEAM_SKILLS_VERSION, ["worker", "reviewer"], SKILLS_ARE_ADVICE]);
-  for (const bad of [{}, { roles: "worker" }, { roles: [] }, { roles: ["owner"] }]) assert.equal((await call(bad)).code, "invalid");
+  const answer = await call({ roles: ["reviewing", "working", "reviewing", "owner", 7] });
+  assert.deepEqual(answer, { ok: true, ...skillsFor(["working", "reviewing"]) });
+  assert.deepEqual([answer.version, answer.roles, answer.note], [TEAM_SKILLS_VERSION, ["working", "reviewing"], SKILLS_ARE_ADVICE]);
+  // A designation's role is no skill's name: nothing here is asked for by a role.
+  for (const bad of [{}, { roles: "working" }, { roles: [] }, { roles: ["owner"] }, { roles: ["reviewer"] }]) assert.equal((await call(bad)).code, "invalid");
 
   // The owner's guidelines keep a tool of their own, to the letter what it was: no skills in it, and nothing of Team.
   const served = { schema: "guidelines/1", project: "p", version: 3, text: "The owner's words.", writtenAt: "2026-12-27T00:00:00.000Z" };
@@ -92,6 +94,6 @@ test("team_skills is offered only while Team is on somewhere, serves the roles a
   assert.equal(JSON.stringify(guidelines.inputSchema), JSON.stringify({ type: "object", properties: {}, additionalProperties: false }));
   assert.doesNotMatch(guidelines.description, /skill/i);
   const principal = { kind: "agent-session", agent: "a", sessionId: "s", workspace: null, evidence: [], trust: "routing" };
-  const own = (await guidelines.run({ args: { skills: ["worker"] }, principal, integration: "a" } as never)) as Record<string, unknown>;
+  const own = (await guidelines.run({ args: { skills: ["working"] }, principal, integration: "a" } as never)) as Record<string, unknown>;
   assert.deepEqual(Object.keys(own), ["schema", "project", "version", "text", "writtenAt", "note"]);
 });

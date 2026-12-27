@@ -1,0 +1,88 @@
+# The consolidated Team report
+
+**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** No page shows it yet.
+
+One answer for the owner in the morning: what a project's runs did over the last hours, across its workstreams, with
+what waits for the owner first.
+
+```
+GET /api/v1/working-state/report?project=<project id>&hours=12
+```
+
+`hours` is 1 to 168 and defaults to 12. The answer is `team-report/1` (`TeamReport` in `src/api-types.ts`).
+
+## What it holds
+
+- **`held`**: runs that go no further until the owner acts. A run is listed as `paused`, or as `turn-limit` when it is
+  running, every turn of its limit is used, and it hasn't ended.
+- **`forOwner`**: tasks that aren't done and are marked or listed for the owner, each with the reasons the Team page
+  shows.
+- **`runs`**: every run that was open at any time in the stretch, newest first, at most 20 (`moreRuns` counts the rest).
+  For each: its workstream (none for a project's run), the goal in the owner's words, its state and why it ended, who
+  led it and when, turns used and the limit, its autonomy policy and whether it still stands, each task as the Team
+  page shows it, what was done without asking under the policy, and how many stalls were recorded.
+- **`shared`**: where runs that haven't ended touch each other. A task that waits for a task of another run, from
+  the tasks' own dependencies. A session with a part in more than one of them, as the leader or as the session named
+  to do or to review a task that isn't done.
+- **`totals`** over those runs, and **`headless`**: the project's [headless runs](team-headless-runs.md) written to in
+  the stretch, counted by state.
+- **`text`**: the same as Markdown, in fixed wording, for reading top to bottom.
+
+## What it is not
+
+- It is a read. It writes nothing, decides nothing and wakes nobody.
+- It grades nobody. Every line is a fact from a record: the runs, the Team page's view of each task, the autonomy
+  acts, the stalls.
+- It is put together when it is asked for. Nothing is stored, so two reads a minute apart can differ.
+
+## Whose words are in it
+
+The wording is Agent Connector's, with three kinds of quoted text:
+
+- A goal is the owner's own words.
+- A task's title comes from the plan its leader proposed and the owner approved.
+- The reason a leader gave for raising its turn limit is the leader's. It is always marked `agent-reported`. Nobody
+  checked it.
+
+The engine's own reasons for an act (a worker gone, a reviewer gone, a leader gone) are fixed sentences.
+
+## A report
+
+```
+# Team report, 2026-12-23T07:49Z to 2026-12-23T09:49Z
+
+2 runs, 1 ended. 3 of 6 tasks done. 0 reviews asked for changes. 21 turns used. 1 act under a policy. 0 stalls.
+
+## Waits for you
+
+- Workstream "Billing": every turn of its limit is used (6 of 6) and work is left. It goes on when you raise the limit.
+
+## Workstream "Search": ended (completed)
+
+Goal (the owner's words): "Make search find a, b and c."
+Turns: 15 of 16.
+Policy: doesn't stand (run-ended), 1 act used.
+
+- a "Task a": done by the review rule
+…
+
+Done without asking, under your policy:
+- 08:02Z the leader raised the turn limit. Its reason (agent-reported): "The plan's tasks still need their turns."
+```
+
+## Tests
+
+`test/team/overnight.test.ts` reads the report at the end of two rehearsed nights:
+
+- One goal and one approved plan. A worker waits on its tests, a review sends work back, the leader raises its turn
+  limit inside the owner's ceiling, the engine stops and starts, a wake-up is cut off in its hand-over, the worker and
+  then the reviewer go away and are replaced. The report shows the run ended, nothing waiting, and each act.
+- Two workstreams at once, one with a policy and one without. The one without stops at its turn limit and is listed
+  under `held`. After the owner raises its limit it finishes.
+
+## Limits
+
+- No page shows the report. The owner reads the route.
+- A run's turns are those the run counted. The report has no cost or token figures: those stay with Usage & Billing.
+- A stall is counted from the stall records. One that was noticed and cleared in the same pass of the engine isn't one.
+- A run that ended before the stretch began isn't listed, whatever it left open.

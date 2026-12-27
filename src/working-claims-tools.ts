@@ -15,6 +15,7 @@ import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
 import { WAIT_KINDS, WAIT_LIMITS } from "./team-waits.ts";
+import { REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
 import { REVIEW_LIMITS } from "./working-reviews.ts";
@@ -286,7 +287,13 @@ const WAITING_ON = {
   additionalProperties: false,
 };
 
-export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions, organizer?: Pick<Organizer, "takes" | "asks">): AgentTool[] {
+export function workingStateTools(
+  claims: WorkClaims,
+  guidelines?: GuidelinesVersions,
+  organizer?: Pick<Organizer, "takes" | "asks">,
+  /** Whether an integration's sessions are offered the tool the skills are read with. Without it, nobody is pointed to it. */
+  readsSkills?: (integration: string) => boolean,
+): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
    * is made before any session is known, so this goes with propose_plan (`listed`): while some project has Team on.
@@ -315,7 +322,10 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
         const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
         const organization = organized ? organizer?.asks(callerOf(call)) : null;
         // The caller's roles in a team run, from this view alone. None outside one: the answer is then as it was.
-        const roles = teamRolesOf(view, { on: !!view.project && claims.teamIn(view.project), inRun: (task) => claims.inTeamRun(task) });
+        // And only for a caller whose client is offered the tool they are read with: nobody is pointed to what it can't call.
+        const roles = readsSkills?.(callerOf(call).integration)
+          ? teamRolesOf(view, { on: !!view.project && claims.teamIn(view.project), inRun: (task) => claims.inTeamRun(task) })
+          : [];
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -335,6 +345,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           ...(view.tasks.some((t) => t.overseen?.needsAttention) && { attentionNote: ATTENTION_IS_ENGINES }),
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
+          // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
+          ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && { historyNote: REVIEW_HISTORY_NOTE }),
           ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),

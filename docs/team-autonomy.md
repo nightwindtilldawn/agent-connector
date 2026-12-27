@@ -92,8 +92,18 @@ session, or can't tell, starts the count again: only time the session was seen t
 count is kept in memory, so a restart starts it again too: a restart can delay a replacement and never hasten one.
 
 The engine asks several things before it acts, and they take time. So the session to be replaced and the one to
-take its place are both asked about once more after everything else, right before the act is written. A session
-that came back meanwhile keeps its task, and a stand-in that went is passed over.
+take its place are both asked about once more after everything else, the session to be replaced last of all, right
+before the act is written. A session that came back meanwhile keeps its task, and a stand-in that went is passed
+over. Whether a session is there is asked of its integration and can't be read inside the ledger's own write, so
+one such question always stands between the last answer and the act. For a failover that includes the lookups the
+designation itself makes.
+
+A holder that reported a [background wait](team-recovery.md) is asked for nothing until the wait is due. Until then
+nothing waits for it, so it is not replaced and its claim is not ended, however long it has been gone.
+
+A reviewer's grace time is counted for one naming. If the owner names another reviewer and then the first one
+again, that is a new naming with a count of its own. The engine reads who leads the run once more inside the write
+that names a reviewer, and never names that session.
 
 A reviewer "can never review" when its access is revoked, it has no role that reaches the task, it isn't separate
 from the task's holders, or its client has no review tool. Where separation can't be told right now, the reviewer

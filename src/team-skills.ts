@@ -12,7 +12,12 @@
 export const TEAM_SKILLS_VERSION = 1;
 export const TEAM_SKILLS_SCHEMA = "team-skills/1";
 
-export const TEAM_SKILL_ROLES = ["leader", "worker", "reviewer", "coordinator"] as const;
+/**
+ * A skill is named for what a session is doing in a run, not for a designation: leading it, working on a task of it,
+ * reviewing one, or coordinating across runs. None of these is a role of the role registry (src/working-roles.ts),
+ * and nothing is decided by one.
+ */
+export const TEAM_SKILL_ROLES = ["leading", "working", "reviewing", "coordinating"] as const;
 export type TeamSkillRole = (typeof TEAM_SKILL_ROLES)[number];
 
 /** The five habits every role's skill covers, in this order. */
@@ -28,8 +33,8 @@ export interface TeamSkill {
 }
 
 export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
-  leader: {
-    role: "leader",
+  leading: {
+    role: "leading",
     purpose: "You turn the owner's goal into a plan the owner can approve, then keep the run moving without doing the workers' or the reviewers' part.",
     topics: {
       planning: [
@@ -63,8 +68,8 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
     },
   },
-  worker: {
-    role: "worker",
+  working: {
+    role: "working",
     purpose: "You do the tasks offered to you, prove each acceptance criterion, and hand the result to an independent reviewer.",
     topics: {
       planning: [
@@ -94,8 +99,8 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
     },
   },
-  reviewer: {
-    role: "reviewer",
+  reviewing: {
+    role: "reviewing",
     purpose:
       "You give an independent verdict on a completion proposal: whether the work meets every acceptance criterion, with findings the worker can act on.",
     topics: {
@@ -120,12 +125,12 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
     },
   },
-  coordinator: {
-    role: "coordinator",
+  coordinating: {
+    role: "coordinating",
     purpose: "You keep independent workstreams from colliding: shared dependencies, shared resources and one report across them. You lead none of them.",
     topics: {
       planning: [
-        "Start with team_overview and list_tasks. You see every workstream's run, and you plan no workstream's tasks: each has its own leader.",
+        "Start with team_report. It shows every workstream's run, what waits for the owner, and where runs touch each other. You plan no workstream's tasks: each has its own leader.",
         "Look for the same file, branch, service or scarce resource needed by more than one workstream, and for work one workstream needs from another.",
       ],
       reporting: [
@@ -180,10 +185,10 @@ export function teamRolesOf(view: SkillView, team: { on: boolean; inRun(task: st
   const planned = view.tasks.filter((t) => team.inRun(t.id));
   const may = (action: string) => view.designations.some((d) => d.actions.some((a) => a.action === action));
   const roles = new Set<TeamSkillRole>();
-  if (view.run) roles.add("leader");
-  if (planned.some((t) => t.offer || (t.claim && typeof t.claim === "object" && "id" in t.claim))) roles.add("worker");
-  if (planned.some((t) => t.review)) roles.add("reviewer");
-  if (may("coordinate")) roles.add("coordinator");
+  if (view.run) roles.add("leading");
+  if (planned.some((t) => t.offer || (t.claim && typeof t.claim === "object" && "id" in t.claim))) roles.add("working");
+  if (planned.some((t) => t.review)) roles.add("reviewing");
+  if (may("coordinate")) roles.add("coordinating");
   return TEAM_SKILL_ROLES.filter((r) => roles.has(r));
 }
 

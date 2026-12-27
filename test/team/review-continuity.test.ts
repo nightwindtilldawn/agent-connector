@@ -13,7 +13,8 @@ import { reviewer, worker } from "./scripts.ts";
 const THIRD = "eeeeeeee-0000-4000-8000-000000000005";
 import { finish, GOAL, goalToPlan, setUpTeam, shown, type Team } from "./team.ts";
 
-type Seen = { task: string; proposal: string; history: ReviewHistory | undefined };
+/** `note`: what that same answer said about the earlier rounds it showed, of any task. */
+type Seen = { task: string; proposal: string; history: ReviewHistory | undefined; note?: string };
 
 /** A script that notes what its own list_tasks shows it of each task's earlier reviews, then goes on as `then` does. */
 function noting(seen: Seen[], field: "review" | "claim", then: Script): Script {
@@ -22,8 +23,9 @@ function noting(seen: Seen[], field: "review" | "claim", then: Script): Script {
     for (const t of (view?.tasks ?? []) as Array<Record<string, any>>) {
       const key = String(t.id).split("-").at(-1) as string;
       if (field === "review" && t.review && !t.review.myVerdict && !t.review.underReview)
-        seen.push({ task: key, proposal: t.review.proposal.id, history: t.review.history });
-      if (field === "claim" && (t.claim?.id || t.offer)) seen.push({ task: key, proposal: t.claim?.proposal?.id ?? "", history: t.earlierReviews });
+        seen.push({ task: key, proposal: t.review.proposal.id, history: t.review.history, note: view.historyNote });
+      if (field === "claim" && (t.claim?.id || t.offer))
+        seen.push({ task: key, proposal: t.claim?.proposal?.id ?? "", history: t.earlierReviews, note: view.historyNote });
     }
     await then(turn);
   };
@@ -93,7 +95,10 @@ test("Reviewer continuity: a second review shows the first round, the holder's a
     // The second review: its own first round, with its finding, and what the holder said when it proposed again.
     const two = second.history;
     assert.ok(two);
-    assert.deepEqual([two.rounds.length, two.earlier, two.note], [1, 0, REVIEW_HISTORY_NOTE]);
+    assert.deepEqual([two.rounds.length, two.earlier], [1, 0]);
+    // The answer that shows earlier rounds says once whose words they are. One that shows none says nothing of it.
+    assert.equal(second.note, REVIEW_HISTORY_NOTE);
+    assert.equal(first.note, undefined);
     const [r1] = two.rounds;
     assert.deepEqual(
       [r1.verdict, r1.mine, r1.onCurrent, r1.proposal, r1.findings.map((f) => `${f.blocking}:${f.criterion}`), r1.summary],
@@ -196,5 +201,5 @@ test("Reviewer continuity: a worker that takes a task over is shown what the rev
 
 test("Reviewer continuity: where no verdict was ever given there is nothing to continue from", () =>
   rehearse(async (h) => {
-    assert.equal(reviewHistory(h.parts.db, "no-such-task", null, { session: "a:b", integration: "a" }), null);
+    assert.equal(reviewHistory(h.parts.db, "no-such-task", "no-such-project", null, { session: "a:b", integration: "a" }), null);
   }));

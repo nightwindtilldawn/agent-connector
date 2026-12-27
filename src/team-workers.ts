@@ -533,6 +533,11 @@ export class TeamWorkers {
     }
   }
 
+  /** By the ledger, whatever the client: no turn of the session is on record and it has used nothing. */
+  private blank(session: string): boolean {
+    return !this.db.prepare("SELECT 1 FROM turn_records WHERE session = ?1 UNION ALL SELECT 1 FROM events WHERE session = ?1 LIMIT 1").get(session);
+  }
+
   private async assign(caller: AgentCaller, a: WorkerAction, id: string) {
     const { grant, project, agent } = writeTransaction(this.db, () => this.ready(caller, a));
     const worker = a.worker;
@@ -547,7 +552,7 @@ export class TeamWorkers {
       // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
       const made = JSON.parse(this.receipt(creation.id).payload);
       const lease = this.leases.get(grant.id)?.find((l) => l.id === made.provider && l.model === made.model);
-      if (!lease || !(await lease.start.untouched(worker))) return deny("worker-not-ready");
+      if (!lease || !this.blank(worker) || !lease.start.untouched(worker)) return deny("worker-not-ready");
     }
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
@@ -566,6 +571,9 @@ export class TeamWorkers {
             const option = this.leases.get(grant.id)?.find((l) => l.id === selected.provider && l.model === selected.model);
             if (!option) return deny();
             option.start.current();
+            // Asked again here, in the step that makes the offer: whatever was looked up since the first answer, the
+            // conversation is still blank now, by the ledger and by its adapter.
+            if (!this.blank(worker) || !option.start.untouched(worker)) return deny("worker-not-ready");
           }
           if (agent) {
             if (!this.deps.unavailableNow(agent)) return deny("worker-available");

@@ -30,12 +30,14 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
-import { teamSkillsTool } from "./team-skills-tools.ts";
+import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
+import { teamReport } from "./team-report.ts";
+import { teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -316,10 +318,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   };
   // The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
   // Its advice depends on what the projects have on, so that is read anew each time.
-  for (const tool of workingStateTools(workClaims, workGuidelines, {
-    takes: (caller) => organizer.takes(caller),
-    asks: (caller) => organizer.asks(caller),
-  }))
+  for (const tool of workingStateTools(
+    workClaims,
+    workGuidelines,
+    {
+      takes: (caller) => organizer.takes(caller),
+      asks: (caller) => organizer.asks(caller),
+    },
+    (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
+  ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
     );
@@ -459,6 +466,41 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     console.error("[registry]", error);
   }
   const toolStartups = toolStartupFeed(registry);
+  /** Headless runs (docs/team-headless-runs.md): which sessions a command ran by itself, where they belong and how each ended. */
+  const headless = (project?: string | null, visible: (session: string) => boolean = () => true) =>
+    headlessRuns(
+      db,
+      {
+        headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
+        projectOf: (cwd) => sessionProject(projects, cwd),
+        workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
+      },
+      project,
+    );
+  /** The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its workstreams. */
+  const report = (project: string, hours?: number, visible?: (session: string) => boolean) =>
+    teamReport(
+      db,
+      {
+        runs: (at) => teamRuns.list(at),
+        record: (run) => teamRuns.record(run),
+        tasks: (run) => workClaims.runTasks(run),
+        autonomy: (run) => teamAutonomy.view(run),
+        headless: (at) => headless(at, visible),
+        dependencies: (task) => workingState.task(task)?.dependencies ?? [],
+        clock: () => Date.now(),
+      },
+      project,
+      hours,
+    );
+  // The project coordinator's read of it (docs/team-coordinator.md). In no list until an owner designates one.
+  tools.register(
+    teamReportTool({
+      any: () => workClaims.teamAnywhere() && workClaims.grantedAnywhere("coordinate"),
+      coordinates: (caller) => workClaims.coordinates(caller),
+      report,
+    }),
+  );
   return {
     db,
     engine,
@@ -480,17 +522,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     sessionMemory,
     workstreams,
     organizer,
-    /** Headless runs (docs/team-headless-runs.md): which sessions a command ran by itself, where they belong and how each ended. */
-    headless: (project?: string | null, visible: (session: string) => boolean = () => true) =>
-      headlessRuns(
-        db,
-        {
-          headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
-          projectOf: (cwd) => sessionProject(projects, cwd),
-          workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
-        },
-        project,
-      ),
+    headless,
+    report,
     messaging,
     registry,
     /** The housekeeping pass: call it every GRANT_SWEEP_MS. */

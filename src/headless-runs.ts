@@ -29,11 +29,6 @@ export interface HeadlessDeps {
   workstreams?(project: string): Map<string, string | null>;
 }
 
-/** Migration 51: what a session's turns could do to its folder, where its log says. */
-export function headlessSchema(db: Db) {
-  db.exec("ALTER TABLE sessions ADD COLUMN access TEXT CHECK (access IN ('read-only', 'write'))");
-}
-
 const stateOf = (turn: ReturnType<typeof lastTurn>): HeadlessState => {
   if (!turn) return "unknown";
   if (turn.ended === null) return "active";
@@ -61,7 +56,8 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
       (n) =>
         db
           .prepare(
-            "SELECT key, agent, title, cwd, access, started_at, updated_at FROM sessions WHERE agent = ? AND client = ? ORDER BY updated_at DESC LIMIT ?",
+            `SELECT s.key, s.agent, s.title, s.cwd, a.access, s.started_at, s.updated_at FROM sessions s LEFT JOIN session_access a ON a.session = s.key
+              WHERE s.agent = ? AND s.client = ? ORDER BY s.updated_at DESC LIMIT ?`,
           )
           .all(n.agent, n.client, HEADLESS_SCAN) as unknown as Row[],
     )

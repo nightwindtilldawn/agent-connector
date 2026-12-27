@@ -9,7 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
-import { headlessSchema } from "./headless-runs.ts";
+import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -3417,7 +3417,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     up(db) {
       teamAutonomySchema(db);
       teamWaitsSchema(db);
-      headlessSchema(db);
+      sessionAccessSchema(db);
     },
   },
 ];

@@ -81,6 +81,9 @@ const LEADING_ACTION = "propose";
 const PLAN_TOOL = "propose_plan";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
+// The key of a task the owner adopts: the shape and length of a plan's own keys (src/team-plans.ts).
+const ADOPTED_KEY = /^[a-z0-9][a-z0-9._-]*$/;
+const ADOPTED_KEY_LIMIT = 40;
 
 /**
  * What leading a team run adds to offering. A run started now is led only by a designation that grants proposing, and
@@ -776,6 +779,86 @@ export class TeamRuns {
         this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to, ...(release && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
+    });
+  }
+
+  /**
+   * The owner brings a task that exists already into a run whose plan they approved (docs/team-adoption.md). Nothing
+   * of the task is made again or changed: it keeps its id, its history, its revision, its place and its claim. The
+   * run records it after its plan's tasks, at the revision it has now, which is the one the owner is approving.
+   *
+   * - A task belongs to one run in its life: one that is or was a run's task is refused.
+   * - It must be open, in the run's project and in the part of it the run is for. The owner's own delegation moves a
+   *   task there first; this act moves nothing.
+   * - Whoever holds it goes on holding it, and is the session the run names for it. Another name is refused while the
+   *   claim stands: ending a claim is the holder's or the owner's own act.
+   * - Review starts over at the adoption: a verdict given before it isn't the run's, so none completes the task here.
+   */
+  adoptTask(run: unknown, task: unknown, as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {}): TeamRunTask {
+    const at = this.clock();
+    return this.tx(() => {
+      const r = this.open(run);
+      if (!this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(r.id))
+        throw new ClaimError("no-plan", "Approve the run's plan first. A task is adopted beside the plan's own.");
+      const found =
+        typeof task === "string"
+          ? (this.db
+              .prepare(
+                `SELECT t.revision, json_extract(t.body, '$.project') AS project, json_extract(t.body, '$.status') AS status,
+                        coalesce(s.scope, '') AS scope, coalesce(s.suspended, 0) AS suspended
+                   FROM work_tasks t LEFT JOIN work_task_scopes s ON s.task = t.id WHERE t.id = ?`,
+              )
+              .get(task) as { revision: number; project: string | null; status: string; scope: string; suspended: number } | undefined)
+          : undefined;
+      if (!found || typeof task !== "string") throw new ClaimError("unknown", "There's no such task.");
+      if (found.project !== r.project) throw new ClaimError("task-moved", "That task isn't in the run's project.");
+      if (found.status === "done") throw new ClaimError("invalid", "That task is done. Only open work is adopted.");
+      if (this.db.prepare("SELECT 1 FROM team_run_tasks WHERE task = ?").get(task))
+        throw new ClaimError("in-run", "That task is or was a run's task. A task belongs to one run.");
+      if (found.scope !== r.leader_scope || Number(found.suspended))
+        throw new ClaimError(
+          "scope",
+          r.leader_scope
+            ? "That task isn't delegated to the run's workstream. Delegate it there first, then adopt it."
+            : "That task is delegated to a workstream. This run is for the whole project.",
+        );
+      const session = (value: unknown, what: string): string | null => {
+        if (value === undefined || value === null) return null;
+        if (typeof value !== "string" || !SESSION_NAME.test(value)) throw new ClaimError("invalid", `Name ${what} as <agent>:<session id>, or none.`);
+        assertParticipant(this.db, r.id, value);
+        return value;
+      };
+      const held = this.db.prepare("SELECT id, session FROM work_claims WHERE task = ? AND state = 'active'").get(task) as
+        | { id: string; session: string }
+        | undefined;
+      const named = session(as.agent, "who does it");
+      if (held && named && named !== held.session)
+        throw new ClaimError("busy", "Another session holds that task. It is adopted with its holder, or after the claim ends.");
+      const agent = named ?? (held ? session(held.session, "who does it") : null);
+      const reviewer = session(as.reviewer, "who reviews it");
+      if (agent && agent === reviewer) throw new ClaimError("independent-review", "Choose an independent reviewer.");
+      const taken = (key: string) => !!this.db.prepare("SELECT 1 FROM team_run_tasks WHERE run = ? AND key = ?").get(r.id, key);
+      let key: string;
+      if (as.key === undefined || as.key === null) {
+        let n = 1;
+        while (taken(`adopted-${n}`)) n++;
+        key = `adopted-${n}`;
+      } else {
+        if (typeof as.key !== "string" || as.key.length > ADOPTED_KEY_LIMIT || !ADOPTED_KEY.test(as.key))
+          throw new ClaimError("invalid", `A key is lower-case letters, digits, dots, dashes and underscores, at most ${ADOPTED_KEY_LIMIT}.`);
+        if (taken(as.key)) throw new ClaimError("invalid", `The run has a task with the key ${as.key} already.`);
+        key = as.key;
+      }
+      const revision = Number(found.revision);
+      const written = this.db
+        .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision, claim) VALUES (?, 'adopt-task', 'adopted', ?, ?, ?, ?)")
+        .run(at, JSON.stringify({ kind: "owner" }), task, revision, held?.id ?? null);
+      const cutoff = Number(written.lastInsertRowid);
+      this.recordTask(r.id, { task, key, revision, agent, reviewer });
+      this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(cutoff, task);
+      this.event(r.id, "adopt-task", "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff }, at);
+      this.deps.acted?.(r.id);
+      return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });
   }
 

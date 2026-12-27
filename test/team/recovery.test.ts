@@ -81,6 +81,84 @@ test("Team recovery: a wait that came due while the engine was down is asked for
     assert.deepEqual([Number(claims.n), Number(proposals.n)], [1, 1]);
     assert.ok(turnsOf(h, team.worker) > before);
     assert.deepEqual(waitsOf(h), [{ kind: "tests", how: "reported", minutes: 15 }]);
+    // The wait was one thing to tell its holder of, and it was told of it in one delivery.
+    const told = h.parts.db.prepare("SELECT count(*) AS causes, count(DISTINCT wake) AS deliveries FROM team_wake_causes WHERE subject LIKE '%:wait-%'").get();
+    assert.deepEqual({ ...told }, { causes: 1, deliveries: 1 });
+  }));
+
+test("Team recovery: a holder that never comes back from its wait is asked when it is due, then listed as stalled like any other", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    let turns = 0;
+    // Accepts task a, reports a ten-minute wait and then does nothing at all, however often it is woken.
+    h.agents.script(team.worker, async (turn) => {
+      if (turns++) return;
+      const view = (await turn.call("list_tasks")).result;
+      const task = (view.tasks as Array<Record<string, any>>).find((t) => t.offer);
+      if (!task) return;
+      const { claim } = (await turn.call("claim_task", { task: task.id, offer: task.offer.id })).result;
+      await turn.call("report_progress", { claim, waitingOn: { kind: "ci", minutes: 10 } });
+    });
+    await begin(h, team);
+    await wait(h, 9);
+    const during = (await shown(h, team)).work("a");
+    assert.deepEqual([during.waits, during.listed, turns, stalls(h)], ["background", null, 1, 0]);
+    // Due: it is woken for the task. It reads nothing and reports nothing, which from now on counts as for any holder.
+    await wait(h, 3);
+    assert.ok(turns >= 2, "woken when the wait was due");
+    assert.notEqual((await shown(h, team)).work("a").waits, "background", "a wait that is due holds nothing back");
+    await wait(h, 45);
+    const after = (await shown(h, team)).work("a");
+    assert.equal(after.listed?.reason, "stalled");
+    assert.ok(stalls(h) >= 1);
+    // The wait itself changed nothing about when its claim lapses: reporting it renewed the claim once, as any report does.
+    const claim = h.parts.db.prepare("SELECT renewed_at FROM work_claims WHERE id = ?").get(after.claim?.id ?? "") as { renewed_at: number } | undefined;
+    const began = h.parts.db.prepare("SELECT began FROM team_waits").get() as { began: number };
+    assert.equal(Number(claim?.renewed_at), Number(began.began));
+  }));
+
+test("Team recovery: a wait is refused where its holder would have nothing to do when it ends, and from anyone but the holder", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const answers: Array<ToolAnswer["result"]> = [];
+    const other: Array<ToolAnswer["result"]> = [];
+    let held = "";
+    let turns = 0;
+    h.agents.script(team.worker, async (turn) => {
+      if (turns++) return;
+      const view = (await turn.call("list_tasks")).result;
+      const task = (view.tasks as Array<Record<string, any>>).find((t) => t.offer);
+      if (!task) return;
+      held = (await turn.call("claim_task", { task: task.id, offer: task.offer.id })).result.claim as string;
+      const say = async (args: Record<string, unknown>) => void answers.push((await turn.call("report_progress", { claim: held, ...args })).result);
+      const waitingOn = { kind: "tests", minutes: 30 };
+      await say({ progress: "blocked", blocker: "The schema isn't decided." });
+      // Still blocked: when the wait ended, the blocker would keep everything from it.
+      await say({ waitingOn });
+      await say({ progress: "in_progress", waitingOn });
+      await say({ proposal: { revision: task.revision, evidence: [{ label: "file", ref: "work/a.md" }] } });
+      // Its proposal waits for a review: nothing is the holder's to do, so there is nothing to wait on.
+      await say({ waitingOn });
+    });
+    // The reviewer does nothing by itself here. Asked by the owner, it tries to report a wait on a claim that isn't its own.
+    h.agents.script(team.reviewer, async (turn) => {
+      if (held) other.push((await turn.call("report_progress", { claim: held, waitingOn: { kind: "ci", minutes: 5 } })).result);
+    });
+    await begin(h, team);
+    assert.deepEqual(
+      answers.map((a) => (a.ok ? "ok" : a.code)),
+      ["ok", "invalid", "ok", "ok", "invalid"],
+    );
+    assert.match(JSON.stringify(answers[1]), /reported this task blocked/);
+    assert.match(JSON.stringify(answers[4]), /waits for its review/);
+    assert.deepEqual(
+      waitsOf(h).map((w) => `${w.kind}:${w.how}`),
+      ["tests:reported"],
+    );
+    await h.owner.say(team.reviewer, "Look at your tasks.");
+    await h.settle({ idleAdvances: 0 });
+    assert.equal(other.length >= 1 && other.every((a) => !a.ok), true, "another session's wait on the claim is refused");
+    assert.equal(waitsOf(h).length, 1);
   }));
 
 test("Team recovery: while one worker waits on its tests, work that doesn't depend on it goes on", () =>
@@ -159,6 +237,22 @@ test("Team recovery: a wait is bounded, is only a holder's own, and ends with an
     );
     assert.throws(() => db.prepare("UPDATE team_waits SET until = until + 1").run(), /only ends, once/);
     assert.throws(() => db.prepare("DELETE FROM team_waits").run(), /is kept/);
+  }));
+
+test("Team skills: a session with a part in a run is told its roles by list_tasks and reads them with the tool it is pointed to", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const seen: Array<{ roles: unknown; note: unknown; read: any }> = [];
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      if (!view.teamSkills) return;
+      seen.push({ roles: view.teamSkills.roles, note: view.skillsNote, read: (await turn.call("team_skills", { roles: view.teamSkills.roles })).result });
+    });
+    await begin(h, team);
+    assert.ok(seen.length >= 1, "the worker was offered a task and read its view");
+    assert.deepEqual(seen[0].roles, ["working"]);
+    assert.match(String(seen[0].note), /team_skills/);
+    assert.deepEqual([seen[0].read.ok, seen[0].read.roles, seen[0].read.skills.map((s: { role: string }) => s.role)], [true, ["working"], ["working"]]);
   }));
 
 test("Team recovery: outside a team run report_progress takes no wait, and with Team off everywhere its schema is what it was", () =>

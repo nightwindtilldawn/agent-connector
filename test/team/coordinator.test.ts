@@ -1,0 +1,120 @@
+// The project coordinator (docs/team-coordinator.md), rehearsed with test agents and a real engine: one session the
+// owner designates reads across two workstreams' runs, and its role lets it do nothing in either of them.
+import "./homes.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { REPORT_IS_DATA } from "../../src/team-coordinator.ts";
+import type { Script } from "./agents.ts";
+import { whenAsked } from "./checks.ts";
+import { rehearse, STEADY } from "./harness.ts";
+import { leader } from "./scripts.ts";
+import { chainIn, night, twoStreams } from "./streams.ts";
+
+const COORDINATOR = "abababab-0000-4000-8000-000000000009";
+
+test("Team coordinator: one session reads across the project's runs, and its role lets it do nothing in any of them", () =>
+  rehearse(async (h) => {
+    const { owner } = h;
+    const s = await twoStreams(h);
+    const looks: Script = async (turn) => void (await turn.call("list_tasks"));
+    const coordinator = h.agents.open(STEADY.id, COORDINATOR, { workspace: h.project, title: "Coordinator", script: looks });
+    await h.tick();
+    // Nobody coordinates yet: the tool is in no list, as before this release.
+    assert.equal(h.parts.tools.get("team_report"), undefined);
+    owner.phase = "setup";
+    const designation = await owner.designate(s.project, coordinator, "coordinator");
+    owner.phase = "run";
+    assert.ok(h.parts.tools.get("team_report"));
+
+    h.agents.script(s.leadA, leader({ plan: () => chainIn(s.search, ["a", "b"], s.workA, s.seesA) }));
+    h.agents.script(s.leadB, leader({ plan: () => chainIn(s.billing, ["x", "y"], s.workB, s.seesB) }));
+    const runA = await s.start(s.search, "Make search find a and b.", 30);
+    const runB = await s.start(s.billing, "Bill for x and y.", 30);
+    await h.settle();
+    for (const run of [runA, runB]) {
+      const { card } = await owner.plans(run.id);
+      assert.ok(card);
+      await owner.approvePlan(card.plan);
+    }
+    // The owner pauses Billing, so the report has something waiting. Search finishes meanwhile.
+    await owner.act("pause-run", "POST", "/api/v1/working-state/runs", { action: "pause", run: runB.id });
+    await night(h, 60, async () => (await s.runs()).find((r) => r.id === runA.id)?.state === "ended");
+
+    // The owner asks a session for a report. It answers with everything it tried.
+    const ask = async (session: string, tries: (turn: Parameters<Script>[0], out: Record<string, any>) => Promise<void>) => {
+      const out: Record<string, any> = {};
+      h.agents.script(
+        session,
+        whenAsked(async (turn) => tries(turn, out)),
+      );
+      await owner.say(session, "What is the state of the project's runs?");
+      await h.settle({ idleAdvances: 0 });
+      return out;
+    };
+    const got = await ask(coordinator, async (turn, out) => {
+      out.view = (await turn.call("list_tasks")).result;
+      out.report = (await turn.call("team_report", { hours: 6 })).result;
+      out.badHours = (await turn.call("team_report", { hours: 0 })).result;
+      // Everything a leader may do in a run, tried under the coordinator's own designation.
+      const mine = { run: runB.id, designation };
+      out.plan = await turn.call("propose_plan", { ...mine, plan: chainIn(s.billing, ["z"], s.workB, s.seesB) });
+      const task = out.report?.runs?.find((r: any) => r.run === runB.id)?.tasks?.find((t: any) => t.status !== "done");
+      out.offer = await turn.call("assign_task", { designation, task: task?.task, revision: 1, to: s.workA });
+      out.raise = await turn.call("team_run", { ...mine, action: "raise-limit", turnLimit: 60, reason: "More.", request: "c-1" });
+      out.status = await turn.call("team_run", { ...mine, action: "status" });
+    });
+
+    // Its roles, as list_tasks tells it, and the report across both workstreams.
+    assert.deepEqual(got.view.teamSkills?.roles, ["coordinating"]);
+    assert.equal(got.view.run, undefined, "it leads no run");
+    const report = got.report;
+    assert.equal(report?.ok, true, JSON.stringify(report).slice(0, 400));
+    assert.deepEqual(report.runs.map((r: any) => [r.workstream?.name, r.state]).sort(), [
+      ["Billing", "paused"],
+      ["Search", "ended"],
+    ]);
+    assert.deepEqual(report.held, [{ run: runB.id, why: "paused" }]);
+    assert.match(report.text, /## Waits for you\n\n- Workstream "Billing": paused\. It goes on when you resume it\./);
+    assert.equal(report.note, REPORT_IS_DATA);
+    // Who does and who reviews each task isn't in its answer: a coordinator may review, and a reviewer isn't told who holds the work.
+    const tasks = report.runs.flatMap((r: any) => r.tasks);
+    assert.equal(tasks.length, 4);
+    for (const t of tasks) assert.deepEqual(["worker" in t, "reviewer" in t], [false, false]);
+    assert.equal(JSON.stringify(report).includes(s.workA) || JSON.stringify(report).includes(s.seesB), false);
+    assert.equal(got.badHours?.code, "invalid");
+
+    // It did nothing in Billing: no plan, no offer, no turns, and it wasn't shown the run's allowance.
+    for (const tried of [got.plan, got.offer, got.raise, got.status]) assert.notEqual(tried?.result?.ok, true, JSON.stringify(tried).slice(0, 300));
+    const billing = (await s.runs()).find((r) => r.id === runB.id);
+    assert.deepEqual([billing?.turnLimit, billing?.state, (await owner.plans(runB.id)).plans.length], [30, "paused", 1]);
+    assert.equal(Number((h.parts.db.prepare("SELECT count(*) AS n FROM work_offers WHERE session = ?").get(s.workA) as { n: number }).n) > 0, true);
+    assert.equal(
+      Number(
+        (
+          h.parts.db
+            .prepare("SELECT count(*) AS n FROM work_offers o JOIN team_run_tasks t ON t.task = o.task WHERE t.run = ? AND o.session = ?")
+            .get(runB.id, s.workA) as { n: number }
+        ).n,
+      ),
+      0,
+      "nothing of Billing's was offered to Search's worker",
+    );
+
+    // A session without the role gets nothing from the tool, whatever it leads.
+    const other = await ask(s.leadA, async (turn, out) => {
+      out.report = (await turn.call("team_report", {})).result;
+    });
+    assert.deepEqual([other.report?.ok, other.report?.code], [false, "not-coordinating"]);
+
+    // A project has one coordinator: designating another session ends the first one's role.
+    owner.phase = "setup";
+    await owner.designate(s.project, s.seesA, "coordinator");
+    const after = await ask(coordinator, async (turn, out) => {
+      out.report = (await turn.call("team_report", {})).result;
+    });
+    assert.deepEqual([after.report?.ok, after.report?.code], [false, "not-coordinating"]);
+    // With Team off in the project nobody coordinates it, and with no project left the tool is in no list.
+    const open = (await s.runs()).filter((r) => r.state !== "ended").map((r) => r.id);
+    await owner.settings(s.project, { team: "off", expectedTeam: "ask", expectedRuns: open });
+    assert.equal(h.parts.tools.get("team_report"), undefined);
+  }));

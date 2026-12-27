@@ -49,7 +49,7 @@ resumed read-only later.
 - Each agent's adapter says which client names are headless ones (`Agent.headless`). Codex's adapter answers for the
   name `codex exec` writes into a thread's first record. Nothing outside the adapter names a client.
 - The adapter reports each turn's access where the log has it. The engine keeps the most a session was ever given in
-  `sessions.access` (migration 51).
+  a table of its own, `session_access` (migration 51). The sessions table is as it was.
 - The rest is read from what the ledger holds: the session's folder, its place and its turn records.
 
 It is a read. It authorizes nothing and nothing decides by it: a headless review's verdict reaches a task only if

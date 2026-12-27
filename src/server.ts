@@ -56,6 +56,7 @@ import { leadingRefusal, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import type { Organizer } from "./organize.ts";
+import { REPORT_HOURS } from "./team-report.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import { WorkstreamError, type Workstreams } from "./workstreams.ts";
@@ -198,6 +199,8 @@ export interface ServerOptions {
   organizer?: Organizer;
   /** Sessions a command ran by itself (docs/team-headless-runs.md); without it, its route is off. */
   headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
+  /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
+  report?: (project: string, hours?: number, visible?: (session: string) => boolean) => import("./api-types.ts").TeamReport;
   /** Absent by default. Production must never opt into rehearsal services. */
   initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
@@ -253,6 +256,7 @@ export function startServer({
   workstreams,
   organizer,
   headless,
+  report,
   initiativeIntake,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
@@ -821,6 +825,19 @@ export function startServer({
             const runs = headless(project ?? undefined, (key) => desktopOwner || !desktopSession(key));
             return json(res, 200, { ...runs, runs: runs.runs.filter((r) => desktopOwner || !desktopSession(r.session)) });
           }
+          // What a project's runs did over the last hours, across its workstreams, with what waits for the owner first. A read.
+          if (report && path === "/api/v1/working-state/report" && method === "GET") {
+            const project = url.searchParams.get("project");
+            const hours = Number(url.searchParams.get("hours") ?? REPORT_HOURS.default);
+            if (!project) return json(res, 400, { error: "Name a project." });
+            if (!Number.isSafeInteger(hours) || hours < REPORT_HOURS.min || hours > REPORT_HOURS.max)
+              return json(res, 400, { error: `The hours are a whole number from ${REPORT_HOURS.min} to ${REPORT_HOURS.max}.` });
+            return json(
+              res,
+              200,
+              report(project, hours, (key) => desktopOwner || !desktopSession(key)),
+            );
+          }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
             try {
               const result = organizer.decide(await readBody(req));
@@ -848,9 +865,15 @@ export function startServer({
               let result: unknown;
               if (body?.action === "resolve-handoff") result = await teamRuns.resolveHandoff(body.project, body.id);
               else if (body?.action === "execution") result = teamRuns.setExecution(body.project, body.mode, body.revision);
-              else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch))
-                result = teamRuns.start(body.project, body);
-              else if (body?.action === "set-leader" && Number.isSafeInteger(body.epoch)) result = teamRuns.chooseLeader(body.run, body.leader, body.epoch);
+              else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch)) {
+                // As for a project's run: with `autonomy`, the goal and what the run may do without asking are one decision.
+                if (body.autonomy !== undefined) {
+                  if (!teamAutonomy) return json(res, 400, { error: "This engine has no Team autonomy." });
+                  if (!desktopOwner) return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+                  const { autonomy, ...start } = body;
+                  result = teamAutonomy.start(() => teamRuns.start(body.project, start), autonomy);
+                } else result = teamRuns.start(body.project, body);
+              } else if (body?.action === "set-leader" && Number.isSafeInteger(body.epoch)) result = teamRuns.chooseLeader(body.run, body.leader, body.epoch);
               else return json(res, 400, { error: "Check the workstream, action and leader revision." });
               notify();
               return json(res, 200, { ok: true, result });
@@ -885,6 +908,9 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              // A task that exists already joins the run as it is (docs/team-adoption.md).
+              else if (body?.action === "adopt-task")
+                result = teamRuns.adoptTask(body.run, body.task, { key: body.key, agent: body.agent, reviewer: body.reviewer });
               else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
               // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
               else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark, body.reason);

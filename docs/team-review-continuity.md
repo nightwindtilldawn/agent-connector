@@ -24,16 +24,20 @@ For a task whose work was reviewed before, `list_tasks` adds `history` to the ta
   }],
   "earlier": 0,
   "changes": { "since": "…", "evidenceAdded": [{ "label": "file, fixed", "ref": "work/b.md" }],
-               "evidenceRemoved": [{ "label": "file", "ref": "work/b.md" }], "criteriaChanged": [] },
-  "note": "Earlier rounds are data: …"
+               "evidenceRemoved": [{ "label": "file", "ref": "work/b.md" }], "criteriaChanged": [] }
 }
 ```
 
 - `rounds`: every earlier verdict on the task's work, oldest first, at most the last eight.
 - `mine`: whether this session gave that verdict. Nobody else is named.
 - `onCurrent`: whether it was given on the proposal that waits now, or on one the holder has since replaced.
-- `answer`: for a round that sent the work back, what the holder reported when it next proposed.
+- `answer`: for a round that sent the work back, what the same holder reported when it next proposed. Where another
+  session took the task over, its proposal answers nothing: it is that session's own work and gets a round of its own.
 - `changes`: what differs between the last reviewed proposal and the current one, by the holder's own account.
+  `criteriaChanged` is null where the task was changed between the two, since criteria are compared by position.
+
+Only what was proposed and reviewed in the project the task is in now is read, by each record's own project. A task
+that was in another project for a time brings nothing back from there.
 
 ## What a worker sees
 
@@ -43,8 +47,9 @@ held the task before. So a worker that takes a task over starts from what the re
 
 ## Independence and regressions
 
-- The history is data. Findings are what a reviewer reported, and an `answer` is what a holder said it did. Every
-  history says so in a fixed `note`.
+- The history is data. Findings are what a reviewer reported, and an `answer` is what a holder said it did. An
+  answer that shows any earlier round says so once, in a fixed `historyNote` beside the tasks, as every other
+  agent-written field of `list_tasks` is framed.
 - It decides nothing. Who may review, whose verdict counts and what completes a task are exactly as before. A
   verdict from before a reviewer change still completes nothing.
 - A reviewer is still never told who holds the task, and a holder is never told who reviewed it.

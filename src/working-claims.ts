@@ -1261,7 +1261,8 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const }
             : t.status === "open" && (planned.get(t.id) ?? session) !== session && { reservedForAnotherSession: true as const }),
-          ...((claim?.session === session || offer?.session === session) && this.earlierReviews(t.id, claim?.session === session ? claim.id : null, me)),
+          ...((claim?.session === session || offer?.session === session) &&
+            this.earlierReviews(t.id, project, claim?.session === session ? claim.id : null, me)),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
           ...(led &&
             overseen && {
@@ -1653,6 +1654,40 @@ export class WorkClaims {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE team <> 'off' AND mode <> 'off' LIMIT 1");
   }
 
+  /**
+   * Whether any session holds a live designation that grants `action`, in any project: what a tool list can know of
+   * an action before any session is known. A plain read. It names nobody.
+   */
+  grantedAnywhere(action: string): boolean {
+    return !!this.row("SELECT 1 FROM work_designations d, json_each(d.actions) a WHERE d.state = 'live' AND a.value = ? LIMIT 1", action);
+  }
+
+  /**
+   * The project the caller coordinates (docs/team-coordinator.md): the one it is placed in, where one of its own live
+   * designations for the whole project grants "coordinate" to this call, by the designated write's own checks. A
+   * role in one workstream coordinates nothing. A plain read, as `couldAct` is. Null: it coordinates no project.
+   */
+  coordinates(caller: AgentCaller): string | null {
+    if (caller.current && !caller.current()) return null;
+    const project = this.deps.projectOf(caller.principal.workspace);
+    if (!project) return null;
+    const live = this.rows<{ id: string }>(
+      "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live' AND scope = ''",
+      project,
+      sessionKey(caller.principal),
+    );
+    const may = live.some(({ id }) => {
+      try {
+        this.readDesignation(caller, project, id, "coordinate");
+        return true;
+      } catch (error) {
+        if (error instanceof ClaimError) return false;
+        throw error;
+      }
+    });
+    return may ? project : null;
+  }
+
   /** The same of one project, as its owner has it set now. */
   teamIn(project: string): boolean {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE project = ? AND team <> 'off' AND mode <> 'off'", project);
@@ -2030,6 +2065,12 @@ export class WorkClaims {
       if (waiting && (proposal !== null || progress === "blocked"))
         throw new ClaimError("invalid", "A wait goes with in_progress or a note: not with a completion proposal, and not with blocked progress.");
       if (waiting && this.team.named(task.id) === null) throw new ClaimError("invalid", "Only a task of a team run takes waitingOn. Leave it out.");
+      // As the claim stands after this report, the holder must be the one who has something to do when the wait ends:
+      // a blocker it reported before still blocks it, and a proposal that waits for its review asks nothing of it.
+      if (waiting && progress === null && claim.progress === "blocked")
+        throw new ClaimError("invalid", "You reported this task blocked. Report in_progress with the wait once the blocker is gone.");
+      if (waiting && this.proposalWaits(claim.id, task))
+        throw new ClaimError("invalid", "Your completion proposal waits for its review. There is nothing to wait on until a review asks for changes.");
       if (waiting && waitsOf(this.db, claim.id) >= WAIT_LIMITS.perClaim)
         throw new ClaimError("wait-limit", `A claim reports at most ${WAIT_LIMITS.perClaim} waits. Report what you have, or what blocks you.`);
       if (note === null && progress === null && proposal === null && reported === null && waiting === null)
@@ -4944,6 +4985,12 @@ export class WorkClaims {
     };
   }
 
+  /** Whether the claim's pending proposal waits for a review: by the verdict everything else goes by, none has asked for changes. */
+  private proposalWaits(claim: string, task: TaskRecord): boolean {
+    const p = this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending' AND revision = ?", claim, task.revision);
+    return !!p && !!task.project && this.reviews.deciding({ id: p.id, task: task.id }, this.settings(task.project))?.state !== "changes-requested";
+  }
+
   /** The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due. */
   private ownWait(claim: string): { waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean } } {
     const wait = openWait(this.db, claim);
@@ -4967,13 +5014,18 @@ export class WorkClaims {
    * proposals of it, so a session that corrects its own work, or takes the task over from another, starts from what
    * was found. Its pending proposal's own verdicts are in `claim.proposal`, and aren't repeated here.
    */
-  private earlierReviews(task: string, claim: string | null, me: { session: string; integration: string }): { earlierReviews?: ReviewHistory } {
+  private earlierReviews(
+    task: string,
+    project: string,
+    claim: string | null,
+    me: { session: string; integration: string },
+  ): { earlierReviews?: ReviewHistory } {
     if (this.team.named(task) === null) return {};
     const pending =
       claim === null ? null : (this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending'", claim)?.id ?? null);
-    const history = reviewHistory(this.db, task, pending, me);
+    const history = reviewHistory(this.db, task, project, pending, me);
     const rounds = history?.rounds.filter((r) => !r.onCurrent) ?? [];
-    return history && rounds.length ? { earlierReviews: { rounds, earlier: history.earlier, note: history.note } } : {};
+    return history && rounds.length ? { earlierReviews: { rounds, earlier: history.earlier } } : {};
   }
 
   /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */
@@ -4987,7 +5039,7 @@ export class WorkClaims {
     const last = this.reviews.standing(p.id).filter(its).at(-1);
     const mine = last && storedReview(last.review);
     // In a team run only: a reviewer of any other task is shown what it always was.
-    const history = this.team.named(task.id) === null ? null : reviewHistory(this.db, task.id, p.id, me);
+    const history = this.team.named(task.id) === null ? null : reviewHistory(this.db, task.id, project, p.id, me);
     return {
       review: {
         proposal: { id: p.id, revision: p.revision, evidence: JSON.parse(p.evidence) as TaskEvidence[], report: storedCompletionReport(p.report) },

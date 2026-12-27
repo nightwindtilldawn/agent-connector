@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
@@ -325,6 +325,16 @@ const pendingLimit = 64;
 const digest = (root: string) => createHash("sha256").update(root).digest("hex");
 type Pending = { sessionId: string; root: string; at: number; title?: string; cwd?: string; check?: symbol };
 
+/**
+ * Whether Claude Code has written a transcript for this conversation: it keeps one file per conversation, named by its
+ * id, in a folder per project, and writes it with the first prompt. Throws where its folder can't be listed.
+ */
+function claudeTranscriptWritten(id: string): boolean {
+  const projects = join(config.claudeHome, "projects");
+  if (!existsSync(projects)) return false;
+  return readdirSync(projects, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(projects, entry.name, `${id}.jsonl`)));
+}
+
 export function claudeStart(
   channel: Pick<ClaudeChannel, "canReach">,
   launch: (
@@ -348,6 +358,8 @@ export function claudeStart(
       return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
     },
   },
+  /** Whether the client has written a transcript for this conversation, read from its own folder now. */
+  written: (id: string) => boolean = claudeTranscriptWritten,
 ): NativeStart {
   const launched = new Map<string, Pending>();
   let file: string | undefined;
@@ -414,6 +426,7 @@ export function claudeStart(
     // Not verified here: the model the client really runs, which its records show only after a first turn.
     blankWorker: true,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
+    modelNote: "Claude Code is started with this model. Agent Connector can't confirm the model it really uses until the session's first turn is on record.",
     unavailable: installed.unavailable,
     restore(dir) {
       file = join(dir, "claude-pending-starts.json");
@@ -472,12 +485,19 @@ export function claudeStart(
       );
     },
     indexed: forget,
-    // Still the conversation `open` made, in that folder, with nothing said in it: it is kept here only from its
-    // launch until its first transcript is indexed or its terminal ends, and no other id is ever kept. A terminal
-    // somebody used first, one opened elsewhere, and any id this adapter didn't make are all not this.
-    async untouched(id, root) {
+    // Still the conversation `open` made, in that folder, with nothing said in it. Two things say so, and both are
+    // read now, with nothing awaited: this adapter's own record of the launch, with the folder the client's table
+    // showed for it, and the client's folder of transcripts, which has none for this id until a first prompt is
+    // given. The second doesn't wait for anything to index that transcript. A terminal somebody used first, one
+    // opened elsewhere, any id this adapter didn't make, and a folder that can't be read are all not this.
+    untouched(id, root) {
       const started = launched.get(id);
-      return !!started && fresh(started.at) && started.root === digest(root) && started.cwd === root;
+      if (!started || !fresh(started.at) || started.root !== digest(root) || started.cwd !== root) return false;
+      try {
+        return !written(id);
+      } catch {
+        return false;
+      }
     },
   };
 }

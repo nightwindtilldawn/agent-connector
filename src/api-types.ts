@@ -2250,6 +2250,129 @@ export interface HeadlessRuns {
   more: number;
 }
 
+// Team autonomy (src/team-autonomy.ts, docs/team-autonomy.md): GET and POST /api/v1/working-state/autonomy.
+export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
+export type ReviewerRule = (typeof REVIEWER_RULES)[number];
+
+export const AUTONOMY_ACTS = ["raise-limit", "end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
+export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
+
+/** A run's policy at one revision, as the owner wrote it. */
+export interface AutonomyPolicy {
+  run: string;
+  revision: number;
+  writtenAt: number;
+  /** When it ends by itself. */
+  until: number;
+  /** The most the leader may raise the run's turn limit to, and by how much at once. Null: the leader raises nothing. */
+  turnCeiling: number | null;
+  turnStep: number | null;
+  /** The sessions that may be named in place of a worker that is gone, in the owner's order. Empty: none is. */
+  workers: string[];
+  reviewers: ReviewerRule;
+  /** The sessions that may take over leading, in the owner's order. Empty: nobody does. */
+  standby: string[];
+  /**
+   * Whether the claim of a worker that is gone may be ended, so that another can be named for its task. Off, a task a
+   * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
+   */
+  endGoneClaims: boolean;
+  graceMs: number;
+  actsMax: number;
+  withdrawnAt: number | null;
+}
+
+export interface AutonomyAct {
+  seq: number;
+  run: string;
+  revision: number;
+  kind: AutonomyActKind;
+  /** `engine`, or the session whose own call it was. */
+  actor: string;
+  task: string | null;
+  detail: Record<string, unknown>;
+  /** A leader's reason is its own words: agent-reported, shown as that and never followed. The engine's are fixed. */
+  reason: string;
+  at: number;
+}
+
+/** What the owner's page reads of a run's autonomy. */
+export interface AutonomyView {
+  run: string;
+  /** The newest revision, standing or not, or null when none was ever written. */
+  policy: AutonomyPolicy | null;
+  /** Whether it allows anything at this moment, and if not, the first reason why. */
+  stands: boolean;
+  why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
+  actsUsed: number;
+  acts: AutonomyAct[];
+}
+
+// The consolidated report (src/team-report.ts, docs/team-report.md): GET /api/v1/working-state/report?project=&hours=.
+export const TEAM_REPORT_SCHEMA = "team-report/1";
+export interface TeamReportTask {
+  task: string;
+  key: string;
+  title: string;
+  status: string;
+  /** The session that holds it, proposed it or is named to do it. */
+  worker: string | null;
+  reviewer: string | null;
+  /** How often a counting review sent it back. */
+  sentBack: number;
+  approved: boolean;
+  completed: { by: "rule" | "owner"; at: number } | null;
+  needsOwner: NeedsOwnerReason[];
+  listed: { reason: string; at: number } | null;
+  background?: { kind: string; note: string; until: number };
+}
+export interface TeamReportRun {
+  run: string;
+  /** The workstream the run was started for. Null: the whole project's run. */
+  workstream: { id: string; name: string | null } | null;
+  /** The owner's words. */
+  goal: string;
+  state: TeamRunState;
+  reason: TeamRunEndReason | null;
+  startedAt: number;
+  endedAt: number | null;
+  /** Everyone who led it, oldest first. More than one: the owner or a failover changed its leader. */
+  leaders: Array<{ session: string | null; from: number; until: number | null }>;
+  turns: { used: number; limit: number };
+  policy: { stands: boolean; why: string | null; until: number; actsUsed: number } | null;
+  tasks: TeamReportTask[];
+  /** What was done in the stretch without asking, under the run's policy. A leader's `reason` is agent-reported. */
+  acts: Array<{ kind: string; by: "engine" | "run-leader"; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
+  stalls: number;
+}
+export interface TeamReport {
+  schema: typeof TEAM_REPORT_SCHEMA;
+  project: string;
+  from: number;
+  to: number;
+  /** Every run that was open at any time in the stretch, newest first. */
+  runs: TeamReportRun[];
+  moreRuns: number;
+  totals: { runs: number; ended: number; tasks: number; done: number; sentBack: number; turnsUsed: number; acts: number; stalls: number };
+  /** What the owner can act on: tasks that aren't done and are marked or listed for the owner, with why. */
+  forOwner: Array<{ run: string; task: string; key: string; title: string; reasons: string[] }>;
+  /** Runs that go no further until the owner acts: paused, or with every turn of their limit used and work left. */
+  held: Array<{ run: string; why: "turn-limit" | "paused" }>;
+  /**
+   * Where runs that haven't ended touch each other. `sessions`: a session with a part in more than one of them, as the
+   * leader or as the session named to do or to review a task that isn't done. `dependencies`: a task that waits for a
+   * task of another run in the report.
+   */
+  shared: {
+    sessions: Array<{ session: string; runs: string[] }>;
+    dependencies: Array<{ run: string; task: string; key: string; on: { run: string; task: string; key: string; status: string } }>;
+  };
+  /** Headless runs in the project that were written to in the stretch, by state. */
+  headless: { reviews: Record<HeadlessState, number>; runs: Record<HeadlessState, number> };
+  /** The same as text, in fixed wording. */
+  text: string;
+}
+
 // Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top
 // session the Workbench shows in it, for the owner's Team page and Workbench. It reads the same whatever `policy` is.
 export const ORGANIZATION_SCHEMA = "organization/1";

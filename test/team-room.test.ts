@@ -11,6 +11,7 @@ import {
   changeSent,
   feed,
   feedEnd,
+  agentOfSession,
   filtered,
   followed,
   leaderOptions,
@@ -72,6 +73,12 @@ test("the room remembers the project, the filter, what was read and the overview
   writeRoom(s, prefs);
   assert.deepEqual([...s.kept.keys()], [ROOM_KEY], "one key, and no other");
   assert.deepEqual(readRoom(s), prefs);
+  // The agent whose sessions are shown together is kept with the place, and none is kept as none.
+  writeRoom(s, withPlace(prefs, "p1", { agent: "codex" }));
+  assert.equal(placeOf(readRoom(s), "p1").agent, "codex");
+  writeRoom(s, withPlace(prefs, "p1", { agent: null }));
+  assert.equal("agent" in placeOf(readRoom(s), "p1"), false);
+  writeRoom(s, prefs);
   assert.deepEqual(placeOf(prefs, "p1"), { stream: "ws-1", session: null, seen: 50 });
   assert.equal(placeOf(prefs, "elsewhere"), NO_PLACE);
   // One project's place never changes another's.
@@ -243,6 +250,41 @@ test("the left column's adapter takes a plain input from whoever knows where the
       ["none", NOT_ORGANIZED, ["grok:c", "muse:e"]],
     ],
   );
+  // Under each group the same sessions by the agent they came with: workstream, then agent, then session. An agent
+  // is listed once in a group, where its first session comes, and nothing about it is worked out.
+  assert.deepEqual(
+    made.groups.map((g) => [g.id, g.providers.map((p) => [p.agent, p.sessions.map((s) => s.session)])]),
+    [
+      [
+        "project",
+        [
+          ["claude", ["claude:lead"]],
+          ["grok", ["grok:d"]],
+        ],
+      ],
+      [
+        "w2",
+        [
+          ["claude", ["claude:b"]],
+          ["muse", ["muse:f"]],
+        ],
+      ],
+      ["w1", [["codex", ["codex:a", "codex:z"]]]],
+      [
+        "none",
+        [
+          ["grok", ["grok:c"]],
+          ["muse", ["muse:e"]],
+        ],
+      ],
+    ],
+  );
+  for (const g of made.groups)
+    assert.deepEqual(
+      g.providers.flatMap((p) => p.sessions),
+      [...g.sessions].sort((a, b) => g.providers.findIndex((p) => p.agent === a.agent) - g.providers.findIndex((p) => p.agent === b.agent)),
+      "every session of the group once, and no other",
+    );
   // Each session has one row, the leader first, then whoever works, then by name; the input is left as it was.
   assert.deepEqual(
     made.sessions.map((s) => s.session),
@@ -403,6 +445,29 @@ test("workstreams exclude project messages, sessions show their activity and sea
   const written = withLines([{ kind: "to-leader", id: "w1", at: data.conversation.at(-1)!.at + 1, text: "And the docs?", session: LEAD }]);
   assert.deepEqual(kinds(written, { ...NO_FILTER, session: LEAD }), ["said:c4", "said:c9", "note:w1"]);
   assert.deepEqual(kinds(written, { ...NO_FILTER, session: AUTH }), ["update:c6"]);
+
+  // One agent's sessions together: what any of them said and what was written to any of them, in the order it
+  // happened, each line still its own session's. Lines that are nobody's in particular are left out.
+  assert.equal(filtered({ ...NO_FILTER, agent: "codex" }), true);
+  const codex = feed(written, { ...NO_FILTER, agent: "codex" });
+  assert.deepEqual(
+    codex.map((i) => `${i.kind}:${i.id}`),
+    ["update:c6", "update:c7"],
+  );
+  assert.deepEqual(
+    codex.map((i) => (i.kind === "update" ? i.entry.session : null)),
+    [AUTH, MOBILE],
+  );
+  assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "claude" }), ["said:c4", "update:c8", "said:c9", "note:w1"]);
+  // With a workstream, that agent's sessions there. With a session, that session, if it is the agent's.
+  assert.deepEqual(kinds(written, { stream: "ws-mobile", session: null, agent: "codex", text: "" }), ["update:c7"]);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, session: AUTH, agent: "codex" }), ["update:c6"]);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, session: AUTH, agent: "claude" }), []);
+  assert.deepEqual(kinds(written, { ...NO_FILTER, agent: "nobody" }), []);
+  // The agent is the one the page lists the session with, not something read from its key.
+  assert.equal(agentOfSession(written, AUTH), "codex");
+  assert.equal(agentOfSession({ sessions: [{ ...written.sessions[0], session: "x:1", agent: "listed" }] }, "x:1"), "listed");
+  assert.equal(agentOfSession(written, "grok:not-listed"), "grok");
 });
 
 test("what is new since the owner last read is marked once, before the first line that isn't their own", () => {

@@ -50,6 +50,15 @@ const PLANS = MIGRATIONS.find((m) => m.description.startsWith("Team: a run's pla
 const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
 const OLD_LEADER = roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id;
 const REVIEWER = roleTemplates().find((r) => r.actions.includes("review"))!.id;
+// The role this revision adds to the catalogue (docs/team-coordinator.md). A ledger from before it records it at its
+// first start here, beside the roles it recorded, which stay as they were written.
+const ADDED_ROLE = roleTemplates().find((r) => r.actions.includes("coordinate"))!.id;
+/** The roles a ledger recorded before this revision, as text: every recorded role but the one this revision adds. */
+const recordedRoles = (db: Db): string => {
+  const rows = db.prepare("SELECT * FROM work_roles ORDER BY id").all() as Array<{ id: string }>;
+  assert.equal(rows.filter((r) => r.id === ADDED_ROLE).length, 1, "the added role is recorded once");
+  return JSON.stringify(rows.filter((r) => r.id !== ADDED_ROLE));
+};
 const REFUSED = { ok: false, code: "no-plan-request", refused: NO_PLAN_REQUEST };
 /**
  * The role catalogue (work_roles) as the revision below this one records it, written out row by row. A ledger that
@@ -3163,7 +3172,8 @@ test("an old ledger with the earlier leader role and a live designation of it st
   s.ws.create([{ id: "ready", title: "Ready", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
   assert.deepEqual(
     (db.prepare("SELECT id FROM work_roles ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id),
-    [OLD_LEADER, TEAM_LEADER, REVIEWER].sort(),
+    // The three it recorded, and the one this revision adds beside them.
+    [OLD_LEADER, TEAM_LEADER, REVIEWER, ADDED_ROLE].sort(),
   );
   const kept = db.prepare("SELECT role, actions, state FROM work_designations WHERE id = ?").get(oldLeader) as Record<string, unknown>;
   assert.deepEqual({ ...kept }, { role: OLD_LEADER, actions: '["offer"]', state: "live" });
@@ -3273,7 +3283,7 @@ test("a ledger that recorded the role catalogue of the revision below starts her
   });
   // It starts, and the catalogue is as the base recorded it.
   const s = setup({ db });
-  assert.equal(JSON.stringify(db.prepare("SELECT * FROM work_roles ORDER BY id").all()), recorded);
+  assert.equal(recordedRoles(db), recorded);
   assert.deepEqual(
     { ...(db.prepare("SELECT role, actions, state FROM work_designations WHERE id = ?").get(baseLeader) as object) },
     {
@@ -3379,7 +3389,7 @@ test("upgrading a ledger from before plans keeps its runs and workstreams, and r
   });
   const s = setup({ db });
   assert.equal(s.ids.P1, project);
-  assert.equal(JSON.stringify(db.prepare("SELECT * FROM work_roles ORDER BY id").all()), recorded, "the catalogue it recorded is as it was");
+  assert.equal(recordedRoles(db), recorded, "the catalogue it recorded is as it was");
   assert.deepEqual(s.plans.workstreams(s.ids.P1), [], "nothing of Team's is read for a project with Team off");
   s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
   assert.deepEqual(

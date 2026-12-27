@@ -68,19 +68,34 @@ const waitOf = (r: Record<string, unknown>): Wait => ({
   until: Number(r.until),
 });
 
+const kept = new WeakSet<Db>();
+/**
+ * Whether this ledger keeps waits. One that was opened at an earlier version than they came with has none: it reads
+ * as none, and nothing is ended in it. Once the table is there it stays, so only that answer is remembered.
+ */
+function keeps(db: Db): boolean {
+  if (kept.has(db)) return true;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'team_waits'").get()) return false;
+  kept.add(db);
+  return true;
+}
+
 /** The wait a claim's session reported and hasn't reported past, due or not. */
 export function openWait(db: Db, claim: string): Wait | null {
+  if (!keeps(db)) return null;
   const row = db.prepare("SELECT * FROM team_waits WHERE claim = ? AND ended IS NULL").get(claim) as Record<string, unknown> | undefined;
   return row ? waitOf(row) : null;
 }
 
 /** How many waits a claim has had, for the limit. */
 export function waitsOf(db: Db, claim: string): number {
+  if (!keeps(db)) return 0;
   return Number((db.prepare("SELECT count(*) AS n FROM team_waits WHERE claim = ?").get(claim) as { n: number }).n);
 }
 
 /** Ends a claim's open wait, if it has one. Inside the caller's transaction. */
 export function endWait(db: Db, claim: string, how: "reported" | "replaced", at: number): void {
+  if (!keeps(db)) return;
   db.prepare("UPDATE team_waits SET ended = max(?, began), how = ? WHERE claim = ? AND ended IS NULL").run(at, how, claim);
 }
 

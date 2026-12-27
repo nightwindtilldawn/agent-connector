@@ -53,7 +53,13 @@ tools and reads the result itself. The wait is only a promise to come back, with
 
 - One open wait per claim, at most 240 minutes each, and at most 12 per claim. After that the holder reports
   progress or a blocker like anyone else.
-- Not with a completion proposal and not with `blocked`: those already say what the task waits for.
+- Not with a completion proposal and not with `blocked`: those already say what the task waits for. And not while
+  the claim is still blocked from an earlier report, or while its proposal waits for a review: when the wait ended,
+  nothing would be the holder's to do.
+- Only the holder's own `list_tasks` read that shows the wait as due counts as having been told of it. Reading the
+  task while the tests still run settles nothing.
+- A holder that started its tests and closed its session isn't replaced while they run. With a policy, the grace
+  time for a session that is gone counts from when the wait is due.
 - A wait pauses nothing but the question to its holder. The claim's own lapse time, the run's turn limit and its
   pause all work as before.
 - A wait costs no turn while it lasts. The wake-up when it is due is one delivery, counted like any other.

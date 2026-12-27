@@ -241,6 +241,38 @@ test("Team autonomy: where the owner allowed it, the claim of a worker that is g
     assert.equal(h.owner.runActions.filter((a) => a !== "start-run" && a !== "approve-plan").length, 0);
   }));
 
+test("Team autonomy: a worker that started its tests and went keeps its claim while they run, and loses it only once they were due", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 2, endGoneClaims: true });
+    await h.settle();
+    // Accepts task a, reports an hour's wait on its CI run, and closes its session.
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      for (const task of view.tasks)
+        if (task.offer) {
+          const { claim } = (await turn.call("claim_task", { task: task.id, offer: task.offer.id })).result;
+          await turn.call("report_progress", { claim, waitingOn: { kind: "ci", minutes: 60 } });
+        }
+      h.agents.close(team.worker);
+    });
+    await approveNow(h, run);
+    // Far past the two minutes' grace, and still within the wait: nothing is asked of it, so nothing is taken from it.
+    await wait(h, 45);
+    const during = (await shown(h, team)).work("a");
+    assert.deepEqual([during.claim?.state, during.claim?.session, during.waits], ["active", team.worker, "background"]);
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), []);
+    // Due, and it is still gone: from then on the grace time counts, and the task goes to the spare worker.
+    await wait(h, 30);
+    const acts = kinds((await h.owner.autonomy(run.id)).acts);
+    assert.deepEqual(acts.slice(0, 2), ["end-claim:a", "replace-worker:a"]);
+    const ended = h.parts.db.prepare("SELECT ended_at FROM work_claims WHERE id = ?").get(during.claim?.id ?? "") as { ended_at: number };
+    assert.ok(Number(ended.ended_at) >= (during.background?.until ?? 0) + 2 * 60_000, "not before the wait was due and the grace time had passed after it");
+    await wait(h, 60);
+    assert.deepEqual(problems(await finish(h, team.project)), []);
+  }));
+
 /** A team whose plan names no reviewer, with a second reviewer of another provider's agent. */
 async function unreviewed(h: Harness, policy: Record<string, unknown>, before?: (team: Team) => void) {
   const team = await setUpTeam(h, {

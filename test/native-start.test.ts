@@ -502,6 +502,9 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
     checkedIn: new Set<string>(),
     cwd: new Map<string, string>(),
     launches: [] as Array<{ id: string; name: string; model?: string }>,
+    /** Conversations the client has written a transcript for, and whether its folder can be read at all. */
+    written: new Set<string>(),
+    readable: true,
   };
   const terminal = new EventEmitter();
   const adapter = claudeStart(
@@ -514,6 +517,10 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
     },
     async () => new Map([...world.cwd].map(([id, cwd]) => [id, { cwd }])),
     { unavailable: () => undefined, models: async () => ({ models: [{ id: "steady-1", name: "Steady" }], current: () => world.installed }) },
+    (id) => {
+      if (!world.readable) throw new Error("the folder can't be listed");
+      return world.written.has(id);
+    },
   );
   assert.equal(adapter.blankWorker, true);
   const billing = { ready: true };
@@ -559,14 +566,23 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
   assert.equal(await start.untouched(`sample:${randomUUID()}`), false);
   assert.equal(await start.untouched(`other:${launch.id}`), false);
   assert.equal(await adapter.untouched?.(launch.id, join(root, "..")), false);
-  // Somebody typed into the terminal first: its transcript is indexed, and it is an ordinary session from then on.
+  // Somebody typed into the terminal first. The client's own transcript says so at once, before anything has indexed
+  // it and whoever looks: it is an ordinary session from then on.
   const used = await (await lease()).open("Worker used", () => {});
   world.checkedIn.add(used.slice("sample:".length));
   world.cwd.set(used.slice("sample:".length), root);
   assert.equal(await adapter.ready?.(used.slice("sample:".length), root), true);
-  assert.equal(await start.untouched(used), true);
+  assert.equal(start.untouched(used), true);
+  world.readable = false;
+  assert.equal(start.untouched(used), false, "a folder that can't be read says nothing, so it is not blank");
+  world.readable = true;
+  world.written.add(used.slice("sample:".length));
+  assert.equal(start.untouched(used), false, "a conversation that was used is never offered work as a blank worker");
+  assert.equal(start.untouched(key), true, "another conversation's transcript says nothing of this one");
+  // Once its transcript is indexed the adapter keeps nothing of it either.
+  world.written.delete(used.slice("sample:".length));
   adapter.indexed?.(used.slice("sample:".length));
-  assert.equal(await start.untouched(used), false, "a conversation that was used is never offered work as a blank worker");
+  assert.equal(start.untouched(used), false);
 
   // What changed since the owner's review refuses the launch before any terminal: the installation, billing, the lease's time.
   const stale = await lease();

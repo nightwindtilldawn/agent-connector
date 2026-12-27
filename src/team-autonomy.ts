@@ -23,12 +23,23 @@
 // designation for a session the owner didn't name, complete a task, or act for a run without a policy. A turn limit
 // counts deliveries. Whether a delivery may cost anything is still billing's decision at each one.
 import { z } from "zod";
-import type { TeamTaskView, TeamWake } from "./api-types.ts";
+import {
+  AUTONOMY_ACTS,
+  type AutonomyAct,
+  type AutonomyActKind,
+  type AutonomyPolicy,
+  type AutonomyView,
+  REVIEWER_RULES,
+  type ReviewerRule,
+  type TeamTaskView,
+  type TeamWake,
+} from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
 import { type Allowed, type TeamRuns, TURN_LIMIT_MAX } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
+import { BACKGROUND_WAIT } from "./team-waits.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -46,62 +57,8 @@ export const AUTONOMY_LIMITS = {
   reasonChars: 240,
 } as const;
 
-export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
-export type ReviewerRule = (typeof REVIEWER_RULES)[number];
-
-export const AUTONOMY_ACTS = ["raise-limit", "end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
-export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
-
-/** A run's policy at one revision, as the owner wrote it. */
-export interface AutonomyPolicy {
-  run: string;
-  revision: number;
-  writtenAt: number;
-  /** When it ends by itself. */
-  until: number;
-  /** The most the leader may raise the run's turn limit to, and by how much at once. Null: the leader raises nothing. */
-  turnCeiling: number | null;
-  turnStep: number | null;
-  /** The sessions that may be named in place of a worker that is gone, in the owner's order. Empty: none is. */
-  workers: string[];
-  reviewers: ReviewerRule;
-  /** The sessions that may take over leading, in the owner's order. Empty: nobody does. */
-  standby: string[];
-  /**
-   * Whether the claim of a worker that is gone may be ended, so that another can be named for its task. Off, a task a
-   * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
-   */
-  endGoneClaims: boolean;
-  graceMs: number;
-  actsMax: number;
-  withdrawnAt: number | null;
-}
-
-export interface AutonomyAct {
-  seq: number;
-  run: string;
-  revision: number;
-  kind: AutonomyActKind;
-  /** `engine`, or the session whose own call it was. */
-  actor: string;
-  task: string | null;
-  detail: Record<string, unknown>;
-  /** A leader's reason is its own words: agent-reported, shown as that and never followed. The engine's are fixed. */
-  reason: string;
-  at: number;
-}
-
-/** What the owner's page reads of a run's autonomy. */
-export interface AutonomyView {
-  run: string;
-  /** The newest revision, standing or not, or null when none was ever written. */
-  policy: AutonomyPolicy | null;
-  /** Whether it allows anything at this moment, and if not, the first reason why. */
-  stands: boolean;
-  why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
-  actsUsed: number;
-  acts: AutonomyAct[];
-}
+// What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
+export { AUTONOMY_ACTS, type AutonomyAct, type AutonomyActKind, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES, type ReviewerRule };
 
 const session = z.string().regex(/^[\w-]{1,40}:[\w-]{1,128}$/);
 const key = z.string().min(1).max(128);
@@ -533,7 +490,15 @@ export class TeamAutonomy {
 
   /** Whether `session` has one of `reasons` to do on `task` now, by the run's own rule for who owes what. */
   private asks(run: string, task: string, session: string, reasons: readonly string[]): boolean {
-    return this.deps.claims.owes(run, task).some((o) => o.session === session && reasons.includes(o.reason));
+    // What its holder waits on in the background isn't asked of it until that is due (src/team-waits.ts): a session
+    // that started its tests and went is no worker to replace while they run.
+    return this.deps.claims.owes(run, task).some((o) => o.session === session && reasons.includes(o.reason) && o.stop?.why !== BACKGROUND_WAIT);
+  }
+
+  /** The place in the ledger from which the task's reviewer is the one named now. Another naming, another place. */
+  private reviewerSince(task: string): number | null {
+    const row = this.db.prepare("SELECT review_cutoff FROM team_run_tasks WHERE task = ?").get(task) as { review_cutoff: number | null } | undefined;
+    return row?.review_cutoff == null ? null : Number(row.review_cutoff);
   }
 
   /**
@@ -622,9 +587,10 @@ export class TeamAutonomy {
       if ((await this.deps.presence(to)) !== "here") continue;
       // How the session is listed now, so the transaction that names it also makes its offer.
       await this.deps.claims.readForTask(shown.task, to);
-      // Read again after those lookups: a worker that came back while they ran keeps its task.
-      if ((await this.goneFor(run.id, `worker\n${shown.task}`, named)) === null) return false;
       if ((await this.deps.presence(to)) !== "here") continue;
+      // Read again after every other lookup, as the last thing before the act: a worker that came back while they
+      // ran keeps its task.
+      if ((await this.goneFor(run.id, `worker\n${shown.task}`, named)) === null) return false;
       const done = this.tried(() =>
         this.act(run.id, policy.revision, () => {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
@@ -747,9 +713,11 @@ export class TeamAutonomy {
     const named = shown.reviewer;
     // A task that names nobody is given a reviewer at once. One that names somebody keeps it for the owner's grace
     // time, counted from when the reason was first found and through every pass since.
+    // By reviewer and by naming: one the owner names in another's place begins its own time, also when it is a session
+    // that was named before.
+    const since = this.reviewerSince(shown.task);
+    const what = `${need}\n${shown.task}\n${shown.proposal?.id}\n${named}\n${since}`;
     if (named) {
-      // By reviewer: one the owner names in another's place begins its own time.
-      const what = `${need}\n${shown.task}\n${shown.proposal?.id}\n${named}`;
       const lasted =
         need === "reviewerGone"
           ? await this.goneFor(run.id, what, named)
@@ -787,15 +755,17 @@ export class TeamAutonomy {
     else pool.sort((a, b) => a.open - b.open);
     // One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
     for (const next of pool) {
-      // Read again after every candidate was looked at: a reviewer that came back keeps its review, and a candidate
-      // that went meanwhile is passed over.
-      if (named && need === "reviewerGone" && (await this.goneFor(run.id, `${need}\n${shown.task}\n${shown.proposal?.id}\n${named}`, named)) === null)
-        return false;
+      // Read again after every candidate was looked at: a candidate that went meanwhile is passed over, and, as the
+      // last thing before the act, a reviewer that came back keeps its review.
       if ((await this.deps.presence(next.session)) !== "here") continue;
+      if (named && need === "reviewerGone" && (await this.goneFor(run.id, what, named)) === null) return false;
       const done = this.tried(() =>
         this.act(run.id, policy.revision, () => {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
           if (!unchanged(again, shown) || again.reviewer !== named || again.proposal?.id !== shown.proposal?.id) return null;
+          // The same naming the time was counted for, and a candidate that doesn't lead the run as it is led now.
+          if (this.reviewerSince(shown.task) !== since) return null;
+          if (this.deps.runs.run(run.id)?.leaderSession === next.session) return null;
           // The same reason, read again from the ledger as it is now: a reviewer that came back and gave its verdict keeps it.
           if (this.reviewerNeed(run.id, again, this.deps.wakes.list({ run: run.id })) !== need) return null;
           if (this.reviewerCannot(next.session, shown.task) !== null) return null;
@@ -842,21 +812,25 @@ export class TeamAutonomy {
     // task's matter, and no reason to take the run from it.
     const waits = (w: TeamWake[]) => !!this.heldFor(w, was ?? "", undefined, LEADER_REASONS);
     if (scope !== "" || !was || !run.leader || !waits(wakes)) return false;
-    const gone = await this.goneFor(run.id, "leader", was);
+    const gone = await this.goneFor(run.id, "leading", was);
     if (gone === null || gone < policy.graceMs) return false;
+    // The standby is appointed from the role the leader it replaces was appointed from, as that designation recorded
+    // it: nothing here names a role.
+    const role = (this.db.prepare("SELECT role FROM work_designations WHERE id = ?").get(run.leader) as { role: string } | undefined)?.role;
+    if (!role) return false;
     const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
     const reason = ENGINE_REASONS.leaderGone;
     // In the owner's order. One the owner's own path refuses leaves the next its turn.
     for (const to of policy.standby) {
       if (to === was || !listed.has(to) || (await this.deps.presence(to)) !== "here") continue;
       // Read again after those lookups: a leader that came back while they ran keeps its run.
-      if ((await this.goneFor(run.id, "leader", was)) === null) return false;
+      if ((await this.goneFor(run.id, "leading", was)) === null) return false;
       let at = 0;
       try {
         const made = await this.deps.claims.designate(
           run.project,
           to,
-          "leader-2",
+          role,
           undefined,
           { id: run.id },
           {

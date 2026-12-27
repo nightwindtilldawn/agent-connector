@@ -1,0 +1,234 @@
+// The consolidated report (docs/team-report.md): what a project's runs did over a stretch of time, across its
+// workstreams, in one answer the owner reads in the morning. It is put together from what the ledger already holds and
+// each part's own read of it: the runs and who led them, each task as the Team page shows it, what was done under each
+// run's autonomy policy, the stalls, and the headless runs in the project.
+//
+// It is a read. It decides nothing, writes nothing, and grades nobody: every line is a fact from a record, and what an
+// agent said is marked as said. What waits for the owner comes first, since that is what the owner can act on.
+import type { HeadlessRuns, HeadlessState, TeamReport, TeamReportRun, TeamReportTask, TeamRun, TeamRunRecord, TeamTaskView } from "./api-types.ts";
+import { TEAM_REPORT_SCHEMA } from "./api-types.ts";
+import type { Db } from "./db.ts";
+import type { AutonomyView } from "./team-autonomy.ts";
+
+export const REPORT_HOURS = { min: 1, max: 168, default: 12 } as const;
+/** Runs listed in one report, newest first. More are counted. */
+export const REPORT_RUNS = 20;
+
+export interface ReportDeps {
+  runs(project: string): TeamRun[];
+  record(run: string): TeamRunRecord;
+  tasks(run: string): TeamTaskView[];
+  /** What a run was allowed without asking and what was done under it. Absent: this engine has no autonomy. */
+  autonomy?(run: string): AutonomyView;
+  headless?(project: string): HeadlessRuns;
+  /** The tasks a task waits for, by id, as its record has them. Absent: no dependencies between runs are listed. */
+  dependencies?(task: string): string[];
+  clock(): number;
+}
+
+/** Where runs that haven't ended touch each other: a session with a part in several, a task that waits for another run's. */
+function sharedOf(runs: TeamReportRun[], deps: ReportDeps): TeamReport["shared"] {
+  const open = runs.filter((r) => r.state !== "ended");
+  const parts = new Map<string, Set<string>>();
+  const part = (session: string | null, run: string) => {
+    if (session) parts.set(session, (parts.get(session) ?? new Set()).add(run));
+  };
+  for (const r of open) {
+    part(r.leaders.at(-1)?.session ?? null, r.run);
+    for (const t of r.tasks) if (t.status !== "done") for (const s of [t.worker, t.reviewer]) part(s, r.run);
+  }
+  const where = new Map(runs.flatMap((r) => r.tasks.map((t) => [t.task, { run: r.run, task: t.task, key: t.key, status: t.status }] as const)));
+  return {
+    sessions: [...parts].filter(([, in_]) => in_.size > 1).map(([session, in_]) => ({ session, runs: [...in_] })),
+    dependencies: open.flatMap((r) =>
+      r.tasks
+        .filter((t) => t.status !== "done")
+        .flatMap((t) =>
+          (deps.dependencies?.(t.task) ?? []).flatMap((d) => {
+            const on = where.get(d);
+            return on && on.run !== r.run ? [{ run: r.run, task: t.task, key: t.key, on }] : [];
+          }),
+        ),
+    ),
+  };
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function taskOf(t: TeamTaskView): TeamReportTask {
+  const counting = t.reviews.filter((r) => r.counts);
+  return {
+    task: t.task,
+    key: t.key,
+    title: t.title,
+    status: t.status,
+    worker: t.claim?.session ?? t.proposal?.by ?? t.reservedFor,
+    reviewer: t.reviewer,
+    sentBack: t.sentBack,
+    approved: counting.some((r) => r.verdict === "approved"),
+    completed: t.completed,
+    needsOwner: t.needsOwner,
+    listed: t.listed ? { reason: t.listed.reason, at: t.listed.at } : null,
+    ...(t.background && { background: t.background }),
+  };
+}
+
+/** The report for one project over the hours up to now. */
+export function teamReport(db: Db, deps: ReportDeps, project: string, hours: number = REPORT_HOURS.default): TeamReport {
+  const to = deps.clock();
+  const from = to - hours * 3_600_000;
+  // Every run that was open at any time in the stretch.
+  const all = deps.runs(project).filter((r) => r.startedAt <= to && (r.endedAt === null || r.endedAt >= from));
+  const names = new Map(
+    (db.prepare("SELECT id, name FROM workstreams WHERE project = ?").all(project) as Array<{ id: string; name: string }>).map((w) => [w.id, w.name]),
+  );
+  const runs: TeamReportRun[] = all.slice(0, REPORT_RUNS).map((run) => {
+    const record = deps.record(run.id);
+    const tasks = deps.tasks(run.id).map(taskOf);
+    const view = deps.autonomy?.(run.id);
+    const acts = (view?.acts ?? []).filter((a) => a.at >= from && a.at <= to);
+    const stalls = Number((db.prepare("SELECT count(*) AS n FROM team_stalls WHERE run = ? AND at BETWEEN ? AND ?").get(run.id, from, to) as { n: number }).n);
+    return {
+      run: run.id,
+      workstream: record.leaderScope ? { id: record.leaderScope, name: names.get(record.leaderScope) ?? null } : null,
+      goal: run.goal,
+      state: run.state,
+      reason: run.reason,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      leaders: record.leaders.map((l) => ({ session: l.session, from: l.from, until: l.until })),
+      turns: { used: run.turnsUsed, limit: run.turnLimit },
+      policy: view?.policy ? { stands: view.stands, why: view.why, until: view.policy.until, actsUsed: view.actsUsed } : null,
+      tasks,
+      acts: acts.map((a) => ({ kind: a.kind, by: a.actor === "engine" ? "engine" : "run-leader", task: a.task, reason: a.reason, detail: a.detail, at: a.at })),
+      stalls,
+    };
+  });
+  const tasks = runs.flatMap((r) => r.tasks.map((t) => ({ run: r, t })));
+  const forOwner = tasks
+    .filter(({ t }) => t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null))
+    .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: [...t.needsOwner, ...(t.listed ? [t.listed.reason] : [])] }));
+  const counts = (kind: "review" | "run"): Record<HeadlessState, number> => {
+    const out: Record<HeadlessState, number> = { active: 0, completed: 0, interrupted: 0, unknown: 0 };
+    for (const h of deps.headless?.(project).runs ?? []) if (h.kind === kind && (h.updatedAt ?? 0) >= from) out[h.state]++;
+    return out;
+  };
+  const report: Omit<TeamReport, "text"> = {
+    schema: TEAM_REPORT_SCHEMA,
+    project,
+    from,
+    to,
+    runs,
+    moreRuns: all.length - runs.length,
+    totals: {
+      runs: runs.length,
+      ended: runs.filter((r) => r.state === "ended").length,
+      tasks: tasks.length,
+      done: tasks.filter(({ t }) => t.status === "done").length,
+      sentBack: tasks.reduce((n, { t }) => n + t.sentBack, 0),
+      turnsUsed: runs.reduce((n, r) => n + r.turns.used, 0),
+      acts: runs.reduce((n, r) => n + r.acts.length, 0),
+      stalls: runs.reduce((n, r) => n + r.stalls, 0),
+    },
+    forOwner,
+    held: runs.flatMap((r): TeamReport["held"] =>
+      r.state === "paused"
+        ? [{ run: r.run, why: "paused" }]
+        : r.state === "running" && r.turns.used >= r.turns.limit
+          ? [{ run: r.run, why: "turn-limit" }]
+          : [],
+    ),
+    shared: sharedOf(runs, deps),
+    headless: { reviews: counts("review"), runs: counts("run") },
+  };
+  return { ...report, text: reportText(report) };
+}
+
+const ACT_WORDS: Record<string, string> = {
+  "raise-limit": "raised the turn limit",
+  "replace-worker": "named another worker",
+  "end-claim": "ended the claim of a worker that was gone",
+  "appoint-reviewer": "named a reviewer",
+  "replace-reviewer": "named another reviewer",
+  failover: "handed the run to the standby leader",
+};
+
+/** The same report as text an owner can read top to bottom. Fixed wording: nothing in it is an agent's sentence. */
+export function reportText(r: Omit<TeamReport, "text">): string {
+  const lines: string[] = [];
+  const t = r.totals;
+  lines.push(`# Team report, ${iso(r.from).slice(0, 16)}Z to ${iso(r.to).slice(0, 16)}Z`, "");
+  lines.push(
+    `${plural(t.runs, "run")}, ${t.ended} ended. ${t.done} of ${plural(t.tasks, "task")} done. ${plural(t.sentBack, "review")} asked for changes. ` +
+      `${plural(t.turnsUsed, "turn")} used. ${plural(t.acts, "act")} under a policy. ${plural(t.stalls, "stall")}.`,
+    "",
+  );
+  const whereOf = (run: TeamReportRun) => (run.workstream ? `Workstream ${JSON.stringify(run.workstream.name ?? run.workstream.id)}` : "Project run");
+  lines.push("## Waits for you", "");
+  if (!r.forOwner.length && !r.held.length) lines.push("Nothing.", "");
+  else {
+    for (const h of r.held) {
+      const run = r.runs.find((x) => x.run === h.run);
+      if (!run) continue;
+      lines.push(
+        h.why === "paused"
+          ? `- ${whereOf(run)}: paused. It goes on when you resume it.`
+          : `- ${whereOf(run)}: every turn of its limit is used (${run.turns.used} of ${run.turns.limit}) and work is left. It goes on when you raise the limit.`,
+      );
+    }
+    lines.push(...r.forOwner.map((w) => `- ${w.key} ${JSON.stringify(w.title)}: ${w.reasons.join(", ")}`), "");
+  }
+  for (const run of r.runs) {
+    const where = whereOf(run);
+    const state = run.state === "ended" ? `ended (${run.reason ?? "no reason recorded"})` : run.state;
+    lines.push(`## ${where}: ${state}`, "");
+    lines.push(`Goal (the owner's words): ${JSON.stringify(run.goal)}`);
+    lines.push(`Turns: ${run.turns.used} of ${run.turns.limit}.`);
+    if (run.leaders.length > 1)
+      lines.push(`Led by ${plural(run.leaders.length, "session")} in turn: ${run.leaders.map((l) => l.session ?? "unknown").join(", then ")}.`);
+    if (run.policy) lines.push(`Policy: ${run.policy.stands ? "stands" : `doesn't stand (${run.policy.why})`}, ${plural(run.policy.actsUsed, "act")} used.`);
+    lines.push("");
+    for (const task of run.tasks) {
+      const how =
+        task.status === "done"
+          ? `done${task.completed ? ` by ${task.completed.by === "rule" ? "the review rule" : "the owner"}` : ""}`
+          : task.needsOwner.length
+            ? `waits for you: ${task.needsOwner.join(", ")}`
+            : task.listed
+              ? `listed: ${task.listed.reason}`
+              : task.background
+                ? `its worker waits on ${task.background.kind} until ${iso(task.background.until).slice(11, 16)}Z`
+                : task.status;
+      lines.push(`- ${task.key} ${JSON.stringify(task.title)}: ${how}${task.sentBack ? `, sent back ${plural(task.sentBack, "time")}` : ""}`);
+    }
+    if (run.acts.length) {
+      lines.push("", "Done without asking, under your policy:");
+      for (const a of run.acts)
+        lines.push(
+          a.by === "engine"
+            ? `- ${iso(a.at).slice(11, 16)}Z the engine ${ACT_WORDS[a.kind] ?? a.kind} (${a.reason})`
+            : `- ${iso(a.at).slice(11, 16)}Z the leader ${ACT_WORDS[a.kind] ?? a.kind}. Its reason (agent-reported): ${JSON.stringify(a.reason)}`,
+        );
+    }
+    if (run.stalls) lines.push("", `${plural(run.stalls, "stall")} recorded.`);
+    lines.push("");
+  }
+  if (r.moreRuns) lines.push(`${plural(r.moreRuns, "older run")} not listed.`, "");
+  if (r.shared.sessions.length || r.shared.dependencies.length) {
+    const named = (run: string) => {
+      const found = r.runs.find((x) => x.run === run);
+      return found ? whereOf(found) : "a run";
+    };
+    lines.push("## Between runs", "");
+    for (const d of r.shared.dependencies)
+      lines.push(`- ${d.key} in ${named(d.run)} waits for ${d.on.key} in ${named(d.on.run)}, which is ${d.on.status === "done" ? "done" : "not done"}.`);
+    for (const s of r.shared.sessions)
+      lines.push(`- One session has a part in ${plural(s.runs.length, "run")} that haven't ended: ${s.runs.map(named).join(", ")}.`);
+    lines.push("");
+  }
+  const h = r.headless.reviews;
+  const any = h.active + h.completed + h.interrupted + h.unknown;
+  if (any) lines.push("## Headless reviews", "", `${h.completed} completed, ${h.active} active, ${h.interrupted} interrupted, ${h.unknown} unknown.`, "");
+  return lines.join("\n").trimEnd() + "\n";
+}

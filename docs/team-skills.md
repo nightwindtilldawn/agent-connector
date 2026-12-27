@@ -2,7 +2,9 @@
 
 **Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
 
-A skill is Agent Connector's default advice for one role in a team run: leader, worker, reviewer or coordinator.
+A skill is Agent Connector's default advice for one part a session has in a team run: leader, worker, reviewer or
+coordinator. In the tools the four are named for what the session is doing: `leading`, `working`, `reviewing` and
+`coordinating`. They aren't roles of the role registry, and nothing is decided by one.
 Each covers the same five habits: planning, reporting, delegation, review and recovery. The text is fixed in
 [src/team-skills.ts](../src/team-skills.ts) and is the same for every agent. It names no provider, model or client.
 

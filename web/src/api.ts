@@ -460,6 +460,14 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
+  /** What a run may do without asking, and what was done under it (docs/team-autonomy.md). */
+  teamAutonomy: (run: string) => get<import("../../src/api-types.ts").AutonomyView>(`/api/v1/working-state/autonomy?run=${encodeURIComponent(run)}`),
+  /** Allows it or withdraws it. Allowing is refused outside the desktop app. */
+  changeTeamAutonomy: (body: Record<string, unknown>) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").AutonomyView }>("/api/v1/working-state/autonomy", body),
+  /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */
+  teamReport: (project: string, hours: number) =>
+    get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`),
   teamWorkers: (body: import("../../src/team-worker-api.ts").WorkerOwner) =>
     post<import("../../src/team-worker-api.ts").WorkerView>("/api/v1/workbench/team-workers", body),
   nativeOptions: (project: string) =>

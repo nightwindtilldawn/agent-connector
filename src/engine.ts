@@ -10,6 +10,7 @@ import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
+import { noteAccess } from "./session-access.ts";
 import { CHUNK, Listener } from "./turn-marks.ts";
 
 /** A turn's start or end as the engine gives it ("turn" and "turns" events). */
@@ -252,8 +253,6 @@ export class Engine extends EventEmitter {
     const parent = db.prepare("UPDATE sessions SET parent = $parent WHERE key = $key AND (parent IS NULL OR parent = '')");
     const classified = db.prepare("UPDATE sessions SET classified = 1 WHERE key = $key AND classified = 0");
     const role = db.prepare("UPDATE sessions SET role_task = COALESCE($task, role_task), role_nickname = COALESCE($nickname, role_nickname) WHERE key = $key");
-    // The most a turn of the session was ever given: once it could write, it stays so.
-    const access = db.prepare("UPDATE sessions SET access = $access WHERE key = $key AND access IS NOT 'write' AND access IS NOT $access");
     const maxEvent = db.prepare(`
       INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -289,7 +288,8 @@ export class Engine extends EventEmitter {
         const task = roleText(u.role?.task);
         const nickname = roleText(u.role?.nickname);
         if (task || nickname) role.run({ task: task ?? null, nickname: nickname ?? null, key });
-        if (u.access === "read-only" || u.access === "write") access.run({ access: u.access, key });
+        // The most a turn of the session was ever given (src/session-access.ts): once it could write, it stays so.
+        if (u.access === "read-only" || u.access === "write") noteAccess(db, key, u.access);
       },
       event(e: UsageEvent, merge) {
         const key = keyOf(e.sessionId);

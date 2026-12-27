@@ -528,6 +528,16 @@ export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
   /** The run the answer shows its leader, when it is this one, under the designation that leads it. */
   const led = (run: { id: string; leader: string | null }, answer: Answer) =>
     answer.run?.id === run.id && answer.run.designation === run.leader ? answer.run : undefined;
+  /**
+   * A cause that asks a holder for what it waits on in the background (src/team-waits.ts) is shown only by an answer
+   * that says the wait is due: reading the task while its tests still run is not being told that they ended.
+   */
+  const waitDue = (cause: WakeCause, answer: Answer) => {
+    if (!/:wait-\d+$/.test(cause.subject)) return true;
+    const claim = taskOf(cause, answer)?.claim;
+    const waiting = claim && "id" in claim ? claim.waitingOn : undefined;
+    return !waiting || waiting.due;
+  };
   return {
     "plan-requested": (_cause, _recipient, run, answer) => led(run, answer)?.mayPropose === true,
     "plan-decided": (cause, _recipient, run, answer) => {
@@ -539,6 +549,7 @@ export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
     "review-ready": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.review?.proposal.id === recordOf(cause),
     "changes-requested": (cause, _recipient, _run, answer) => {
       const claim = taskOf(cause, answer)?.claim;
+      if (!waitDue(cause, answer)) return false;
       const own = claim && "id" in claim ? claim.proposal : undefined;
       const v = db.prepare("SELECT proposal, verdict_at FROM work_reviews WHERE id = ?").get(recordOf(cause)) as
         | { proposal: string; verdict_at: number | null }
@@ -549,7 +560,7 @@ export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
     },
     "work-open": (cause, _recipient, _run, answer) => {
       const claim = taskOf(cause, answer)?.claim;
-      return !!claim && "id" in claim && claim.id === recordOf(cause);
+      return waitDue(cause, answer) && !!claim && "id" in claim && claim.id === recordOf(cause);
     },
     // This very blocker: the task may be shown as blocked on another by now.
     "task-blocked": (cause, _recipient, _run, answer) => {
@@ -1868,7 +1879,12 @@ export class TeamWork {
     const row = this.db
       .prepare("SELECT p.proposal, p.tasks, rt.key FROM team_run_tasks rt JOIN team_plans p ON p.run = rt.run AND p.state = 'approved' WHERE rt.task = ?")
       .get(t.task) as { proposal: string; tasks: string; key: string } | undefined;
-    if (!row || parsed<Record<string, unknown>>(row.tasks, {})[row.key] !== t.task) return true;
+    // A task the plan didn't make is the plan's all the same where the owner adopted it into the run by an act of
+    // their own (docs/team-adoption.md): the run's history, which is only added to, says so.
+    if (!row || parsed<Record<string, unknown>>(row.tasks, {})[row.key] !== t.task)
+      return !this.db
+        .prepare("SELECT 1 FROM team_run_events WHERE run = ? AND action = 'adopt-task' AND actor = 'owner' AND json_extract(detail, '$.task') = ?")
+        .get(t.run, t.task);
     const list = parsed<Partial<PlanProposal>>(row.proposal, {}).tasks;
     const planned = Array.isArray(list) ? list.find((p) => p?.key === row.key) : undefined;
     return !planned || planned.ownerOnly !== undefined;
