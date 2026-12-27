@@ -230,7 +230,7 @@ app
       await c(id=>window.dragTo(id),first);
       await wait(()=>!!document.querySelector("[data-insert]"),"marker set before revision change");
       await elsewhere({action:"rename",workstream:first,name:"Order A changed"});
-      await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.innerText==="Order A changed"),"concurrent update visible");
+      await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.querySelector("span")?.firstChild?.textContent==="Order A changed"),"concurrent update visible");
       await wait(()=>!document.querySelector("[data-insert]"),"refresh clears stale marker");
       check(!await c(drop,first,0.25) && net.posts===0,"stale order rejected");
       await c(()=>{
@@ -303,7 +303,7 @@ app
     await wait(()=>document.querySelector('.generalGroup [data-id="codex:orphan"]')!==null,"subagent with unknown parent stays visible");
     const drag = (key,finish) => {
       const source = document.querySelector('.generalGroup .person[data-id="'+key+'"]');
-      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.innerText==="Drop target");
+      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.querySelector("span")?.firstChild?.textContent==="Drop target");
       const dataTransfer = new DataTransfer();
       const send = (el,type) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
       if (!source.draggable) return "disabled";
@@ -334,7 +334,7 @@ app
     await wait(()=>document.querySelector("dialog[open] [role=alert]")?.innerText.includes("changed"),"stale drop withdrawn");
     await click('dialog[open] [aria-label="Close"]');
     await elsewhere({action:"rename",workstream:destination,name:"Drop target"});
-    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.innerText==="Drop target"),"destination refreshed");
+    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.querySelector("span")?.firstChild?.textContent==="Drop target"),"destination refreshed");
     check(await c(drag,parent,"move"),"new drag is possible");
     await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"new preview",destination);
     await click("dialog[open] button","Move 1 session");
@@ -423,7 +423,7 @@ app
     await wait(title, "renamed", "Rehearsal one");
     await click('.stream-position button[aria-label="Move down"]');
     await wait(() => {
-      const names = [...document.querySelectorAll(".streamLink")].map((e) => e.innerText);
+      const names = [...document.querySelectorAll(".streamLink")].map((e) => e.querySelector("span")?.firstChild?.textContent);
       return names.indexOf("Rehearsal one") > names.indexOf("Second");
     }, "moved past its neighbour in the list");
     check(await c(() => document.activeElement?.matches('.stream-position [aria-label="Move down"]')), "the keyboard stays on the control");

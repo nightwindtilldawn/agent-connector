@@ -31,7 +31,7 @@ module.exports = async ({ owner, STREAMS, W, D, find, browser, says, check, nati
   await second.click("dialog[open] .grouping-settings summary");
   await second.click("dialog[open] .grouping-settings input[type=checkbox]");
   await second.click("dialog[open] button","Refresh");
-  await second.wait(says,"explicit inclusion retains device archive","Synthetic author · Archived");
+  await second.wait(() => [...document.querySelectorAll(".grouping-card h3")].some(e => e.innerText.startsWith("Synthetic author") && e.innerText.endsWith(" · Archived")), "explicit inclusion retains device archive");
   await second.choose("dialog[open] .grouping-card select",w);
   await second.click("dialog[open] button","Review changes");
   await second.wait(says,"another window has a preview","Apply 1 pin");

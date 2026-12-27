@@ -451,7 +451,7 @@ app
       // A session that holds two claims here and also gave an earlier verdict here: one working row that counts its
       // tasks and names none, and its verdict still listed in the reviews' history.
       await wait(() => {
-        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.querySelector('.sessionOpen[aria-label^="Synthetic author ·"]'));
         return (
           rows.length === 1 &&
           rows[0].innerText.includes("Claim holder") &&
@@ -463,7 +463,7 @@ app
       await byText("Review history", ".content summary");
       await byText("Add a troubleshooting page", ".content .historyTask summary");
       await wait(() => {
-        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.querySelector('.sessionOpen[aria-label^="Synthetic author ·"]'));
         return rows.length === 2 && rows.filter((e) => e.querySelector(".sessionTask")?.innerText.includes("Approved")).length === 1;
       }, "its earlier verdict stays listed with the reviews");
       await byText("Plan", ".viewBar button");

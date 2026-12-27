@@ -14,7 +14,7 @@ export function GroupingSession({ view, session, tail }: { view: View; session: 
       <div>
         <h3 title={session}>
           {view.titleOf(session)}
-          {tail && " · " + tail}
+          {tail && !view.titleOf(session).includes(tail) && " · " + tail}
           {view.archiveOwner.has(session) && " · Archived"}
         </h3>
         <span className="grouping-note">{AGENTS[agent]?.name ?? agent} · Historical session</span>
