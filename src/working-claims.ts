@@ -1937,7 +1937,7 @@ export class WorkClaims {
    * The call may also carry a structured report (docs/working-state-teams.md §6): a progress report, stored with the
    * note this call records, and a completion report inside the proposal, stored with it. Increment 2's rules still
    * decide the write. A report is checked last, against the task as this transaction reads it, and before anything is
-   * written, so a refused report leaves no note, proposal or progress change. Nothing reads a report to decide anything.
+   * written, so a refused report leaves no note, proposal or progress change. Team later checks the stored report.
    */
   report(
     caller: AgentCaller,
