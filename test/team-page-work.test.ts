@@ -1887,9 +1887,9 @@ test("a task the owner set aside keeps its run open: the page says what they did
         const stop = taskActs(data, s.task(data, "reset"))[0];
         assert.ok(stop.danger && /can't be started again/.test(stop.question ?? ""), "asked first");
         assert.deepEqual(await s.press(data, "reset", "stop-run"), [posted(RUNS, { action: "stop", run: s.run.id })]);
+        assert.equal(workspace(await s.board(), [], [], s.world.streams.snapshot()).settled(scope), true);
         data = await s.page();
         assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
-        assert.equal(workspace(await s.board(), [], [], s.world.streams.snapshot()).settled(scope), true);
       } else {
         // Set back as it was: it is another revision, so what is left is to approve it.
         edit(s, "reset", { status: "open", blocker: null, project: s.world.project });
