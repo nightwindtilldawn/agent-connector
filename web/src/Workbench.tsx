@@ -12,8 +12,10 @@ const NEW_SESSION = "New session";
 const EARLIER = "Earlier decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
-import { ScopeControls } from "./ScopeControls.tsx";
-import { Responsibilities } from "./Responsibilities.tsx";
+import { ProjectRoles, ScopeControls } from "./ScopeControls.tsx";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher.tsx";
+import { WorkstreamInspector } from "./WorkstreamInspector.tsx";
+import "./workstream-inspector.css";
 import { ReportView } from "./ReportView.tsx";
 import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
 import { guidelineProjects, type GuidelinesListState } from "./guidelines-view.ts";
@@ -32,7 +34,7 @@ import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
-import { Actions, Button, Dialog, TeamIcon } from "./ui/index.ts";
+import { Actions, Button, Dialog, InfoHelp, TeamIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -47,7 +49,7 @@ import {
   type CheckoutRequest,
   type GroupingState,
 } from "./organization.ts";
-import { CREATE_JOIN, ArchiveWorkstream, boundTo, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
+import { CREATE_JOIN, ArchiveWorkstream, checkoutRows, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
 import { hasOperations, OperationsPanel, pendingOperations, useOperations, type Operations } from "./OperationApprovals.tsx";
 import { importTaskFile, TaskForms, type TaskFormKind, type TaskFormsState, unfinished } from "./taskForms.ts";
 import { FORM_TITLES, TaskActions, TaskFormBody } from "./TaskForms.tsx";
@@ -398,12 +400,15 @@ export function Workspace({
   const [hushed, hush] = useState<string | null>(null);
   const [archiveNotice, announceArchive] = useState("");
   /** Runs a change of the grouping. A refusal is shown in its own words, and the page reads everything again. */
-  async function regroup(run: () => unknown) {
+  async function regroup(run: () => unknown, local?: (message: string) => void) {
+    local?.("");
     notify("");
     try {
       await run();
     } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not save the grouping.");
+      const message = error instanceof Error ? error.message : "Could not save the grouping.";
+      notify(message);
+      local?.(message);
       changes.dispatchEvent(new Event("change"));
     }
   }
@@ -1404,34 +1409,14 @@ export function Workspace({
             <kbd>K</kbd>
           </span>
         </label>
-        <fieldset className="navModes" aria-label="Navigation view">
-          <button
-            type="button"
-            className="wb-btn"
-            aria-pressed={!activeOnly}
-            onClick={() => {
-              activeMode(false);
-              search("");
-            }}
-          >
-            <span>Projects</span>
-          </button>
-          <button
-            type="button"
-            className="wb-btn"
-            aria-pressed={activeOnly}
-            aria-label={"Active sessions, " + activeSessions.length}
-            onClick={() => {
-              activeMode(true);
-              search("");
-            }}
-          >
-            <span>
-              Active<span className="wide"> sessions</span>
-            </span>
-            <span className="tally">{activeSessions.length}</span>
-          </button>
-        </fieldset>
+        <WorkspaceSwitcher
+          count={activeSessions.length}
+          activeOnly={activeOnly}
+          change={(active) => {
+            activeMode(active);
+            search("");
+          }}
+        />
         <section
           ref={rail}
           onDragOverCapture={dragOverRail}
@@ -1548,6 +1533,17 @@ export function Workspace({
                     <>
                       {streams.filter((x) => x.project === p.id && !x.archived && !settled(x.id)).map((x) => navStream(x.id))}
                       {navGeneral(p.id)}
+                      {p.id && shared && arranged.saves === "engine" && (
+                        <Button
+                          variant="quiet"
+                          className="suggest-grouping-link"
+                          size="sm"
+                          aria-label={SUGGEST + " for " + p.name}
+                          onClick={() => present(SUGGEST, { project: p.id })}
+                        >
+                          {SUGGEST}
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>
@@ -2170,6 +2166,9 @@ export function Workspace({
     if (!at || !board.roleScopes || (!q && !state.snapshot?.workstreams.some((w) => w.id === stream.id && w.project === at))) return null;
     return (
       <ScopeControls
+        titleOf={titleOf}
+        provider={provider}
+        face={face}
         key={JSON.stringify([at, q?.id, q?.createdAt, stream.id])}
         board={board}
         project={at}
@@ -2474,28 +2473,26 @@ export function Workspace({
       );
     if (loc.project !== undefined)
       return (
-        <>
-          <ProjectSettings
-            key={loc.project}
-            id={loc.project}
-            name={project.name}
-            board={board}
-            input={input}
-            changes={changes}
-            guidelines={guidelines}
-            act={act}
-          />
+        <ProjectSettings
+          key={loc.project}
+          id={loc.project}
+          name={project.name}
+          board={board}
+          input={input}
+          changes={changes}
+          guidelines={guidelines}
+          act={act}
+          openSession={chat}
+        >
           {loc.project && shared && arranged.saves === "engine" && (
-            <section className="projectOrganization">
-              <h3>Organization</h3>
-              <small>Workstream placement changes no permissions.</small>
+            <>
               {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
-              <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
-                {SUGGEST}
-              </button>
-            </section>
+              <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
+                Review suggestions
+              </Button>
+            </>
           )}
-        </>
+        </ProjectSettings>
       );
     if (r && t) {
       const body = verdictBody(r);
@@ -2550,77 +2547,68 @@ export function Workspace({
       );
     }
     if (t) return taskDetails(t);
-    return (
-      <>
-        <h2>{stream.name}</h2>
-        <p>{list.length === 1 ? list[0].objective : project.name}</p>
-        {(plan(stream.id).active.length > 0 || list.some((q) => q.planWork?.decision)) && openTeam()}
-        <section>
-          <h3>Task decisions in this workstream</h3>
-          {plan(stream.id).decisions ? [...list.filter(needsOwner), ...plan(stream.id).moved].map(taskLink) : "No pending decisions"}
-        </section>
-        <section>
-          <h3>Blockers</h3>
-          {list.some(planBlocked) ? list.filter(planBlocked).map(taskLink) : "None reported"}
-        </section>
-        <Responsibilities
-          key={"responsibilities:" + stream.id}
-          board={board}
-          project={stream.project}
-          tasks={list}
-          reviews={reviewerGroup(stream.id)}
-          identity={(key) => label(key) + (!personFor(key) ? " · Unlisted" : archiveLabel(key))}
-          inspect={pick}
-        />
-        {scopeControls()}
-        {workstreamControls()}
-        {disclosure(
-          "directories" + stream.id,
-          "Working directories",
-          mainMembers(stream.id).map((x) => (
-            <p key={x.key}>
-              <code>{x.cwd}</code>
-            </p>
-          )),
-        )}
-        <button type="button" className="wb-btn outline" onClick={() => go({ ...loc, project: project.id }, true)}>
-          Project details
-        </button>
-      </>
-    );
-  }
-  /** The shared grouping as it is drawn, while it is. A browser's own grouping has no workstream that can be managed. */
-  const snapshot = shared ? state.snapshot : null;
-  /** What can be done with the workstream itself. A default plan is none, and has nothing here. */
-  function workstreamControls() {
     const kept = snapshot?.workstreams.find((w) => w.id === stream.id);
-    if (!snapshot || !kept) return null;
-    const inactive = boundTo(snapshot, kept.id).filter((b) => b.state === "inactive").length;
+    const folders = snapshot && kept ? checkoutRows(snapshot, kept) : null;
+    const members = mainMembers(stream.id);
+    const movable = members.filter((x) => canPlaceSession(x.key)).length;
     return (
-      <div key={kept.id}>
-        {disclosure(
-          "manage" + kept.id,
-          "Manage workstream",
-          <ManageWorkstream
-            org={org}
-            snapshot={snapshot}
-            stream={kept}
-            beside={(id) => settled(id) === settled(kept.id)}
-            locked={locked}
-            run={regroup}
-            say={notify}
-            archive={() => present(ARCHIVE, { stream: kept.id })}
-            move={mainMembers(kept.id).some((x) => canPlaceSession(x.key)) ? () => present(MOVE, { stream: kept.id }) : undefined}
-          />,
-        )}
-        {disclosure(
-          "checkouts" + kept.id,
-          "Checkouts" + (inactive && !stream.archived ? " · " + inactive + " inactive" : ""),
-          <Checkouts snapshot={snapshot} stream={kept} locked={locked} ask={(request) => present(CHECKOUT[request.action], { checkout: request })} />,
-        )}
-      </div>
+      <WorkstreamInspector
+        key={stream.id}
+        name={stream.name}
+        project={project.name}
+        openProject={() => go({ ...loc, project: project.id }, true)}
+        tasks={list}
+        decisions={[...list.filter(needsOwner), ...plan(stream.id).moved]}
+        blockers={list.filter(planBlocked)}
+        team={(plan(stream.id).active.length > 0 || list.some((q) => q.planWork?.decision)) && openTeam()}
+        reviews={reviewerGroup(stream.id)}
+        taskLink={taskLink}
+        inspect={pick}
+        members={members}
+        chat={chat}
+        face={face}
+        titleOf={titleOf}
+        status={
+          state.problem
+            ? state.snapshot
+              ? "Showing the last available grouping."
+              : "Shared grouping unavailable."
+            : !state.snapshot
+              ? "Loading shared grouping…"
+              : undefined
+        }
+        identity={(key) => label(key) + (!personFor(key) ? " · Unlisted" : archiveLabel(key))}
+        roles={scopeControls()}
+        projectRoles={
+          stream.project && <ProjectRoles board={board} project={stream.project} identity={label} titleOf={titleOf} face={face} provider={provider} />
+        }
+        checkoutSummary={folders?.summary}
+        checkouts={
+          kept &&
+          folders && <Checkouts rows={folders} stream={kept} locked={locked} ask={(request) => present(CHECKOUT[request.action], { checkout: request })} />
+        }
+        management={
+          snapshot &&
+          kept && (
+            <ManageWorkstream
+              org={org}
+              snapshot={snapshot}
+              stream={kept}
+              beside={(id) => settled(id) === settled(kept.id)}
+              locked={locked}
+              run={regroup}
+              say={notify}
+              archive={() => present(ARCHIVE, { stream: kept.id })}
+              movable={movable}
+              move={movable ? () => present(MOVE, { stream: kept.id }) : undefined}
+            />
+          )
+        }
+      />
     );
   }
+  /** A browser's local grouping has no shared workstream to manage. */
+  const snapshot = shared ? state.snapshot : null;
   /** The dialogs about the shared grouping, or undefined for any other. */
   function groupingDialog() {
     const { checkout, matched, start = "", drop } = subject;
@@ -2634,6 +2622,7 @@ export function Workspace({
           snapshot={snapshot}
           view={data}
           ask={checkout}
+          close={() => popup("")}
           locked={locked}
           run={regroup}
           move={(sessions, to) => present(MOVE, { matched: sessions, start: to })}
@@ -2764,12 +2753,13 @@ export function Workspace({
           close={() => popup("")}
         />
       );
-    if (modal === SUGGEST && shared && state.snapshot && loc.project)
+    if (modal === SUGGEST && shared && state.snapshot && subject.project)
       return (
         <GroupingPreview
+          close={() => popup("")}
           bind={(path, workstream) => present(CHECKOUT.bind, { checkout: { action: "bind", path, workstream } })}
-          key={loc.project}
-          project={loc.project}
+          key={subject.project}
+          project={subject.project}
           view={data}
           snapshot={state.snapshot}
           org={org}
@@ -2934,7 +2924,12 @@ export function Workspace({
         </Dialog>
       </>
     );
-  const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
+  const dialogTitle =
+    modal === CHECKOUT.bind && subject.checkout?.action === "bind" && !subject.checkout.path
+      ? "Add checkout"
+      : modal === TASK_FORM && form
+        ? FORM_TITLES[form.kind]
+        : modal;
   // The topmost modal makes its siblings inert. Keep live updates and their
   // actions in the active pane, with a persistent status region for archive.
   const drawer = tiny && nav ? "navigation" : small && inspect ? "inspector" : null;
@@ -3099,7 +3094,10 @@ export function Workspace({
                 <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
               </div>
               {drawer === "inspector" && paneNotices}
-              <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
+              <div
+                className={s ? "native" : !t && loc.project === undefined ? "stream-host" : "detailScroll"}
+                key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}
+              >
                 {detailBody()}
               </div>
             </aside>
@@ -3108,7 +3106,14 @@ export function Workspace({
       </div>
       <Dialog open={!!modal} suspended={settingsOpen} panel className="wb-dialog" title={dialogTitle} onClose={() => popup("")}>
         <div className="navHead">
-          <strong>{dialogTitle}</strong>
+          <strong className={modal === SUGGEST ? "ui-topic" : undefined}>
+            {dialogTitle}
+            {modal === SUGGEST && (
+              <InfoHelp label="About grouping">
+                Uses local task history only. No conversations or provider calls. Workstream placement changes no permissions.
+              </InfoHelp>
+            )}
+          </strong>
           <Tool name="close" hint="Close" action={() => popup("")} />
         </div>
         <div className="reading" key={modal}>

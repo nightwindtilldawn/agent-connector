@@ -252,21 +252,21 @@ app
     const says = (text) => !!document.querySelector("dialog[open]")?.innerText.includes(text);
     const pageSays = (text) => !!document.querySelector(".workspaceRoot")?.innerText.includes(text);
     const detailsSay = (text) => !!document.querySelector(".inspection")?.innerText.includes(text);
-    const changeSays = (text) => !!document.querySelector("[data-mode-change]")?.innerText.includes(text);
+    const changeSays = (text) => !!document.querySelector(".decision-sheet")?.innerText.includes(text);
     /** A project setting's picker by its label: its value, or whether it is disabled, missing or has the focus. */
     const picker = (label, what = "value") => {
-      const el = [...document.querySelectorAll(".inspection .board-project")].find((x) => x.firstChild.textContent.trim() === label)?.querySelector("select");
-      return what === "missing" ? !el : what === "focused" ? document.activeElement === el : el[what];
+      const el = [...document.querySelectorAll(".inspection button.project-row")].find((x) => x.firstChild.textContent.trim() === label);
+      return what === "missing" ? !el : what === "focused" ? document.activeElement === el : what === "value" ? el.querySelector("strong").textContent.toLowerCase() : el[what];
     };
     /** The page's last change named this session, and its answer is shown where the owner made it. */
     const answered = (text, session) =>
       window.__fake.posts.at(-1)?.body.session === session && !!(document.querySelector("dialog[open]") ?? document.querySelector(".workspaceRoot"))?.innerText.includes(text);
     const isOffered = (selector, session) => !!document.querySelector(selector + ' option[value="' + session + '"]');
-    const roleRow = (name) => [...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name));
-    const roleForm = (n) => ".inspection .board-role-form .ui-field:nth-of-type(" + n + ") ";
+    const roleRow = (name) => [...document.querySelectorAll(".project-assignment")].some((li) => li.innerText.includes(name));
+    const roleForm = (n) => ".project-roles .board-role-form .ui-field:nth-of-type(" + n + ") ";
     const paneTops = () => [".rail", ".stage", ".inspection"].map((selector) => document.querySelector(selector).getBoundingClientRect().top).join() +
       (document.querySelector(".workspaceRoot > .pad[role=status]")?.innerText ?? "");
-    const localOutcome = (role) => document.querySelectorAll(".board-roles .roleOutcome [role=" + role + "]").length === 1 &&
+    const localOutcome = (role) => document.querySelectorAll(".project-roles .roleOutcome [role=" + role + "]").length === 1 &&
       !document.querySelector(".inspectorNotice");
     const offerForm = "dialog[open] .board-role-form ";
     /** Whether a button of the open dialog is disabled; undefined when it isn't there. */
@@ -296,22 +296,24 @@ app
     }
     const a = await browser("parity");
     const { c, wait, click, choose, capture, fake, posts, project } = a;
-    const editPolicies = async () => {
-      if (!(await c(() => document.querySelector(".policyEditor")?.open))) await click(".inspection .policyEditor > summary");
+    const set = async (label, value, preview = label === "Agent claims") => {
+      await click(".inspection button.project-row",label);
+      await click('.decision-sheet input[value="' + value + '"]');
+      if (!preview) {
+        await click(".decision-sheet button", "Confirm change");
+        await wait(() => !document.querySelector(".decision-sheet"),"the policy change succeeded");
+      }
     };
-    const set = async (label, value) => {
-      await editPolicies();
-      await c(
-        (l, v) => {
-          const el = [...document.querySelectorAll(".inspection .board-project")].find((x) => x.firstChild.textContent.trim() === l).querySelector("select");
-          el.focus();
-          el.value = v;
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        },
-        ...[label, value],
-      );
-      await pause(170);
+    const assign = async (page) => {
+      await page.click(".inspection button.project-row","Project roles");
+      await page.click(".project-roles .ui-dialog-foot button","Assign role");
     };
+    const nested = ".project-roles .decision-sheet .ui-dialog-foot button";
+    const give = async (page) => {
+      await page.click(nested,"Review assignment");
+      await page.click(nested,"Assign role");
+    };
+    const done = (page) => page.click(".project-roles .ui-dialog-foot button","Done");
     const { openTask, decisions, press, close } = tasksOf(a);
 
     // ---- write mode: nothing is changed by choosing, and what it ends is said first ----
@@ -321,8 +323,8 @@ app
     check((await posts()) === 0, "nothing is sent on load");
     await project("storefront");
     await wait(detailsSay, "a project's settings are in the inspector", "Collaboration");
-    await wait(detailsSay, "the resting inspector shows the recorded roles", "2 live");
-    check(await c(() => !document.querySelector(".projectDetails details[open]") && document.querySelector(".savedPolicies dd").textContent === "Allow"),"saved policies above collapsed editors");
+    await wait(detailsSay, "the resting inspector shows the recorded roles", "2 assigned");
+    check(await c(() => !document.querySelector(".projectDetails details[open]") && [...document.querySelectorAll(".project-row")].some(e=>e.innerText.includes("Agent claims") && e.querySelector("strong")?.textContent==="Allow")),"saved policies above collapsed editors");
     for (const theme of ["dark","light"]) {
       nativeTheme.themeSource = theme;
       await wait((t) => matchMedia("(prefers-color-scheme: dark)").matches === (t === "dark"), "the inspector follows " + theme, theme);
@@ -340,29 +342,30 @@ app
     }, "the exact project directory is keyboard selectable", S);
     a.win.webContents.debugger.detach();
     await click(".projectPath summary");
-    await editPolicies();
-    check((await c(picker, "Agent claims")) === "allow" && (await c(detailsSay, "takes effect at once")), "with what the present mode means");
     await set("Agent claims", "ask");
+    check((await c(picker, "Agent claims")) === "allow" && (await c(changeSays, "takes effect at once")), "with what the present mode means");
     await wait(changeSays, "what would end is said before anything is changed", "2 live claims that took effect without your approval end.");
     check(await c(changeSays, "1 completion proposal on them can’t be confirmed any more."), "the waiting proposal too");
     check((await posts()) === 0 && (await settingsOf(S)).mode === "allow", "and nothing was sent");
-    check(await c(() => document.querySelector(".savedPolicies dd").textContent === "Allow"),"a preview leaves the saved claim mode intact");
+    check(await c(() => [...document.querySelectorAll(".project-row")].some(e=>e.innerText.includes("Agent claims") && e.querySelector("strong")?.textContent==="Allow")),"a preview leaves the saved claim mode intact");
     await capture("parity-mode");
-    await click("[data-mode-change] button", "Keep Allow");
-    check(!(await c(() => !!document.querySelector("[data-mode-change]"))) && (await c(picker, "Agent claims", "focused")), "keeping it puts the keyboard back on the setting");
+    await click(".decision-sheet button", "Cancel");
+    check(!(await c(() => !!document.querySelector(".decision-sheet"))) && (await c(picker, "Agent claims", "focused")), "keeping it puts the keyboard back on the setting");
     await set("Agent claims", "off");
     await wait(changeSays, "Off names the roles that end", "2 roles end, with any review under way.");
     check(await c(changeSays, "Turning agents on again doesn’t bring roles back."), "for good");
     await fake({ refuse: "The engine refused this, for the check." });
-    await click("[data-mode-change] button", "Change to Off");
+    await click(".decision-sheet button", "Confirm change");
     await wait(pageSays, "a refusal is shown in the engine's words", "The engine refused this, for the check.");
-    check((await c(changeSays, "Not changed yet")) && (await settingsOf(S)).mode === "allow", "and the change still waits, unmade");
+    check((await c(changeSays, "Current · Allow")) && (await settingsOf(S)).mode === "allow", "and the change still waits, unmade");
     await fake({ refuse: null });
-    await click("[data-mode-change] button", "Keep Allow");
+    await click(".decision-sheet button", "Cancel");
 
     // ---- offers and reviews ----
     const led = counts.tasks.filter((t) => t.project === S).flatMap((t) => t.offers.filter((o) => o.from !== "owner")).length;
-    check(led === 2 && (await c(detailsSay, "ends the 2 open offers such a session made")), "what returning offers to the owner ends is said beside the setting");
+    await set("Task offers","owner",true);
+    check(led === 2 && (await c(changeSays, "ends the 2 open offers such a session made")), "what returning offers to the owner ends is said beside the setting");
+    await click(".decision-sheet button","Cancel");
 
     // ---- done after a required review: before anything else in that project is changed, removed or revoked ----
     const reviewed = (await find("ds-troubleshooting")).proposal;
@@ -382,52 +385,60 @@ app
     await wait(detailsSay, "the confirmed report and its reviews stay", "Confirmed completion");
 
     await project("docs-site");
-    await wait(detailsSay, "another project's settings", "Guidelines ·");
-    await set("reviews count from", "routing");
+    await wait(detailsSay, "another project's settings", "Guidelines");
+    await set("Review trust", "routing");
     await until(async () => (await settingsOf(D)).reviewTrust === "routing", "whose reviews count is changed");
-    await set("reviews count from", "corroborated");
-    await set("reviewed by", "integration");
+    await set("Review trust", "corroborated");
+    await set("Reviewer", "integration");
     await until(async () => (({ reviewTrust, reviewSeparation }) => reviewTrust === "corroborated" && reviewSeparation === "integration")(await settingsOf(D)), "and how separate a reviewer is");
-    await set("reviewed by", "session");
-    await set("done needs", "owner");
-    await until(async () => (({ acceptance, reviewSeparation }) => acceptance === "owner" && reviewSeparation === "session")(await settingsOf(D)), "and what done needs");
-    await set("done needs", "owner-after-review");
+    await set("Reviewer", "session");
+    await set("Completion", "owner");
+    await until(async () => (({ acceptance, reviewSeparation }) => acceptance === "owner" && reviewSeparation === "session")(await settingsOf(D)), "and the completion requirement");
+    await set("Completion", "owner-after-review");
     await until(async () => (await settingsOf(D)).acceptance === "owner-after-review", "and back");
     await project("legacy-importer");
-    await wait(detailsSay, "a project that is Off says why the rest can't be changed", "set Ask or Allow to change the rest");
-    check((await c(picker, "offers by", "disabled")) && (await c(picker, "done needs", "disabled")) && !(await c(picker, "Agent claims", "disabled")), "its other settings are disabled");
-    check(!(await c(() => !!document.querySelector(".inspection .board-role-form"))), "and no role can be given there");
+    await wait(detailsSay, "a project that is Off says why the rest can't be changed", "Set Ask or Allow to change");
+    check((await c(picker, "Task offers", "disabled")) && (await c(picker, "Completion", "disabled")) && !(await c(picker, "Agent claims", "disabled")), "its other settings are disabled");
+    check(!(await c(() => !!document.querySelector(".project-roles .board-role-form"))), "and no role can be given there");
 
     // ---- roles: none for a session that isn't running, and a seeded one removed ----
     await project("storefront");
-    await click(".inspection .board-roles > summary");
+    await assign(a);
     await choose(roleForm(3) + "select", "leader");
     await wait(detailsSay, "giving an exclusive role names the one it ends", "This ends: Leader, held by");
+    await click(nested,"Cancel");
+    await done(a);
     await project("docs-site");
-    await click(".inspection .board-roles > summary");
+    await assign(a);
     await wait(isOffered, "the picker names a session the Workbench lists", ...[roleForm(1), HANDOFF]);
     const held = JSON.stringify((await liveRoles(D)).map((d) => d.id));
     const beforeRefusal = await c(paneTops);
     await choose(roleForm(2) + "input", "  codex:nobody  ");
     await choose(roleForm(3) + "select", "reviewer");
-    await click(".inspection .board-role-form button", "Give role");
+    await give(a);
     await wait(answered, "a session nobody knows is refused a role", ...["That session isn't listed by its agent now", "codex:nobody"]);
-    check(await c(() => document.querySelector(".board-role-form input").value === "  codex:nobody  " &&
-      document.activeElement.matches(".board-role-form [type=submit]")), "refusal preserves the exact key and focused action");
     check(await c(localOutcome, "alert") && beforeRefusal === await c(paneTops), "one refusal beside the role form leaves all three panes in place");
+    await click(nested,"Back");
+    check(await c(() => document.querySelector(".board-role-form input").value === "  codex:nobody  " &&
+      document.activeElement.closest(".decision-sheet .decision-sheet")!==null), "refusal preserves the exact key and focused action");
     await choose(roleForm(1) + "select", HANDOFF);
-    await click(".inspection .board-role-form button", "Give role");
+    await give(a);
     await wait(answered, "so is a listed session that isn't open in Codex", ...["That session isn't listed by its agent now", HANDOFF]);
+    await click(nested,"Back");
     check(await c((key) => document.querySelector(".board-role-form [name=session]").value === key, HANDOFF), "refusal preserves the selected candidate");
     check(JSON.stringify((await liveRoles(D)).map((d) => d.id)) === held, "and no role was given or ended");
     await capture("parity-roles");
+    await click(nested,"Cancel");
     const authors = (await liveRoles(D)).find((d) => d.session === AUTHOR);
     check(!!authors && (await c(roleRow, "Synthetic author")), "a seeded role is listed with its session");
-    await c(() => [...document.querySelectorAll(".inspection .board-roles > ul > li")].find((li) => li.innerText.includes("Synthetic author")).querySelector("button").click());
+    await c(() => [...document.querySelectorAll(".project-assignment")].find((li) => li.innerText.includes("Synthetic author")).querySelector("button").click());
+    await click("[role=menuitem]","Remove role");
+    await click(nested,"Remove role");
     await until(async () => (await read()).designations.some((d) => d.id === authors.id && d.state === "ended" && d.reason === "removed"), "it is removed");
     check((await liveRoles(D)).length === JSON.parse(held).length - 1, "and no other is");
-    await wait((name) => ![...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name)), "it leaves the list", "Synthetic author");
+    await wait((name) => ![...document.querySelectorAll(".project-assignment")].some((li) => li.innerText.includes(name)), "it leaves the list", "Synthetic author");
     await wait(detailsSay, "and stays readable", "Earlier roles (1)");
+    await done(a);
 
     // ---- guidelines: a draft outlasts other views, and is never saved over a newer version ----
     await click(".inspection .board-guidelines > summary");
@@ -505,7 +516,7 @@ app
     check((await guidelinesOf(D)) === null, "nothing was saved meanwhile");
     await click(".inspection .board-guidelines button", "Save");
     await until(async () => (await guidelinesOf(D))?.text === "First words.", "version 1 is saved");
-    await wait(() => document.querySelector(".inspection")?.innerText.includes("Guidelines · v1") === true, "and shown");
+    await wait(() => document.querySelector(".board-guidelines strong")?.textContent === "v1", "and shown");
     await wait(
       () => ((e) => !e.querySelector("textarea").readOnly && !e.innerText.includes("unsaved changes") && e.innerText.includes("Version 1, saved"))(document.querySelector(".inspection .board-guidelines")),
       "the editor holds nothing unsaved",
@@ -639,18 +650,21 @@ app
     const b = await browser("synthetic", { made: {} });
     const synthetic = tasksOf(b);
     await b.project("docs-site");
-    await b.click(".inspection .board-roles > summary");
+    await assign(b);
     await b.wait(isOffered, "the picker names the session", ...[roleForm(1), HANDOFF]);
     await b.choose(roleForm(1) + "select", HANDOFF);
     await b.choose(roleForm(3) + "select", "reviewer");
     const beforeGrant = await b.c(paneTops);
-    await b.click(".inspection .board-role-form button", "Give role");
+    await give(b);
     await b.wait(roleRow, "a role given is listed", "Synthetic handoff");
     check(await b.c(localOutcome, "status") && beforeGrant === await b.c(paneTops), "one local success leaves all three pane tops in place");
+    await b.click(".project-roles .ui-dialog-foot button","Assign role");
     check(await b.c(() => !document.querySelector(".board-role-form [name=session]").value &&
-      document.activeElement.matches(".board-role-form [name=role]")), "success clears the submitted key and leaves focus in the form");
+      document.activeElement.closest(".decision-sheet .decision-sheet")!==null), "success clears the submitted key and leaves focus in the form");
+    await b.click(nested,"Cancel");
     await b.wait(detailsSay, "with what isn't known of it yet", "Not seen since it was designated");
     await b.capture("parity-synthetic-role");
+    await done(b);
     await synthetic.openTask("w6-offer", "Ready to be offered");
     await synthetic.decisions();
     await b.click("dialog[open] summary", "Offer this task to a session");
@@ -695,8 +709,8 @@ app
 
     // ---- who may offer ----
     await project("storefront");
-    check((await c(picker, "offers by")) === "designated", "a designated session may offer here");
-    await set("offers by", "owner");
+    check((await c(picker, "Task offers")) === "owner + designated", "a designated session may offer here");
+    await set("Task offers", "owner");
     await until(async () => (await settingsOf(S)).offers === "owner", "offers are returned to the owner");
     await wait(() => !document.querySelector(".inspection").innerText.includes("Returning offers to you alone"), "and nothing more is said of returning them");
 
@@ -705,7 +719,7 @@ app
     await project("docs-site");
     await set("Agent claims", "allow");
     await capture("parity-project-dark");
-    await click("[data-mode-change] button", "Keep Ask");
+    await click(".decision-sheet button", "Cancel");
     // A focused inspector follows the keyboard into its drawer. Here we want both drawers closed first.
     await c(() => document.querySelector(".crumb button").focus());
     a.win.setContentSize(680, 800);
@@ -713,21 +727,22 @@ app
     await click('[aria-label="Open navigation"]');
     await project("docs-site");
     await click('[aria-label="Open inspector"]');
-    await click(".inspection .board-roles > summary");
+    await click(".inspection button.project-row","Project roles");
+    await done(a);
     if ((await c(advice)) === null) await click(".inspection .board-guidelines > summary");
     await wait(() => !!document.querySelector(".inspection .board-guidelines textarea"), "the controls are in the narrow inspector");
     check(await c(() => ((e) => e.scrollWidth <= e.clientWidth)(document.querySelector(".inspection .detailScroll"))), "and fit its width");
     await set("Agent claims", "allow");
     await fake({ refuse: "The engine refused this, for the check." });
-    await click("[data-mode-change] button", "Change to Allow");
-    await wait(() => document.querySelector(".inspection .policyEditor [role=alert]")?.innerText.includes("The engine refused this") === true &&
+    await click(".decision-sheet button", "Confirm change");
+    await wait(() => document.querySelector(".decision-sheet [role=alert]")?.innerText.includes("The engine refused this") === true &&
       !document.querySelector(".inspectorNotice") && !document.querySelector(".workspaceRoot > .pad")?.innerText.includes("The engine refused this"),
       "the narrow inspector shows the refusal once, beside the policy");
     await capture("parity-narrow-dark");
     nativeTheme.themeSource = "light";
     await capture("parity-narrow-light");
     await fake({ refuse: null });
-    await click("[data-mode-change] button", "Keep Ask");
+    await click(".decision-sheet button", "Cancel");
     a.win.setContentSize(1420, 900);
     await pause(650);
 
@@ -736,21 +751,21 @@ app
     const ending = (await read()).tasks.filter((t) => t.project === D && t.claim).length;
     await set("Agent claims", "off");
     await wait(changeSays, "the effects name what the engine has now", ending + " live claims end.");
-    await click("[data-mode-change] button", "Change to Off");
+    await click(".decision-sheet button", "Confirm change");
     await until(async () => (await settingsOf(D)).mode === "off", "agents are Off");
     await until(async () => !(await liveRoles(D)).length && !(await read()).tasks.some((t) => t.project === D && (t.claim || t.offers.length || t.requests.length)), "what was named has ended");
-    await wait(() => !document.querySelector("[data-mode-change]"), "and the note goes");
+    await wait(() => !document.querySelector(".decision-sheet"), "and the note goes");
     check(await c(picker, "Agent claims", "focused"), "the keyboard stays on the setting");
     await set("Agent claims", "ask");
     await wait(changeSays, "turning agents on says the roles don't come back", "Roles that ended here don’t come back");
-    await click("[data-mode-change] button", "Change to Ask");
+    await click(".decision-sheet button", "Confirm change");
     await until(async () => (await settingsOf(D)).mode === "ask" && !(await liveRoles(D)).length, "and they don't");
 
     // ---- reload and saved controls ----
     await a.load();
     await wait(() => !!document.querySelector(".workspaceRoot .wb"), "a reload keeps the Workbench");
     await project("docs-site");
-    await wait(() => document.querySelector(".inspection .board-project select")?.value === "ask", "with the setting as saved");
+    await wait(() => [...document.querySelectorAll(".inspection button.project-row")].some(e=>e.textContent.includes("Agent claims")&&e.querySelector("strong")?.textContent==="Ask"), "with the setting as saved");
     check(await c(()=> !document.querySelector(".inspection")?.innerText.includes("Manage on planning board")),"project controls have no routine board shortcut");
     check(await c(() => !document.querySelector(".board-columns, .board-cancelled")), "only Workbench renders after reload");
 
@@ -759,7 +774,7 @@ app
     await older.project("storefront");
     await older.wait(detailsSay, "an engine from before roles says what it needs", "Restart Agent Connector to give roles");
     check(await older.c(detailsSay, "Restart Agent Connector to write guidelines"), "and for guidelines");
-    check((await older.c(picker, "offers by", "missing")) && (await older.c(picker, "done needs", "missing")), "settings it doesn't keep aren't offered");
+    check((await older.c(picker, "Task offers", "missing")) && (await older.c(picker, "Completion", "missing")), "settings it doesn't keep aren't offered");
     check((await older.c(picker, "Agent claims")) === "allow", "its own setting is");
     await older.capture("parity-older");
     const contextless = await browser("contextless", { board: "contextless" }, () => document.querySelector("main.workspaceRoot")?.innerText.includes("does not provide task context") === true);
@@ -770,7 +785,7 @@ app
     await settings.wait(detailsSay, "a project with settings and no task can be managed", "Collaboration");
     const guided = await browser("guided", { board: "nothing", guided: GUIDED });
     await guided.project("guided-only");
-    await guided.wait(detailsSay, "a guidelines-only project shows its current version", "Guidelines · v1");
+    await guided.wait(()=>document.querySelector(".board-guidelines strong")?.textContent==="v1", "a guidelines-only project shows its current version");
     await guided.click(".board-guidelines > summary");
     await guided.wait(() => document.querySelector(".board-guidelines textarea")?.value === "Kept advice.", "the saved guidance is available on request");
     check(problems === 0, "no page logged an error");

@@ -65,6 +65,22 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.doesNotMatch(purged, /button|dialog/);
 });
 
+test("identically named workstreams in sibling projects are distinct during selection and review", async () => {
+  const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
+  const roots = ["C:/east/source/shop", "C:/west/source/shop"];
+  const board = { tasks: [], projects: [], designations: [] };
+  const workstreams = roots.map((project, i) => ({ id: "w" + i, name: "Release", project, state: "active" }));
+  const layout = { schema: "workstreams/1", revision: 1, workstreams, tasks: [], sessions: [], bindings: [], matches: [], suggestions: [] };
+  const view = workspace(board as unknown as Board, [], [], layout as unknown as WorkstreamsSnapshot);
+  const html = renderToStaticMarkup(
+    createElement(PlaceSessions, { view, shared: true, start: "w1", keys: ["x"], picked: ["x"], saves: true, locked: false, place() {} }),
+  );
+  assert.ok(html.includes("shop · east\\source / Release"));
+  assert.ok(html.includes("shop · west\\source / Release"));
+  assert.ok(html.includes("Each chosen session will show under shop · west\\source / Release"));
+  assert.equal(view.projects[0].id, roots[0]);
+});
+
 test("a move tells sessions of one title apart, and waits for a review when a chosen one can't be moved from there any more", async () => {
   const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
   const project = "C:\\synthetic\\alpha";
@@ -75,10 +91,10 @@ test("a move tells sessions of one title apart, and waits for a review when a ch
   const view = workspace(board as unknown as Board, rows as unknown as SessionView[], [], layout as unknown as WorkstreamsSnapshot);
   const props = { view, shared: true, start: "general:" + project, picked: keys, saves: true, locked: false, place() {} };
   const render = (now: string[]) => renderToStaticMarkup(createElement(PlaceSessions, { ...props, keys: now }));
-  const move = /<button[^>]*>Move 2 sessions<\/button>/;
+  const move = /<button[^>]*>Review move<\/button>/;
 
   const html = render(keys);
-  for (const key of keys) assert.ok(html.includes(`aria-label="Move Same title · ${key}"`) && html.includes(`<code>${key}</code>`), key);
+  for (const key of keys) assert.ok(html.includes(`aria-label="Move Same title · ${key}"`) && html.includes(`<code title="${key}">${key}</code>`), key);
   assert.doesNotMatch(html.match(move)![0], /aria-disabled/);
   assert.doesNotMatch(html, /Review again/);
 
@@ -128,15 +144,14 @@ test("a project's settings, guidelines and roles are the board's own controls, a
     const props = { id, name: "Storefront", board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, act() {} };
     return renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
   };
-  const picker = (html: string, label: string) => html.match(new RegExp(`<label class="board-project">${label}<select[^>]*>`))?.[0];
-  const LABELS = ["offers by", "done needs", "reviewed by", "reviews count from"];
-
+  const picker = (html: string, label: string) => html.match(new RegExp("<button([^>]*)><span>" + label + "</span>"))?.[1];
+  const LABELS = ["Task offers", "Reviewer", "Review trust", "Completion"];
   const now = render({ projects: [current], designations: [], roles: [role] });
   for (const label of ["Agent claims", ...LABELS]) assert.doesNotMatch(picker(now, label) ?? "disabled", /disabled/, label);
-  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines · none saved"]) assert.ok(now.includes(text), text);
+  for (const text of ["Agent claims", "Project roles", "None saved", "Review &amp; completion"]) assert.ok(now.includes(text), text);
   assert.match(
     now,
-    /Storefront<\/h2>.*Full project directory.*Collaboration.*Allow.*Owner \+ designated.*Another session.*Corroborated.*Edit policies.*Project roles.*Guidelines/,
+    /Storefront<\/h2>.*Full project directory.*Collaboration.*Allow.*Owner \+ designated.*Project roles.*Guidelines.*Another session.*Corroborated/,
   );
   assert.ok(now.includes(project));
   const strict = render({
@@ -144,7 +159,8 @@ test("a project's settings, guidelines and roles are the board's own controls, a
     designations: [],
     roles: [],
   });
-  assert.match(strict, /Owner \+ review.*Another integration.*Routing or higher.*approving review that counts/);
+  assert.match(strict, /Another integration.*Routing or higher.*Owner \+ review/);
+  assert.doesNotMatch(strict, /Edit policies|<select/);
   assert.doesNotMatch(now, /Manage on planning board/i);
   assert.doesNotMatch(now, /data-mode-change/, "nothing is about to change");
 
@@ -152,12 +168,12 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   const off = render({ projects: [{ ...current, mode: "off" }], designations: [], roles: [role] });
   assert.doesNotMatch(picker(off, "Agent claims")!, /disabled/);
   for (const label of LABELS) assert.match(picker(off, label)!, /disabled/, label);
-  assert.match(off, /set Ask or Allow to change the rest/);
+  assert.match(off, /Set Ask or Allow to change offers/);
   assert.doesNotMatch(off, /Give role/);
 
   // An engine from before offers, reviews, roles and guidelines: its one setting, and what needs a restart.
   const older = render({ projects: [{ project, mode: "ask" }] }, { list: null, problem: "unavailable" });
-  assert.match(picker(older, "Agent claims")!, /<select/);
+  assert.ok(picker(older, "Agent claims"));
   for (const label of LABELS) assert.equal(picker(older, label), undefined, label);
   assert.match(older, /Task offers.*Unavailable.*Review settings.*Unavailable/);
   assert.match(older, /Restart Agent Connector to give roles/);
@@ -168,13 +184,13 @@ test("a project's settings, guidelines and roles are the board's own controls, a
 });
 
 test("the role picker offers a role that is part of Team only in a project the board names for it", async () => {
-  const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
+  const { rolesFor } = await import("../web/src/roles-view.ts");
   const settings = { mode: "allow", offers: "designated", acceptance: "owner", reviewSeparation: "session", reviewTrust: "corroborated" };
   const off = "C:\\synthetic\\alpha";
   const on = "C:\\synthetic\\beta";
   const roles = [
     { id: "lead", label: "Leader", summary: "Offers.", actions: ["offer"], exclusive: true },
-    { id: "lead-of-team", label: "Team leader", summary: "Leads a run.", actions: ["offer", "oversee"], exclusive: true, team: true },
+    { id: "lead-of-team", label: "Team leader", summary: "Leads a run.", actions: ["offer", "oversee"], exclusive: true, team: true as const },
     { id: "check", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false },
   ];
   const board = {
@@ -187,20 +203,7 @@ test("the role picker offers a role that is part of Team only in a project the b
     ],
     teamRoles: { [on]: ["lead-of-team"] },
   };
-  const options = (id: string) => {
-    const props = {
-      id,
-      name: "Storefront",
-      board,
-      input: [],
-      changes: new EventTarget(),
-      guidelines: { list: { schema: "guidelines/1", projects: [] }, problem: null },
-      act() {},
-    };
-    const html = renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
-    const picker = html.match(/<select[^>]* name="role"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
-    return [...picker.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  };
+  const options = (id: string) => rolesFor(board, id).map((r) => r.id);
   // Team is off in the first project: the engine would refuse the Team role there, so it isn't offered.
   assert.deepEqual(options(off), ["lead", "check"]);
   assert.deepEqual(options(on), ["lead", "lead-of-team", "check"]);
@@ -312,33 +315,37 @@ test("right panel bounds reserve the center after accounting for the sidebar", a
   }
 });
 test("responsibilities follow claims and exact reviews, with project grants separately identified", async () => {
-  const { Responsibilities } = await vite.ssrLoadModule("/src/Responsibilities.tsx");
+  const { ProjectRoles } = await vite.ssrLoadModule("/src/ScopeControls.tsx");
+  const { Responsibilities, responsibilities } = await vite.ssrLoadModule("/src/Responsibilities.tsx");
   const t = { id: "t", title: "Inside", claim: { holder: "provider:owner", id: "c" }, proposal: { id: "p", claim: "c", revision: 2 } };
   const review = { task: "t", reviewer: "other:r", id: "r", claim: "c", proposal: "p", revision: 2, state: "active", counts: null };
   const grant = { id: "g", session: "other:lead", state: "live", label: "Leader", project: "A", actions: [{ action: "offer", usable: false }] };
   const render = (board: object, project = "A") =>
     renderToStaticMarkup(
       createElement(Responsibilities, {
-        project,
-        board,
-        tasks: [t],
-        reviews: [review, { ...review, id: "history", proposal: "old", state: "approved", counts: false }, { ...review, task: "outside", reviewer: "wrong" }],
+        work: responsibilities(
+          [t],
+          [review, { ...review, id: "history", proposal: "old", state: "approved", counts: false }, { ...review, task: "outside", reviewer: "wrong" }],
+        ),
         identity: (id: string) => id,
         inspect() {},
       }),
-    );
+    ) +
+    (project
+      ? renderToStaticMarkup(createElement(ProjectRoles, { project, board, identity: String, face: () => null, titleOf: String, provider: String }))
+      : "");
   const html = render({
     roles: [],
     designations: [grant, { ...grant, session: "other:wrong", project: "B" }, { ...grant, session: "other:ended", state: "ended" }],
   });
   assert.match(
     html,
-    /Claim holders.*provider:owner.*Reviewers.*other:r.*In review.*Earlier reviews.*old.*Advisory now.*Project-wide roles.*Leader.*other:lead.*offer.*unavailable/,
+    /Claim holders.*provider:owner.*Reviewers.*other:r.*In review.*Earlier reviews.*Advisory now.*old.*Project roles.*Leader.*other:lead.*offer.*unavailable/,
   );
   assert.doesNotMatch(html, /wrong|other:ended|Give role/);
   assert.match(render({}), /Roles unavailable/);
   assert.match(render({ roles: [], designations: [] }), /No live project roles/);
-  assert.doesNotMatch(render({}, ""), /Project-wide roles/);
+  assert.doesNotMatch(render({}, ""), /Project roles/);
 });
 
 test("the workbench reads every integration Stop result, including older replies without the optional note", async () => {

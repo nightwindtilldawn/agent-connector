@@ -59,9 +59,26 @@ export function SettingsGroup({
 }
 
 /** A row that opens a subpage, with a one-line summary of what's there. */
-export function NavRow({ id, label, summary, tone, onOpen }: { id?: string; label: string; summary?: ReactNode; tone?: Tone; onOpen: () => void }) {
+export function NavRow({
+  id,
+  disabled,
+  icon,
+  label,
+  summary,
+  tone,
+  onOpen,
+}: {
+  id?: string;
+  disabled?: boolean;
+  icon?: ReactNode;
+  label: string;
+  summary?: ReactNode;
+  tone?: Tone;
+  onOpen: () => void;
+}) {
   return (
-    <button type="button" id={id} className="ui-nav-row" onClick={onOpen}>
+    <button type="button" id={id} className="ui-nav-row" disabled={disabled} onClick={onOpen}>
+      {icon}
       <span className="ui-nav-text">
         <span className="ui-row-label">{label}</span>
         {summary && <span className={cls("ui-row-help", tone && tone !== "neutral" && tone !== "info" && `tone-${toneClass[tone]}`)}>{summary}</span>}
@@ -78,6 +95,7 @@ const toneClass: Record<Tone, string> = { neutral: "", info: "", success: "ok", 
  * is for a line that begins with something of its own (an icon, a time) and reads as a line first.
  */
 export function Disclosure({
+  name,
   summary,
   meta,
   section,
@@ -86,6 +104,7 @@ export function Disclosure({
   className,
   children,
 }: {
+  name?: string;
   summary: ReactNode;
   meta?: ReactNode;
   section?: boolean;
@@ -95,7 +114,7 @@ export function Disclosure({
   children: ReactNode;
 }) {
   return (
-    <details className={cls("ui-disclosure", section && "ui-disclosure--section", className)} open={open}>
+    <details name={name} className={cls("ui-disclosure", section && "ui-disclosure--section", className)} open={open}>
       <summary>
         {chevron === "start" && <ChevronRightIcon className="ui-disclosure-icon" />}
         <span>{summary}</span>

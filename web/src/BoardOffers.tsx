@@ -1,10 +1,12 @@
+import { PolicyRow, type PolicyAction } from "./PolicyRow.tsx";
+import { offersEffect } from "./project-settings.ts";
 // Task offers (docs/working-state-teams.md §4). An offer reserves a Ready task for one session for a
 // fixed time: only that session can claim it, under the project's own Ask or Allow setting, and nothing is sent to it.
 // The owner offers a task here, withdraws any open offer, and decides the offers a designated session made to a
 // session it hasn't been in contact with. Everything shown is what the engine stored, and the engine checks every
 // offer the owner asks for: this page decides nothing.
 import { useState } from "react";
-import type { AgentWriteMode, BoardTask, OfferPolicy, OfferView, ProjectWorkSettings } from "../../src/api-types.ts";
+import type { Board, AgentWriteMode, BoardTask, OfferPolicy, OfferView, ProjectWorkSettings } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { providerName, SESSION_KEY } from "./settingsParts.tsx";
 
@@ -22,24 +24,32 @@ export function OffersSetting({
   project,
   settings,
   act,
+  board,
 }: {
   project: string;
   settings: ProjectWorkSettings | undefined;
-  act: (run: () => Promise<unknown>) => void;
+  act: PolicyAction;
+  board: Board;
 }) {
+  const effect = offersEffect(board, project);
   return (
-    <label className="board-project">
-      offers by
-      <select
-        value={settings?.offers ?? "owner"}
-        disabled={(settings?.mode ?? "off") === "off"}
-        onChange={(e) => act(() => api.setProjectOffers(project, e.target.value as OfferPolicy))}
-        title="Who may reserve a Ready task for a session. A session whose role grants offering can offer only to a session it could message, and approves no claim: what the offered session may claim is still this project's Ask or Allow setting. Returning offers to you alone ends the open offers such a session made."
-      >
-        <option value="owner">Only you</option>
-        <option value="designated">You and a session whose role allows it</option>
-      </select>
-    </label>
+    <PolicyRow<OfferPolicy>
+      project={project}
+      act={act}
+      label="Task offers"
+      value={settings?.offers ?? "owner"}
+      disabled={(settings?.mode ?? "off") === "off"}
+      options={[
+        { value: "owner", label: "Owner only", description: "Only you can reserve a Ready task for a session." },
+        {
+          value: "designated",
+          label: "Owner + designated",
+          description: "A session with the offer role can also reserve tasks for sessions it can message. It cannot approve claims.",
+        },
+      ]}
+      preview={() => ({ effects: effect, expected: effect })}
+      save={(next) => api.setProjectOffers(project, next)}
+    />
   );
 }
 

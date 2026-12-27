@@ -92,7 +92,7 @@ app
         await c(
           (s, v) => {
             const el = document.querySelector(s);
-            const type = el.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement;
+            const type = el.tagName === "SELECT" ? HTMLSelectElement : el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
             Object.getOwnPropertyDescriptor(type.prototype, "value").set.call(el, v);
             el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
           },
@@ -139,28 +139,32 @@ app
       const {win,c,click,wait,choose,open,capture}=await browser("scopes");
       await click(".streamLink","Role exercise");
       await wait(title,"workstream", "Role exercise");
-      await open(".inspection summary","Workstream roles");
-      await click(".inspection button","Assign role");
-      const form=".inspection .responsibilities[open] .orgForm";
-      await wait(f=>document.querySelector(f)?.innerText.includes("No session listed here now"),"closed synthetic sessions not eligible",form);
-      await click(form+" button","Cancel");
+      const roles=".inspection .wb-workstream-roles";
+      const form=".inspection .wb-role-delegation[open]";
+      const dialog="dialog.wb-role-dialog[open]";
+      await click(roles+" button","Assign role");
+      await wait(f=>document.querySelector(f)?.innerText.includes("No eligible sessions listed for this project.") &&
+        document.querySelector(f+" [name=session]")?.disabled && document.querySelector(f+" .ui-button--primary")?.disabled,
+        "closed synthetic sessions not eligible",dialog);
+      await click(dialog+" button","Cancel");
+      check(await c(()=>document.activeElement.matches(".wb-workstream-roles button") && document.activeElement.innerText.includes("Assign role")),"cancel returns to Assign role");
       const granted=(await current()).roleScopes.grants;
       check(granted.length===1&&granted[0].scope===id&&granted[0].session===parent,"only designated scope");
       await click("#ds-delegation .selectTask");
       await open(".inspection summary","Delegated to Project");
       await choose(form+" select",id);
       await click(form+" button","Review delegation");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"delegate preview",form);
-      await click(form+" button","Confirm");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm delegation"),"delegate preview",dialog);
+      await click(dialog+" button","Confirm delegation");
       await wait(()=>document.querySelector(".inspection")?.innerText.includes("Delegated to Role exercise"),"delegated");
       await click(".streamLink","Role exercise");
-      await open(".inspection summary","Workstream roles");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Suspend scope"),"recovery available",form);
-      await click(form+" button","Suspend scope");
-      await wait(f=>document.querySelector(f)?.innerText.includes("pending proposals"),"suspension effects",form);
+      await open(roles+" summary","Delegated tasks");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Suspend scope"),"recovery available",roles);
+      await click(roles+" button","Suspend scope");
+      await wait(f=>document.querySelector(f)?.innerText.includes("pending proposals"),"suspension effects",dialog);
       await capture("scope-suspension");
-      await click(form+" button","Confirm");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Suspended"),"suspension shown",form);
+      await click(dialog+" button","Confirm suspension");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Suspended"),"suspension shown",roles);
       const after=await current();
       check(after.roleScopes.grants.length===0&&after.roleScopes.tasks.some(x=>x.task===t.id&&x.suspended),"authority ended and no fallback");
       check(JSON.stringify(after.designations.map(d=>d.id))===JSON.stringify(grants),"existing project designations");
@@ -169,8 +173,8 @@ app
       await open(".inspection summary","Suspended");
       await choose(form+" select","");
       await click(form+" button","Review delegation");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"explicit return preview",form);
-      await click(form+" button","Confirm");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm delegation"),"explicit return preview",dialog);
+      await click(dialog+" button","Confirm delegation");
       await wait(()=>document.querySelector(".inspection")?.innerText.includes("Delegated to Project"),"explicit recovery");
       const recovered=await current();
       check(!recovered.roleScopes.tasks.some(x=>x.task===t.id)&&recovered.tasks.find(x=>x.id===t.id).revision===t.revision+3,"revision chain survives recovery");
@@ -199,6 +203,8 @@ app
         const send = (el,type,y) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,clientY:y}));
         window.dragTo = (target,type="dragover",side=0.25) => {
           const el=typeof target === "string" ? document.querySelector('[data-stream-row="'+target+'"]') : target;
+          // Keep the hover outside the auto-scroll band, which cancels the reveal timer.
+          if(type==='dragover' && el.hasAttribute('data-reveal')) el.scrollIntoView({block:'center'});
           const box=el.getBoundingClientRect();
           return !send(el,type,Math.round(box.top+side*box.height));
         };
@@ -226,7 +232,7 @@ app
       await c(id=>window.dragTo(id),first);
       await wait(()=>!!document.querySelector("[data-insert]"),"marker set before revision change");
       await elsewhere({action:"rename",workstream:first,name:"Order A changed"});
-      await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.innerText==="Order A changed"),"concurrent update visible");
+      await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.querySelector("span")?.firstChild?.textContent==="Order A changed"),"concurrent update visible");
       await wait(()=>!document.querySelector("[data-insert]"),"refresh clears stale marker");
       check(!await c(drop,first,0.25) && net.posts===0,"stale order rejected");
       await c(()=>{
@@ -299,7 +305,7 @@ app
     await wait(()=>document.querySelector('.generalGroup [data-id="codex:orphan"]')!==null,"subagent with unknown parent stays visible");
     const drag = (key,finish) => {
       const source = document.querySelector('.generalGroup .person[data-id="'+key+'"]');
-      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.innerText==="Drop target");
+      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.querySelector("span")?.firstChild?.textContent==="Drop target");
       const dataTransfer = new DataTransfer();
       const send = (el,type) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
       if (!source.draggable) return "disabled";
@@ -330,7 +336,7 @@ app
     await wait(()=>document.querySelector("dialog[open] [role=alert]")?.innerText.includes("changed"),"stale drop withdrawn");
     await click('dialog[open] [aria-label="Close"]');
     await elsewhere({action:"rename",workstream:destination,name:"Drop target"});
-    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.innerText==="Drop target"),"destination refreshed");
+    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.querySelector("span")?.firstChild?.textContent==="Drop target"),"destination refreshed");
     check(await c(drag,parent,"move"),"new drag is possible");
     await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"new preview",destination);
     await click("dialog[open] button","Move 1 session");
@@ -356,12 +362,46 @@ app
     nativeTheme.themeSource = "light";
     const a = await browser("owner");
     const { c, wait, click, choose, open, capture, net } = a;
+    const expandBinding = (root) => c((path) => {
+      const button = [...document.querySelectorAll("[data-binding] button")].find(el => el.getAttribute("aria-label") === "Rebind " + path);
+      const details = button.closest("details");
+      if (!details.open) details.querySelector("summary").click();
+    },root);
     const visit = async (name) => {
       await click(".streamLink", name);
       await wait(title, name + " is open", name);
     };
     const submit = (text) => click("dialog[open] button", text);
     const close = () => click('dialog[open] [aria-label="Close"]');
+    const page = async (name) => {
+      if (await c((text) => document.querySelector(".stream-scroll > h2")?.innerText === text, name)) return;
+      if (await c(() => !!document.querySelector(".stream-back"))) await click(".stream-back");
+      await click(".stream-inspector .ui-nav-row", name);
+      await wait((label) => document.querySelector(".stream-scroll > h2")?.innerText === label, "inspector opens " + name,
+        name === "pending decision" ? "Pending decisions" : name);
+    };
+    // Batch selection never writes. The separate review must show the exact number chosen.
+    const mover = (text, off) => {
+      const root = document.querySelector("dialog[open] .orgForm");
+      const button = [...(root?.querySelectorAll(".actions button") ?? [])].find(b => b.innerText === "Review move");
+      const n = root?.querySelectorAll("li[data-session] input:checked").length;
+      return !!button && text === "Move " + n + (n === 1 ? " session" : " sessions") &&
+        (button.disabled || button.getAttribute("aria-disabled") === "true") === off;
+    };
+    const reviewMove = async (count) => {
+      const action = "Move " + count + (count === 1 ? " session" : " sessions");
+      await wait(mover, action + " chosen", action, false);
+      const posted = net.posts;
+      await submit("Review move");
+      await wait((label, n) => {
+        const review = document.querySelector('dialog[open] [data-step="move-review"]');
+        const confirm = review?.querySelector(".actions .ui-button--primary");
+        return review?.querySelector("h3") === document.activeElement &&
+          confirm?.innerText === label && !confirm.disabled && confirm.getAttribute("aria-disabled") !== "true" &&
+          review.querySelectorAll("li").length === n && review.innerText.includes("Tasks, reviews, access and roles stay unchanged");
+      }, action + " separately reviewed", action, count);
+      check(net.posts === posted, "reviewing the move wrote nothing");
+    };
 
     // ---- workstreams before tasks ----
     check(net.posts === 0, "nothing is sent on load");
@@ -384,24 +424,29 @@ app
     const two = await make("Second", docs);
 
     await visit("Rehearsal");
-    await open(".inspection summary", "Manage workstream");
-    await choose(".inspection input[name=name]", "Rehearsal one");
-    await click(".inspection button", "Rename");
+    await page("Manage workstream");
+    await choose(".stream-management textarea[name=name]", "Rehearsal one");
+    await click(".stream-management button", "Save name");
     await wait(title, "renamed", "Rehearsal one");
-    await click(".inspection button", "Move down");
+    await click('.stream-position button[aria-label="Move down"]');
     await wait(() => {
-      const names = [...document.querySelectorAll(".streamLink")].map((e) => e.innerText);
+      const names = [...document.querySelectorAll(".streamLink")].map((e) => e.querySelector("span")?.firstChild?.textContent);
       return names.indexOf("Rehearsal one") > names.indexOf("Second");
     }, "moved past its neighbour in the list");
-    check(await c(() => document.activeElement?.innerText === "Move down"), "the keyboard stays on the control");
+    check(await c(() => document.activeElement?.matches('.stream-position [aria-label="Move down"]')), "the keyboard stays on the control");
+    check(await c(() => {
+      const down = document.querySelector('.stream-position [aria-label="Move down"]');
+      const [at, total] = document.querySelector(".stream-position [role=status]").innerText.split(" of ").map(Number);
+      return at === total && (down.disabled || down.getAttribute("aria-disabled") === "true");
+    }), "the last position disables moving down again");
     let now = await ledger();
     const place = (id) => now.workstreams.find((w) => w.id === id).position;
     check(place(one) > place(two) && now.workstreams.find((w) => w.id === one).name === "Rehearsal one", "name and order are on the same id");
     await capture("workstream-manage");
 
     // ---- checkouts ----
-    await open(".inspection summary", "Checkouts");
-    await click(".inspection button", "Bind another checkout");
+    await page("Checkouts");
+    await click(".inspection .checkout-add");
     await choose("dialog[open] input[name=path]", tree);
     const { revision } = await ledger();
     await submit("Preview");
@@ -419,6 +464,7 @@ app
     await close();
 
     await wait((path) => [...document.querySelectorAll("[data-suggestion]")].some((e) => e.dataset.suggestion === path), "a verified checkout is suggested", docs);
+    await c(path=>[...document.querySelectorAll("[data-suggestion]")].find(x=>x.dataset.suggestion===path).querySelector("summary").click(),docs);
     await click("[data-suggestion] button", "", "Bind " + docs);
     await submit("Preview");
     await wait(step, "the suggestion is previewed", "ready");
@@ -439,6 +485,7 @@ app
     const bound = now.bindings.find((b) => b.root === docs);
     check(matchOf(now, parent)?.workstream === one && matchOf(now, parent).applies && !matchOf(now, author), "the session shows through its checkout");
 
+    await expandBinding(docs);
     await click("[data-binding] button", "", "Rebind " + docs);
     await choose("dialog[open] select[name=workstream]", two);
     await submit("Preview");
@@ -450,7 +497,7 @@ app
     now = await ledger();
     check(matchOf(now, parent).workstream === one && now.bindings.findLast((b) => b.id === bound.id).workstream === two, "the earlier match stays where it was");
     await submit("Move them");
-    await wait(() => document.querySelector("dialog[open] button.primary")?.innerText === "Move 1 session", "the move is a step of its own");
+    await reviewMove(1);
     await submit("Move 1 session");
     await wait(closed, "moved");
     const choiceOf = async (key) => (await ledger()).sessions.find((s) => s.session === key)?.target;
@@ -459,7 +506,7 @@ app
     // ---- where a session is shown ----
     const under = 'select[aria-label="Display under"]';
     const says = (text) => !!document.querySelector(".placing")?.innerText.includes(text);
-    await click(".streamNav .person", "Synthetic handoff");
+    await click(`.streamNav .person[data-id="${parent}"]`);
     await wait(() => !!document.querySelector(".inspection [role=tab]"), "the session is open");
     await click(".inspection [role=tab]", "Details");
     await wait(says, "the inspector says the owner chose it", "You chose this place");
@@ -484,12 +531,17 @@ app
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
     await click(".crumb button");
     await open(".generalGroup summary", "General sessions");
-    await wait(() => document.querySelector(".generalGroup")?.innerText.includes("Synthetic author"), "two sessions are in General");
+    await wait((a,b) => [a,b].every(id=>document.querySelector(`.generalGroup .person[data-id="${id}"]`)), "two sessions are in General",author,parent);
     await click(".moveSessions");
     check(await c(() => !document.querySelector('dialog[open] [aria-label^="Move Synthetic child"]')), "a native subagent isn't offered on its own");
     await click("dialog[open] li input");
     await choose("dialog[open] " + under, one);
+    await reviewMove(2);
     await capture("move-several");
+    await submit("Back");
+    check(await c(() => document.activeElement.matches('dialog[open] select[aria-label="Display under"]')), "Back focuses the existing destination");
+    check(await c((id) => document.activeElement.value === id, one), "Back keeps the chosen destination");
+    await reviewMove(2);
     await submit("Move 2 sessions");
     await wait(closed, "both are moved at once");
     now = await ledger();
@@ -497,7 +549,6 @@ app
       [parent, author].every((key) => now.sessions.find((s) => s.session === key).target.workstream === one),
       "one move, both choices",
     );
-
     // ---- archive and restore ----
     const subject = { project: docs, id: decision.id, createdAt: decision.createdAt, expectedTaskRevision: decision.revision };
     await elsewhere({ action: "place-tasks", tasks: [subject], workstream: one });
@@ -505,9 +556,10 @@ app
     const waits = () => document.querySelector(".attentionList").innerText.includes("Add a troubleshooting page");
     check(await c(waits), "a task of it waits under Task decisions");
     await visit("Rehearsal one");
+    await page("pending decision");
     await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Add a troubleshooting page"), "its task waits for the owner");
-    await open(".inspection summary", "Manage workstream");
-    await click(".inspection button", "Archive…");
+    await page("Manage workstream");
+    await click(".stream-management button", "Archive workstream");
     await wait(() => {
       const text = document.querySelector("dialog[open]")?.innerText;
       return text?.includes("1 task and 2 sessions stay") && text.includes("Task decisions") && text.includes("1 checkout will place no new session");
@@ -519,12 +571,13 @@ app
     now = await ledger();
     check(now.tasks.some((t) => t.workstream === one) && now.sessions.filter((s) => s.target.workstream === one).length === 2, "what is in it stays in it");
 
+    await page("Manage workstream");
     await elsewhere({ action: "create", project: docs, name: "Rehearsal one" });
     await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Type another name"), "its name was taken meanwhile");
     renameSync(tree, away);
     try {
-      await choose(".inspection input[name=name]", "Rehearsal restored");
-      await click(".inspection button", "Restore");
+      await choose(".stream-management textarea[name=name]", "Rehearsal restored");
+      await click(".stream-management button", "Restore");
       await wait(title, "restored under another name", "Rehearsal restored");
     } finally {
       renameSync(away, tree);
@@ -533,15 +586,17 @@ app
     const treeNow = () => now.bindings.findLast((b) => b.root === tree);
     check(now.workstreams.find((w) => w.id === one).state === "active" && now.tasks.some((t) => t.workstream === one), "on the same id, with what it held");
     check(treeNow().state === "inactive" && treeNow().reason === "missing", "a checkout that was gone isn't taken back");
-    await open(".inspection summary", "Checkouts");
+    await page("Checkouts");
     await wait(() => document.querySelector('[data-binding][data-state="inactive"]')?.innerText.includes("gone or can't be verified"), "and the conflict is shown");
     await capture("workstream-restored");
+    await expandBinding(tree);
     await click("[data-binding] button", "", "Rebind " + tree);
     await submit("Preview");
     await wait(step, "the checkout is verified again", "ready");
     await submit("Rebind checkout");
     await wait(step, "and bound again", "done");
     await close();
+    await expandBinding(tree);
     await click("[data-binding] button", "", "Unbind " + tree);
     await submit("Preview");
     await wait(step, "the unbind is previewed", "ready");
@@ -564,19 +619,24 @@ app
     await a.load();
     await wait(() => !!document.querySelector(".workspaceRoot .wb"), "the workspace is back");
     await visit("Second");
-    await open(".inspection summary", "Checkouts");
+    await page("Checkouts");
+    await expandBinding(docs);
     await click("[data-binding] button", "", "Unbind " + docs);
     await submit("Preview");
     await wait(step, "the unbind of both is previewed", "ready");
+    for (const key of [parent, author]) {
+      const row = `dialog[open] [data-list="affected"] [data-session="${key}"]`;
+      await open(row + " summary", "Session key");
+      check(await c((selector, id) => {
+        const details = document.querySelector(selector + " details[open]");
+        return details?.querySelector("code")?.textContent === id && !!details.querySelector('[aria-label="Copy session key"]');
+      }, row, key), "a duplicate title discloses its full session key with a copy action");
+    }
     check((await c(inList, "affected", parent)) && (await c(inList, "affected", author)), "the preview tells two sessions of one title apart");
     await submit("Unbind checkout");
     await wait(step, "their checkout is unbound", "done");
     await submit("Move them");
     const inDialog = "dialog[open] " + under;
-    const mover = (text, off) => {
-      const button = document.querySelector("dialog[open] button.primary");
-      return button?.innerText === text && (button.getAttribute("aria-disabled") === "true") === off;
-    };
     const offers = (id) => !!document.querySelector(`select[aria-label="Display under"] option[value="${id}"]`);
     const chosenPlace = () => document.querySelector('dialog[open] select[aria-label="Display under"]').value;
     const dialogSays = (text) => !!document.querySelector("dialog[open]")?.innerText.includes(text);
@@ -590,11 +650,12 @@ app
     let quiet = net.posts;
     await choose(inDialog, brief);
     await wait(mover, "another place is chosen", "Move 2 sessions", false);
+    await reviewMove(2);
     await elsewhere({ action: "archive", workstream: brief });
     await wait(mover, "the chosen place is archived elsewhere, and the move waits", "Move 2 sessions", true);
     check((await c(chosenPlace)) === "ask" && (await c(dialogSays, "isn't offered any more")), "a place is asked for again");
     await capture("move-place-gone");
-    await submit("Move 2 sessions");
+    await submit("Review move");
     check(net.posts === quiet && (await unmoved()) && (await choiceOf(author)) === undefined, "nothing is sent, to General or anywhere");
     await elsewhere({ action: "restore", workstream: brief });
     await wait(offers, "it is restored elsewhere", brief);
@@ -604,11 +665,12 @@ app
 
     // One session of the batch is moved: the other isn't moved alone before the owner has seen it.
     quiet = net.posts;
+    await reviewMove(2);
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
     await wait(mover, "one is moved elsewhere, and the batch is kept and waits", "Move 2 sessions", true);
     check((await c(dialogSays, "2 of 2 chosen")) && (await c(dialogSays, "Changed since you chose it")), "what was reviewed stays shown, with what changed");
     await capture("move-stale");
-    await submit("Move 2 sessions");
+    await submit("Review move");
     check(net.posts === quiet && (await unmoved()), "no smaller batch is sent");
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "automatic" } });
     await wait(() => !document.querySelector("dialog[open]").innerText.includes("Changed since you chose it"), "it is moved back elsewhere");
@@ -618,6 +680,7 @@ app
     await submit("Review again");
     await wait(mover, "reviewed again, with the one that is left", "Move 1 session", false);
     check(net.posts === quiet && (await c(chosenPlace)) === brief, "the review itself sends nothing, and keeps the place");
+    await reviewMove(1);
     await submit("Move 1 session");
     await wait(closed, "then it is moved");
     check((await choiceOf(parent)).workstream === brief && (await choiceOf(author)).kind === "general", "where the owner chose, and the other stays");

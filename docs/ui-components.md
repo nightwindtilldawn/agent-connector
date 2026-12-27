@@ -32,6 +32,43 @@ or when an older control class (see [Adoption](#adoption)) appears in a new file
 - **Drafts survive.** A refresh replaces only what the engine reports. Text being typed in a field stays, and a
   failed refresh or save leaves the page as it was.
 
+### Inspectors and decisions
+
+- **Jakob’s law.** Use familiar settings rows. A chevron opens detail, a disclosure reveals related
+  content in place, and a native radio marks one choice. Use `RadioChoices` for a single selection.
+  Tab enters and leaves, arrows move and select, and Space can explicitly review a checked default.
+  A choice edits a draft. Save only on explicit confirmation. Escape dismisses help first, then
+  returns from review to the intact draft, then closes the dialog and restores trigger focus.
+- **Proximity.** Put a field label closer to its field than to the next field. Use the inline gap within
+  a topic and a stack gap between topics. Keep consequences and blockers beside the pending decision,
+  evidence under its subject, redirect destinations under the redirect choice and actions inside the
+  folder they affect. Keep current counts separate from history.
+- **Similarity.** Use one outer gutter for titles, rules and content (space-5), and one indent step
+  (space-4) for each level, reduced together on small surfaces. Align label, value and chevron tracks
+  across sections. Reserve the final track for static counts without drawing a chevron. For adjacent
+  peers use `decision-pair` or equal grid tracks like `repeat(3,minmax(0,1fr))`, equal row heights
+  and one gap. Stack the entire group at full width before labels stop fitting. Selected, disabled
+  and busy states keep their geometry. Pair color with a mark or text.
+- **Visual hierarchy.** Lead with names and current decisions. Keep timestamps and identifiers
+  quieter, readable and selectable. Use one primary action, after Cancel or Back. Use `InfoHelp`
+  in a `ui-topic` for optional context. Center the 14–16 px block SVG with a symmetric viewBox in
+  a 24–28 px target on the label line using inline flex and center alignment, without pixel offsets.
+  Support pointer, touch, Enter and Space. Keep help on screen and dismiss on outside click or Escape.
+  Leave errors, access loss and required steps visible.
+
+For occasional administrative actions, put an always-visible neutral 34 px square contextual
+`Menu` trigger opposite the badge. Center their boxes. Name the trigger for the subject. Align the
+badge at the gutter, session text one step in and read-only metadata two steps in. Keep frequent
+actions visible. Bind the menu to the exact row, support Home, End, arrows and Escape and separate
+destructive text with a divider. Confirm removal in its own `Dialog`, focusing Cancel. Name the
+target, scope and actual lost permissions. Revalidate identity before sending. Restore focus and
+scroll on cancel, or focus a neighboring action after success. Use solid danger only for confirmation.
+
+Run `node experiments/teams-acceptance/ui-m4-m5/inspect.mjs` after `npm run build:web`.
+Check rendered peer dimensions, shared edges and icon/label centers within one CSS pixel at
+280, 320, 400 and 480 px in both themes at 100% and 200%. Exercise long labels, focus outlines,
+keyboard-only review and cancellation, and distinguish draft decisions without relying on color.
+
 ## Design tokens
 
 ### Type
@@ -313,7 +350,7 @@ Reduce the corresponding count when migrating a control. Keep the keyboard behav
 
 | Class | Files | Moves to | Owner |
 | --- | --- | --- | --- |
-| `wb-btn` | `GroupingPreview.tsx`, `ImportGrouping.tsx`, `Responsibilities.tsx`, `ScopeControls.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
+| `wb-btn` | `ImportGrouping.tsx`, `TaskForms.tsx`, `Workbench.tsx`, `WorkstreamActivity.tsx`, `Workstreams.tsx` | `Button` or `IconButton` for actions. Retain composite row semantics. | Workbench and task forms |
 | `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
 | `ms-input` | `BoardOffers.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
 | `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
