@@ -499,7 +499,7 @@ app
     // ---- where a session is shown ----
     const under = 'select[aria-label="Display under"]';
     const says = (text) => !!document.querySelector(".placing")?.innerText.includes(text);
-    await click(".streamNav .person", "Synthetic handoff");
+    await click(`.streamNav .person[data-id="${parent}"]`);
     await wait(() => !!document.querySelector(".inspection [role=tab]"), "the session is open");
     await click(".inspection [role=tab]", "Details");
     await wait(says, "the inspector says the owner chose it", "You chose this place");
@@ -524,7 +524,7 @@ app
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
     await click(".crumb button");
     await open(".generalGroup summary", "General sessions");
-    await wait(() => document.querySelector(".generalGroup")?.innerText.includes("Synthetic author"), "two sessions are in General");
+    await wait((a,b) => [a,b].every(id=>document.querySelector(`.generalGroup .person[data-id="${id}"]`)), "two sessions are in General",author,parent);
     await click(".moveSessions");
     check(await c(() => !document.querySelector('dialog[open] [aria-label^="Move Synthetic child"]')), "a native subagent isn't offered on its own");
     await click("dialog[open] li input");
