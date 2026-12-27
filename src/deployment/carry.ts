@@ -15,7 +15,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, re
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
-import { inspect, LEDGER, manifestOf, room, schemaOf, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
+import { inspect, LEDGER, manifestOf, room, schemaOf, scrap, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { Installation } from "./installation.ts";
@@ -360,7 +360,7 @@ class Run {
     } catch (error) {
       wrong.push((error as Error).message);
     }
-    this.clear();
+    await this.clear();
     // The version, its data and the checkpoint stay as they are. Whether to go back is the owner's to say.
     return c.history.end(this.id, wrong.length ? "failed" : "done", wrong.join(" ") || null);
   }
@@ -409,12 +409,12 @@ class Run {
       mkdirSync(dirname(former), { recursive: true });
       renameSync(taken, former);
     }
-    this.clear();
+    await this.clear();
     return c.history.end(this.id, "undone", detail);
   }
   /** What was only prepared. The former packages stay with the run: going back needs them. */
-  private clear() {
-    for (const made of ["version", LEDGER]) rmSync(join(this.work, made), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  private async clear() {
+    for (const made of ["version", LEDGER]) await scrap(join(this.work, made));
   }
 
   private async verify(): Promise<Check[]> {

@@ -1,0 +1,522 @@
+// Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
+// see beforehand exactly what a restoration loses?
+//
+//   node experiments/development/rollback.ts [cuts | random | plain | loss | real]
+//
+// `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
+// kills the settling too. `random` kills at any moment, with a ledger large enough that copying it takes a while. Its
+// first run killed at 42 moments and found one fault: see results/rollback-random-before.json, and answered() in host.ts.
+// `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
+// its own, on the real ledger's tables at their real size. `real` moves this very repository, installed in a disposable
+// folder, from main to this branch and back, with its real engine. Each installation, ledger and engine is the
+// experiment's own. No production folder is opened.
+import { execFileSync, fork } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as wait } from "node:timers/promises";
+import { type Carry, carryOut, recover } from "../../src/deployment/carry.ts";
+import { copyLedger, LEDGER, tablesOf } from "../../src/deployment/checkpoint.ts";
+import { DeploymentHistory } from "../../src/deployment/history.ts";
+import { LocalHost } from "../../src/deployment/host.ts";
+import { type PlanBody, planDeployment, planRestoration, restoredLedger } from "../../src/deployment/plan.ts";
+import { kindOf, ruleOf } from "../../src/deployment/reconcile.ts";
+import { installed } from "../../test/deployment-app.ts";
+import { tempDir } from "../../test/temp-dir.ts";
+import { type Chance, chance, lab, measured, report, round, spread, type Verdict } from "./lab.ts";
+
+const CUT = resolve(import.meta.dirname, "../../test/deployment-cut.ts");
+const KINDS = ["deployment", "deployment with packages", "restoration", "restoration with packages"] as const;
+type Kind = (typeof KINDS)[number];
+type App = ReturnType<typeof installed>;
+
+/** Everything that has to belong together. */
+const generation = (a: App) => ({
+  at: a.at() === a.versions.one ? "one" : "later",
+  schema: a.schema(),
+  messages: a.messages().length,
+  name: a.named(),
+  minutes: JSON.parse(readFileSync(join(a.dataDir, "session-limits.json"), "utf8")).minutes as number,
+  packages: a.packages(),
+});
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const FORMER = { at: "one", schema: 1, messages: 1, name: "First name", minutes: 30, packages: "one" };
+const later = (packages: boolean) => ({ at: "later", schema: 2, messages: 2, name: "Second name", minutes: 60, packages: packages ? "two" : "one" });
+
+/** An installation just before what is to be cut short, and its plan. `rows`: how much the ledger holds besides. */
+async function ready(scope: { after(fn: () => void): void }, kind: Kind, rows = 0) {
+  const a = installed(scope);
+  await a.host.start();
+  a.write("before");
+  a.named("First name");
+  if (rows)
+    a.ledger((db) =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows}) INSERT INTO sessions SELECT 'k' || i, hex(randomblob(500)) FROM n`),
+    );
+  const packages = kind.endsWith("packages");
+  let plan = await planDeployment(a.history, a.ask, packages ? a.versions.packages : a.versions.two);
+  // What a deployment begins with, and what it ends with: the same records under the later version.
+  let [before, after] = [FORMER, { ...FORMER, at: "later", schema: 2, packages: packages ? "two" : "one" }];
+  if (kind.startsWith("restoration")) {
+    const d = await carryOut(a.carry, plan.id);
+    a.write("since");
+    a.named("Second name");
+    writeFileSync(join(a.dataDir, "session-limits.json"), '{ "minutes": 60 }\n');
+    plan = await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] });
+    [before, after] = [later(packages), FORMER];
+  }
+  return { a, plan, before, after };
+}
+
+/**
+ * Runs the command, or the settling, in a program that is killed: at a point, some milliseconds after one ("point +120"),
+ * or that long after its first point. Says which points it passed, and how long it took from the first.
+ */
+function command(a: App, what: string, cut: string | number | null): Promise<{ passed: string[]; ms: number; killed: boolean }> {
+  let began = performance.now();
+  const passed: string[] = [];
+  const later = typeof cut === "string" ? /^(.*) \+(\d+)$/.exec(cut) : null;
+  const child = fork(CUT, [a.folder, a.dataDir, what, ...(typeof cut === "string" && !later ? [cut] : [])], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  let said = "";
+  child.stderr!.on("data", (d) => (said += d));
+  let timer: NodeJS.Timeout | undefined;
+  child.on("message", (point) => {
+    if (!passed.length) began = performance.now();
+    const ms = later ? (point === later[1] ? Number(later[2]) : null) : typeof cut === "number" && !passed.length ? cut : null;
+    if (ms !== null) timer = setTimeout(() => child.kill("SIGKILL"), ms);
+    passed.push(String(point));
+  });
+  return new Promise((done, fail) =>
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0 && cut === null) return fail(new Error(said));
+      // Killed by Windows it ends with 1 and says nothing; with an error it says so.
+      if (said) return fail(new Error(said));
+      done({ passed, ms: performance.now() - began, killed: code !== 0 });
+    }),
+  );
+}
+
+interface Outcome {
+  kind: Kind;
+  cut: string | number;
+  then: string | null;
+  /** What came of starting the application on what was left: nothing started, or on what. */
+  opened: "closed" | "whole" | "MIXED";
+  state: string;
+  end: "before" | "after" | "MIXED";
+  runs: boolean;
+  recoveryMs: number;
+}
+async function cutShort(kind: Kind, cut: string | number, then: string | null, rows = 0): Promise<Outcome | null> {
+  return lab(async (scope) => {
+    const { a, plan, before, after } = await ready(scope, kind, rows);
+    const { killed } = await command(a, plan.id, cut);
+    if (!killed) return null; // it was faster
+    if (!a.history.running()) return null; // killed before it began anything
+    const which = () => {
+      const now = generation(a);
+      return same(now, before) ? "before" : same(now, after) ? "after" : (`MIXED` as const);
+    };
+    let opened: Outcome["opened"] = "closed";
+    if (!(await a.host.running()))
+      await a.host.start().then(
+        () => void (opened = which() === "MIXED" ? "MIXED" : "whole"),
+        () => {},
+      );
+    if (then) await command(a, "recover", then);
+    const began = performance.now();
+    const settled = await recover(a.carry);
+    const state = settled?.state ?? a.history.list(1)[0]!.state;
+    return { kind, cut, then, opened, state, end: which(), runs: (await a.host.running()) !== null, recoveryMs: round(performance.now() - began, 0) };
+  });
+}
+
+/** Does jobs in programs of their own, eight at a time: each has an engine, a Git repository and a ledger. */
+async function pool<T>(jobs: readonly unknown[], at = 8): Promise<T[]> {
+  const out: T[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: at }, async () => {
+      for (let i = next++; i < jobs.length; i = next++) {
+        const child = fork(import.meta.filename, ["job", JSON.stringify(jobs[i])], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+        let said = "";
+        child.stderr!.on("data", (d) => (said += d));
+        let result: T | undefined;
+        child.on("message", (m) => void (result = m as T));
+        await new Promise((done) => child.once("close", done));
+        if (result === undefined) throw new Error(`${JSON.stringify(jobs[i])}: ${said || "no answer"}`);
+        out[i] = result;
+      }
+    }),
+  );
+  return out;
+}
+
+const whole = (all: readonly Outcome[]): Verdict[] => [
+  {
+    what: "whatever was left, no version was ever started on parts that don't belong together",
+    held: all.every((o) => o.opened !== "MIXED"),
+    measured: all.filter((o) => o.opened === "MIXED").map((o) => `${o.kind}, ${o.cut}`),
+  },
+  {
+    what: "after settling it, everything is as before or as approved, never something between",
+    held: all.every((o) => o.end !== "MIXED"),
+    measured: all.filter((o) => o.end === "MIXED").map((o) => `${o.kind}, ${o.cut}, ${o.then}`),
+  },
+  {
+    what: "and the record says which of the two it is, and the application runs",
+    held: all.every((o) => o.runs && (o.end === "after") === (o.state === "done")),
+    measured: all.filter((o) => !o.runs || (o.end === "after") !== (o.state === "done")).map((o) => `${o.kind}, ${o.cut}: ${o.state}, ${o.end}, ${o.runs}`),
+  },
+];
+const summary = (all: readonly Outcome[]) => ({
+  cut: all.length,
+  putBack: all.filter((o) => o.end === "before").length,
+  finished: all.filter((o) => o.end === "after").length,
+  mixed: all.filter((o) => o.end === "MIXED").length,
+  startedInBetween: { refused: all.filter((o) => o.opened === "closed").length, onAWholeOne: all.filter((o) => o.opened === "whole").length },
+  recoveryMs: spread(all.map((o) => o.recoveryMs)),
+});
+
+const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[] }>> = {
+  cuts: async () => {
+    // The points are the ones an uncut run passes. The settling is cut at its own.
+    const points = await pool<{ passed: string[]; ms: number }>(KINDS.map((kind) => ({ do: "points", kind })));
+    const jobs = KINDS.flatMap((kind, i) => points[i]!.passed.map((cut) => ({ do: "cut", kind, cut, then: null as string | null })));
+    const settling = ["back: begun", "back: before it is recorded", "back: done", "back: the gate is open"];
+    for (const kind of KINDS) for (const then of settling) jobs.push({ do: "cut", kind, cut: "code: done", then });
+    for (const then of ["data: a setting is replaced", "data: done", "start: begun", "start: the gate is open"])
+      jobs.push({ do: "cut", kind: "restoration", cut: "data: the ledger is replaced", then });
+    const all = (await pool<Outcome | null>(jobs, 10)).filter((o) => o !== null);
+    return {
+      results: { points: Object.fromEntries(KINDS.map((k, i) => [k, points[i]!.passed.length])), ...summary(all), each: all },
+      verdicts: [
+        ...whole(all),
+        { what: "the command was cut short at every one of its points", held: all.length >= jobs.length - KINDS.length, measured: [all.length, jobs.length] },
+      ],
+    };
+  },
+  random: async () => {
+    const c = chance(41);
+    const rows = 40_000; // about 45 MB
+    const lasts = await pool<{ ms: number }>(KINDS.slice(0, 3).map((kind) => ({ do: "points", kind, rows })), 3);
+    const jobs: Array<{ do: "cut"; kind: Kind; cut: string | number; then: null; rows: number }> = Array.from({ length: 30 }, (_, i) => {
+      const kind = i % 3;
+      return { do: "cut", kind: KINDS[kind]!, cut: round(c.next() * lasts[kind]!.ms, 0), then: null, rows };
+    });
+    // Where the first run of this found a fault: the engine it started is still opening the ledger.
+    for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `start: the gate is open +${40 + 45 * i}`, then: null, rows });
+    const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
+    return {
+      results: { lastsMs: lasts.map((l) => round(l.ms, 0)), tried: jobs.length, ...summary(all), each: all },
+      verdicts: [...whole(all), { what: "enough of them were cut short", held: all.length >= 30, measured: all.length }],
+    };
+  },
+  /** By hand, as deployments were done here: copy ledger.db, switch, start. Going back: copy it back, switch, start. */
+  plain: async () => {
+    const all = await pool<Record<string, unknown>>(
+      ["nothing", "the engine", "the ledger", "the setting", "the version"].flatMap((after) => [0, 1].map((i) => ({ do: "plain", after, i }))),
+      5,
+    );
+    const mixed = all.filter((o) => o.opened === "MIXED");
+    return {
+      results: { each: all, startedOnParts: mixed.length, of: all.length, copiesThatMissRecords: all.filter((o) => Number(o.missing) > 0).length },
+      verdicts: [
+        { what: "by hand, an interrupted restoration does start on parts that don't belong together", held: mixed.length > 0, measured: mixed.length },
+        { what: "and a copy of ledger.db alone misses what was written last", held: all.some((o) => Number(o.missing) > 0), measured: all.map((o) => o.missing) },
+      ],
+    };
+  },
+  loss: () => lab(loss),
+  real: () => lab(real),
+};
+
+/** The same by hand, stopped after one of its steps. Then somebody starts the application. */
+async function plain(after: string): Promise<Record<string, unknown>> {
+  return lab(async (scope) => {
+    const { a, before, after: approved } = await ready(scope, "restoration");
+    const copy = join(a.dataDir, "copy.db");
+    // The copy from before the deployment is the checkpoint's here, so only the way back is by hand.
+    const taken = a.history.checkpoints().at(-1)!;
+    // What a copy of ledger.db alone has of a hundred records written just before.
+    a.ledger((db) => db.exec("PRAGMA wal_autocheckpoint = 0"));
+    const engine = new DatabaseSync(join(a.dataDir, LEDGER));
+    engine.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE IF NOT EXISTS copied (n INTEGER)");
+    for (let i = 0; i < 100; i++) engine.exec(`INSERT INTO copied VALUES (${i})`);
+    copyFileSync(join(a.dataDir, LEDGER), copy);
+    const db = new DatabaseSync(copy);
+    let missing = 100;
+    try {
+      missing = 100 - Number(db.prepare("SELECT count(*) AS n FROM copied").get()!.n);
+    } catch {
+      // the table itself isn't in it
+    }
+    db.close();
+    engine.close();
+    const steps: Array<[string, () => unknown]> = [
+      ["the engine", () => a.host.stop()],
+      ["the ledger", () => copyFileSync(join(taken.folder, LEDGER), join(a.dataDir, LEDGER))],
+      ["the setting", () => copyFileSync(join(taken.folder, "files", "session-limits.json"), join(a.dataDir, "session-limits.json"))],
+      ["the version", () => a.repo.git(["checkout", "-q", "--detach", a.versions.one])],
+    ];
+    if (after !== "nothing")
+      for (const [name, step] of steps) {
+        await step();
+        if (name === after) break;
+      }
+    let opened = "closed";
+    let said: string | null = null;
+    await (async () => {
+      if (!(await a.host.running())) await a.host.start();
+      const now = generation(a);
+      opened = same(now, before) || same(now, approved) ? "whole" : "MIXED";
+      said = JSON.stringify(now);
+    })().catch((error) => (said = (error as Error).message));
+    return { after, missing, opened, said };
+  });
+}
+
+type Column = { name: string; type: string; pk: number };
+/** Values for a table's columns: by their type, the words its rule allows, or the key of a row it refers to. A table whose rules these don't meet stays empty. */
+function fill(db: DatabaseSync, c: Chance, table: string, rows: number, bytes: number, tag: string) {
+  const columns = db.prepare("SELECT name, type, pk FROM pragma_table_info(?)").all(table) as unknown as Column[];
+  const sql = String(db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(table)!.sql);
+  const refers = db.prepare('SELECT "from" AS f, "table" AS parent, "to" AS k FROM pragma_foreign_key_list(?)').all(table) as Array<{ f: string; parent: string; k: string | null }>;
+  if (new Set(refers.map((r) => r.parent)).size < refers.length) return 0; // one of two columns: not made here
+  const keyOf = (parent: string) => String(db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk = 1").get(parent)?.name);
+  const parents = new Map(refers.map((r) => [r.f, db.prepare(`SELECT "${r.k ?? keyOf(r.parent)}" AS k FROM "${r.parent}" LIMIT 5000`).all().map((x) => x.k as string)]));
+  if ([...parents.values()].some((keys) => !keys.length)) return 0;
+  const allowed = new Map(
+    columns.flatMap((x) => {
+      const words = new RegExp(`\\b${x.name}\\s+(?:IS NULL OR ${x.name} )?IN\\s*\\(([^)]*)\\)`, "i").exec(sql)?.[1];
+      return words ? [[x.name, words.split(",").map((w) => (w.trim().startsWith("'") ? w.trim().slice(1, -1) : Number(w)))] as const] : [];
+    }),
+  );
+  const put = db.prepare(`INSERT OR IGNORE INTO "${table}" (${columns.map((x) => `"${x.name}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  let n = 0;
+  for (let i = 0; i < rows; i++) {
+    const values = columns.map((x) => {
+      const key = Number(x.pk) > 0;
+      if (parents.has(x.name)) return c.pick(parents.get(x.name)!);
+      if (allowed.has(x.name)) return c.pick(allowed.get(x.name)!);
+      if (/INT|REAL/i.test(x.type)) return key ? 1_000_000 + i + (tag === "since" ? 500_000 : 0) : 1 + c.whole(3);
+      if (new RegExp(`json_type\\(${x.name}\\)`).test(sql)) return "[]";
+      return `${tag}-${i}-${x.name}${key ? "" : "x".repeat(c.whole(bytes))}`;
+    });
+    try {
+      n += Number(put.run(...values).changes);
+    } catch {
+      return n;
+    }
+    if (i === 30 && !n) return 0; // a rule these values never meet
+  }
+  return n;
+}
+/** Every row of a ledger, by table and key, read and compared here and not by SQLite. */
+function rowsOf(file: string): Map<string, Map<string, string>> {
+  const db = new DatabaseSync(file, { readOnly: true });
+  const out = new Map<string, Map<string, string>>();
+  for (const table of tablesOf(db)) {
+    const keys = (db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk").all(table) as Array<{ name: string }>).map((k) => k.name);
+    const rows = new Map<string, string>();
+    for (const r of db.prepare(`SELECT ${keys.length ? "" : "rowid AS _r, "}* FROM "${table}"`).iterate() as Iterable<Record<string, unknown>>)
+      rows.set(JSON.stringify(keys.length ? keys.map((k) => r[k]) : [r._r]), JSON.stringify(r));
+    out.set(table, rows);
+  }
+  db.close();
+  return out;
+}
+
+async function loss(scope: { after(fn: () => void): void }) {
+  const { openDb } = await import("../../src/db.ts");
+  const at = tempDir(scope, "ac-loss-");
+  const file = (name: string) => join(at, name);
+  openDb(file(LEDGER)).close();
+  const c = chance(7);
+  const db = new DatabaseSync(file(LEDGER), { enableForeignKeyConstraints: false });
+  scope.after(() => db.isOpen && db.close());
+  const triggers = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
+  const quiet = <T>(work: () => T): T => {
+    db.exec("BEGIN");
+    for (const t of triggers) db.exec(`DROP TRIGGER "${t.name}"`);
+    const result = work();
+    for (const t of triggers) db.exec(t.sql);
+    db.exec("COMMIT");
+    return result;
+  };
+  // As the real one is: 130 MB, most of it usage and messages.
+  const large: Record<string, [number, number]> = { events: [300_000, 10], agent_messages: [15_000, 120], audit_log: [60_000, 20], turn_records: [20_000, 60] };
+  const tables = tablesOf(db);
+  const filled = quiet(() => {
+    const out: Record<string, number> = Object.fromEntries(tables.map((t) => [t, 0]));
+    // Three rounds, so what refers to others finds them.
+    for (let round = 0; round < 3; round++)
+      for (const table of tables) if (!out[table]) out[table] = fill(db, c, table, ...(large[table] ?? ([200, 60] as const)), "then");
+    return out;
+  });
+  const made = await measured(() => copyLedger(file(LEDGER), file("then.db")));
+  // What happens afterwards: rows added, changed and deleted, in every table that took some.
+  const did = { added: 0, changed: 0, deleted: 0 };
+  quiet(() => {
+    for (const [table, n] of Object.entries(filled)) {
+      if (!n) continue;
+      const share = Math.max(1, Math.round(n * 0.02));
+      did.added += fill(db, c, table, share, 60, "since");
+      const keys = (db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0").all(table) as Array<{ name: string }>).map((k) => k.name);
+      const refers = db.prepare('SELECT "from" AS f FROM pragma_foreign_key_list(?)').all(table).map((r) => r.f);
+      const text = db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk = 0 AND type LIKE '%TEXT%'").all(table).map((r) => String(r.name));
+      const free = text.find((name) => !refers.includes(name));
+      const some = keys.length ? `("${keys.join('", "')}") IN (SELECT "${keys.join('", "')}" FROM "${table}" ORDER BY random() LIMIT ${share})` : `rowid IN (SELECT rowid FROM "${table}" LIMIT ${share})`;
+      try {
+        if (free) did.changed += Number(db.prepare(`UPDATE OR IGNORE "${table}" SET "${free}" = "${free}" || '!' WHERE ${some}`).run().changes);
+        // Not what others refer to: the real ledger never has a reference that leads nowhere.
+        if (!tables.some((t) => db.prepare('SELECT 1 FROM pragma_foreign_key_list(?) WHERE "table" = ?').get(t, table)))
+          did.deleted += Number(db.prepare(`DELETE FROM "${table}" WHERE ${some}`).run().changes);
+      } catch {
+        // a form that doesn't allow it
+      }
+    }
+  });
+  await copyLedger(file(LEDGER), file("now.db"));
+  const preview = await measured(() => restoredLedger(file("then.db"), file("now.db"), file("to.db")));
+  const said = preview.value.lost;
+  // The truth: the three ledgers, read whole and compared here.
+  const [then, now, to] = [rowsOf(file("then.db")), rowsOf(file("now.db")), rowsOf(file("to.db"))];
+  const truth = new Map<string, [number, number, number]>();
+  const revived: string[] = [];
+  let carriedOver = 0;
+  for (const [table, rows] of now) {
+    const l = truth.get(kindOf(table).what) ?? [0, 0, 0];
+    truth.set(kindOf(table).what, l);
+    const [was, is] = [then.get(table)!, to.get(table)!];
+    if (table !== "team_pause") {
+      for (const [key, row] of rows)
+        if (!is.has(key)) l[0]++;
+        else if (is.get(key) !== row) l[1]++;
+      for (const key of is.keys()) if (!rows.has(key)) l[2]++;
+    }
+    const rule = ruleOf(table);
+    if (rule === "as then") {
+      if ([...was].some(([k, r]) => is.get(k) !== r) || was.size !== is.size) revived.push(`${table}: content isn't the checkpoint's`);
+      continue;
+    }
+    if (table === "team_pause") continue;
+    for (const [key, row] of is) {
+      if (rows.get(key) === row) {
+        if (was.get(key) !== row) carriedOver++;
+        continue;
+      }
+      revived.push(`${table} ${key}`);
+    }
+    if (rule === "stays") for (const key of rows.keys()) if (!is.has(key)) revived.push(`${table} ${key} is missing`);
+  }
+  const right = said.length === [...truth.values()].filter((l) => l.some(Boolean)).length && said.every((l) => same(truth.get(l.what), [l.added, l.changed, l.removed]));
+  const size = (name: string) => round(readFileSync(file(name)).length / 1e6);
+  return {
+    results: {
+      ...{ tables: now.size, tablesWithRows: Object.values(filled).filter(Boolean).length, rows: [...now.values()].reduce((n, t) => n + t.size, 0), megabytes: size("now.db") },
+      ...{ did, said, carriedOver, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
+    },
+    verdicts: [
+      { what: "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them", held: right, measured: Object.fromEntries(truth) },
+      { what: "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's", held: !revived.length, measured: revived.slice(0, 5) },
+      { what: "it was tried on a ledger like the real one", held: size("now.db") > 100 && Object.values(filled).filter(Boolean).length > 100, measured: [size("now.db"), Object.values(filled).filter(Boolean).length] },
+    ],
+  };
+}
+
+/** This repository as it is installed: main, this branch, and the way back, with the real engine. */
+async function real(scope: { after(fn: () => void): void }) {
+  const root = resolve(import.meta.dirname, "../..");
+  // Inside this checkout, in a folder Git ignores, so the programs find its packages.
+  const lab = join(root, "dist", `rollback-${process.pid}`);
+  const [folder, dataDir] = [join(lab, "app"), join(lab, "data")];
+  mkdirSync(dataDir, { recursive: true });
+  scope.after(() => rmSync(lab, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: existsSync(folder) ? folder : root, encoding: "utf8", windowsHide: true }).trim();
+  const [former, next] = [git("rev-parse", "origin/main"), git("rev-parse", "HEAD")];
+  git("clone", "--quiet", "--no-checkout", root, folder);
+  git("switch", "--quiet", "--detach", former);
+  // Nothing of the owner's: another home, another data folder, another port.
+  for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) process.env[name] = join(lab, "home");
+  mkdirSync(join(lab, "home"), { recursive: true });
+  process.env.AGENT_CONNECTOR_DATA = dataDir;
+  process.env.AGENT_CONNECTOR_PORT = String(20_000 + (process.pid % 20_000));
+  const history = new DeploymentHistory(dataDir);
+  const host = new LocalHost(dataDir, folder);
+  scope.after(() => history.close());
+  let approvals = 0;
+  const carry: Carry = {
+    ...{ dataDir, history, host, say: () => {}, settle: "recover" },
+    approve: async (plan) => ({ kind: "approved", request: `lab-${++approvals}`, digest: plan.digest, at: Date.now() }),
+    install: async () => {
+      throw new Error("The packages are the same in both.");
+    },
+  };
+  const ask = { dataDir, folder, by: { kind: "session", session: "claude:lab" }, start: "engine" } as const;
+  try {
+    await host.start("engine");
+    const ledger = <T>(use: (db: DatabaseSync) => T): T => {
+      const db = new DatabaseSync(join(dataDir, LEDGER), { timeout: 5000 });
+      try {
+        return use(db);
+      } finally {
+        db.close();
+      }
+    };
+    const schema = () => ledger((db) => Number(db.prepare("PRAGMA user_version").get()!.user_version));
+    const name = (to?: string) =>
+      ledger((db) => {
+        if (to) db.prepare("INSERT INTO workstreams (id, project, name, position, state, revision, created_at, updated_at) VALUES (?, 'p', ?, (SELECT count(*) FROM workstreams), 'active', 1, 1, 1)").run(to, to);
+        return db.prepare("SELECT name FROM workstreams ORDER BY name").all().map((r) => String(r.name));
+      });
+    name("before");
+    const first = schema();
+    const plan = await measured(() => planDeployment(history, ask, next));
+    const d = await carryOut(carry, plan.value.id);
+    const upgraded = schema();
+    await wait(500);
+    name("since");
+    const back = await measured(() => planRestoration(history, ask, d.id));
+    const r = await carryOut(carry, back.value.id);
+    const down = (x: typeof d) => round((x.downTo ?? 0) - (x.downFrom ?? 0), 0);
+    return {
+      results: {
+        ...{ from: former.slice(0, 8), to: next.slice(0, 8), schemas: [first, upgraded, schema()] },
+        deployment: { state: d.state, detail: d.detail, planMs: round(plan.ms, 0), downMs: down(d), checks: d.checksAfter, blockers: (plan.value.body as PlanBody).blockers },
+        restoration: { state: r.state, detail: r.detail, planMs: round(back.ms, 0), downMs: down(r), checks: r.checksAfter, lost: (back.value.body as PlanBody).lost, blockers: (back.value.body as PlanBody).blockers },
+      },
+      verdicts: [
+        { what: "the real engine of this branch takes main's ledger over, and main's engine runs again on the restored one", held: d.state === "done" && r.state === "done", measured: [d.detail, r.detail] },
+        { what: "the schema went up and came back", held: upgraded > first && schema() === first, measured: [first, upgraded, schema()] },
+        { what: "what was there before is there, and what came after is only in the checkpoint", held: same(name(), ["before"]), measured: name() },
+      ],
+    };
+  } finally {
+    await host.stop();
+  }
+}
+
+if (process.argv[2] === "job") {
+  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string };
+  const done =
+    job.do === "plain"
+      ? await plain(job.after)
+      : job.do === "cut"
+        ? await cutShort(job.kind, job.cut, job.then, job.rows)
+        : await lab(async (scope) => {
+            const { a, plan } = await ready(scope, job.kind, job.rows);
+            return command(a, plan.id, null);
+          });
+  process.send?.(done, undefined, undefined, () => process.disconnect?.());
+} else {
+  const asked = process.argv.slice(2);
+  for (const [name, part] of Object.entries(parts)) {
+    if (asked.length && !asked.includes(name)) continue;
+    const began = performance.now();
+    const { results, verdicts } = await part();
+    console.log(`${name}: ${round((performance.now() - began) / 1000)} s`);
+    report(`rollback-${name}`, results as Record<string, unknown>, verdicts);
+  }
+}

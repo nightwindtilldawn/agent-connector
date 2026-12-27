@@ -9,6 +9,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
+import * as gate from "../src/deployment/gate.ts";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
 import { engineEnvironment } from "./fixtures/engine-environment.ts";
 import { freePort } from "./workbench-client.ts";
@@ -94,6 +95,22 @@ async function until(what: string, ok: () => boolean, ms = 15_000) {
     await new Promise((r) => setTimeout(r, 50));
   }
 }
+
+test("while a deployment isn't finished no engine starts, and it says how to settle it", async () => {
+  const dataDir = join(root, "gate");
+  mkdirSync(dataDir);
+  await gate.close(dataDir, "dp-1 isn't finished. Settle it first:\nnode run.ts recover");
+  const port = await freePort();
+  const kept = engine(dataDir, port);
+  assert.equal(await kept.exited, 1);
+  assert.match(kept.output(), /not started on this data folder: dp-1 isn't finished\. Settle it first:\s+node run\.ts recover/);
+  assert.ok(!existsSync(join(dataDir, "ledger.db")), "the ledger wasn't touched");
+  gate.open(dataDir);
+  const next = engine(dataDir, port);
+  await until("the engine to listen", () => readServerFile(dataDir)?.pid === next.child.pid);
+  next.child.kill();
+  await next.exited;
+});
 
 test("a second engine leaves the running one's server.json alone and reads nothing", async () => {
   const dataDir = join(root, "twice");

@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { copyLedger, inspect, isKey, isSetting, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, shaOf, verifyCheckpoint } from "./checkpoint.ts";
+import { copyLedger, inspect, isKey, isSetting, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, scrap, shaOf, verifyCheckpoint } from "./checkpoint.ts";
 import type { By, Check, Checkpoint, Deployment, DeploymentHistory, Plan, Version } from "./history.ts";
 import { Installation } from "./installation.ts";
 import { fingerprint, kindOf, type Lost, lostBetween, reconcile } from "./reconcile.ts";
@@ -88,7 +88,7 @@ export async function rehearse(
   } catch (error) {
     return { check: { name, ok: false, detail: (error as Error).message }, schema: null, rows: {} };
   } finally {
-    rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await scrap(at);
   }
 }
 
@@ -208,7 +208,7 @@ export async function planRestoration(
       } catch (error) {
         c.blockers.push(`The ledger to go back to can't be made: ${(error as Error).message}`);
       } finally {
-        rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        await scrap(at);
       }
       c.warnings.push(
         "What agents may do, what was approved, spent or paid, and whether a message was sent stays as it is now. Team is paused until you go on.",

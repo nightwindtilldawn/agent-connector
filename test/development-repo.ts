@@ -14,7 +14,15 @@ type Scope = { after(fn: () => void): void };
 export function ending(t: Scope): Scope {
   const ends: Array<() => void> = [];
   t.after(() => {
-    for (const end of ends.reverse()) end();
+    const failed: unknown[] = [];
+    // One that fails doesn't keep the others from ending: a program that goes on holds everybody else's files.
+    for (const end of ends.splice(0).reverse())
+      try {
+        end();
+      } catch (error) {
+        failed.push(error);
+      }
+    if (failed.length) throw failed[0];
   });
   return { after: (fn) => void ends.push(fn) };
 }

@@ -6,6 +6,7 @@ import { fork } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
 import { takeCheckpoint, verifyCheckpoint } from "../src/deployment/checkpoint.ts";
 import * as gate from "../src/deployment/gate.ts";
@@ -342,6 +343,22 @@ async function cut(a: App, plan: string, point: string) {
   await new Promise((done) => child.once("exit", done));
   assert.ok(a.history.running(), "it was cut short");
 }
+
+// Found by killing the command at random moments (experiments/development/rollback.ts): the engine it had started was
+// still opening its ledger. The next command started a second one, which ended at once, and called that a failure.
+test("an engine that a killed command had started, and that is still coming up, is waited for", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  const plan = await planDeployment(a.history, a.ask, a.versions.two);
+  writeFileSync(join(a.dataDir, "slow.txt"), "1500");
+  await cut(a, plan.id, "start: the gate is open");
+  const left = a.host.start();
+  while (!gate.held(a.dataDir)) await wait(10);
+  const settled = (await recover(a.carry))!;
+  await left;
+  assert.deepEqual([settled.state, settled.detail], ["done", null]);
+  assert.equal((await a.host.running())?.pid, a.host.started.at(-2)!.pid, "the first of the two");
+});
 
 for (const [kind, point, expected] of [
   ["deployment", "stop: the engine has ended", "undone"],

@@ -216,6 +216,13 @@ export class DeploymentHistory {
       return { run: id, outside: row };
     });
   }
+  /** The latest start, which is this one's where the engine asks. */
+  lastRun(): { pid: number; folder: string; version: Version; changed: boolean; startedAt: number } | null {
+    const r = this.db.prepare("SELECT * FROM runs ORDER BY started_at DESC, seen_at DESC LIMIT 1").get() as Row | undefined;
+    if (!r) return null;
+    const version = { commit: r.commit_id, tree: r.tree, branch: r.branch, schema: r.schema } as Version;
+    return { pid: Number(r.pid), folder: String(r.folder), version, changed: !!r.changed, startedAt: Number(r.started_at) };
+  }
   /** The engine still runs. This is what an outage nobody recorded is measured by. */
   seen(run: string): void {
     this.db.prepare("UPDATE runs SET seen_at = ? WHERE id = ? AND ended_at IS NULL").run(this.clock(), run);

@@ -10,6 +10,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../app/engine.mjs";
 import type { Carry, Host } from "../src/deployment/carry.ts";
 import { DeploymentHistory, type Plan } from "../src/deployment/history.ts";
+import { answered } from "../src/deployment/host.ts";
 import { type Files, ending, Repo } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -41,13 +42,15 @@ export function openDb(file: string) {
 }
 `;
 const MAIN = `import { createServer } from "node:http";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 const data = process.env.AGENT_CONNECTOR_DATA!;
 const lock = new DatabaseSync(join(data, "engine-lock.sqlite"));
 lock.exec("BEGIN EXCLUSIVE");
+const slow = join(data, "slow.txt"); // how long this one takes to open its ledger
+if (existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, "utf8")));
 const db = openDb(join(data, "ledger.db"));
 const instance = String(Math.random());
 const server = createServer((_, res) => res.end(JSON.stringify({ name: "mini", pid: process.pid, instance })));
@@ -68,6 +71,12 @@ const version = (schema: number, more: Files = {}): Files => ({
 });
 
 export const LOCK2 = '{ "lockfileVersion": 3, "name": "mini", "packages": { "node_modules/x": { "version": "2.0.0" } } }\n';
+
+/** Installs what a version's list of packages says. */
+export async function packagesOf(into: string) {
+  mkdirSync(join(into, "node_modules"), { recursive: true });
+  writeFileSync(join(into, "node_modules", "which.txt"), readFileSync(join(into, "package-lock.json"), "utf8").includes("2.0.0") ? "two" : "one");
+}
 
 /** Starts and ends engines quickly, and knows only its own. */
 export class TestHost implements Host {
@@ -101,12 +110,8 @@ export class TestHost implements Host {
     this.started.push(child);
     let said = "";
     child.stderr!.on("data", (d) => (said += d));
-    for (let i = 0; i < 400; i++) {
-      if (await this.running()) return;
-      if (child.exitCode !== null) throw new Error(/Error: (.+)/.exec(said)?.[1] ?? "The version ended before it answered.");
-      await wait(25);
-    }
-    throw new Error("It didn't answer.");
+    const ended = () => (child.exitCode === null ? null : (/Error: (.+)/.exec(said)?.[1] ?? "The version ended before it answered."));
+    await answered(this.dataDir, ended, 20_000, 25);
   }
 }
 
@@ -166,10 +171,7 @@ export function installed(t: { after(fn: () => void): void }) {
   const carry: Carry = {
     ...{ dataDir, history, host, say: (text) => void said.push(text), settle: "node run.ts recover" },
     approve: async (plan: Plan) => ({ kind: "approved", request: `r${process.pid}-${++request}`, digest: plan.digest, at: Date.now() }),
-    install: async (into) => {
-      mkdirSync(join(into, "node_modules"), { recursive: true });
-      writeFileSync(join(into, "node_modules", "which.txt"), readFileSync(join(into, "package-lock.json"), "utf8").includes("2.0.0") ? "two" : "one");
-    },
+    install: packagesOf,
   };
   return {
     ...{ scope, repo, folder, dataDir, versions, host, history, ledger, carry, said },

@@ -1,0 +1,170 @@
+{
+  "experiment": "rollback-loss",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them",
+      "held": true,
+      "measured": {
+        "Permissions of agents": [
+          14,
+          0,
+          0
+        ],
+        "Messages between agents": [
+          300,
+          0,
+          0
+        ],
+        "Audit record": [
+          0,
+          0,
+          0
+        ],
+        "Billing records": [
+          0,
+          0,
+          0
+        ],
+        "Branches and checks": [
+          11,
+          0,
+          0
+        ],
+        "Sessions, turns and usage": [
+          5944,
+          5900,
+          6027
+        ],
+        "Workstreams": [
+          51,
+          26,
+          30
+        ],
+        "Shared Memory": [
+          32,
+          0,
+          0
+        ],
+        "Settings and other records": [
+          7,
+          6,
+          7
+        ],
+        "Approvals of operations": [
+          0,
+          0,
+          0
+        ],
+        "Team runs": [
+          99,
+          0,
+          0
+        ],
+        "Tasks, claims and reviews": [
+          31,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "what": "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it was tried on a ledger like the real one",
+      "held": true,
+      "measured": [
+        120.8,
+        115
+      ]
+    }
+  ],
+  "results": {
+    "tables": 153,
+    "tablesWithRows": 115,
+    "rows": 401390,
+    "megabytes": 120.8,
+    "did": {
+      "added": 7922,
+      "changed": 7905,
+      "deleted": 8006
+    },
+    "said": [
+      {
+        "what": "Messages between agents",
+        "added": 300,
+        "changed": 0,
+        "removed": 0,
+        "again": false
+      },
+      {
+        "what": "Team runs",
+        "added": 99,
+        "changed": 0,
+        "removed": 0,
+        "again": false
+      },
+      {
+        "what": "Workstreams",
+        "added": 51,
+        "changed": 26,
+        "removed": 30,
+        "again": false
+      },
+      {
+        "what": "Shared Memory",
+        "added": 32,
+        "changed": 0,
+        "removed": 0,
+        "again": false
+      },
+      {
+        "what": "Tasks, claims and reviews",
+        "added": 31,
+        "changed": 0,
+        "removed": 0,
+        "again": false
+      },
+      {
+        "what": "Permissions of agents",
+        "added": 14,
+        "changed": 0,
+        "removed": 0,
+        "again": false
+      },
+      {
+        "what": "Settings and other records",
+        "added": 7,
+        "changed": 6,
+        "removed": 7,
+        "again": false
+      },
+      {
+        "what": "Sessions, turns and usage",
+        "added": 5944,
+        "changed": 5900,
+        "removed": 6027,
+        "again": true
+      },
+      {
+        "what": "Branches and checks",
+        "added": 11,
+        "changed": 0,
+        "removed": 0,
+        "again": true
+      }
+    ],
+    "carriedOver": 2901,
+    "checkpointMs": 366,
+    "previewMs": 3714,
+    "longestPauseMs": 16.2
+  }
+}

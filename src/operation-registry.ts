@@ -28,6 +28,8 @@ export interface Operation {
   binds: Readonly<Record<string, { label: string; length: 40 | 64 }>>;
   /** The most uses one request may name. */
   maxUses: number;
+  /** The things it names have to be known to the engine itself (src/operations.ts, `Vouch`). */
+  vouched?: true;
   use(name: string): UseRule | null;
 }
 
@@ -66,7 +68,30 @@ const probeMs = (probe: string) => (probe === "context.deletion" ? 40 : 20) * MI
 const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 const BILLING = "Included subscription usage only. Paid usage and purchased credits are refused.";
 
+/** One plan of src/deployment/, which the engine finds in the deployment history itself, carried out once. */
+const planned = (kind: string, title: string, summary: string, label: string): Operation => ({
+  title,
+  summary,
+  billing: "No model runs, and nothing is spent.",
+  binds: { revision: { label: "Version", length: 40 }, tree: { label: "Its files", length: 40 }, plan: { label: "Plan", length: 64 } },
+  maxUses: 1,
+  vouched: true,
+  use: (name) => (new RegExp(`^${kind}\\.${UUID}$`).test(name) ? { steps: [kind], ms: 5 * MINUTE, label } : null),
+});
+
 export const OPERATIONS: Readonly<Record<string, Operation>> = Object.freeze({
+  deployment: planned(
+    "deployment",
+    "Move Agent Connector to another version",
+    "Stops the engine, makes a checkpoint, installs the version and starts it again.",
+    "The plan shown here, once",
+  ),
+  restoration: planned(
+    "restoration",
+    "Take Agent Connector back to an earlier version",
+    "Stops the engine, makes a checkpoint of everything as it is now, and goes back to what the plan says.",
+    "The plan shown here, once",
+  ),
   "r1-execution": {
     title: "Experiment R1: formal run",
     summary: "Runs genuine agents on the sealed cases. Each use runs once, ever.",

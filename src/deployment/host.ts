@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../../app/engine.mjs";
 import type { Host } from "./carry.ts";
+import { held } from "./gate.ts";
 import type { Authorization, Plan } from "./history.ts";
 import type { PlanBody } from "./plan.ts";
 
@@ -32,6 +33,20 @@ function parentOf(pid: number): Promise<{ pid: number; command: string } | null>
   );
 }
 const isApp = (command: string | null) => /electron/i.test(command ?? "") && /app[\\/]main\.mjs/i.test(command ?? "");
+
+/**
+ * Waits until an engine answers for the data folder. `ended` says why the one that was started is gone, or null while it
+ * isn't. Where another has the folder already, such as one that a command started before it was killed, the new one ends
+ * at once, and it is the other that is waited for.
+ */
+export async function answered(dataDir: string, ended: () => string | null, forMs = START_MS, everyMs = 100): Promise<void> {
+  for (const end = Date.now() + forMs; Date.now() < end; await wait(everyMs)) {
+    if (await runningEngine(dataDir)) return;
+    const why = ended();
+    if (why && !held(dataDir)) throw new Error(why);
+  }
+  throw new Error(`The version didn't answer within ${forMs / 1000} s.`);
+}
 
 export class LocalHost implements Host {
   private readonly dataDir: string;
@@ -65,12 +80,8 @@ export class LocalHost implements Host {
     child.on("exit", (code) => (ended = code));
     child.on("error", () => (ended = -1));
     child.unref();
-    for (const end = Date.now() + START_MS; Date.now() < end; await wait(100)) {
-      if (await this.running()) return;
-      if (ended !== undefined && (how === "engine" || ended !== 0))
-        throw new Error("The version ended before it answered. Its log is engine.log in the data folder.");
-    }
-    throw new Error(`The version didn't answer within ${START_MS / 1000} s.`);
+    const gone = "The version ended before it answered. Its log is engine.log in the data folder.";
+    await answered(this.dataDir, () => (ended !== undefined && (how === "engine" || ended !== 0) ? gone : null));
   }
 }
 

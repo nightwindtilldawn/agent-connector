@@ -2,7 +2,7 @@
 // it: a permission that was taken back, an approval that was used, a message that was sent. Were it put in place as it
 // is, all of that would be so again. So before anything can open it, those records are made what they are now:
 //
-//   stays     Spent, taken away, paid, or on record. The present rows, with those added since.
+//   stays     Spent, taken away, paid, or on record. The present rows, all of them and no others.
 //   as now    Grants, and what waits to be sent or done. Only what was there then and is still there now, in its present
 //             state. What was given since isn't added, and what was taken back since is gone.
 //   as then   Everything else is content, and comes from the checkpoint.
@@ -96,8 +96,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
 function settle(db: DatabaseSync, table: string, rule: Rule): number {
   const t = quote(table);
   const { rowid, both, rest, same } = shape(db, table, "present");
-  let n = 0;
-  if (rule === "as now") n += Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
+  let n = Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
   if (rest.length) {
     const differs = rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ");
     const theirs = both.map((c) => `b.${c}`).join(", ");

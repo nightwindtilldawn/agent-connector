@@ -40,6 +40,11 @@ import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { GRANT_SWEEP_MS } from "./messaging/grants.ts";
 import { prunePlanReports } from "./plan-reports.ts";
 import { logOnce } from "./log-once.ts";
+import { type RecordedRun, recordRun, SEEN_MS } from "./deployment/engine.ts";
+import { closed } from "./deployment/gate.ts";
+import { DeploymentsPage } from "./deployment/page.ts";
+import { PASS_MS } from "./development/development.ts";
+import { tidyDevelopment } from "./development/schema.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 import { workbenchReadDeployment } from "./knowledge/claude-read-deployment.ts";
@@ -63,6 +68,12 @@ endpoint.on("error", (error: NodeJS.ErrnoException) => {
 endpoint.listen(config.port, "127.0.0.1");
 await once(endpoint, "listening");
 mkdirSync(config.dataDir, { recursive: true });
+// A deployment or a restoration that isn't finished: what is in the folder may not belong together (src/deployment/gate.ts).
+const shut = closed(config.dataDir);
+if (shut) {
+  console.error(shut);
+  process.exit(1);
+}
 const directoryLock = new DatabaseSync(join(config.dataDir, "engine-lock.sqlite"));
 try {
   directoryLock.exec("BEGIN EXCLUSIVE");
@@ -111,7 +122,9 @@ const parts = composeEngine({
     }),
   reads: () => reads,
 });
-const { db, engine, integrations, access, tools, messenger, workstreams, teamWakes, registry } = parts;
+const { db, engine, integrations, access, tools, messenger, workstreams, teamWakes, registry, development } = parts;
+/** This run in the deployment history, once it is recorded. */
+const deployments: { run?: RecordedRun } = {};
 const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 setInterval(() => {
@@ -154,6 +167,7 @@ const server = startServer({
   nativeReleases,
   boundServer: endpoint,
   externalShutdown: true,
+  deployments: new DeploymentsPage(() => deployments.run, config.dataDir, resolve(import.meta.dirname, "..")),
   startClaudeReads: deployment ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access, deployment })) : undefined,
   requests,
   webDir,
@@ -176,6 +190,7 @@ installEngineShutdown(server, () =>
   drainEngineTasks(
     () => stopDiagnostics?.(),
     () => reads?.shutdown(),
+    () => development.close(),
     async () => {
       for (const releases of nativeReleases) releases.stopStarting?.();
       await Promise.all([...launchers.map((launcher) => launcher.shutdown()), ...nativeReleases.map((releases) => releases.active()?.shutdown())]);
@@ -214,6 +229,8 @@ function begin() {
       const plans = prunePlanReports(db);
       if (plans) console.log(`[plans] retention: ${plans} old published plan(s) removed`);
       const kept = messenger.retain();
+      const settled = tidyDevelopment(db, Date.now());
+      if (settled) console.log(`[development] retention: ${settled} record(s) settled long ago removed`);
       if (kept.cleared || kept.removed) console.log(`[messages] retention: text cleared from ${kept.cleared}, ${kept.removed} old message(s) removed`);
     } catch (error: any) {
       console.error(`[ledger] couldn't tidy: ${error?.message ?? error}`);
@@ -271,6 +288,21 @@ function begin() {
     followPulls();
     wake();
   }, 3000).unref();
+  // Development coordination: with no project that has it on, a pass is one read and nothing else. What an earlier run
+  // left unfinished is settled first.
+  const coordinate = () => void development.pass().catch((error) => logOnce("development:pass", "[development] a pass failed", error));
+  void development
+    .recover()
+    .catch((error) => logOnce("development:recover", "[development] couldn't settle what an earlier run left", error))
+    .then(coordinate);
+  setInterval(coordinate, PASS_MS).unref();
+  // Which version runs, and since when: it has the ledger and answers by now.
+  void recordRun(config.dataDir, resolve(import.meta.dirname, "..")).then((run) => {
+    deployments.run = run;
+    setInterval(run.seen, SEEN_MS).unref();
+    process.once("exit", run.stopped);
+    engine.emit("change");
+  });
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();
   const readAntigravity = () => {

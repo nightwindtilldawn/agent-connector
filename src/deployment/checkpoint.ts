@@ -4,6 +4,7 @@
 // Nothing here ever deletes a checkpoint or writes to what it copies.
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
@@ -23,6 +24,12 @@ export const LEFT_OUT: Readonly<Record<string, string>> = {
   development: "Trial merges and integrations. They can be made again.",
   backups: "The checkpoints themselves.",
 };
+
+/**
+ * Removes something that was only prepared. Windows keeps a file while a program still reads it, a virus scanner too:
+ * then it is left behind, which costs room and nothing else. Not `rmSync`: on Windows it gives up without waiting.
+ */
+export const scrap = (path: string) => rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => {});
 
 export interface Manifest {
   format: 1;

@@ -21,6 +21,21 @@ export function closed(dataDir: string): string | null {
   return said.startsWith(BEGINS) ? said.trim() : null;
 }
 
+/** Whether an engine has the folder, also one that is still coming up and answers nobody yet. */
+export function held(dataDir: string): boolean {
+  const file = join(dataDir, LOCK_FILE);
+  if (!existsSync(file)) return false;
+  const lock = new DatabaseSync(file);
+  try {
+    lock.exec("BEGIN EXCLUSIVE; ROLLBACK");
+    return false;
+  } catch (error) {
+    return (error as { errcode?: number }).errcode === BUSY;
+  } finally {
+    lock.close();
+  }
+}
+
 /** Closes it. An engine that still runs has the lock: this waits for it a moment, and then throws. */
 export async function close(dataDir: string, why: string): Promise<void> {
   const file = join(dataDir, LOCK_FILE);

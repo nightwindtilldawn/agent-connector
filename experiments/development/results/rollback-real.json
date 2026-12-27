@@ -1,0 +1,118 @@
+{
+  "experiment": "rollback-real",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the real engine of this branch takes main's ledger over, and main's engine runs again on the restored one",
+      "held": true,
+      "measured": [
+        null,
+        null
+      ]
+    },
+    {
+      "what": "the schema went up and came back",
+      "held": true,
+      "measured": [
+        50,
+        52,
+        50
+      ]
+    },
+    {
+      "what": "what was there before is there, and what came after is only in the checkpoint",
+      "held": true,
+      "measured": [
+        "before"
+      ]
+    }
+  ],
+  "results": {
+    "from": "6088a30c",
+    "to": "9db65c21",
+    "schemas": [
+      50,
+      52,
+      50
+    ],
+    "deployment": {
+      "state": "done",
+      "detail": null,
+      "planMs": 3405,
+      "downMs": 3140,
+      "checks": [
+        {
+          "name": "The engine answers",
+          "ok": true,
+          "detail": "Process 31908."
+        },
+        {
+          "name": "The approved version is installed",
+          "ok": true,
+          "detail": "9db65c21."
+        },
+        {
+          "name": "The ledger has the schema that was planned",
+          "ok": true,
+          "detail": "Schema 52."
+        },
+        {
+          "name": "The ledger is whole and no record is gone",
+          "ok": true,
+          "detail": "153 tables."
+        }
+      ],
+      "blockers": []
+    },
+    "restoration": {
+      "state": "done",
+      "detail": null,
+      "planMs": 1852,
+      "downMs": 2541,
+      "checks": [
+        {
+          "name": "The engine answers",
+          "ok": true,
+          "detail": "Process 47304."
+        },
+        {
+          "name": "The approved version is installed",
+          "ok": true,
+          "detail": "6088a30c."
+        },
+        {
+          "name": "The ledger has the schema that was planned",
+          "ok": true,
+          "detail": "Schema 50."
+        },
+        {
+          "name": "The ledger is whole and no record is gone",
+          "ok": true,
+          "detail": "142 tables."
+        }
+      ],
+      "lost": [
+        {
+          "what": "Settings and other records",
+          "added": 0,
+          "changed": 4,
+          "removed": 0,
+          "again": false
+        },
+        {
+          "what": "Workstreams",
+          "added": 1,
+          "changed": 0,
+          "removed": 0,
+          "again": false
+        }
+      ],
+      "blockers": []
+    }
+  }
+}

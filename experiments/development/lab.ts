@@ -19,7 +19,13 @@ export async function lab<T>(run: (scope: { after(fn: () => void): void }) => Pr
     console.error(error); // said first: other parts of it may still hold what is removed now, and that fails too
     throw error;
   } finally {
-    for (const end of ends) end();
+    for (const end of ends)
+      try {
+        end();
+      } catch (error) {
+        // A folder that Windows still holds doesn't change what was measured. It is named, so it can be removed.
+        console.error(`Left behind: ${(error as Error).message}`);
+      }
   }
 }
 
