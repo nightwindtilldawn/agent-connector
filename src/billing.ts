@@ -8,6 +8,7 @@ import type { AgentIntegration, ReplyReceipt } from "./messaging/integration.ts"
 import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
+import { BillingRequests, requireSync } from "./billing-requests.ts";
 
 // Only the trusted adapter supplies proof. Its maximum must cover the entire
 // operation (including retries and fallback), never a plan window or balance.
@@ -16,6 +17,8 @@ type Paid = { source: PaidSource; currency: "USD"; enforcedMaximumCents?: number
 export type BillingProof = Proof | Paid;
 export interface BillingCapability {
   provider?: string;
+  /** Trusted API gateway. Each attempt also needs its own committed hold. */
+  requestMetered?: true;
   note?: string;
   /** A restriction, never proof. These routes cannot submit remote or billed requests. */
   localOnly?: true;
@@ -87,6 +90,9 @@ interface Row {
   revision: number;
   settings: string;
 }
+// More than one gateway can use the same Engine connection. Installing another
+// guard on that connection must not recover or cancel a live prompt a second time.
+const requestMonitors = new WeakMap<Db, Set<string>>();
 interface Task {
   id: string;
   provider: string;
@@ -99,14 +105,17 @@ interface Task {
   estimate: number;
   stopping: number;
   month: string;
+  request_metered: number;
 }
 
 export class Billing {
+  readonly requests: BillingRequests;
   private readonly db: Db;
   private readonly audit: AuditLog;
   constructor(db: Db) {
     this.db = db;
     this.audit = new AuditLog(db);
+    this.requests = new BillingRequests(db, (provider, period) => ({ rule: this.effective(provider), ...this.totals(provider, period) }));
   }
   private atomic<T>(fn: () => T): T {
     return writeTransaction(this.db, fn);
@@ -377,10 +386,21 @@ export class Billing {
       return this.decision(id, op, mode, "unknown", unknown);
     });
   }
-  private reserve(provider: string, integration: string, op: Operation, id: string, p: Paid, meter: Meter | undefined, start: Reading | undefined) {
+  private reserve(
+    provider: string,
+    integration: string,
+    op: Operation,
+    id: string,
+    p: Paid,
+    meter: Meter | undefined,
+    start: Reading | undefined,
+    requestMetered: boolean,
+  ) {
+    if (requestMetered) requireSync(this.db);
     return this.atomic(() => {
       const r = this.effective(provider);
       const decide = (reason?: string, detail?: string) => this.decision(provider, op, r.mode, p.source, reason, detail);
+      if (requestMetered && (p.source !== "api" || r.mode !== "monitored" || r.sources.length !== 1)) return decide(unknown);
       if ((r.mode !== "strict" && r.mode !== "monitored") || !r.sources.includes(p.source))
         return decide("This paid source is not authorized in Usage & Billing.");
       if (
@@ -412,28 +432,44 @@ export class Billing {
       if (!strict && totals.charged + totals.estimated >= threshold(r.monthlyCents, r.stopPercent)) return decide("Monthly stopping threshold reached.");
       const stop = strict ? amount : threshold(amount, r.stopPercent);
       this.db
-        .prepare(`INSERT INTO billing_tasks (id,provider,integration,source,month,mode,reserved,stop_at,opened,observed)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`)
-        .run(id, provider, integration, p.source, period, r.mode, amount, stop, start.at, start.at);
+        .prepare(`INSERT INTO billing_tasks (id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,request_metered)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, provider, integration, p.source, period, r.mode, amount, stop, start.at, start.at, Number(requestMetered));
       return decide(undefined, id + " reserved USD cents=" + amount);
     });
   }
-  private observe(id: string, sample?: Reading): "continue" | "stop" | "done" {
+  private observe(id: string, sample?: Reading, beforeRead?: ReturnType<BillingRequests["snapshot"]>): "continue" | "stop" | "done" {
     return this.atomic(() => {
       const t = this.db.prepare("SELECT * FROM billing_tasks WHERE id=? AND charged IS NULL").get(id) as Task | undefined;
       if (!t) return "done";
       const audit = (result: string, reason: string) => this.audit.record(system, "billing-meter", t.provider, result, id + " / " + t.source + " / " + reason);
       // A final, task-bound receipt supersedes estimates, even following a
       // cancellation or overshoot. No message acknowledgement can release funds.
-      if (sample?.kind === "actual" && sample.at >= t.opened) {
+      // Take the finality decision under the same write lock as admission. A charge read before
+      // a helper was admitted (even if it has since reported) cannot cover the new request set.
+      // A cached final with the same millisecond as a new admission cannot establish ordering.
+      const rows = t.request_metered ? this.requests.snapshot(id) : undefined;
+      if (rows) requireSync(this.db);
+      if (
+        sample?.kind === "actual" &&
+        sample.at >= t.opened &&
+        (!rows || (!rows.pending && beforeRead?.pending === 0 && rows.requests === beforeRead.requests && (rows.latest === null || sample.at > rows.latest)))
+      ) {
         this.db.prepare("UPDATE billing_tasks SET charged=?,observed=? WHERE id=? AND charged IS NULL").run(sample.cents, sample.at, id);
         audit(sample.cents > t.reserved ? "overspent" : "settled", "actual USD cents=" + sample.cents);
         return "done";
       }
       // A stop request can fail. Keep accounting until a definitive receipt,
       // even when the provider continues generating after cancellation.
-      const usableEstimate = sample?.kind === "estimate" && sample.at >= t.observed && sample.cents >= t.estimate && fresh(sample.at);
-      if (usableEstimate) this.db.prepare("UPDATE billing_tasks SET estimate=?,observed=? WHERE id=?").run(sample.cents, sample.at, id);
+      // Only request reports advance a gateway estimate. An earlier poll can be overtaken by a
+      // report, and a fresh poll must never refresh an old hold or erase a later observation.
+      const usableEstimate =
+        sample?.kind === "estimate" &&
+        fresh(sample.at) &&
+        (rows
+          ? beforeRead && sample.cents >= beforeRead.reported && sample.cents <= t.estimate && (rows.oldest === null || fresh(rows.oldest))
+          : sample.at >= t.observed && sample.cents >= t.estimate);
+      if (usableEstimate && !rows) this.db.prepare("UPDATE billing_tasks SET estimate=?,observed=? WHERE id=?").run(sample.cents, sample.at, id);
       if (t.stopping) return "stop";
       let reason: string | undefined;
       if (!usableEstimate || !fresh(t.observed)) reason = "unreliable usage";
@@ -441,7 +477,7 @@ export class Billing {
         const r = this.effective(t.provider),
           totals = this.totals(t.provider, t.month);
         if (month() !== t.month) reason = "month ended";
-        else if (sample.cents >= t.stop_at) reason = "task threshold";
+        else if ((rows ? t.estimate : sample.cents) >= t.stop_at) reason = "task threshold";
         else if (t.mode === "monitored" && totals.charged + totals.estimated >= threshold(r.monthlyCents, r.stopPercent)) reason = "monthly threshold";
       }
       if (!reason) return "continue";
@@ -450,9 +486,33 @@ export class Billing {
       return "stop";
     });
   }
-  private monitor(meter: Meter, id: string, source: PaidSource, provider: string, recover = false) {
+  private monitor(meter: Meter, id: string, source: PaidSource, provider: string, requestMetered: boolean, recover = false) {
     const log = (result: string) => this.audit.record(system, "billing-cancel", provider, result, id);
-    return watch(meter, id, source, (s) => this.observe(id, s), log, recover);
+    if (!requestMetered) return watch(meter, id, source, (s) => this.observe(id, s), log, recover);
+    const active = requestMonitors.get(this.db) ?? new Set<string>();
+    requestMonitors.set(this.db, active);
+    active.add(id);
+    let beforeRead: ReturnType<BillingRequests["snapshot"]> | undefined;
+    const bound: Meter = {
+      sources: meter.sources,
+      cancel: (task) => meter.cancel(task),
+      read: (task, signal) => {
+        beforeRead = this.requests.snapshot(task);
+        return meter.read(task, signal);
+      },
+    };
+    return watch(
+      bound,
+      id,
+      source,
+      (s) => {
+        const action = this.observe(id, s, beforeRead);
+        if (action === "done") active.delete(id);
+        return action;
+      },
+      log,
+      recover,
+    );
   }
   /**
    * `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look.
@@ -466,15 +526,19 @@ export class Billing {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
+    const requestMetered = i.billing?.requestMetered === true;
+    if (requestMetered && (localOnly || i.billing?.providerManaged)) throw Error("Request metering requires a dedicated API route.");
     if (localOnly && (i.billing?.providerManaged || i.billing?.meter)) throw Error("Local-only routes cannot declare a paid transport.");
     const meter = i.billing?.meter;
     // Only one workbench owns a ledger. A restarted engine never resumes a turn.
     if (usable(meter)) {
-      const pending = this.db.prepare("SELECT id,source FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL").all(i.id, provider) as Pick<
-        Task,
-        "id" | "source"
-      >[];
-      for (const t of pending) this.monitor(meter, t.id, t.source, provider, true);
+      const pending = this.db
+        .prepare("SELECT id,source,request_metered FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL")
+        .all(i.id, provider) as Pick<Task, "id" | "source" | "request_metered">[];
+      for (const t of pending) {
+        if (t.request_metered && (!requestMetered || requestMonitors.get(this.db)?.has(t.id))) continue;
+        this.monitor(meter, t.id, t.source, provider, !!t.request_metered, true);
+      }
     }
     // `last.lastLook` is the caller's final check. It is asked after everything this guard waits for and before the
     // guard reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
@@ -513,6 +577,7 @@ export class Billing {
         /* fail closed */
       }
       if (localOnly && proof?.source !== "local") proof = undefined;
+      if (requestMetered && proof?.source !== "api") proof = undefined;
       if (!proof || !paid(proof.source)) {
         const first = before(session);
         if (first) await first;
@@ -536,12 +601,12 @@ export class Billing {
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
-        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start);
+        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start, requestMetered);
       } catch {
         return deny(unavailable);
       }
       if (reason || !meter) return deny(reason ?? unknown);
-      const stop = this.monitor(meter, id, source, provider);
+      const stop = this.monitor(meter, id, source, provider, requestMetered);
       try {
         const result = await dispatch(id);
         if (result && typeof result === "object" && ("error" in result || ("state" in result && result.state !== "queued"))) stop();

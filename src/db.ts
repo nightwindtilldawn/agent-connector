@@ -48,6 +48,8 @@ export function openDb(file: string, migrations?: Migration[]): Db {
 function initialize(db: Db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
+    -- The Engine acknowledges billing holds only after a synced WAL commit.
+    PRAGMA synchronous = FULL;
     -- Checkpoint at about 1 MB instead of SQLite's 1,000 pages (about 4 MB), and cut the log back to
     -- 1 MB when it restarts. Both are needed: the size limit alone leaves the log at 2-4 MB.
     PRAGMA wal_autocheckpoint = ${JOURNAL_LIMIT / PAGE_SIZE};

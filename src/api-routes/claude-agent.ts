@@ -27,26 +27,42 @@ const tokens = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_00
 // request. Neither these prices nor this model describe a provider offering.
 const sampleCents = (input: number, output: number) => Math.ceil((input + 2 * output) / 100);
 
-export function sendSample(gateway: PromptGateway, attempt: string, input: SampleRequest, transport: SampleTransport) {
+export function quoteSample(attempt: string, input: SampleRequest) {
   const request = Object.freeze({ ...input });
-  if (Object.keys(request).length !== 3 || request.model !== "sample" || !tokens(request.input) || !tokens(request.maxOutput) || !request.maxOutput) {
+  if (Object.keys(request).length !== 3 || request.model !== "sample" || !tokens(request.input) || !tokens(request.maxOutput) || !request.maxOutput) return;
+  const identity = JSON.stringify([attempt, request.model, request.input, request.maxOutput]);
+  return { request, identity, ceiling: sampleCents(request.input, request.maxOutput) };
+}
+
+export function sendSample(
+  gateway: PromptGateway,
+  attempt: string,
+  input: SampleRequest,
+  transport: SampleTransport,
+  record?: (cents: number, evidence: string) => void,
+) {
+  const quote = quoteSample(attempt, input);
+  if (!quote) {
     gateway.stop("The gateway cannot price this request.");
     return "blocked";
   }
-  const key = JSON.stringify([attempt, request.model, request.input, request.maxOutput]);
+  const { request, identity, ceiling } = quote;
   return gateway.forward(
     attempt,
-    sampleCents(request.input, request.maxOutput),
+    ceiling,
     (report) => {
       transport(request, (usage) => {
         const observed = { ...usage };
         if (Object.keys(observed).length !== 2 || !tokens(observed.input) || !tokens(observed.output)) return report(Number.NaN);
-        const result = report(sampleCents(observed.input, observed.output), JSON.stringify([observed.input, observed.output]));
+        const cents = sampleCents(observed.input, observed.output);
+        const evidence = JSON.stringify([observed.input, observed.output]);
+        const result = report(cents, evidence);
+        record?.(cents, evidence);
         if (observed.input > request.input || observed.output > request.maxOutput) gateway.stop("Usage exceeded the request limits.");
         return result;
       });
     },
-    key,
+    identity,
   );
 }
 
