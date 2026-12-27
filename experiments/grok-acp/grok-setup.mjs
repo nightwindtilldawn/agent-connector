@@ -154,7 +154,13 @@ async function review() {
   if (asked.includes("team")) KINDS.team = {
     title: "TEAM",
     what: "Approved agents can start billable turns. Project leaders can see this session. Team tools can read tasks, propose plans, organize sessions, assign, claim and review work, and request workers under existing grants. Startup permission is separate. No shell, file editing or memory tools.",
-    offline: { ...KINDS.collaboration.offline, collaboration: "grok-team.test.ts: Team tools and role checks" },
+    offline: {
+      create: T + ": Team desktop restart opens one fresh session",
+      message: T + ": Team peer turn reaches an approved task call",
+      cancel: T + ": Stop cancels a Team task call waiting for approval",
+      cleanup: T + ": Team review withdrawn, then closed and unregistered",
+      collaboration: "team-plans.test.ts: Grok Team roles, grok-team.test.ts: frames",
+    },
   };
   await reviewSitting({
     client: "Grok Build",

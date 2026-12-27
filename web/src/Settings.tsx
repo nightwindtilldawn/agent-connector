@@ -974,7 +974,7 @@ function NativeReleasePicker({
   const chosen = choices.find((c) => c.id === (selected ?? (draft?.revision === revision ? draft.id : undefined)));
   const available = !releases.error && choices.some(ready);
   async function apply(id: string | null) {
-    if (busy || (id !== null && (!chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
+    if (busy || (id !== null && (mismatch || !chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
     setBusy(true);
     setFailure("");
     try {
@@ -997,6 +997,8 @@ function NativeReleasePicker({
   const teamReady = choices.some((c) => c.mode === "team" && ready(c));
   const activeTeam = launcher?.native?.mode === "team";
   const enabled = !!startup?.enabled;
+  const target = choices.find((c) => c.id === startup?.target);
+  const mismatch = enabled && chosen?.id !== startup?.target;
   const toggleStartup = async () => {
     if (!startup || busy) return;
     setFailure("");
@@ -1028,6 +1030,19 @@ function NativeReleasePicker({
             result in <code>{releases.catalog ?? "native-releases.json"}</code>. Restart the engine to load qualified releases.
           </CardHelp>
         )}
+        {enabled && !selected && (
+          <Notice tone="info">
+            Automatic startup is set for{" "}
+            {target ? (
+              <bdi>
+                {releaseLabel(target)} · {target.account} · {target.tenant} · {target.workspace}
+              </bdi>
+            ) : (
+              "an unavailable release"
+            )}
+            . Turn it off before choosing another release.
+          </Notice>
+        )}
         {selected === null && choices.length > 0 && (
           <Select
             label={hasModes ? "Session, release and model" : "Release and model"}
@@ -1039,7 +1054,7 @@ function NativeReleasePicker({
             {choices
               .filter((c) => !startup || ready(c))
               .map((c) => (
-                <option key={c.id} value={c.id} disabled={!ready(c)}>
+                <option key={c.id} value={c.id} disabled={!ready(c) || (enabled && c.id !== startup?.target)}>
                   {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
                   {ready(c) ? "" : " (unavailable)"}
                 </option>
@@ -1102,7 +1117,7 @@ function NativeReleasePicker({
             />
           ) : (
             available && (
-              <Button busy={busy} disabled={!chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
+              <Button busy={busy} disabled={mismatch || !chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
                 Select release
               </Button>
             )

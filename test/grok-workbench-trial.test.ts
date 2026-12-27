@@ -811,7 +811,10 @@ async function peerSession(t: TestContext, text: string, kind: "team" | "collabo
 
 test("Team: a live approved task call uses the corroborated Grok relay, with no implicit role", windows, async (t) => {
   const f = await peerSession(t, "Check project tasks. fixture:list-tasks", "team");
-  assert.equal(f.route.teamOverview, "team-session");
+  const shows = f.route.teamOverview;
+  assert.ok(typeof shows === "function");
+  assert.ok(shows(f.id));
+  assert.equal(shows("older-session"), false);
   assert.equal(f.route.workbench?.desktopOnly, true);
   assert.ok(f.route.tools?.includes("propose_plan"));
   assert.ok(f.route.tools?.includes("review_task"));
@@ -836,6 +839,7 @@ test("Team: a live approved task call uses the corroborated Grok relay, with no 
   assert.deepEqual(f.listed, [f.id]);
   assert.equal(f.db.prepare("select count(*) n from work_designations").get()!.n, 0);
   f.qualify("collaboration", false);
+  assert.equal(shows(f.id), false);
   assert.equal(f.route.delivery!.availability(f.id).ok, false);
   await f.launcher.close();
 });
@@ -882,13 +886,13 @@ async function startupFixture(t: TestContext) {
   await f.request(path, body());
   await f.request(path, stale, 409);
   assert.equal(controller.view().startup?.enabled, true);
-  const restart = async () => {
+  const restart = async (desktop = true) => {
     const { releases } = await grokLaunchers(
       { db: f.db, access: f.access, executable: f.installation, integrations: f.integrations, requests: f.requests, dataDir: f.dataDir, changed: () => {} },
       f.registry,
     );
     try {
-      await Promise.all([releases.startOnDesktop!(), releases.startOnDesktop!()]);
+      if (desktop) await Promise.all([releases.startOnDesktop!(), releases.startOnDesktop!()]);
       return releases;
     } catch (e) {
       await releases.active()?.shutdown();
@@ -897,6 +901,19 @@ async function startupFixture(t: TestContext) {
   };
   return { ...f, launcher, controller, revision, restart, path, select };
 }
+test("Team: a saved target cannot be confused with a different manual selection on an attached engine", windows, async (t) => {
+  const f = await startupFixture(t);
+  const engine = await f.restart(false);
+  const view = engine.view();
+  assert.equal(view.selected, null);
+  assert.equal(view.startup?.target, selectionId(f.candidate.release, "team"));
+  await assert.rejects(engine.change({ revision: view.revision, id: selectionId(f.candidate.release, "collaboration") }), /Turn off automatic startup/);
+  assert.equal(engine.active(), undefined);
+  assert.equal(f.events().length, 0);
+  engine.startupDecision!({ revision: engine.view().revision, enable: false });
+  assert.equal(engine.view().startup?.target, undefined);
+});
+
 test("Team: explicit desktop opt-in opens one fresh session on restart, with no message, task or role replay", windows, async (t) => {
   const f = await startupFixture(t);
   assert.equal(f.events().length, 0);
@@ -1024,8 +1041,10 @@ for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "
   });
 }
 
-test("Stop while a peer's message waits for approval settles the card and sends nothing", windows, async (t) => {
-  const f = await peerSession(t, "Return a fixture reply");
+test("Stop while a peer's message waits for approval settles the card and sends nothing", windows, async (t) => stopPeer(t, "collaboration"));
+test("Team: Stop cancels an approved peer turn before its task call runs", windows, async (t) => stopPeer(t, "team"));
+async function stopPeer(t: TestContext, mode: "team" | "collaboration") {
+  const f = await peerSession(t, mode === "team" ? "Check project tasks. fixture:list-tasks" : "Return a fixture reply", mode);
   const { peer, received, route, id, launcher, history } = f;
   await f.request(policy, {
     provider: peer.agent,
@@ -1035,10 +1054,10 @@ test("Stop while a peer's message waits for approval settles the card and sends 
   });
   const held = await f.send();
   assert.equal((await f.messenger.approve(held.id!)).state, "queued");
-  // The peer's message started a turn, and Grok's reply to it waits for the owner.
+  // The peer started a turn. Its tool call is waiting for the owner.
   await eventually(async () => (await f.request("/api/requests")).length === 1);
   const [card] = await f.request("/api/requests");
-  assert.equal(card.toolName, "agent_connector__send_message");
+  assert.equal(card.toolName, mode === "team" ? "agent_connector__list_tasks" : "agent_connector__send_message");
   assert.equal(route.interrupt!.availability(id).ok, true);
   assert.ok("id" in (await route.interrupt!.request(id)));
   await eventually(async () => (await f.request("/api/requests")).length === 0);
@@ -1051,7 +1070,8 @@ test("Stop while a peer's message waits for approval settles the card and sends 
   assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
   await launcher.close();
   assert.equal(f.integrations.get(route.id), undefined);
-});
+  assert.deepEqual(f.listed, []);
+}
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {

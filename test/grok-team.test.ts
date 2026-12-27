@@ -11,7 +11,7 @@ function announcement(tool: string) {
     _meta: { "x.ai/tool": { version: 1, namespace: "grok_build", name: "use_tool", kind: "use_tool" } },
   };
 }
-test("Team tools and role checks require a separate reviewed tool set and an exact owner-approved call", () => {
+test("Team tools require a separate reviewed tool set and an exact owner-approved call", () => {
   for (const tool of [
     "list_tasks",
     "claim_task",

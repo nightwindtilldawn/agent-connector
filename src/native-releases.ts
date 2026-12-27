@@ -197,8 +197,9 @@ export function nativeReleases(
     },
     view() {
       const same = snapshot();
+      const target = stored()?.selection;
       return {
-        ...(team && { startup: { integration: policy.integration, enabled: !!stored(), binding: binding(), warning } }),
+        ...(team && { startup: { integration: policy.integration, enabled: !!target, target, binding: binding(), warning } }),
         provider: policy.name,
         catalog: policy.catalog,
         revision,
@@ -245,6 +246,8 @@ export function nativeReleases(
           audit.record({ kind: "user" }, "native-release", previous, "removed");
           return;
         }
+        const target = stored()?.selection;
+        if (target && id !== target) throw Error("Turn off automatic startup before selecting another release.");
         const choice = choices.get(id);
         if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !reviewed(choice.release, choice.mode))
           throw Error("Choose a qualified release after removing any current selection.");

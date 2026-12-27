@@ -366,6 +366,18 @@ run("what an agent can't do alone waits: a name it can't see, the day's limit, a
   assert.equal((await w.says(OTHER, { purpose: "Bills", workstream: { existing: w.id("Billing") } })).outcome, "placed");
 });
 
+run("a desktop Team grant shows only the current session, never historical sessions from the same integration", async (w) => {
+  await w.appears("historical");
+  await w.appears("current");
+  const source = w.integrations.get("test")!;
+  const integration = { ...source, workbench: { ...source.workbench, desktopOnly: true }, teamOverview: (id: string) => id === "current" };
+  const get = w.integrations.get.bind(w.integrations);
+  Object.assign(w.integrations, { get: (id: string) => (id === "test" ? integration : get(id)) });
+  const view = await w.overview();
+  assert.ok(view.sessions.some((s: { session: string }) => s.session === "test:current"));
+  assert.ok(!JSON.stringify(view).includes("test:historical"));
+});
+
 run("the leader sees the project's sessions, in runs or not, and says where they belong", async (w) => {
   const a = w.owner("Alpha");
   const hidden = w.owner("Secret plans");

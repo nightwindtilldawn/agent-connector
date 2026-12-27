@@ -125,7 +125,7 @@ export type NativeConversationMode = "owner" | "collaboration" | "coding" | "tea
 export interface NativeReleaseView {
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
-  startup?: { enabled: boolean; binding?: string; warning?: string; integration: string };
+  startup?: { enabled: boolean; target?: string; binding?: string; warning?: string; integration: string };
   /** The reviewed release list in the data folder. */
   catalog?: string;
   revision: string;

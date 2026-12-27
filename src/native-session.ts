@@ -317,7 +317,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
           sessions: source.sessions,
           delivery: source.delivery,
           tools: source.tools,
-          ...(conversation === "team" && source.teamOverview && { teamOverview: "team-session" as const }),
+          ...(conversation === "team" &&
+            source.teamOverview && { teamOverview: (id: string) => id === sessionId && eligible() && workbench.list!(1, id)[0]?.reachable === true }),
           refuseCall: source.refuseCall,
         }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),

@@ -1352,7 +1352,8 @@ export class Organizer {
       anonymous,
       shows: (s) => {
         const integration = this.deps.integrations.get(s.agent);
-        if (!integration?.teamOverview || (integration.workbench?.desktopOnly && integration.teamOverview !== "team-session")) return false;
+        if (!integration?.teamOverview) return false;
+        if (integration.teamOverview === true ? integration.workbench?.desktopOnly : !integration.teamOverview(s.id)) return false;
         if (!this.deps.access.check(principalOf(s), integration.id).ok) return false;
         const at = s.cwd ? projectOf(s.cwd) : undefined;
         if (at !== undefined) return at === scene.project;

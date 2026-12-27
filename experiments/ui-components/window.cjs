@@ -189,6 +189,13 @@ app
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=false;void 0");
             const picker = "document.querySelector('#settings-panel [aria-label=\"Grok Build\"]')";
             if(await run(picker+" !== null")){
+              if (await run(picker+".innerText.includes('Automatic startup is set for')")) {
+                if (await run(picker+".querySelector('option[value=collaboration]').disabled !== true || "+picker+".querySelector('option[value=team]').disabled")) failures.push("Another release can reuse Team startup");
+                await run(picker+".scrollIntoView({block:'start'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-team-attached`);
+                await run(`[...${picker}.querySelectorAll("button")].find(b=>b.textContent.includes("Turn off automatic startup")).click();void 0`);
+                await wait("!"+picker+".querySelector('option[value=collaboration]').disabled", "startup target cleared");
+              }
               await run(picker+".scrollIntoView({block:'center'});void 0");
               await shot(`${LABEL}-${theme}-${size}-grok-card`);
               const select = picker+".querySelector('select')";

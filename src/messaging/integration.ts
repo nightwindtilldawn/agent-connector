@@ -231,7 +231,7 @@ export interface AgentIntegration {
    * Its sessions may be shown to the session that leads a project's Team (team_overview, src/organize.ts): which there
    * are, what they say they are for, and what they reported. Desktop-only metadata requires a separate, explicit Team opt-in.
    */
-  teamOverview?: true | "team-session";
+  teamOverview?: true | ((sessionId: string) => boolean);
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
   /**

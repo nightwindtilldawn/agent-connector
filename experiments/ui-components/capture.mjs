@@ -134,9 +134,12 @@ const followups = new Map(["owner","collaboration","coding","team"].map(mode => 
     ()=>{throw Error("No preview startup.");},undefined,undefined,{profile,durationStore:new LimitStore(join(dir,"session-limits.json"))})];
 }));
 let selected=null;
+// Start the first synthetic preview attached to an engine with a saved Team target.
+let attached=true;
 const nativeReleases={
-  view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:false,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
+  view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  startupDecision(input){if(input.enable!==false) throw Error("Preview cannot authorize startup."); attached=false;},
   active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
   status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
   async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
