@@ -169,7 +169,26 @@ app
           if (page === "agents") {
             const countGrok = "[...document.querySelectorAll('#settings-panel .ui-card')].filter(c=>c.getAttribute('aria-label')?.startsWith('Grok')).length";
             const grokDetails = "(document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')?.closest('details'))";
+            const picker = "document.querySelector('#settings-panel .ui-card[aria-label=\"Grok Build\"]')";
+            const auto = picker + ".querySelector('[role=switch][aria-labelledby=grok-acp-startup]')";
+            const integration = picker + ".querySelector('details')";
             if (await run(countGrok) !== 1) failures.push(theme+" "+size+" expected one Grok card");
+            await wait(auto, "Grok startup switch");
+            if (!(await run(`(() => {
+              const card = ${picker};
+              const visible = selector => [...card.querySelectorAll(selector)].filter(el=>el.getClientRects().length);
+              return visible('.ui-status').length===1 && visible('.ui-row').length===1 && visible('[role=switch]').length===1 &&
+                visible('.ui-card-meta').length===1 && visible('select,input,details[open]').length===0 &&
+                visible('summary').length===1 && visible('summary')[0].textContent.trim()==='Integration details' &&
+                card.scrollWidth <= card.clientWidth+1 && document.getElementById(${auto}.getAttribute('aria-describedby'))?.textContent.length>0;
+            })()`))) failures.push(theme+" "+size+" Grok setup leaked into compact card");
+            await run(picker+".scrollIntoView({block:'center'});void 0");
+            await shot(`${LABEL}-${theme}-${size}-grok-card`);
+            await run(integration+".querySelector('summary').focus();void 0");
+            w.webContents.sendInputEvent({type:"keyDown",keyCode:"Space"});
+            w.webContents.sendInputEvent({type:"keyUp",keyCode:"Space"});
+            await wait(integration+".open", "Integration details by keyboard");
+            if (await run(grokDetails+"?.open")) failures.push("Offline controls opened automatically");
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
             const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
             if (await run("!!" + duration)) {
@@ -187,17 +206,21 @@ app
               await run(editor + ".open = false; void 0");
             }
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=false;void 0");
-            const picker = "document.querySelector('#settings-panel [aria-label=\"Grok Build\"]')";
             if(await run(picker+" !== null")){
               if (await run(picker+".innerText.includes('Automatic startup is set for')")) {
                 if (await run(picker+".querySelector('option[value=collaboration]').disabled !== true || "+picker+".querySelector('option[value=team]').disabled")) failures.push("Another release can reuse Team startup");
                 await run(picker+".scrollIntoView({block:'start'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-team-attached`);
-                await run(`[...${picker}.querySelectorAll("button")].find(b=>b.textContent.includes("Turn off automatic startup")).click();void 0`);
+                await run(auto+".click();void 0");
                 await wait("!"+picker+".querySelector('option[value=collaboration]').disabled", "startup target cleared");
               }
               await run(picker+".scrollIntoView({block:'center'});void 0");
-              await shot(`${LABEL}-${theme}-${size}-grok-card`);
+              if (await run(picker+".innerText.includes('Offline helper only')")) {
+                await run(integration+".open=false;void 0");
+                await run(picker+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-grok-helper`);
+                await run(integration+".open=true;void 0");
+              }
               const select = picker+".querySelector('select')";
               const button = label => `[...${picker}.querySelectorAll('button')].find(b=>b.textContent.includes('${label}'))`;
               if(await run(select+" !== null")){
@@ -246,11 +269,33 @@ app
                 if (await run(countGrok) !== 1) failures.push("Team selection added a Grok card");
                 await run(picker+".scrollIntoView({block:'start'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-team-release`);
-                const auto=button("Enable automatic startup");
+
                 await wait(auto,"Team startup control");
                 if(!await run(auto+".disabled")) failures.push("untrusted Team enables startup");
                 await run(auto+".scrollIntoView({block:'center'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-team-startup`);
+                const team = "document.querySelector('#profile-grok-native-team-risk').closest('[aria-label]')";
+                const approvals = team+".querySelectorAll('input[type=checkbox]:not(:disabled)')";
+                await wait(approvals+".length===2","Team approvals");
+                await run(approvals+"[0].click();void 0");
+                await run(approvals+"[1].click();void 0");
+                await run(`[...${team}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation')).click();void 0`);
+                await wait("!"+auto+".disabled","trusted Team startup switch");
+                await run(integration+".open=false;void 0");
+                await run(auto+".click();void 0");
+                await wait("document.activeElement.textContent==='Cancel'","safe initial focus");
+                if(await run(picker+".scrollWidth > "+picker+".clientWidth+1 || !"+picker+".innerText.includes('billable turns')")) failures.push("Team startup warning missing or clipped");
+                await run(picker+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-team-confirm`);
+                await run("document.activeElement.click();void 0");
+                await wait(auto+"===document.activeElement && "+auto+".getAttribute('aria-checked')==='false'","startup cancel restores focus");
+                await run(auto+".click();void 0");
+                await wait(button("Allow future starts"));
+                await run(button("Allow future starts")+".click();void 0");
+                await wait(auto+"?.getAttribute('aria-checked')==='true'","startup enabled");
+                await run(auto+".click();void 0");
+                await wait(auto+"?.getAttribute('aria-checked')==='false'","startup off");
+                await run(integration+".open=true;void 0");
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");
                 await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
@@ -464,7 +509,7 @@ app
         // The inert preview check must never carry its own consent over to the session.
         const card = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
         if (await run(card + " !== null")) {
-          await run(`if (${card}.closest("details")) ${card}.closest("details").open=true;void 0`);
+          await run(`for(let d=${card}.closest("details");d;d=d.parentElement.closest("details")) d.open=true;void 0`);
           const ack = card + ".querySelector('input[type=checkbox]')";
           const check = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Run offline check')`;
           const allow = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow offline use')`;

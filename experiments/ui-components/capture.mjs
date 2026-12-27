@@ -136,14 +136,29 @@ const followups = new Map(["owner","collaboration","coding","team"].map(mode => 
 let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
+// Model the owner's open offline helper in the first preview without launching a process.
+let helperOpen=true;
+const helperView=launcher.view.bind(launcher);
+launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
   revision:()=>"preview",
   view:()=>({provider:"Grok Build",revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
-  startupDecision(input){if(input.enable!==false) throw Error("Preview cannot authorize startup."); attached=false;},
+  startupDecision(input){
+    if(input.enable && (selected!=="team" || input.binding!=="preview-only" || !input.acceptCharges ||
+      input.consent!==followups.get("team").view(true).profile.revision)) throw Error("Wrong preview consent.");
+    attached=input.enable;
+  },
   active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
-  status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
-  async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
+  status:()=>({...candidate,current:true,billingReady:selected==='team',...(selected==="sample"?{trialPrompt}:{mode:selected})}),
+  async change(input){
+    helperOpen=false;
+    if(selected==="team"){
+      const team=followups.get("team");
+      await team.decide({revision:team.view(true).profile.revision,accept:false});
+      attached=false;
+    }
+    selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 // A second installed client with its own list and nothing chosen, as an owner sees it after a review.
 const secondReleases={

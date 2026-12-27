@@ -1,10 +1,11 @@
 // On/off and one-of-a-few choices. A switch acts at once (it's never part of a form that is saved later); a
 // segmented control picks one of two to four short options; choice cards pick one of a few options that each
 // need a line of explanation. Arrow keys move between options, as in any radio group.
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 
 /** An on/off switch that acts at once. `state` shows the state in words beside it (On, Off, Update, …). */
 export function Switch({
+  ref,
   checked,
   onChange,
   labelledBy,
@@ -13,6 +14,7 @@ export function Switch({
   state,
   title,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   checked: boolean;
   onChange: (on: boolean) => void;
   labelledBy: string;
@@ -25,6 +27,7 @@ export function Switch({
   const button = (
     <button
       type="button"
+      ref={ref}
       role="switch"
       aria-checked={checked}
       aria-labelledby={labelledBy}

@@ -891,6 +891,7 @@ function Agents({
 
       {grokRelease ? (
         <NativeReleasePicker
+          runningHelper={runningHelper}
           releases={grokRelease}
           launcher={launchers.find((l) => grok(l) && l.native)}
           busy={selecting}
@@ -898,9 +899,9 @@ function Agents({
           onChanged={loadLaunchers}
           details={otherClients}
         >
-          {runningHelper && <Notice tone="info">Close the helper before opening a hosted session.</Notice>}
+          {runningHelper && <Notice tone="info">Close the helper in Offline sessions before opening a hosted session.</Notice>}
           {!!extras.length && (
-            <Disclosure section summary="Offline sessions" open={runningHelper} meta={runningHelper ? "In use" : undefined}>
+            <Disclosure section summary="Offline sessions" meta={runningHelper ? "In use" : undefined}>
               {extras.map(launch)}
             </Disclosure>
           )}
@@ -912,9 +913,8 @@ function Agents({
           name="Grok Build"
           states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
           can={["Sessions and usage (read-only)"]}
-        >
-          {launchers.filter(grok).map(launch)}
-        </AgentCard>
+          details={launchers.some(grok) ? launchers.filter(grok).map(launch) : undefined}
+        />
       )}
       {releases
         .filter((list) => list !== grokRelease)
@@ -947,6 +947,7 @@ const nativeModes = {
 } as const;
 
 function NativeReleasePicker({
+  runningHelper,
   children,
   details,
   launcher,
@@ -957,6 +958,7 @@ function NativeReleasePicker({
 }: {
   children?: ReactNode;
   details?: ReactNode;
+  runningHelper?: boolean;
   launcher?: LauncherView;
   releases: NativeReleaseView;
   busy: boolean;
@@ -1000,13 +1002,14 @@ function NativeReleasePicker({
   const enabled = !!startup?.enabled;
   const target = choices.find((c) => c.id === startup?.target);
   const mismatch = unknownStartup || (enabled && chosen?.id !== startup?.target);
-  const toggleStartup = async () => {
+  const setStartup = async (enable: boolean) => {
     if (!startup || busy) return;
     setFailure("");
     setBusy(true);
     try {
-      if (enabled || unknownStartup) await api.setTeamStartup({ revision, enable: false });
-      else if (startup.binding && consent) await api.setTeamStartup({ revision, enable: true, binding: startup.binding, consent, acceptCharges: true });
+      if (!enable) await api.setTeamStartup({ revision, enable: false });
+      else if (activeTeam && launcher?.profile?.consented && duration && startup.binding && consent)
+        await api.setTeamStartup({ revision, enable: true, binding: startup.binding, consent, acceptCharges: true });
       await onChanged(true);
     } catch (e) {
       setFailure((e as Error).message);
@@ -1018,10 +1021,8 @@ function NativeReleasePicker({
     <>
       <CardHelp>
         {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
-        {startup
-          ? "Team can start a fresh session with the desktop app if you enable it below. Other selections reset on restart."
-          : "Selection resets when the engine restarts."}{" "}
-        Trust and billing each require separate approval.
+        {startup ? "Only Team supports automatic startup. Other selections reset on restart." : "Selection resets when the engine restarts."} Trust and billing
+        each require separate approval.
       </CardHelp>
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
@@ -1124,47 +1125,10 @@ function NativeReleasePicker({
             )
           )}
         </Actions>
-        {failure && <Notice tone="danger">{failure}</Notice>}
+        {!startup && failure && <Notice tone="danger">{failure}</Notice>}
       </CardSection>
       {children}
       {startup?.warning && <Notice tone="warning">{startup.warning}</Notice>}
-      {startup && (activeTeam || enabled || unknownStartup) && (
-        <CardSection>
-          <SettingRow
-            id={startup.integration + "-startup"}
-            label="Start with Agent Connector"
-            stack
-            help={
-              unknownStartup
-                ? "Check the saved decision before restarting."
-                : enabled
-                  ? "A fresh session opens on each desktop start. Turn this off to prevent future starts. Closing the current session alone keeps this setting."
-                  : "Enable Provider Managed and trust Team first. Each startup and agent turn may cost money."
-            }
-          >
-            {enabled || unknownStartup ? (
-              <Button variant="secondary" disabled={busy} onClick={toggleStartup}>
-                Turn off automatic startup
-              </Button>
-            ) : (
-              <Confirm
-                key={[revision, consent, startup.binding].join("-")}
-                disabled={busy || !duration || !launcher?.profile?.consented || !consent || !startup.binding}
-                label="Enable automatic startup"
-                confirmLabel="Allow future starts"
-                question={
-                  <>
-                    Allow a new Team session for this installation, account and workspace every time the desktop engine starts until the review expires? Each
-                    session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns. Connector cannot cap charges.
-                    Previous tasks, roles and conversations are never resumed.
-                  </>
-                }
-                onConfirm={toggleStartup}
-              />
-            )}
-          </SettingRow>
-        </CardSection>
-      )}
     </>
   );
   if (details && !startup)
@@ -1174,49 +1138,117 @@ function NativeReleasePicker({
         name={provider}
         states={<StatusItem tone="neutral" label="Release" value={selected ? "Selected" : "Off"} />}
         can={["Sessions and usage"]}
-      >
-        {controls}
-      </AgentCard>
+        details={
+          <>
+            {controls}
+            {details}
+          </>
+        }
+      />
     );
-  if (startup)
+  if (startup) {
+    const id = startup.integration + "-startup";
+    const canEnable =
+      activeTeam &&
+      !!duration &&
+      !!launcher?.profile?.consented &&
+      !!consent &&
+      !!startup.binding &&
+      chosen?.mode === "team" &&
+      ready(chosen) &&
+      !releases.error;
+    const open = launcher?.session?.state === "open";
+    const help = unknownStartup
+      ? "Check the saved decision before restarting."
+      : enabled
+        ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
+        : canEnable
+          ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
+          : "To start a fresh Team session, finish Team setup in Integration details.";
     return (
       <AgentCard
         agent={startup.integration}
         name={provider}
         can={["Messaging", "Plans", "Team leader, worker and reviewer"]}
+        warn={!!startup.warning || unknownStartup || !!releases.error}
         states={
-          <>
-            <StatusItem
-              label="Hosted session"
-              tone={launcher?.session?.state === "open" ? "success" : "neutral"}
-              value={launcher?.session?.state === "open" ? "Connected" : launcher?.session?.state === "starting" ? "Starting…" : "Not connected"}
-            />
-            <StatusItem
-              label="Team"
-              tone={activeTeam && launcher?.session?.state === "open" ? "success" : "neutral"}
-              value={activeTeam && launcher?.session?.state === "open" ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
-            />
-            <StatusItem
-              label="Automatic startup"
-              tone={unknownStartup ? "warning" : enabled ? "success" : "off"}
-              value={unknownStartup ? "Unknown" : enabled ? "On" : "Off"}
-            />
-          </>
+          <StatusItem
+            label="Hosted session"
+            tone={open ? "success" : "neutral"}
+            value={
+              open
+                ? activeTeam
+                  ? "Team connected"
+                  : "Connected"
+                : launcher?.session?.state === "starting"
+                  ? "Starting…"
+                  : runningHelper
+                    ? "Offline helper only"
+                    : "Not connected"
+            }
+          />
         }
+        setting={
+          <Confirm
+            label="Start with Agent Connector"
+            subject={JSON.stringify([revision, consent, startup.binding, enabled, unknownStartup, duration?.sessionMs])}
+            disabled={busy || !canEnable || enabled || unknownStartup}
+            trigger={(ask, ref) => (
+              <SettingRow id={id} label="Start with Agent Connector" help={help}>
+                {unknownStartup ? (
+                  <Button variant="secondary" disabled={busy} onClick={() => setStartup(false)}>
+                    Turn off automatic startup
+                  </Button>
+                ) : (
+                  <Switch
+                    ref={ref}
+                    checked={enabled}
+                    state
+                    labelledBy={id}
+                    describedBy={id + "-help"}
+                    disabled={busy || (!enabled && !canEnable)}
+                    onChange={(on) => (on ? ask() : void setStartup(false))}
+                  />
+                )}
+              </SettingRow>
+            )}
+            confirmLabel="Allow future starts"
+            question={
+              <>
+                Allow a new Team session every time the desktop engine starts until the review expires?{" "}
+                {chosen && (
+                  <bdi>
+                    {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
+                  </bdi>
+                )}{" "}
+                Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns. Connector cannot cap charges.
+                Previous tasks, roles and conversations are never resumed.
+              </>
+            }
+            onConfirm={() => setStartup(true)}
+          />
+        }
+        feedback={failure && <Notice tone="danger">{failure}</Notice>}
         details={
           <>
+            <StatusList>
+              <StatusItem
+                label="Team"
+                tone={activeTeam && open ? "success" : "neutral"}
+                value={activeTeam && open ? "Connected" : teamReady ? "Reviewed" : "Needs a Team review"}
+              />
+            </StatusList>
+            {controls}
             <p>
-              A fresh session has its own identity. Choose it in Team and grant only the roles it needs. Changes to billing or session limits turn off automatic
-              startup.
+              Enable Provider Managed and trust Team before turning on automatic startup. Each new session needs its own Team roles. Changes to billing or
+              session limits turn off automatic startup.
             </p>
             {details}
           </>
         }
-      >
-        {!teamReady && <CardHelp>See Integration details for Team setup. A messaging review alone does not grant access to tasks.</CardHelp>}
-        {controls}
-      </AgentCard>
+      />
     );
+  }
   return (
     <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
       {controls}
@@ -1803,7 +1835,8 @@ function LauncherCard({
 
 /** One agent: its name and status, its states, approvals where it has a switch, what it can do here, and details on request. */
 function AgentCard({
-  children,
+  setting,
+  feedback,
   agent,
   name,
   states,
@@ -1817,7 +1850,8 @@ function AgentCard({
   agent: string;
   name: string;
   states: ReactNode;
-  children?: ReactNode;
+  setting?: ReactNode;
+  feedback?: ReactNode;
   warn?: boolean;
   notice?: ReactNode;
   approvals?: ReactNode;
@@ -1839,19 +1873,21 @@ function AgentCard({
       }
     >
       <StatusList>{states}</StatusList>
-      {children}
       {notice && (
         <Notice tone="warning" live={false}>
           {notice}
         </Notice>
       )}
-      {approvals && (
+      {(setting || approvals) && (
         <CardSection>
-          <SettingRow id={labelId} label="Receive approval requests" help="Answer this agent's permission requests in Agent Connector.">
-            {approvals}
-          </SettingRow>
+          {setting ?? (
+            <SettingRow id={labelId} label="Receive approval requests" help="Answer this agent's permission requests in Agent Connector.">
+              {approvals}
+            </SettingRow>
+          )}
         </CardSection>
       )}
+      {feedback}
       {approvalsNote && <CardHelp>{approvalsNote}</CardHelp>}
       <p className="ui-card-meta">
         <span className="ui-card-meta-label">Here: </span>
