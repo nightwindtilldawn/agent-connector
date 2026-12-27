@@ -10,6 +10,8 @@ export interface Refused {
   message: string;
   /** The change was made all the same, and the message is what was left out of it or came with it. */
   done?: true;
+  /** No reliable receipt. The engine may have made this change. */
+  unknown?: true;
 }
 
 export interface Sending {
@@ -56,7 +58,9 @@ export function oneAtATime(send: (action: TeamAction) => Promise<TeamResult>, sh
       }
       set({ busy: id, refused: [] });
       const outcome = await send(action);
-      const told = outcome.ok ? outcome.note && { message: outcome.note, done: true as const } : { message: outcome.message };
+      const told = outcome.ok
+        ? outcome.note && { message: outcome.note, done: true as const }
+        : { message: outcome.message, ...(outcome.unknown && { unknown: outcome.unknown }) };
       set({ busy: null, refused: told ? [...without(id), { id, action, ...told }] : now.refused });
       return outcome.ok;
     },

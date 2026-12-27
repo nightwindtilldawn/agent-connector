@@ -55,7 +55,9 @@ async function talkOf(session: string, signal?: AbortSignal): Promise<LeaderTalk
 /** Whether Pause all is on, for the whole app. An engine without Team has none. Rejects when the engine doesn't answer. */
 export async function pausedEverywhere(signal?: AbortSignal): Promise<boolean> {
   try {
-    return (await api.teamPause(signal)).paused;
+    const { paused } = await api.teamPause(signal);
+    if (typeof paused !== "boolean") throw new Error("Couldn't read whether everything is paused.");
+    return paused;
   } catch (error) {
     if (error instanceof ApiReadError && error.status === 404) return false;
     throw error;
@@ -160,7 +162,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
 }
 
 /** `note`: the change was made, and this is what was left out of it or came with it. */
-export type TeamResult = { ok: true; note?: string } | { ok: false; message: string };
+export type TeamResult = { ok: true; note?: string } | { ok: false; message: string; unknown?: true };
 
 /** Why a decision on a proposal wasn't applied, where it isn't something the confirmation still needs. */
 const NOT_APPLIED: Record<string, string> = {
@@ -177,26 +179,37 @@ const NOT_APPLIED: Record<string, string> = {
   ...NOT_SHOWN,
 };
 
+// Each of these owner routes returns a positive acknowledgement. A successful
+// HTTP status alone (including a lost body) says nothing about the outcome.
+function acknowledged<T extends { ok: true }>(receipt: T): T {
+  if (receipt?.ok !== true) throw new Error("Missing acknowledgement");
+  return receipt;
+}
+
 async function send(a: TeamAction): Promise<TeamResult> {
-  if (a.to === "runs") await api.changeTeamRun(a.change);
-  else if (a.to === "plans") await api.changeTeamPlan(a.change);
-  else if (a.to === "wakes") await api.changeTeamWake(a.change);
-  else if (a.to === "claim") await api.revokeClaim(a.claim);
+  if (a.to === "runs") acknowledged(await api.changeTeamRun(a.change));
+  else if (a.to === "plans") acknowledged(await api.changeTeamPlan(a.change));
+  else if (a.to === "wakes") acknowledged(await api.changeTeamWake(a.change));
+  else if (a.to === "claim") acknowledged(await api.revokeClaim(a.claim));
   else if (a.to === "proposal") {
     // This route answers what became of the proposal, and refuses nothing: one it didn't apply says why.
-    const { state, reason } = (await api.decideProposal(a.proposal, a.decision, a.decision === "confirm" ? a.shown : undefined)).result;
+    const { state, reason } = acknowledged(await api.decideProposal(a.proposal, a.decision, a.decision === "confirm" ? a.shown : undefined)).result;
+    if (typeof state !== "string" || !state) throw new Error("Missing proposal outcome");
     const [wanted, not] = a.decision === "confirm" ? ["confirmed", "Not confirmed"] : ["declined", "Not declined"];
     if (state !== wanted) return { ok: false, message: `${not}. ${NOT_APPLIED[reason ?? ""] ?? `It needs ${confirmationNeed(reason ?? "")}.`}` };
   } else if (a.to === "preview-leader") return { ok: false, message: "Review the workstream change before confirming." };
-  else if (a.to === "apply-leader") await api.applyScope(a.token);
+  else if (a.to === "apply-leader") acknowledged(await api.applyScope(a.token));
   else if (a.to === "scope") {
     // Read first, as in the workstream's details. The page asks for changes that end nothing else: one that would isn't made.
-    const would = (await api.previewScope(a.request)).result;
+    const preview = await api.previewScope(a.request);
+    const would = preview?.result;
+    if (preview?.ok !== true || typeof would?.blocked !== "boolean" || !Array.isArray(would.affected) || typeof would.token !== "string" || !would.token)
+      return { ok: false, message: "The workstream preview couldn't be read. Nothing changed." };
     if (would.blocked) return { ok: false, message: "Not done: something on this task is still open. End its offer or its claim first." };
     if (would.affected.length)
       return { ok: false, message: "Not done: it would also end the role another session has there. Do it in the workstream's details, which show each." };
-    await api.applyScope(would.token);
-  } else if (a.to === "organize") await api.setProjectOrganize(a.project, a.organize);
+    acknowledged(await api.applyScope(would.token));
+  } else if (a.to === "organize") acknowledged(await api.setProjectOrganize(a.project, a.organize));
   else if (a.to === "claims") {
     // Read first, as the project's setup does before it saves (saveIfStill). The owner confirmed "Off to Ask": where
     // claims aren't Off any more, or Team was turned off, nothing is written and the room says what is saved now.
@@ -205,13 +218,14 @@ async function send(a: TeamAction): Promise<TeamResult> {
     if (!board) return { ok: false, message: "Not changed: what is saved for this project couldn't be read just now." };
     const why = claimsStepRefused(board, a.project);
     if (why) return { ok: false, message: why };
-    await api.setProjectMode(a.project, a.mode);
+    acknowledged(await api.setProjectMode(a.project, a.mode));
   } else if (a.to === "organization") {
     // What couldn't be done any more is left out, and the engine says which and why.
-    const { result } = await api.organize(a.request);
+    const { result } = acknowledged(await api.organize(a.request));
+    if (!Number.isSafeInteger(result.done) || result.done < 0) throw new Error("Missing organization outcome");
     const said = organizationSaid(result);
     if (said) return result.done ? { ok: true, note: said } : { ok: false, message: said };
-  } else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
+  } else acknowledged(await api.designate(a.project, a.session, a.role, a.run ?? undefined));
   return { ok: true };
 }
 
@@ -227,6 +241,6 @@ export async function act(action: TeamAction, search?: string): Promise<TeamResu
     if (error instanceof ApiWriteError && error.status === 404)
       return { ok: false, message: "This engine doesn't have this part of Team yet. Nothing changed." };
     if (error instanceof ApiWriteError) return { ok: false, message: error.message };
-    return { ok: false, message: "Agent Connector didn't answer, so this may or may not have happened. The page shows what is true now." };
+    return { ok: false, unknown: true, message: "This change may or may not have happened. Check the updated state before trying again." };
   }
 }

@@ -11,16 +11,16 @@ export function PausedNotice({ changes, children }: { changes: EventTarget; chil
   const [paused, show] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  // A read that fails says nothing new: what was last known stays.
-  useEffect(
-    () =>
-      watchQuery(changes, pausedEverywhere, (now) => {
-        show(now);
-        // Why an earlier press did nothing isn't said of a later pause.
-        if (!now) setFailed(null);
-      }),
-    [changes],
-  );
+  // Cancel any pre-write read. Read again after the write, including when its
+  // receipt was lost and no change event followed. A failed read changes nothing.
+  useEffect(() => {
+    if (busy) return;
+    return watchQuery(changes, pausedEverywhere, (now) => {
+      show(now);
+      // Why an earlier press did nothing isn't said of a later pause.
+      if (!now) setFailed(null);
+    });
+  }, [busy, changes]);
   const resume = useCallback(async () => {
     setBusy(true);
     setFailed(null);

@@ -14,6 +14,7 @@ import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/sr
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { CLAIMS_IN_A_RUN, modeEffects, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
 import { act, loadTeam, pausedEverywhere, type TeamAsks } from "../web/src/team-source.ts";
+import { roomWindow } from "../web/src/team-window.ts";
 import { changeTask, draftOf, proposalOf } from "../web/src/team-plan-edit.ts";
 import {
   absentParts,
@@ -886,6 +887,88 @@ test("a turn of the run's sessions that didn't finish stays shown, after the nex
     assert.ok(!absentParts(data).some((p) => /How each turn/.test(p)), "it is no longer named as missing");
   } finally {
     await world.stop();
+  }
+});
+
+test("Team only reports a write as made on a positive acknowledgement, with no automatic retry", async () => {
+  try {
+    const resume: TeamAction = { to: "runs", change: { action: "resume-all" } };
+    for (const [status, body, outcome] of [
+      [200, '{"ok":true}', "made"],
+      [200, '{"ok":false}', "unknown"],
+      [200, '{"ok":"true"}', "unknown"],
+      [200, "{", "unknown"],
+      [200, "", "unknown"],
+      [200, "null", "unknown"],
+      [409, '{"error":"Already resumed"}', "refused"],
+      [404, "{}", "refused"],
+    ] as const) {
+      let sent = 0;
+      globalThis.fetch = async () => {
+        sent++;
+        return new Response(body, { status });
+      };
+      const result = await act(resume, "");
+      assert.equal(result.ok ? "made" : result.unknown ? "unknown" : "refused", outcome, body);
+      if (!result.ok && status === 409) assert.equal(result.message, "Already resumed");
+      assert.equal(sent, 1);
+    }
+    globalThis.fetch = async () => Response.json({ ok: false, result: { state: "declined" } });
+    for (const action of [
+      { to: "plans", change: { action: "decline", plan: "p", revision: 1 } },
+      { to: "runs", change: { action: "execution", project: "p", revision: 1, mode: "workstreams" } },
+      { to: "wakes", change: { action: "dismiss", wake: "w" } },
+      { to: "claim", claim: "c" },
+      { to: "proposal", decision: "decline", proposal: "p" },
+      { to: "designate", project: "p", session: "s", role: "r", run: null },
+      { to: "apply-leader", token: "t" },
+    ] satisfies TeamAction[]) {
+      const result = await act(action, "");
+      assert.ok(!result.ok && result.unknown, action.to);
+    }
+    await assert.rejects(pausedEverywhere(), /Couldn't read/);
+    let count = 0;
+    globalThis.fetch = async () => {
+      count++;
+      return Response.json({ ok: true, result: { token: "preview", affected: [] } });
+    };
+    const scope = await act({ to: "scope", request: { kind: "delegate", project: "p", scope: "s", task: "t" } }, "");
+    assert.ok(!scope.ok && !scope.unknown && scope.message.includes("Nothing changed"));
+    assert.equal(count, 1, "an incomplete preview never triggers an apply");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a lost receipt after commit requests fresh state and blocks a second press until the read", async () => {
+  try {
+    let writes = 0;
+    let paused = true;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method !== "POST") return Response.json({ paused });
+      writes++;
+      paused = false;
+      throw new TypeError("connection lost");
+    };
+    const room = roomWindow((action) => act(action, ""));
+    const reads = room.open();
+    reads.begin()(true);
+    let readBack: Promise<boolean> | undefined;
+    room.onOutdated(() => {
+      readBack = pausedEverywhere();
+    });
+    const resume: TeamAction = { to: "runs", change: { action: "resume-all" } };
+    assert.equal(await room.press("p", "resume", resume), false);
+    assert.ok(room.sending("p").refused[0].unknown);
+    assert.equal(room.fresh(), "reading");
+    assert.equal(await room.press("p", "duplicate", resume), false);
+    assert.equal(writes, 1);
+    assert.equal(await readBack, false);
+    reads.begin()(true);
+    assert.equal(room.fresh(), "current");
+    reads.close();
+  } finally {
+    globalThis.fetch = real;
   }
 });
 
