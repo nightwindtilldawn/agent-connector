@@ -148,8 +148,8 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     world.claims.setSettings(world.project, { mode: "allow" });
     // The setting, by the route every project setting uses.
     sent.length = 0;
-    await api.setProjectTeam(world.project, "ask");
-    assert.deepEqual(sent, [posted("/api/v1/working-state/projects", { project: world.project, team: "ask" })]);
+    await api.setProjectTeam(world.project, "ask", "off");
+    assert.deepEqual(sent, [posted("/api/v1/working-state/projects", { project: world.project, team: "ask", expectedTeam: "off" })]);
 
     // No run and no leader: the page offers the sessions the engine places here, and a run can't start yet.
     let data = await page();
@@ -1048,7 +1048,7 @@ test("the room's claims step writes Ask only while claims are still Off and Team
     world.claims.setSettings(world.project, { mode: "off", team: "ask" });
     assert.deepEqual(await press(claims), [
       { method: "GET", path: "/api/v1/working-state/board?context=workbench", body: null },
-      posted(SETTINGS, { project: world.project, mode: "ask" }),
+      posted(SETTINGS, { project: world.project, mode: "ask", expectedMode: "off", expectedTeam: "ask" }),
     ]);
     assert.deepEqual(saved(), { mode: "ask", team: "ask" });
 

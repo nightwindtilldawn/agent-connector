@@ -155,15 +155,15 @@ function SetupSteps({ project, board, changes, onEnabled }: { project: TeamProje
 
   /** Saves one step if what is saved is still what this screen shows, and has the board read again either way. */
   async function save(which: Step) {
-    if (busy) return;
+    if (busy || team === undefined) return;
     setBusy(which);
     tell(null);
     try {
       const read = () => api.workspace();
       const done =
         which === "claims"
-          ? await saveIfStill(read, project.id, { mode }, () => api.setProjectMode(project.id, "ask"), kept)
-          : await saveIfStill(read, project.id, { team }, () => api.setProjectTeam(project.id, "ask"), kept);
+          ? await saveIfStill(read, project.id, { mode }, () => api.setProjectMode(project.id, "ask", { expectedMode: mode }), kept)
+          : await saveIfStill(read, project.id, { team }, () => api.setProjectTeam(project.id, "ask", team), kept);
       if (done.saved && which === "team") onEnabled?.(project.id);
       if (!here.current) return;
       if (!done.saved) tell({ tone: "warning", says: changedSince(which, done.now) });

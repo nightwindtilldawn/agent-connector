@@ -227,7 +227,7 @@ async function send(a: TeamAction): Promise<TeamResult> {
     if (!board) return { ok: false, message: "Not changed: what is saved for this project couldn't be read just now." };
     const why = claimsStepRefused(board, a.project);
     if (why) return { ok: false, message: why };
-    acknowledged(await api.setProjectMode(a.project, a.mode));
+    acknowledged(await api.setProjectMode(a.project, a.mode, { expectedMode: "off", expectedTeam: board.projects.find((p) => p.project === a.project)?.team }));
   } else if (a.to === "organization") {
     // What couldn't be done any more is left out, and the engine says which and why.
     const { result } = acknowledged(await api.organize(a.request));
