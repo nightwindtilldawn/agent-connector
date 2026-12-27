@@ -72,7 +72,7 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
             const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
             const active = run && run.state !== "ended";
             const left = run ? Math.max(0, run.turnLimit - run.turnsUsed) : 0;
-            const progress = runProgress(tasks);
+            const progress = runProgress(run, tasks);
             const status = !run
               ? "No run"
               : !active

@@ -1959,6 +1959,21 @@ test("a finished task that was edited holds its run open until the owner approve
       streamRows(data).map((r) => r.note),
       ["2 of 2 done", "2 of 2 done"],
     );
+    // Once the run ends, a title change in Plan cannot reopen the run or require a new approval.
+    edit(s, "reset", { title: "Corrected reset email title" });
+    data = await s.page();
+    const edited = s.task(data, "reset");
+    assert.ok(edited.revision > edited.approvedRevision);
+    assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["2 of 2 done", "2 of 2 done"],
+    );
+    assert.equal(rosterInput(data).workstreams.find((w) => w.tasks.total)?.tasks.done, 2);
+    assert.equal(taskState(data, edited).tone, "success");
+    const { tasks } = await drawn(data);
+    assert.match(tasks, /Corrected reset email title/);
+    assert.doesNotMatch(tasks, /changed after approval|You approved revision/i);
   } finally {
     await s.world.stop();
   }

@@ -154,6 +154,13 @@ test("each workstream counts every run member and only the approved revision, ev
       );
     else assert.equal(streamRows(data)[0].total, 0, "no tasks of another run leak into the selected one");
   }
+  run.state = "ended";
+  for (const scope of [null, "a", "b"]) {
+    const data = composeTeam({ ...initial, scope }, context);
+    const first = roster(data).workstreams.find((w) => w.id === "a")!;
+    assert.deepEqual([first.tasks.done, first.tasks.total, first.needs], [2, 4, 0], "use the task's own run, even when another is selected");
+    if (scope === "a") assert.equal(streamRows(data)[0].note, "2 of 4 done, 2 set aside");
+  }
 });
 
 test("scope and epoch changes invalidate held presses and persisted retries even when the session is unchanged", () => {

@@ -370,7 +370,7 @@ export function assignments(data: TeamPageData, sent: readonly SentMessage[]): A
   const none = { why: null, decision, open: [] };
   if (!runOpen(data)) return { ...none, run: "No Team run", says: `No Team assignments${wrote ? " for this message" : ""}` };
   const run = data.pausedAll ? "Team run, everything paused" : data.run?.state === "paused" ? "Team run, paused" : "Team run";
-  const progress = runProgress(data.tasks);
+  const progress = runProgress(data.run, data.tasks);
   // Nobody has work before the plan only where there are no tasks yet. The engine approves one plan a run, so today
   // that is always so; made-up data shows a later one beside the tasks there are.
   if (data.card && !progress.total) return { ...none, run, says: "Awaiting your approval of the plan. Nobody is assigned before it" };

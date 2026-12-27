@@ -177,9 +177,18 @@ export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE
   const workstreams = data.workstreams
     .filter((w) => !w.archived || row(w.id) !== undefined || kept.has(w.id) || data.streams?.some((s) => s.scope === w.id && s.run))
     .map((w): RosterWorkstream => {
-      const { total, done, blocked, review, note: summary } = runProgress(members.filter((t) => t.workstream === w.id));
       const counted = row(w.id);
       const active = data.streams?.find((s) => s.scope === w.id)?.run;
+      const {
+        total,
+        done,
+        blocked,
+        review,
+        note: summary,
+      } = runProgress(
+        data.streams ? (active ?? null) : data.run,
+        members.filter((t) => t.workstream === w.id),
+      );
       const note = data.streams
         ? !active
           ? "No run"
