@@ -5,8 +5,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { AUTONOMY_ACTS, type AutonomyAct, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES } from "../src/api-types.ts";
-import { AUTONOMY_LIMITS } from "../src/team-autonomy.ts";
-import { AUTONOMY_FORM, autonomyActs, autonomyAllows, autonomyStatus, draftOf, firstPolicy, REVIEWER_RULE, writeOf } from "../web/src/team-autonomy-view.ts";
+import { AUTONOMY_LIMITS, autonomyFor } from "../src/team-autonomy.ts";
+import { TURN_LIMIT_MAX } from "../src/team-runs.ts";
+import {
+  AUTONOMY_FORM,
+  autonomyActs,
+  autonomyAllows,
+  autonomyStatus,
+  draftOf,
+  firstPolicy,
+  policyStands,
+  REVIEWER_RULE,
+  writeOf,
+} from "../web/src/team-autonomy-view.ts";
 
 const HOUR = 3_600_000;
 const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
@@ -107,7 +118,40 @@ test("what was done is listed newest first, and a leader's reason is kept apart 
   );
   // The panel says whose words a reason is.
   const panel = readFileSync(new URL("../web/src/TeamAutonomy.tsx", import.meta.url), "utf8");
-  assert.match(panel, /a\.by === "engine" \? `Agent Connector: \$\{a\.reason\}` : `The leader's reason: “\$\{a\.reason\}”`/);
+  assert.match(
+    panel,
+    /a\.by === "engine"\s+\? `Agent Connector: \$\{a\.reason\}`\s+: a\.reason\s+\? `The leader's reason: “\$\{a\.reason\}”`\s+: "The leader gave a reason\. Read it in the desktop app\."/,
+  );
+
+  // A reader that isn't told of every session (a browser): one it isn't told of is in no list of the policy, in
+  // nothing an act recorded, no act's actor, and in no leader's reason, by its key or by its id.
+  const hidden = "x:desktop-only";
+  const whole = view({
+    policy: policy({ workers: ["codex:spare", hidden], standby: [hidden] }),
+    acts: [
+      act(1, { kind: "replace-worker", task: "t-c", detail: { from: "codex:spare", to: hidden }, reason: "fixed words" }),
+      act(2, { actor: hidden, detail: { from: 8, to: 16 }, reason: "More turns." }),
+      act(3, { actor: "claude:lead", reason: "desktop-only needs them." }),
+      act(4, { actor: "claude:lead", reason: "Two tasks left." }),
+    ],
+  });
+  const browsers = autonomyFor(whole, (s) => s !== hidden);
+  assert.equal(JSON.stringify(browsers).includes("desktop-only"), false);
+  assert.deepEqual([browsers.policy?.workers, browsers.policy?.standby], [["codex:spare"], []]);
+  assert.deepEqual(
+    browsers.acts.map((a) => [a.actor === "engine", a.detail, a.reason]),
+    [
+      [true, { from: "codex:spare", to: null }, "fixed words"],
+      [false, { from: 8, to: 16 }, "More turns."],
+      [false, {}, ""],
+      [false, {}, "Two tasks left."],
+    ],
+  );
+  // The desktop owner's read is the view itself.
+  assert.equal(
+    autonomyFor(whole, () => true),
+    whole,
+  );
   // It is drawn from the shared components alone: no element of its own that takes a press or text.
   assert.doesNotMatch(panel, /<(button|input|select|textarea)\b/);
 });
@@ -138,11 +182,13 @@ test("the form opens on what stands, and asks for one write the engine's own lim
 
   const run = { id: "r1", turnLimit: 30 };
   const draft = draftOf(policy(), 0);
-  assert.deepEqual(writeOf(draft, run, 2), {
+  assert.deepEqual(writeOf(draft, run, 2, policyStands(policy(), 0)), {
     body: {
       action: "set",
       run: "r1",
       revision: 2,
+      // What the form was opened over stood: the engine refuses the write once that is no longer so.
+      standing: true,
       minutes: 600,
       turnCeiling: 90,
       turnStep: 8,
@@ -160,6 +206,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       action: "set",
       run: "r1",
       revision: 0,
+      standing: false,
       minutes: 600,
       turnCeiling: null,
       turnStep: null,
@@ -205,6 +252,10 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "graceMinutes",
     "actsMax",
   ]);
+  // A ceiling or a step over the most a run's limit can be is asked for by no write.
+  assert.equal(AUTONOMY_FORM.turns.max, TURN_LIMIT_MAX);
+  assert.ok("error" in writeOf({ ...draft, ceiling: String(TURN_LIMIT_MAX + 1) }, run, 2));
+  assert.ok("body" in writeOf({ ...draft, ceiling: String(TURN_LIMIT_MAX) }, run, 2));
   // The form's limits are the engine's.
   assert.deepEqual(
     [AUTONOMY_FORM.hours.max * 60, AUTONOMY_FORM.workers, AUTONOMY_FORM.standby],

@@ -6,6 +6,8 @@ import type { AutonomyAct, AutonomyPolicy, AutonomyView, ReviewerRule } from "..
 /** The limits of the form, which are the engine's own (src/team-autonomy.ts, AUTONOMY_LIMITS). */
 export const AUTONOMY_FORM = {
   hours: { min: 1, max: 24, default: 10 },
+  /** The most turns a run's limit can be, as the engine has it (TURN_LIMIT_MAX in src/team-runs.ts; a test holds the two together). */
+  turns: { max: 1000 },
   workers: 12,
   standby: 4,
   /** How long a session must be gone before another is named in its place, in minutes. */
@@ -120,8 +122,11 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
  * owner withdrew or whose time passed, and where there was none, it allows nothing: what was withdrawn is never
  * offered back as if it were still chosen.
  */
+/** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
+export const policyStands = (policy: AutonomyPolicy | null, now: number) => !!policy && policy.withdrawnAt === null && policy.until > now;
+
 export function draftOf(policy: AutonomyPolicy | null, now: number): AutonomyDraft {
-  if (!policy || policy.withdrawnAt !== null || policy.until <= now) return NOTHING_ALLOWED;
+  if (!policyStands(policy, now) || !policy) return NOTHING_ALLOWED;
   const left = Math.ceil((policy.until - now) / 3_600_000);
   return {
     hours: String(Math.min(AUTONOMY_FORM.hours.max, Math.max(AUTONOMY_FORM.hours.min, left))),
@@ -140,7 +145,13 @@ export function draftOf(policy: AutonomyPolicy | null, now: number): AutonomyDra
  * The write the form asks for, or why it can't be asked yet. An empty ceiling allows no raise. A ceiling must be over
  * the run's limit now, or it would allow nothing while reading as if it did.
  */
-export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: number }, revision: number): { body: Record<string, unknown> } | { error: string } {
+export function writeOf(
+  draft: AutonomyDraft,
+  run: { id: string; turnLimit: number },
+  revision: number,
+  /** Whether the policy the form was opened over stood. The engine refuses the write where that is no longer so. */
+  standing = false,
+): { body: Record<string, unknown> } | { error: string } {
   const hours = Number(draft.hours);
   if (!Number.isInteger(hours) || hours < AUTONOMY_FORM.hours.min || hours > AUTONOMY_FORM.hours.max)
     return { error: `Allow it for ${AUTONOMY_FORM.hours.min} to ${AUTONOMY_FORM.hours.max} whole hours.` };
@@ -148,7 +159,9 @@ export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: numb
   const given = draft.step.trim() === "" ? null : Number(draft.step);
   if (ceiling !== null && (!Number.isInteger(ceiling) || ceiling <= run.turnLimit))
     return { error: `The run's turn limit is ${run.turnLimit} now. A ceiling is a whole number above it, or left empty to allow no raise.` };
-  if (given !== null && (!Number.isInteger(given) || given < 1)) return { error: "A step is a whole number of turns, or left empty." };
+  if (ceiling !== null && ceiling > AUTONOMY_FORM.turns.max) return { error: `A run's turn limit is ${AUTONOMY_FORM.turns.max} at most.` };
+  if (given !== null && (!Number.isInteger(given) || given < 1 || given > AUTONOMY_FORM.turns.max))
+    return { error: "A step is a whole number of turns, or left empty." };
   if (given !== null && ceiling === null) return { error: "A step needs a ceiling." };
   // The engine takes a ceiling and a step together. With no step given, one raise may reach the ceiling: the ceiling
   // is the bound the owner chose.
@@ -167,6 +180,7 @@ export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: numb
       action: "set",
       run: run.id,
       revision,
+      standing,
       minutes: hours * 60,
       turnCeiling: ceiling,
       turnStep: step,
@@ -182,6 +196,6 @@ export function writeOf(draft: AutonomyDraft, run: { id: string; turnLimit: numb
 
 /** The same policy for a run that doesn't exist yet: what a start carries with its goal, as one decision. */
 export function firstPolicy(body: Record<string, unknown>): Record<string, unknown> {
-  const { action: _action, run: _run, revision: _revision, ...policy } = body;
+  const { action: _action, run: _run, revision: _revision, standing: _standing, ...policy } = body;
   return policy;
 }

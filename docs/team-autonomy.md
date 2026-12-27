@@ -28,6 +28,9 @@ Every field is off when it is left out. A policy with only `minutes` allows noth
 
 A policy ends by itself at its time, when the run ends, and while the run or everything is paused. The owner can
 withdraw it at any moment. Each change is a new revision, and the earlier one is withdrawn in the same statement.
+A write names the revision the page showed and says whether that policy stood then (`standing`). Withdrawing and
+running out leave the revision as it was, so a form opened before either is refused as stale: it would have put back
+everything that ended.
 The ledger itself refuses an act under a revision that no longer stands
 ([src/team-autonomy-schema.ts](../src/team-autonomy-schema.ts)).
 

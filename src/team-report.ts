@@ -138,9 +138,19 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
     .map((run) => ({ run, record: deps.record(run.id) }))
     .filter(({ record }) => !(reader.agents && record.leaderScope && (streams.get(record.leaderScope)?.hidden ?? true)));
   const runs: TeamReportRun[] = all.slice(0, REPORT_RUNS).map(({ run, record }) => {
-    const tasks = deps.tasks(run.id).map((t) => taskOf(t, deps.project(t.task) === project, seen));
+    const held = deps.tasks(run.id);
+    const tasks = held.map((t) => taskOf(t, deps.project(t.task) === project, seen));
     const view = deps.autonomy?.(run.id);
     const acts = deps.acts?.(run.id, from, to) ?? [];
+    // A leader's reason is its own free text, and can name anybody. An agent reads none of them. A browser reads one
+    // unless it names a session of this run that it may not be told of, by its key or by its id alone.
+    const unseen = [
+      ...held.flatMap((t) => [t.claim?.session, t.proposal?.by, t.reservedFor, t.reviewer]),
+      ...record.leaders.map((l) => l.session),
+      ...acts.flatMap((a) => Object.values(a.detail)),
+    ].filter((s): s is string => typeof s === "string" && s.includes(":") && seen(s) === null);
+    const names = unseen.flatMap((s) => [s, s.slice(s.indexOf(":") + 1)]).filter((s) => s.length > 0);
+    const reasonFor = (reason: string) => (reader.agents || names.some((n) => reason.includes(n)) ? null : reason);
     const stalls = Number((db.prepare("SELECT count(*) AS n FROM team_stalls WHERE run = ? AND at BETWEEN ? AND ?").get(run.id, from, to) as { n: number }).n);
     return {
       run: run.id,
@@ -158,7 +168,7 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
         kind: a.kind,
         by: a.actor === "engine" ? "engine" : "run-leader",
         task: a.task,
-        reason: a.reason,
+        reason: a.actor === "engine" ? a.reason : reasonFor(a.reason),
         detail: told(a.detail),
         at: a.at,
       })),
@@ -273,7 +283,9 @@ export function reportText(r: Omit<TeamReport, "text">): string {
         lines.push(
           a.by === "engine"
             ? `- ${iso(a.at).slice(11, 16)}Z the engine ${ACT_WORDS[a.kind] ?? a.kind} (${a.reason})`
-            : `- ${iso(a.at).slice(11, 16)}Z the leader ${ACT_WORDS[a.kind] ?? a.kind}. Its reason (agent-reported): ${JSON.stringify(a.reason)}`,
+            : a.reason === null
+              ? `- ${iso(a.at).slice(11, 16)}Z the leader ${ACT_WORDS[a.kind] ?? a.kind}. Its reason is the owner's to read, in the desktop app.`
+              : `- ${iso(a.at).slice(11, 16)}Z the leader ${ACT_WORDS[a.kind] ?? a.kind}. Its reason (agent-reported): ${JSON.stringify(a.reason)}`,
         );
     }
     if (run.stalls) lines.push("", `${plural(run.stalls, "stall")} recorded.`);

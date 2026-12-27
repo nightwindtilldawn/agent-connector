@@ -56,6 +56,10 @@ The report is put together for its reader.
   nobody.
 - **The coordinator:** see [team-coordinator.md](team-coordinator.md).
 
+A leader's reason for an act is its own free text and can name anybody. An agent's read has none of them. A browser's
+has none that names a session it isn't told of, by its key or by its id alone. The report then says the reason is the
+owner's to read in the desktop app. The same holds for `GET /api/v1/working-state/autonomy` read from a browser.
+
 For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
 who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Acts and
 headless runs are asked for by the stretch's own times, so a long run's report isn't cut from a listing.

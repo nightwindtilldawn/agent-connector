@@ -2341,8 +2341,12 @@ export interface TeamReportRun {
   turns: { used: number; limit: number };
   policy: { stands: boolean; why: string | null; until: number; actsUsed: number } | null;
   tasks: TeamReportTask[];
-  /** What was done in the stretch without asking, under the run's policy. A leader's `reason` is agent-reported. */
-  acts: Array<{ kind: string; by: "engine" | "run-leader"; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
+  /**
+   * What was done in the stretch without asking, under the run's policy. A leader's `reason` is agent-reported: free
+   * text, so it is null where the reader may not be told everything it could name (an agent's read, or a browser's
+   * where it names a session only the desktop app shows).
+   */
+  acts: Array<{ kind: string; by: "engine" | "run-leader"; task: string | null; reason: string | null; detail: Record<string, unknown>; at: number }>;
   stalls: number;
 }
 export interface TeamReport {

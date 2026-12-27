@@ -54,7 +54,8 @@ list. Left out on purpose:
 - Who is named to do and to review each task. A coordinator may also be a reviewer, and a reviewer is never told who
   holds the work it reviews.
 - What an act recorded: the worker whose claim was ended, the one named instead, the reviewer appointed. It reads
-  that an act happened, on which task, when, and why.
+  that an act happened, on which task and when, and the engine's own fixed reason for it.
+- A leader's reason for raising its turn limit. It is the leader's free text, and could name who holds a task.
 - Which session has a part in several runs. It reads which runs share one.
 - A worker's own note on what it waits for. It reads the kind and the time.
 - Every run for a workstream the owner marked **Hide from agents**, whole.

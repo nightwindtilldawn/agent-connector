@@ -4,7 +4,17 @@
 // is beside it (TeamReport.tsx).
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { type AutonomyDraft, AUTONOMY_FORM, autonomyActs, autonomyAllows, autonomyStatus, draftOf, REVIEWER_RULE, writeOf } from "./team-autonomy-view.ts";
+import {
+  type AutonomyDraft,
+  AUTONOMY_FORM,
+  autonomyActs,
+  autonomyAllows,
+  autonomyStatus,
+  draftOf,
+  policyStands,
+  REVIEWER_RULE,
+  writeOf,
+} from "./team-autonomy-view.ts";
 import { clock } from "./team-view.ts";
 import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, Notice, NumberField, Select } from "./ui/index.ts";
 
@@ -29,7 +39,8 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   const [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<AutonomyDraft>();
+  // What the owner changed in the form, with whether the policy it was opened over stood then.
+  const [edited, setDraft] = useState<{ form: AutonomyDraft; over: boolean }>();
   const act = async (work: () => Promise<View>, changed = true) => {
     if (busy) return;
     setBusy(true);
@@ -59,11 +70,15 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   });
   const policy = view?.policy ?? null;
   const status = view && autonomyStatus(view, clock);
+  // A form changed over a policy that stood is dropped once that policy is withdrawn or its time passes: saving it
+  // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
+  const stands = policyStands(policy, Date.now());
+  const draft = edited && edited.over === stands ? edited.form : undefined;
   const form = draft ?? draftOf(policy, Date.now());
-  const change = (part: Partial<AutonomyDraft>) => setDraft({ ...form, ...part });
+  const change = (part: Partial<AutonomyDraft>) => setDraft({ form: { ...form, ...part }, over: stands });
   const toggle = (list: "workers" | "standby", session: string, on: boolean) =>
     change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
-  const write = writeOf(form, run, policy?.revision ?? 0);
+  const write = writeOf(form, run, policy?.revision ?? 0, stands);
   const acts = view ? autonomyActs(view.acts) : [];
   // Every session the form would send is one the owner can see and take out: one the policy names that the page no
   // longer lists (closed, moved, or leading now) is offered with the rest, by its key where it has no name here.
@@ -106,7 +121,12 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 <strong>Done without asking</strong>
                 {acts.slice(0, ACTS_SHOWN).map((a) => (
                   <CardHelp key={a.seq}>
-                    {clock(a.at)} · {a.what} · {a.by === "engine" ? `Agent Connector: ${a.reason}` : `The leader's reason: “${a.reason}”`}
+                    {clock(a.at)} · {a.what} ·{" "}
+                    {a.by === "engine"
+                      ? `Agent Connector: ${a.reason}`
+                      : a.reason
+                        ? `The leader's reason: “${a.reason}”`
+                        : "The leader gave a reason. Read it in the desktop app."}
                   </CardHelp>
                 ))}
                 {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
@@ -127,7 +147,7 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                   help={`The limit is ${run.turnLimit} now. Leave empty to allow no raise.`}
                   unit="turns"
                   min={run.turnLimit + 1}
-                  max={100000}
+                  max={AUTONOMY_FORM.turns.max}
                   value={form.ceiling}
                   onChange={(e) => change({ ceiling: e.target.value })}
                 />
@@ -135,7 +155,7 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                   label="By at most, each time"
                   unit="turns"
                   min={1}
-                  max={100000}
+                  max={AUTONOMY_FORM.turns.max}
                   value={form.step}
                   onChange={(e) => change({ step: e.target.value })}
                 />

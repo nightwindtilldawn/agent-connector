@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { LaunchRefusal, NativeStarts, nativeRoot } from "./native-start.ts";
 import { attachWorkers } from "./team-worker-tools.ts";
 import { ownerCommand } from "./team-worker-api.ts";
+import { autonomyFor } from "./team-autonomy.ts";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
@@ -937,14 +938,18 @@ export function startServer({
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
             const run = url.searchParams.get("run");
             if (!run) return json(res, 400, { error: "Name a run." });
-            return json(res, 200, teamAutonomy.view(run));
+            return json(
+              res,
+              200,
+              autonomyFor(teamAutonomy.view(run), (key) => desktopOwner || !desktopSession(key)),
+            );
           }
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
             try {
               const body = await readBody(req);
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
-              return json(res, 200, { ok: true, result: teamAutonomy.owner(body) });
+              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), (key) => desktopOwner || !desktopSession(key)) });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

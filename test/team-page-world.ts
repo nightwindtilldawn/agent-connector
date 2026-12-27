@@ -25,7 +25,9 @@ import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
+import { TeamAutonomy } from "../src/team-autonomy.ts";
 import { TeamPlans } from "../src/team-plans.ts";
+import { type ReportFor, teamReport } from "../src/team-report.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { TeamWakes } from "../src/team-wakes.ts";
 import { type TeamFolders, teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
@@ -345,6 +347,32 @@ export function teamWorld(
     },
     onChange: changed,
   });
+  // What a run may do without asking (docs/team-autonomy.md) and the project's report (docs/team-report.md), so the
+  // page's sections for them read a real answer. Nothing here makes the engine's pass: no act is taken by itself.
+  const autonomy = new TeamAutonomy(db, {
+    runs,
+    claims,
+    wakes,
+    presence: async (session) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? "gone" : "here"),
+    onChange: changed,
+  });
+  const report = (at: string, hours?: number, reader: ReportFor = {}) =>
+    teamReport(
+      db,
+      {
+        runs: (of) => runs.list(of),
+        record: (run) => runs.record(run),
+        tasks: (run) => claims.runTasks(run),
+        project: (task) => state.task(task)?.project ?? null,
+        autonomy: (run) => autonomy.view(run),
+        acts: (run, from, to) => autonomy.actsIn(run, from, to),
+        dependencies: (task) => state.task(task)?.dependencies ?? [],
+        clock: () => Date.now(),
+      },
+      at,
+      hours,
+      reader,
+    );
   const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
   for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
@@ -377,7 +405,7 @@ export function teamWorld(
     workingState: state,
     workClaims: claims,
     workstreams: streams,
-    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans, teamWakes: wakes }),
+    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report }),
     messaging: {
       policy,
       grants: new Grants(),

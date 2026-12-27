@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
@@ -334,17 +334,18 @@ export function claudeTranscriptWritten(id: string, home: string = config.claude
   // Only "there is no such thing" is an answer of no. A folder or a file that couldn't be looked at (no permission, a
   // lock, a failing disk) is not known to be absent, and throws: `existsSync` would have said false for both.
   const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "");
-  let folders: Dirent[];
+  let folders: string[];
   try {
-    folders = readdirSync(projects, { withFileTypes: true });
+    folders = readdirSync(projects);
   } catch (error) {
     if (missing(error)) return false;
     throw error;
   }
-  return folders.some((entry) => {
-    if (!entry.isDirectory()) return false;
+  // Every entry is looked into, whatever it is: a project's folder can be a link or a junction to another place, and
+  // a transcript written through one is as much a first prompt. A plain file has nothing under it, which reads as no.
+  return folders.some((name) => {
     try {
-      statSync(join(projects, entry.name, `${id}.jsonl`));
+      statSync(join(projects, name, `${id}.jsonl`));
       return true;
     } catch (error) {
       if (missing(error)) return false;

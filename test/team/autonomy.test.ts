@@ -537,6 +537,34 @@ async function page(h: Harness) {
   };
 }
 
+test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const policy = { minutes: 60, turnCeiling: 40, turnStep: 5, reviewers: "any" };
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, policy);
+    await h.settle();
+    const path = "/api/v1/working-state/autonomy";
+    // The form the owner left open: over revision 1, which stood.
+    const open = { action: "set", run: run.id, revision: 1, standing: true, ...policy, turnCeiling: 45 };
+
+    await h.owner.withdrawAutonomy(run.id, 1);
+    const late = await h.workbench("POST", path, open);
+    assert.deepEqual([late.status, late.body.code], [409, "stale"]);
+    const after = await h.owner.autonomy(run.id);
+    assert.deepEqual([after.stands, after.policy?.revision, after.policy?.turnCeiling], [false, 1, 40], "what was withdrawn stays withdrawn");
+
+    // Read again, the owner allows it anew: a decision over what they now see.
+    const again = await h.owner.setAutonomy(run.id, 1, { minutes: 5, turnCeiling: 45, turnStep: 5 });
+    assert.deepEqual([again.stands, again.policy.revision, again.policy.reviewers], [true, 2, "off"]);
+
+    // The same once the time has passed with a form open over it.
+    const second = { action: "set", run: run.id, revision: 2, standing: true, minutes: 60, turnCeiling: 50, turnStep: 5 };
+    h.advance(6 * 60_000);
+    const expired = await h.workbench("POST", path, second);
+    assert.deepEqual([expired.status, expired.body.code], [409, "stale"]);
+    assert.equal((await h.owner.autonomy(run.id)).policy?.turnCeiling, 45);
+  }));
+
 test("Team autonomy: a policy is the desktop owner's to write, for the revision they saw, and storage holds its time", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
@@ -548,21 +576,23 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     // A browser page reads the policy and can withdraw it. It can't write one, and can't start a run with one.
     const browser = await page(h);
     assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
-    assert.equal((await browser("POST", path, { action: "set", run: run.id, revision: 1, ...policy, turnCeiling: 900 })).status, 403);
+    assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, turnCeiling: 900 })).status, 403);
     assert.equal((await h.owner.autonomy(run.id)).policy?.turnCeiling, 40);
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
     for (const stale of [
-      { action: "set", run: run.id, revision: 0, ...policy },
-      { action: "set", run: run.id, revision: 2, ...policy },
+      { action: "set", run: run.id, standing: true, revision: 0, ...policy },
+      { action: "set", run: run.id, standing: true, revision: 2, ...policy },
       { action: "withdraw", run: run.id, revision: 2 },
+      // The right revision, read as one that had ended: it stands.
+      { action: "set", run: run.id, standing: false, revision: 1, ...policy },
     ])
       assert.equal((await h.workbench("POST", path, stale)).status, 409, JSON.stringify(stale));
     for (const invalid of [
-      { action: "set", run: run.id, revision: 1, minutes: 24 * 60 + 1 },
-      { action: "set", run: run.id, revision: 1, minutes: 60, turnCeiling: 20, turnStep: 5 },
-      { action: "set", run: run.id, revision: 1, minutes: 60, turnCeiling: 40 },
-      { action: "set", run: run.id, revision: 1, minutes: 60, workers: [team.worker, team.worker] },
-      { action: "set", run: run.id, revision: 1, minutes: 60, anything: true },
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 24 * 60 + 1 },
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, turnCeiling: 20, turnStep: 5 },
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, turnCeiling: 40 },
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, workers: [team.worker, team.worker] },
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, anything: true },
     ])
       assert.equal((await h.workbench("POST", path, invalid)).status, 400, JSON.stringify(invalid));
     assert.equal((await h.owner.autonomy(run.id)).policy?.revision, 1);

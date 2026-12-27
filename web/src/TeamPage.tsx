@@ -626,7 +626,9 @@ export function TeamPage({
   const provider = only === null && place.agent && team?.sessions.some((s) => s.agent === place.agent) ? place.agent : null;
   // Its sessions in the group its row was pressed in: an agent's sessions listed in another group are another row's.
   const providerGroup = provider === null ? null : (team?.groups.find((g) => g.id === place.group) ?? null);
-  const among = providerGroup?.providers.find((p) => p.agent === provider)?.sessions.map((s) => s.session) ?? null;
+  // An agent's row is one group's. Where that group or the agent's row in it is no longer there, it has no sessions:
+  // never every session of that agent in the project.
+  const among = provider === null ? null : (providerGroup?.providers.find((p) => p.agent === provider)?.sessions.map((s) => s.session) ?? []);
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
   if (opened.stream !== shown) setOpened({ stream: shown, seen });

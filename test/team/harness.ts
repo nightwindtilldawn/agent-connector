@@ -449,7 +449,10 @@ export class Owner {
 
   /** Writes a run's policy as the next revision after the one the page showed, or withdraws that one. */
   async setAutonomy(run: string, revision: number, policy: Record<string, unknown>) {
-    return (await this.ws("set-autonomy", "autonomy", { action: "set", run, revision, ...policy })).result;
+    // What the page sends with it: whether the policy it showed stood (its own, not withdrawn, its time not passed).
+    const shown = (await this.autonomy(run)).policy;
+    const standing = !!shown && shown.withdrawnAt === null && shown.until > Date.now();
+    return (await this.ws("set-autonomy", "autonomy", { action: "set", run, revision, standing, ...policy })).result;
   }
 
   async withdrawAutonomy(run: string, revision: number) {

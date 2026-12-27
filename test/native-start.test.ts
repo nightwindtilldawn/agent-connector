@@ -1,7 +1,7 @@
 import "./empty-homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -507,6 +507,14 @@ test("whether Claude Code wrote a transcript: no such folder or file is a no, an
   writeFileSync(join(home, "projects", "one-project", `${id}.jsonl`), "{}\n");
   assert.equal(claudeTranscriptWritten(id, home), true);
   assert.equal(claudeTranscriptWritten("0a1b2c3d-0000-4000-8000-000000000002", home), false);
+  // A project's folder that is a junction to another place: a transcript written through it is found all the same.
+  const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-claude-linked-")));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const linked = "0a1b2c3d-0000-4000-8000-000000000003";
+  symlinkSync(elsewhere, join(home, "projects", "linked-project"), "junction");
+  assert.equal(claudeTranscriptWritten(linked, home), false);
+  writeFileSync(join(elsewhere, `${linked}.jsonl`), "{}\n");
+  assert.equal(claudeTranscriptWritten(linked, home), true);
   // A lookup that fails for another reason than "there is none" answers nothing: it throws, and the caller (untouched)
   // takes that as not blank. A name no file system takes stands in for a folder that can't be read.
   assert.throws(() => claudeTranscriptWritten("not\0a-name", home));

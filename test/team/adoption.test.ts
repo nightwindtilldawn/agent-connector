@@ -49,6 +49,54 @@ test("Team adoption: a workstream's run adopts nothing from outside its workstre
     assert.equal(h.parts.db.prepare("SELECT 1 FROM team_run_events WHERE action = 'adopt-task'").get(), undefined, "a refusal is no part of a run's history");
   }));
 
+test("Team adoption: a task somebody asked to hold, and a task that isn't open, are not adopted", () =>
+  rehearse(async (h) => {
+    const { owner } = h;
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const { db } = h.parts;
+    owner.phase = "setup";
+    const loose = (id: string) => ({ id, title: `Task ${id}`, objective: "From before the run.", project: team.project, acceptance: ["Done"], evidence: [] });
+    await owner.createTasks([loose("asked-for"), loose("dropped")]);
+    // A session asks to hold one, and the owner hasn't answered.
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      const task = (view?.tasks as Array<{ id: string; request?: unknown; claim?: unknown }> | undefined)?.find((t) => t.id === "asked-for");
+      if (task && !task.claim && !task.request) await turn.call("claim_task", { task: "asked-for" });
+    });
+    await owner.say(team.worker, "There is work for you on the board.");
+    await h.settle();
+    assert.equal((db.prepare("SELECT count(*) AS n FROM work_claim_requests WHERE task = 'asked-for' AND state = 'pending'").get() as { n: number }).n, 1);
+    // The owner drops the other.
+    const board = ((await owner.board()).tasks as Array<{ id: string; revision: number }>).find((t) => t.id === "dropped");
+    assert.ok(board);
+    const dropped = await h.workbench("POST", "/api/v1/working-state/tasks", {
+      action: "update",
+      task: { ...loose("dropped"), status: "cancelled" },
+      expectedRevision: board.revision,
+    });
+    assert.equal(dropped.status, 200, JSON.stringify(dropped.body));
+
+    owner.phase = "run";
+    h.agents.script(team.worker, worker());
+    const { run, card } = await goalToPlan(h, team);
+    await owner.approvePlan(card.plan);
+    const adopt = async (task: string) => {
+      const { revision } = db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(task) as { revision: number };
+      const r = await h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", run: run.id, task, revision: Number(revision), claim: null });
+      return [r.status, r.body.code, r.body.error];
+    };
+    assert.deepEqual(await adopt("asked-for"), [
+      409,
+      "busy",
+      "An offer of that task or a request to hold it is still open. Answer it first, then adopt the task.",
+    ]);
+    assert.deepEqual((await adopt("dropped")).slice(0, 2), [409, "invalid"]);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM team_run_tasks WHERE task IN ('asked-for', 'dropped')").get() as { n: number }).n, 0);
+    assert.equal(db.prepare("SELECT 1 FROM team_run_events WHERE action = 'adopt-task'").get(), undefined);
+    // The request is as it was: the owner's to answer by its own path.
+    assert.equal((db.prepare("SELECT count(*) AS n FROM work_claim_requests WHERE task = 'asked-for' AND state = 'pending'").get() as { n: number }).n, 1);
+  }));
+
 test("Team adoption: a task under way joins a run as it is, with its holder, its claim and its history, and is finished there once", () =>
   rehearse(async (h) => {
     const { owner } = h;

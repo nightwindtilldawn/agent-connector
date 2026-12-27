@@ -67,6 +67,12 @@ const written = z.strictObject({
   run: key,
   /** The revision the page showed: 0 where there was none. A policy is never written over one the owner didn't see. */
   revision: z.number().int().min(0),
+  /**
+   * Whether the policy the page showed stood: not withdrawn, and its time not passed. Withdrawing and running out
+   * leave the revision as it was, so the revision alone wouldn't tell a form opened before from one opened after,
+   * and the earlier one would put back everything that was withdrawn.
+   */
+  standing: z.boolean(),
   minutes: z.number().int().min(AUTONOMY_LIMITS.minutes.min).max(AUTONOMY_LIMITS.minutes.max),
   turnCeiling: z.number().int().min(1).max(TURN_LIMIT_MAX).nullable().default(null),
   turnStep: z.number().int().min(1).max(TURN_LIMIT_MAX).nullable().default(null),
@@ -79,7 +85,7 @@ const written = z.strictObject({
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet. */
-const first = written.omit({ action: true, run: true, revision: true });
+const first = written.omit({ action: true, run: true, revision: true, standing: true });
 type Written = z.infer<typeof first>;
 
 /** What the leader's tool takes (src/team-autonomy-tools.ts). */
@@ -150,6 +156,34 @@ const refuse = (code: string, message: string): never => {
   throw new ClaimError(code, message);
 };
 const agentOf = (s: string) => s.slice(0, s.indexOf(":"));
+
+/**
+ * A run's view for a reader that isn't told of every session (a browser, of one only the desktop app shows). Such a
+ * session is in no list of the policy, in nothing an act recorded, and is no act's named actor. A leader's reason is
+ * its own free text: one that names such a session, by its key or its id, is given as empty, and the page says where
+ * to read it.
+ */
+export function autonomyFor(view: AutonomyView, visible: (session: string) => boolean): AutonomyView {
+  const hidden = (v: unknown): v is string => typeof v === "string" && v.includes(":") && !visible(v);
+  const unseen = [
+    ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
+    ...view.acts.flatMap((a) => [a.actor, ...Object.values(a.detail)]),
+  ].filter(hidden);
+  if (!unseen.length) return view;
+  const names = unseen.flatMap((s) => [s, s.slice(s.indexOf(":") + 1)]).filter((s) => s.length > 0);
+  return {
+    ...view,
+    policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
+    acts: view.acts.map((a) => ({
+      ...a,
+      actor: hidden(a.actor) ? ACTOR_UNSEEN : a.actor,
+      detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])),
+      reason: a.actor !== "engine" && names.some((n) => a.reason.includes(n)) ? "" : a.reason,
+    })),
+  };
+}
+/** In place of an actor the reader isn't told of: still not the engine. */
+const ACTOR_UNSEEN = "session";
 
 /** The words the engine records for its own acts. Fixed: no agent's text is ever a reason of the engine's. */
 const ENGINE_REASONS = {
@@ -285,6 +319,12 @@ export class TeamAutonomy {
       }
       if (run.state === "ended") return refuse("run-ended", "This run has ended.");
       if (Number(current?.revision ?? 0) !== command.revision) return refuse("stale", "The policy changed since the page showed it. Read it again.");
+      const stands = !!current && current.withdrawn_at === null && Number(current.until) > now;
+      if (command.standing !== stands)
+        return refuse(
+          "stale",
+          stands ? "The policy changed since the page showed it. Read it again." : "What was allowed has ended since the page showed it. Read it again.",
+        );
       this.write(run, command.revision + 1, command, now);
     });
     this.deps.onChange?.();

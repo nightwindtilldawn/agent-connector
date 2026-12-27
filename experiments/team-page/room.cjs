@@ -513,7 +513,12 @@ app
       };
       const show = (text) => run(`${summary(text)}?.scrollIntoView({ block: "start" }); void 0`);
       await click(summary("Without asking"), "Without asking, in the overview");
-      await wait(says("Nothing is allowed without asking.", ".team-side"), "how it stands with nothing allowed");
+      try {
+        await wait(says("Nothing is allowed without asking.", ".team-side"), "how it stands with nothing allowed");
+      } catch (error) {
+        // The page's text is long: what the section itself says is what tells why.
+        throw Error(`${error.message.slice(0, 80)} The section shows: ${await run(`${summary("Without asking")}?.parentElement?.innerText.slice(0, 600)`)} · open: ${await run(`${summary("Without asking")}?.parentElement?.open`)}`);
+      }
       check(!(await run(says("Withdraw", ".team-side"))), "Nothing was allowed, and the section offers to withdraw it");
       await click(summary("Allow for a night"), "Allow for a night");
       await type(field("The leader may raise the turn limit to", ".team-side"), "60", "the most the limit may be raised to");
