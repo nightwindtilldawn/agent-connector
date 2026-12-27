@@ -193,3 +193,32 @@ export const OpenIcon = (p: IconProps) => (
     <path d="M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" />
   </Icon>
 );
+
+export const PinIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="m14 3 7 7-3 1-4 5-1 4-9-9 4-1 5-4zM9 15l-6 6" />
+  </Icon>
+);
+export const BranchIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="6" cy="5" r="2.5" />
+    <circle cx="6" cy="19" r="2.5" />
+    <circle cx="18" cy="7" r="2.5" />
+    <path d="M6 8v8m12-6c0 6-7 2-10 7" />
+  </Icon>
+);
+export const GearIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M10 2h4l.6 2.7L17 6l2.7-.7 2 3.5L19.5 11v2l2.2 2.2-2 3.5L17 18l-2.4 1.3L14 22h-4l-.6-2.7L7 18l-2.7.7-2-3.5L4.5 13v-2L2.3 8.8l2-3.5L7 6l2.4-1.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0" />
+  </Icon>
+);
+export const ArchiveIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M3 4h18v5H3ZM5 9v11h14V9m-9 4h4" />
+  </Icon>
+);
+export const MoveIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M3 7h17l-4-4m4 14H3l4 4" />
+  </Icon>
+);

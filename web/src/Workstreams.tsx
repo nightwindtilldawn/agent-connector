@@ -1,15 +1,30 @@
 // The owner's controls for the shared grouping (docs/workbench-workstreams-and-board-transition.md): making, naming,
 // ordering, archiving and restoring workstreams, binding checkouts to them, and choosing where top sessions are shown.
 // Every change goes through Organization (organization.ts), at the revision shown. They only change navigation.
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { WorkstreamBindingView, WorkstreamsSnapshot, WorkstreamView } from "../../src/api-types.ts";
 import { initiativeKey } from "../../src/workstream-name.ts";
+import { sessionTails } from "./session-labels.ts";
 import { placedBy } from "./session-places.ts";
 import { GROUPING_LIMITS } from "../../src/browser-grouping.ts";
 import { projectName } from "./api.ts";
 import { counted } from "./words.ts";
 import { type CheckoutOutcome, type CheckoutPreview, type CheckoutRequest, type Organization, placeValue, reordered } from "./organization.ts";
-import { Button } from "./ui/index.ts";
+import { folderLabels } from "./folder-labels.ts";
+import {
+  Button,
+  TextArea,
+  NavRow,
+  IconButton,
+  ChevronDownIcon,
+  MoveIcon,
+  ArchiveIcon,
+  PlusIcon,
+  Disclosure,
+  CopyField,
+  TextField,
+  Select,
+} from "./ui/index.ts";
 import { defaultStream, needsOwner, type Placement, type workspace } from "./workspace.ts";
 
 type View = ReturnType<typeof workspace>;
@@ -109,9 +124,9 @@ export function NewWorkstream({
     >
       {join ? (
         <>
-          <p>
+          <div>
             <SessionName view={view} id={join} />
-          </p>
+          </div>
           <p>Current placement: {explained(view, view.placementOf(join))}</p>
         </>
       ) : (
@@ -182,6 +197,7 @@ export function ManageWorkstream({
   locked,
   run,
   say,
+  movable,
   archive,
   move,
 }: {
@@ -191,7 +207,8 @@ export function ManageWorkstream({
   /** Whether a workstream is listed with this one, so that a step in the order is a step in the list. */
   beside: (id: string) => boolean;
   locked: boolean;
-  run: Run;
+  movable: number;
+  run: (change: () => unknown, local?: (msg: string) => void) => Promise<void>;
   say: (message: string) => void;
   archive: () => void;
   /** Absent when it has no session that can be moved. */
@@ -209,58 +226,69 @@ export function ManageWorkstream({
     const off = now.bindings.filter((b) => b.workstream === stream.id && b.state === "inactive").length;
     if (off) say(`“${to}” is restored. ${counted(off, "checkout")} stayed inactive: its Checkouts say why.`);
   }
+  const [error, report] = useState("");
   const step = (by: -1 | 1, text: string) => {
     const order = reordered(snapshot, stream.id, by, beside);
     return (
-      <Action off={locked || !order} act={() => order && void run(() => org.change({ action: "reorder", project: stream.project || null, order }))}>
-        {text}
-      </Action>
+      <IconButton
+        label={text}
+        icon={<ChevronDownIcon className={by === -1 ? "step-up" : undefined} />}
+        aria-disabled={locked || !order || undefined}
+        subject={JSON.stringify(order)}
+        onClick={() => !locked && order && void run(() => org.change({ action: "reorder", project: stream.project || null, order }), report)}
+      />
     );
   };
+  const disabled = locked || !to || (!archived && to === stream.name);
   return (
-    <>
+    <div className="stream-management">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!locked && to && (archived || to !== stream.name)) void run(archived ? restore : rename);
+          if (!disabled) void run(archived ? restore : rename, report);
         }}
       >
-        <label>
-          {archived ? "Restore as" : "Name"}
-          <input name="name" required maxLength={GROUPING_LIMITS.label} value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
+        <TextArea
+          label={archived ? "Restore as" : "Workstream name"}
+          rows={2}
+          name="name"
+          required
+          maxLength={GROUPING_LIMITS.label}
+          value={name}
+          onChange={(e) => setName(e.target.value.replace(/[\r\n]/g, ""))}
+        />
         {taken && <small>An active workstream here is named “{stream.name}”. Type another name.</small>}
         {archived && <small>Its tasks, sessions and checkouts are as you left them. Each checkout is verified again before it places sessions.</small>}
-        <div className="actions">
-          <button type="submit" className="wb-btn outline" aria-disabled={locked || undefined}>
-            {archived ? "Restore" : "Rename"}
-          </button>
-        </div>
+        <Button type="submit" disabled={disabled}>
+          {archived ? "Restore" : "Save name"}
+        </Button>
       </form>
+      {error && <p role="alert">{error}</p>}
       {!archived && (
-        <>
-          <div className="actions">
+        <section>
+          <h3>Position</h3>
+          <div className="stream-position">
+            <span role="status">
+              {listed.findIndex((w) => w.id === stream.id) + 1} of {listed.length}
+            </span>
             {step(-1, "Move up")}
             {step(1, "Move down")}
           </div>
-          <small role="status">
-            {listed.findIndex((w) => w.id === stream.id) + 1} of {listed.length} in its list
-          </small>
-        </>
+        </section>
       )}
-      <div className="actions">
-        {move && (
-          <Action off={locked} act={move}>
-            Move sessions…
-          </Action>
-        )}
-        {!archived && (
-          <Action off={locked} act={archive}>
-            Archive…
-          </Action>
-        )}
-      </div>
-    </>
+      {move && (
+        <div className="stream-links">
+          <NavRow label="Move sessions" icon={<MoveIcon />} summary={String(movable)} onOpen={move} disabled={locked} />
+        </div>
+      )}
+      {!archived && (
+        <section>
+          <Button wrap variant="danger-quiet" icon={<ArchiveIcon />} disabled={locked} onClick={archive}>
+            Archive workstream
+          </Button>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -327,15 +355,16 @@ function automatic(view: View, key: string) {
 }
 
 /** A session in a list to confirm: its title, and its key, since two sessions can have the same title and place. */
-function SessionName({ view, id }: { view: View; id: string }) {
+function SessionName({ view, id, tail }: { view: View; id: string; tail?: string }) {
   const title = view.titleOf(id);
   return (
     <>
       {title}
+      {tail && " · " + tail}
       {title !== id && (
-        <small>
-          <code>{id}</code>
-        </small>
+        <Disclosure summary="Session key">
+          <CopyField label="Session key" value={id} />
+        </Disclosure>
       )}
     </>
   );
@@ -439,6 +468,15 @@ export function PlaceSessions({
       </select>
     </label>
   );
+  const [reviewing, showReview] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (reviewing) {
+      heading.current?.focus();
+      heading.current?.scrollIntoView({ block: "start" });
+    }
+  }, [reviewing]);
+  if (reviewing && !ready) showReview(false);
   const readOnly = !saves && <small>Grouping is read-only now.</small>;
   if (one)
     return (
@@ -477,9 +515,9 @@ export function PlaceSessions({
     const unchanged = to === placeValue(prior);
     return (
       <div className="orgForm">
-        <p>
+        <div>
           <SessionName view={view} id={droppedSession} />
-        </p>
+        </div>
         <small>Now · {explained(view, view.placementOf(droppedSession))}</small>
         {list}
         {stale || dropped ? (
@@ -501,6 +539,43 @@ export function PlaceSessions({
   }
   // A chosen session stays listed when it can't be moved from here any more, until the owner has seen that.
   const rows = [...new Set([...keys, ...chosen])];
+  const tails = sessionTails(rows, view.titleOf);
+  if (reviewing && ready)
+    return (
+      <div className="orgForm" data-step="move-review">
+        <h3 ref={heading} tabIndex={-1}>
+          Review move
+        </h3>
+        <p>{explicit ? "Display under " + explicit : "Resume automatic placement."}</p>
+        <p>Subagents follow their session. Tasks, reviews, access and roles stay unchanged.</p>
+        <ul>
+          {chosen.map((key) => (
+            <li key={key}>
+              <div>
+                <SessionName view={view} id={key} tail={tails.get(key)} />
+                <small>
+                  {explained(view, view.placementOf(key))} → {to === "auto" ? automatic(view, key) : options.find((o) => o.value === to)?.text}
+                </small>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {readOnly}
+        <div className="actions">
+          <Button
+            onClick={() => {
+              showReview(false);
+              requestAnimationFrame(() => menu.current?.focus());
+            }}
+          >
+            Back
+          </Button>
+          <Action subject={JSON.stringify([chosen, to])} primary off={locked || !saves} act={() => place(chosen, to)}>
+            Move {counted(chosen.length, "session")}
+          </Action>
+        </div>
+      </div>
+    );
   return (
     <div className="orgForm">
       <p>Navigation only. Subagents move with their session. Tasks, reviews, access and roles stay unchanged.</p>
@@ -521,13 +596,13 @@ export function PlaceSessions({
           </li>
           {rows.map((key) => (
             <li key={key} data-session={key}>
-              <span>
-                <SessionName view={view} id={key} />
+              <div>
+                <SessionName view={view} id={key} tail={tails.get(key)} />
                 <small>
                   {differs(key) && "Changed since you chose it. "}
                   {to === "auto" ? automatic(view, key) : "Now: " + explained(view, view.placementOf(key))}
                 </small>
-              </span>
+              </div>
               <label>
                 <input
                   type="checkbox"
@@ -546,8 +621,8 @@ export function PlaceSessions({
       )}
       {readOnly}
       <div className="actions">
-        <Action primary off={locked || !ready} act={() => place(chosen, to)}>
-          Move {counted(chosen.length, "session")}
+        <Action primary off={locked || !ready || !saves} act={() => showReview(true)}>
+          Review move
         </Action>
         {/* After the other button, so that a second click never lands on it. */}
         {stale && (
@@ -576,58 +651,85 @@ const INACTIVE: Record<NonNullable<WorkstreamBindingView["reason"]>, string> = {
 /** A workstream's bindings as they are now. Those that ended are history. */
 export const boundTo = ({ bindings }: WorkstreamsSnapshot, stream: string) => bindings.filter((b) => b.workstream === stream && b.state !== "retired");
 
-/** The checkouts bound to a workstream, and verified ones of its project that could be. */
+export function checkoutRows(snapshot: WorkstreamsSnapshot, stream: WorkstreamView) {
+  const bound = boundTo(snapshot, stream.id);
+  const suggested = stream.state === "active" ? snapshot.suggestions.filter((s) => s.project === stream.project && !bound.some((b) => b.root === s.root)) : [];
+  const inactive = bound.filter((b) => b.state === "inactive").length;
+  const active = bound.length - inactive;
+  const summary =
+    [active && active + " bound", inactive && inactive + " inactive", suggested.length && suggested.length + " suggested"].filter(Boolean).join(" · ") ||
+    "None";
+  return { bound, suggested, summary };
+}
+
 export function Checkouts({
-  snapshot,
+  rows,
   stream,
   locked,
   ask,
 }: {
-  snapshot: WorkstreamsSnapshot;
+  rows: ReturnType<typeof checkoutRows>;
   stream: WorkstreamView;
   locked: boolean;
   ask: (request: CheckoutRequest) => void;
 }) {
   if (!stream.project) return <small>A checkout belongs to a project, and this workstream has none.</small>;
-  const bound = boundTo(snapshot, stream.id);
-  const active = stream.state === "active";
-  const suggested = active ? snapshot.suggestions.filter((s) => s.project === stream.project && !bound.some((b) => b.root === s.root)) : [];
+  const { bound, suggested } = rows;
+  const labels = folderLabels([...bound, ...suggested].map((row) => row.root));
+  const path = (root: string) => {
+    const { name, parent } = labels.get(root)!;
+    return (
+      <Disclosure
+        summary={
+          <>
+            <strong>{name}</strong>
+            {parent && <small>{parent}</small>}
+          </>
+        }
+      >
+        <CopyField label="Full path" value={root} />
+      </Disclosure>
+    );
+  };
   const bind = (path: string) => ask({ action: "bind", workstream: stream.id, path });
   return (
-    <>
-      <ul className="checkouts">
-        {bound.map((b) => (
-          <li key={b.id} data-binding={b.id} data-state={b.state}>
-            <code>{b.root}</code>
-            <small>{b.state === "active" ? "Bound. New sessions verified in it show here" : "Inactive: " + (b.reason ? INACTIVE[b.reason] : "unknown")}</small>
-            <div className="actions">
-              <Action off={locked} label={"Rebind " + b.root} act={() => ask({ action: "rebind", binding: b.id, workstream: stream.id })}>
-                Rebind…
-              </Action>
-              <Action off={locked} label={"Unbind " + b.root} act={() => ask({ action: "unbind", binding: b.id })}>
-                Unbind…
-              </Action>
-            </div>
-          </li>
-        ))}
-        {suggested.map((s) => (
-          <li key={s.root} data-suggestion={s.root}>
-            <code>{s.root}</code>
-            <small>Suggested: a recent session works in it, and it isn't bound</small>
-            <div className="actions">
-              <Action off={locked} label={"Bind " + s.root} act={() => bind(s.root)}>
-                Bind…
-              </Action>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {active && (
-        <Action off={locked} act={() => bind("")}>
-          Bind another checkout…
-        </Action>
+    <div className="stream-checkouts">
+      {!!bound.length && <h3>Bindings · {bound.length}</h3>}
+      {bound.map((b) => (
+        <div key={b.id} data-binding={b.id} data-state={b.state}>
+          {path(b.root)}
+          <small>{b.state === "active" ? "Bound · New verified sessions appear here." : "Inactive · " + (b.reason ? INACTIVE[b.reason] : "unknown")}</small>
+          <div className="actions">
+            <Button size="sm" disabled={locked} aria-label={"Rebind " + b.root} onClick={() => ask({ action: "rebind", binding: b.id, workstream: stream.id })}>
+              Rebind
+            </Button>
+            <Button size="sm" disabled={locked} aria-label={"Unbind " + b.root} onClick={() => ask({ action: "unbind", binding: b.id })}>
+              Unbind
+            </Button>
+          </div>
+        </div>
+      ))}
+      {!!suggested.length && (
+        <>
+          <h3>Suggested · {suggested.length}</h3>
+          <small>A recent session works in each of these unbound checkouts.</small>
+        </>
       )}
-    </>
+      {suggested.map((s) => (
+        <div key={s.root} data-suggestion={s.root}>
+          {path(s.root)}
+          <Button size="sm" disabled={locked} aria-label={"Bind " + s.root} onClick={() => bind(s.root)}>
+            Bind
+          </Button>
+        </div>
+      ))}
+      {!bound.length && !suggested.length && <small>No checkouts bound</small>}
+      {stream.state === "active" && (
+        <Button wrap variant="quiet" icon={<PlusIcon />} disabled={locked} onClick={() => bind("")}>
+          Bind another checkout
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -678,10 +780,10 @@ export function CheckoutChange({
       <ul>
         {keys.map((key) => (
           <li key={key} data-session={key}>
-            <span>
+            <div>
               <SessionName view={view} id={key} />
               <small>{explained(view, view.placementOf(key))}</small>
-            </span>
+            </div>
           </li>
         ))}
       </ul>
@@ -728,10 +830,13 @@ export function CheckoutChange({
       {request.action === "bind" ? (
         <>
           <p>New sessions the engine verifies in this checkout will show in “{workstream?.name}”, unless you place them yourself.</p>
-          <label>
-            The checkout's root folder
-            <input name="path" required value={request.path} onChange={(e) => edit({ ...request, path: e.target.value })} />
-          </label>
+          <TextField
+            label="The checkout’s root folder"
+            name="path"
+            required
+            value={request.path}
+            onChange={(e) => edit({ ...request, path: e.target.value })}
+          />
         </>
       ) : (
         <p>
@@ -741,17 +846,19 @@ export function CheckoutChange({
       {request.action === "rebind" && (
         <>
           <p>The checkout is verified again as it is now. Only sessions with no place yet go to the workstream you choose.</p>
-          <label>
-            Workstream
-            <select name="workstream" value={valid ? request.workstream : ""} onChange={(e) => edit({ ...request, workstream: e.target.value })}>
-              {!valid && <option value="">Choose a workstream…</option>}
-              {targets.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select
+            label="Workstream"
+            name="workstream"
+            value={valid ? request.workstream : ""}
+            onChange={(e) => edit({ ...request, workstream: e.target.value })}
+          >
+            {!valid && <option value="">Choose a workstream…</option>}
+            {targets.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </Select>
         </>
       )}
       {request.action === "unbind" && <p>It will place no new session in “{workstream?.name}”.</p>}
@@ -772,9 +879,9 @@ export function CheckoutChange({
         </>
       )}
       <div className="actions">
-        <button type="submit" className={"wb-btn " + (current ? "outline" : "primary")} aria-disabled={locked || !valid || undefined}>
+        <Button type="submit" variant={current ? "secondary" : "primary"} aria-disabled={locked || !valid || undefined}>
           {preview ? "Preview again" : "Preview"}
-        </button>
+        </Button>
         {preview && (
           <Action primary off={locked || !current} act={() => void run(() => confirm(preview))}>
             {verb} checkout
