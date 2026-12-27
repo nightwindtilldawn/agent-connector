@@ -490,7 +490,7 @@ export const api = {
     post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token, revision }),
   discardLaunched: (id: string, token: string) => post<object>("/api/v1/workbench/launchers", { id, action: "discard", token }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
-  sessions: () => get<Session[]>("/api/sessions"),
+  sessions: (signal?: AbortSignal) => get<Session[]>("/api/sessions", signal),
   session: async (key: string, signal: AbortSignal, nativeRoot?: string): Promise<Session | null> => {
     const suffix = nativeRoot ? "?nativeRoot=" + encodeURIComponent(nativeRoot) : "";
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}${suffix}`, { signal, headers: authHeaders() });
@@ -521,7 +521,7 @@ export const api = {
     // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
     return Array.isArray(result) ? { items: result, unreadable: false } : result;
   },
-  requests: () => get<PendingRequest[]>("/api/requests"),
+  requests: (signal?: AbortSignal) => get<PendingRequest[]>("/api/requests", signal),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
