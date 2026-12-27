@@ -1,6 +1,6 @@
 # Team
 
-**Status: being built, switched off, not merged.** The decision is [ADR 0007](adr/0007-team-coordination-loop.md), which the owner accepted on 25 December 2026, to be merged switched off. This page says what the code does today, and grows with each milestone.
+**Team is on main and off by default.** [#280](https://github.com/nightwindtilldawn/agent-connector/pull/280) integrated [ADR 0007](adr/0007-team-coordination-loop.md). [#300](https://github.com/nightwindtilldawn/agent-connector/pull/300) added opt-in independent workstreams. Each project keeps its own settings.
 
 Team gives each run one goal and one approved plan. The owner can opt into [independent workstreams](team-workstreams.md) with a leader, plan history and turn budget per workstream. The default single-run behavior is described below. The run's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
 

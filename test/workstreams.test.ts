@@ -985,6 +985,10 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
   };
   try {
     const app = { authorization: APP_BEARER };
+    // Normal composition has the current Organizer, with no legacy initiative writer (ADR 0008).
+    assert.deepEqual(await send("GET", ROUTE + "/initiative", app), { status: 200, body: null });
+    assert.equal((await send("POST", ROUTE + "/initiative", app, {})).status, 404);
+    assert.equal(changes, 0);
     // A browser signs in the way `npm run open` does it: with a code the app's bearer can ask for.
     const bind = randomBytes(32).toString("hex");
     const { code } = (await send("POST", "/api/v1/workbench/pair-codes", app, {})).body;

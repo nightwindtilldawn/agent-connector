@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
+
 - Claude Code and Codex receive startup advice for tasks, independent reviews, plans, memory and organization within the relay’s existing 1,000-character limit.
 
 - Project settings check the confirmation against the saved mode, affected claims and open runs before ending work. If another window changed them, review the updated settings and confirm again. Older pages need a refresh before turning Team off or restricting claims.
