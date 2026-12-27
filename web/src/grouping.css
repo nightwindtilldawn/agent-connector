@@ -87,3 +87,7 @@
     .grouping-body :is(button, input, select, summary), .grouping-body > div { scroll-margin-bottom: calc(var(--space-8) * 3); }
   }
 }
+
+.grouping-preview .ui-copy-field { flex-wrap: wrap; }
+.grouping-preview .ui-copy-field-label { width: auto; }
+.grouping-preview .ui-copy-field code { flex: 1 1 10rem; white-space: pre-wrap; overflow-wrap: anywhere; }

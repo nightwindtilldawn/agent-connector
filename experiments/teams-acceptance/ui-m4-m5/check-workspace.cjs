@@ -6,6 +6,8 @@ const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
 const scratch = resolve(process.argv[2]);
 app.setPath("userData", mkdtempSync(join(tmpdir(), "ac-wb-ui-")));
+// Keep 759 and 1019 CSS pixels below their breakpoints even on scaled desktops.
+app.commandLine.appendSwitch('force-device-scale-factor','1');
 app.disableHardwareAcceleration();
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 app

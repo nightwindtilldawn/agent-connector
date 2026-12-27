@@ -65,6 +65,22 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.doesNotMatch(purged, /button|dialog/);
 });
 
+test("identically named workstreams in sibling projects are distinct during selection and review", async () => {
+  const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
+  const roots = ["C:/east/source/shop", "C:/west/source/shop"];
+  const board = { tasks: [], projects: [], designations: [] };
+  const workstreams = roots.map((project, i) => ({ id: "w" + i, name: "Release", project, state: "active" }));
+  const layout = { schema: "workstreams/1", revision: 1, workstreams, tasks: [], sessions: [], bindings: [], matches: [], suggestions: [] };
+  const view = workspace(board as unknown as Board, [], [], layout as unknown as WorkstreamsSnapshot);
+  const html = renderToStaticMarkup(
+    createElement(PlaceSessions, { view, shared: true, start: "w1", keys: ["x"], picked: ["x"], saves: true, locked: false, place() {} }),
+  );
+  assert.ok(html.includes("shop · east\\source / Release"));
+  assert.ok(html.includes("shop · west\\source / Release"));
+  assert.ok(html.includes("Each chosen session will show under shop · west\\source / Release"));
+  assert.equal(view.projects[0].id, roots[0]);
+});
+
 test("a move tells sessions of one title apart, and waits for a review when a chosen one can't be moved from there any more", async () => {
   const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
   const project = "C:\\synthetic\\alpha";

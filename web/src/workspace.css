@@ -472,6 +472,7 @@
 .titleArea {
   flex: none;
 }
+.titleLine h1 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .titleLine {
   flex-wrap: wrap;
   margin: 4px 0 9px;

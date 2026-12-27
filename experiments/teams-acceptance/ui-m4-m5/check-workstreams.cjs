@@ -203,6 +203,8 @@ app
         const send = (el,type,y) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,clientY:y}));
         window.dragTo = (target,type="dragover",side=0.25) => {
           const el=typeof target === "string" ? document.querySelector('[data-stream-row="'+target+'"]') : target;
+          // Keep the hover outside the auto-scroll band, which cancels the reveal timer.
+          if(type==='dragover' && el.hasAttribute('data-reveal')) el.scrollIntoView({block:'center'});
           const box=el.getBoundingClientRect();
           return !send(el,type,Math.round(box.top+side*box.height));
         };

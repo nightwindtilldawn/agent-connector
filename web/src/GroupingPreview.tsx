@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
 import { GroupingCard, GroupingSession, Placement } from "./GroupingCards.tsx";
-import { Actions, Badge, Button, Checkbox, Disclosure, Notice, RefreshIcon, TextField } from "./ui/index.ts";
+import { Actions, Badge, Button, Checkbox, CopyField, Disclosure, Notice, RefreshIcon, TextField } from "./ui/index.ts";
 import { sessionTails } from "./session-labels.ts";
 import "./grouping.css";
 import { previewSummary } from "./groupingMetrics.ts";
@@ -263,6 +263,7 @@ export function GroupingPreview({
   const staleNotice = <Notice tone="warning">The organization or visible sessions changed. Refresh suggestions before continuing.</Notice>;
   const effects = [creates.length && counted(creates.length, "new workstream"), pins.length && counted(pins.length, "pin")].filter(Boolean).join(" · ");
 
+  const projectTitle = view.projects.find((p) => p.id === project)?.name ?? project;
   function renderReview() {
     if (!review || review.visibility !== visibility || scope !== visibility) return null;
     const grouping = review.plan.action === "organize";
@@ -272,6 +273,10 @@ export function GroupingPreview({
           <h3 ref={reviewHeading} tabIndex={-1}>
             {grouping ? "Review grouping" : "Review undo"}
           </h3>
+          <div className="grouping-project">
+            <strong>Project · {projectTitle}</strong>
+            <CopyField label="Project path" value={project} />
+          </div>
           {stale && staleNotice}
           {review.effects.creates.map((key) => (
             <div key={key}>Create workstream “{key}”</div>
@@ -352,7 +357,9 @@ export function GroupingPreview({
               <h3 ref={top} tabIndex={-1} aria-live="polite">
                 {loading ? "Finding suggestions…" : current ? counted(count, "suggested placement") : last ? "Grouping recorded" : "Grouping preview"}
               </h3>
-              <div className="grouping-note">Based on this project’s task history.</div>
+              <Disclosure summary={"Project · " + projectTitle}>
+                <CopyField label="Project path" value={project} />
+              </Disclosure>
             </div>
             <Button
               wrap
