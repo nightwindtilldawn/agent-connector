@@ -1,0 +1,100 @@
+{
+  "experiment": "overlap-truth",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "no conflict between two branches is missed and none is made up",
+      "held": true,
+      "measured": {
+        "all": 379,
+        "truth": 37,
+        "said": 37,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    {
+      "what": "nor one with the target",
+      "held": true,
+      "measured": {
+        "all": 64,
+        "truth": 7,
+        "said": 7,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    {
+      "what": "file names alone raise false alarms (first baseline)",
+      "held": true,
+      "measured": {
+        "all": 379,
+        "truth": 37,
+        "said": 180,
+        "falsePositives": 144,
+        "missed": 1,
+        "precision": 0.2,
+        "recall": 0.973
+      }
+    },
+    {
+      "what": "merging two branches as they are blames some for what the target changed (second baseline), and this doesn't",
+      "held": true,
+      "measured": {
+        "plainMerge": 38,
+        "gitEvidence": 0
+      }
+    }
+  ],
+  "results": {
+    "truth": {
+      "seeds": [
+        11,
+        22,
+        33,
+        44
+      ],
+      "gitEvidence": {
+        "all": 379,
+        "truth": 37,
+        "said": 37,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      },
+      "withTarget": {
+        "all": 64,
+        "truth": 7,
+        "said": 7,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      },
+      "fileNamesAlone": {
+        "all": 379,
+        "truth": 37,
+        "said": 180,
+        "falsePositives": 144,
+        "missed": 1,
+        "precision": 0.2,
+        "recall": 0.973
+      },
+      "blamedForTheTarget": {
+        "plainMerge": 38,
+        "gitEvidence": 0
+      },
+      "mergesAsked": 279
+    }
+  }
+}

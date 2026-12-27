@@ -10,7 +10,7 @@ import { AuditLog } from "../messaging/audit.ts";
 import { writeTransaction } from "../transaction.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import { grantedActions } from "../working-roles.ts";
-import { type Change, type CheckoutAt, type Head, type Merge, sideBySide, type SourceControl, type Working } from "./git.ts";
+import { type Ask, type Change, type CheckoutAt, type Head, type Merge, sideBySide, type SourceControl, type Working } from "./git.ts";
 import type { Notices } from "./notices.ts";
 import { candidates, type Finding, finding, type Rank, type Side, sooner } from "./overlap.ts";
 import { BRANCH_NAME, DevelopmentError, type DevelopmentProjects } from "./settings.ts";
@@ -115,8 +115,8 @@ export class Branches {
   private readonly deps: BranchesDeps;
   private readonly clock: () => number;
   private readonly looking = new Map<string, Promise<Look>>();
-  /** Each project's changes, by commit and target: the same two never differ. Only the last look's are kept. */
-  private readonly changes = new Map<string, Map<string, Change>>();
+  /** Each project's changes by commit, against one target: the same two never differ. Only the last look's are kept. */
+  private readonly changes = new Map<string, { target: string; by: Map<string, Change> }>();
   private readonly looks = new Map<string, { at: number; look: Look | null; trouble: string | null }>();
 
   constructor(db: Db, deps: BranchesDeps) {
@@ -186,13 +186,19 @@ export class Branches {
     chosen.sort((a, b) => b.weight - a.weight || b.head.at - a.head.at);
     leftOut += chosen.splice(MOST_BRANCHES).length;
 
-    const kept = new Map<string, Change>();
+    const changes = await this.read(
+      project,
+      source,
+      target.commit,
+      chosen.map((c) => c.head.commit),
+      true,
+    );
     let toRead = MOST_CHECKOUTS;
-    const seen = await sideBySide(chosen, 4, async ({ head, row, checkout, live, weight }): Promise<Seen> => {
-      const name = `${head.commit} ${target.commit}`;
-      const change = this.changes.get(project)?.get(name) ?? (await source.change(head.commit, target.commit));
-      kept.set(name, change);
-      const working = checkout && (weight > 0 || indexTouched(checkout, now)) && toRead-- > 0 ? await source.working(checkout).catch(() => null) : null;
+    const read = await sideBySide(chosen, 4, async ({ checkout, weight }) =>
+      checkout && (weight > 0 || indexTouched(checkout, now)) && toRead-- > 0 ? source.working(checkout).catch(() => null) : null,
+    );
+    const seen = chosen.map(({ head, row, checkout, live }, i): Seen => {
+      const [change, working] = [changes.get(head.commit)!, read[i]!];
       const registered = row?.source === "registered";
       const session = registered ? row.session : live.length === 1 ? live[0]! : null;
       // One that had commits of its own and has none now was merged. One that never had any only just began.
@@ -205,29 +211,22 @@ export class Branches {
         state: over ? "merged" : row?.completed === head.commit ? "complete" : "active",
       };
     });
-    this.changes.set(project, kept);
 
-    // A branch's side is its commit, or its uncommitted work on top of it.
+    // A branch's side is its commit, or its uncommitted work on top of it. Work that couldn't be copied is known by name.
     const open = seen.filter((s) => s.state !== "merged");
-    const sides = open.map(
-      (s): Side => ({
-        id: s.id,
-        commit: s.working?.commit ?? s.head.commit,
-        change: s.working ? { ...s.change, files: [...s.change.files, ...s.working.files], commits: [...s.change.commits, s.head.commit] } : s.change,
-      }),
+    const works = await this.read(
+      project,
+      source,
+      target.commit,
+      open.flatMap((s) => s.working?.commit ?? []),
+      false,
     );
-    const pairs = candidates(sides);
-    const base: Side = { id: "", commit: target.commit, change: { base: null, files: [], commits: [] } };
-    const behind = sides.filter((side) => side.change.base !== target.commit && side.change.files.length > 0);
-    const asks: Array<[Side, Side]> = [...pairs, ...behind.map((side): [Side, Side] => [side, base])];
-    const { merges, asked } = await this.merged(source, asks, rules, target.commit);
-    const found = asks.flatMap(([a, b], i) => {
-      const f = finding(merges[i]!, a, b);
-      return f ? [{ a, b, f }] : [];
+    const sides = open.map((s): Side => {
+      const work = s.working?.commit;
+      if (work) return { id: s.id, commit: work, change: works.get(work)! };
+      return { id: s.id, commit: s.head.commit, change: s.working ? { ...s.change, files: [...s.change.files, ...s.working.files] } : s.change };
     });
-    const unmade = merges.filter((m) => "failed" in m).length;
-    const failed = new Set(asks.flatMap(([a, b], i) => ("failed" in merges[i]! ? [pairKey(a.id, b.id)] : [])));
-
+    const { found, failed, unmade, pairs, asked } = await this.compared(source, sides, target.commit, rules);
     const changed = this.record(project, known, seen, found, failed, now);
     this.looks.set(project, {
       at: now,
@@ -240,7 +239,7 @@ export class Branches {
       branches: seen.length,
       leftOut,
       pairs: (sides.length * (sides.length - 1)) / 2,
-      candidates: pairs.length,
+      candidates: pairs,
       asked,
       conflicts: found.filter((x) => x.f.kind === "conflict").length,
       overlaps: found.filter((x) => x.f.kind === "overlap").length,
@@ -248,28 +247,111 @@ export class Branches {
     };
   }
 
+  /** The commits' changes, from the last look where it read them. `renew`: forget the others. */
+  private async read(project: string, source: SourceControl, target: string, commits: readonly string[], renew: boolean): Promise<Map<string, Change>> {
+    const before = this.changes.get(project);
+    const known = before?.target === target ? before.by : new Map<string, Change>();
+    const missing = [...new Set(commits)].filter((c) => !known.has(c));
+    const changes = await source.changes(missing, target);
+    const by = new Map(renew ? commits.flatMap((c) => (known.has(c) ? [[c, known.get(c)!] as const] : [])) : known);
+    for (const [i, change] of changes.entries()) by.set(missing[i]!, change);
+    this.changes.set(project, { target, by });
+    return by;
+  }
+
+  /**
+   * Where the sides meet the target and each other. Two of them are compared as they would be integrated: each on the
+   * target as it is now. Merged as they are, a branch that is behind would seem to conflict with every newer one, over
+   * what the target changed between them.
+   */
+  private async compared(source: SourceControl, sides: readonly Side[], target: string, rules: string) {
+    const base: Side = { id: "", commit: target, change: { base: null, tree: "", files: [], emptied: [], commits: [] } };
+    const behind = sides.filter((side) => side.change.base !== target && side.change.files.length > 0);
+    const alone = await this.merged(
+      source,
+      behind.map((side) => ({ one: side.commit, other: target, base: null })),
+      rules,
+      target,
+    );
+    // Each side's tree on the target. None: it doesn't merge with the target itself, which is a finding of its own.
+    const placed = new Map<string, string | null>(sides.map((side) => [side.id, side.change.tree]));
+    const stopped = new Map<string, string[]>();
+    for (const [i, side] of behind.entries()) {
+      const merge = alone.merges[i]!;
+      placed.set(side.id, "clean" in merge && merge.clean ? merge.tree : null);
+      if ("conflicts" in merge)
+        stopped.set(
+          side.id,
+          merge.conflicts.map((c) => c.path),
+        );
+    }
+    const pairs = candidates(sides);
+    const joined = new Map<string, Promise<string>>();
+    const onTarget = (side: Side) => {
+      if (side.change.base === target) return side.commit;
+      if (!joined.has(side.id)) joined.set(side.id, source.combined(placed.get(side.id)!, [target, side.commit]));
+      return joined.get(side.id)!;
+    };
+    const asks = await sideBySide(pairs, 4, async ({ a, b, shares }): Promise<Ask> => {
+      const [one, other] = [placed.get(a.id), placed.get(b.id)];
+      if (!one || !other) return { one: a.commit, other: b.commit, base: null };
+      // What they share isn't a change of either: only their commits say so.
+      return shares ? { one: await onTarget(a), other: await onTarget(b), base: null } : { one, other, base: target };
+    });
+    const together = await this.merged(source, asks, rules, target);
+    const results = [
+      ...behind.map((a, i) => ({ a, b: base, merge: alone.merges[i]!, known: undefined })),
+      ...pairs.map(({ a, b }, i) => {
+        const raw = !placed.get(a.id) || !placed.get(b.id);
+        return { a, b, merge: together.merges[i]!, known: raw ? new Set([a, b].flatMap((side) => stopped.get(side.id) ?? [])) : undefined };
+      }),
+    ];
+    const unmade = results.filter((r) => "failed" in r.merge);
+    return {
+      found: results.flatMap(({ a, b, merge, known }) => {
+        const f = finding(merge, a, b, known);
+        return f ? [{ a, b, f }] : [];
+      }),
+      failed: new Set(unmade.map(({ a, b }) => pairKey(a.id, b.id))),
+      unmade: unmade.length,
+      pairs: pairs.length,
+      asked: alone.asked + together.asked,
+    };
+  }
+
   /** The merges, from what Git said before where it was asked before. */
-  private async merged(source: SourceControl, asks: ReadonlyArray<readonly [Side, Side]>, rules: string, target: string) {
-    const read = this.db.prepare("SELECT result FROM development_merges WHERE one = ? AND other = ? AND rules = ?");
-    const named = asks.map(([a, b]) => (a.commit < b.commit ? ([a.commit, b.commit] as const) : ([b.commit, a.commit] as const)));
-    const merges = named.map(([one, other]) => {
-      const row = read.get(one, other, rules) as { result: string } | undefined;
+  private async merged(source: SourceControl, asks: readonly Ask[], rules: string, target: string) {
+    const known = this.db.prepare("SELECT result FROM development_merges WHERE one = ? AND other = ? AND rules = ?");
+    const named = asks.map(({ one, other, base }) => {
+      const [first, second] = one < other ? [one, other] : [other, one];
+      return { ask: { one: first, other: second, base }, key: [first, second, base ? `${rules} ${base}` : rules] as const };
+    });
+    const merges = named.map(({ key }) => {
+      const row = known.get(...key) as { result: string } | undefined;
       return row ? (JSON.parse(row.result) as Merge) : null;
     });
-    const missing = new Map(named.flatMap((pair, i) => (merges[i] ? [] : [[pair.join(" "), pair] as const])));
-    const answers = new Map<string, Merge>();
-    const wanted = [...missing.values()];
-    for (const [i, merge] of (await source.merges(wanted, target)).entries()) answers.set(wanted[i]!.join(" "), merge);
+    const wanted = [...new Map(named.flatMap((n, i) => (merges[i] ? [] : [[n.key.join("|"), n] as const]))).values()];
+    const answers = new Map(
+      (
+        await source.merges(
+          wanted.map((n) => n.ask),
+          target,
+        )
+      ).map((merge, i) => [wanted[i]!.key.join("|"), merge]),
+    );
     const now = this.clock();
     writeTransaction(this.db, () => {
       const add = this.db.prepare("INSERT OR REPLACE INTO development_merges (one, other, rules, result, used_at) VALUES (?, ?, ?, ?, ?)");
       // One that couldn't be made isn't an answer: it is asked again.
-      for (const [name, merge] of answers) if (!("failed" in merge)) add.run(...(name.split(" ") as [string, string]), rules, JSON.stringify(merge), now);
+      for (const { key } of wanted) {
+        const merge = answers.get(key.join("|"))!;
+        if (!("failed" in merge)) add.run(...key, JSON.stringify(merge), now);
+      }
       const used = this.db.prepare("UPDATE development_merges SET used_at = ? WHERE one = ? AND other = ? AND rules = ? AND used_at < ?");
-      for (const [i, [one, other]] of named.entries()) if (merges[i]) used.run(now, one, other, rules, now - DAY);
+      for (const [i, { key }] of named.entries()) if (merges[i]) used.run(now, ...key, now - DAY);
       this.db.prepare("DELETE FROM development_merges WHERE used_at < ?").run(now - MERGES_KEPT_MS);
     });
-    return { merges: merges.map((m, i) => m ?? answers.get(named[i]!.join(" "))!), asked: wanted.length };
+    return { merges: merges.map((m, i) => m ?? answers.get(named[i]!.key.join("|"))!), asked: wanted.length };
   }
 
   private record(
@@ -470,7 +552,7 @@ export class Branches {
     const source = this.deps.source(project);
     const head = await source.commit(`refs/heads/${ref}`);
     if (!head) throw new DevelopmentError("unknown", `The project has no branch ${ref}.`);
-    const change = await source.change(head.commit, target.commit);
+    const [change] = (await source.changes([head.commit], target.commit)) as [Change];
     const now = this.clock();
     const row = writeTransaction(this.db, () => {
       this.admitted(caller); // asked again where it is written
@@ -505,7 +587,7 @@ export class Branches {
     const row = writeTransaction(this.db, () => {
       this.admitted(caller);
       const row = this.row(project, String(ref));
-      if (!row || row.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "Register the branch first.");
+      if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "Register the branch first.");
       if (commit !== null && head?.commit !== commit) throw new DevelopmentError("stale", "The branch isn't at that commit now.");
       if (commit !== null && row.commit_id !== commit) throw new DevelopmentError("stale", "That commit hasn't been compared yet. Try again shortly.");
       this.db
@@ -522,7 +604,7 @@ export class Branches {
     const { project, session } = this.admitted(caller);
     writeTransaction(this.db, () => {
       const row = this.row(project, String(ref));
-      if (!row || row.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "This session didn't register that branch.");
+      if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "This session didn't register that branch.");
       this.db.prepare("UPDATE development_branches SET session = NULL, source = 'unknown', task = NULL WHERE id = ?").run(row.id);
       this.audit(caller, "development-release", project, String(ref), this.clock());
     });

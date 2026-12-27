@@ -1,0 +1,65 @@
+{
+  "experiment": "overlap-work",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "conflicts in uncommitted work are found before it is committed",
+      "held": true,
+      "measured": {
+        "all": 66,
+        "truth": 65,
+        "said": 65,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    {
+      "what": "commits alone would have missed some (the baseline)",
+      "held": true,
+      "measured": {
+        "all": 66,
+        "truth": 65,
+        "said": 23,
+        "falsePositives": 0,
+        "missed": 42,
+        "precision": 1,
+        "recall": 0.354
+      }
+    },
+    {
+      "what": "not one byte of the checkouts or of Git's own files changed",
+      "held": true,
+      "measured": true
+    }
+  ],
+  "results": {
+    "work": {
+      "ms": 7599.2,
+      "beforeTheCommit": {
+        "all": 66,
+        "truth": 65,
+        "said": 65,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      },
+      "fromCommitsAlone": {
+        "all": 66,
+        "truth": 65,
+        "said": 23,
+        "falsePositives": 0,
+        "missed": 42,
+        "precision": 1,
+        "recall": 0.354
+      }
+    }
+  }
+}

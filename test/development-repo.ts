@@ -84,14 +84,18 @@ export class Repo {
     return this.git(["rev-parse", ref]);
   }
 
-  /** Everything under the project and its worktrees, files and Git's own records included, as one digest. */
+  /**
+   * Everything under the project and its worktrees, files and Git's own records included, as one digest: names, contents
+   * and times. Of Git's objects only names and contents: writing one that is there already, even from a store that only
+   * borrows it, renews its time, which is how Git keeps its own cleaning from taking it.
+   */
   fingerprint(): string {
     const hash = createHash("sha256");
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
         const path = join(dir, entry.name);
         if (entry.isDirectory()) walk(path);
-        else hash.update(`${path}\0${statSync(path).mtimeMs}\0`).update(readFileSync(path));
+        else hash.update(`${path}\0${/[\\/]\.git[\\/]objects[\\/]/.test(path) ? "" : statSync(path).mtimeMs}\0`).update(readFileSync(path));
       }
     };
     walk(this.root);

@@ -1,0 +1,60 @@
+{
+  "experiment": "overlap-moving",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "every look answers while branches move",
+      "held": false,
+      "measured": {
+        "looks": 3,
+        "commits": 366,
+        "failed": 0
+      }
+    },
+    {
+      "what": "no agent's own git command is refused because of a look",
+      "held": true,
+      "measured": 0
+    },
+    {
+      "what": "once they stop, the next look is right",
+      "held": true,
+      "measured": {
+        "all": 45,
+        "truth": 45,
+        "said": 45,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    }
+  ],
+  "results": {
+    "moving": {
+      "commits": 366,
+      "looks": {
+        "n": 3,
+        "median": 4665.8,
+        "p95": 5243.8,
+        "max": 5243.8
+      },
+      "failed": 0,
+      "refused": 0,
+      "after": {
+        "all": 45,
+        "truth": 45,
+        "said": 45,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    }
+  }
+}

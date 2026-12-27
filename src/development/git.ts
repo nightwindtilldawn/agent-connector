@@ -32,8 +32,11 @@ export interface FileTouched {
 export interface Change {
   /** Where it left the target. Null: they share no history. */
   base: string | null;
+  tree: string;
   files: FileTouched[];
-  /** Its own commits, newest first, up to OWN_COMMITS. */
+  /** Folders the target had there and it no longer has: Git may take one for renamed, and move what others add to it. */
+  emptied: string[];
+  /** Its own commits, newest first. */
   commits: string[];
 }
 /** Uncommitted work in a checkout. */
@@ -47,7 +50,13 @@ export interface ConflictAt {
   /** Git's own word for it, as "contents" or "modify/delete". */
   kind: string;
 }
-/** What merging two commits gives. The same two always give the same. */
+/** Two commits to merge, or, with a base, two trees that both came from it. */
+export interface Ask {
+  one: string;
+  other: string;
+  base: string | null;
+}
+/** What a merge gives. The same ask always gives the same under the same rules. */
 export type Merge = { clean: true; tree: string } | { clean: false; tree: string; conflicts: ConflictAt[] } | { failed: string };
 
 export interface SourceControl {
@@ -55,24 +64,27 @@ export interface SourceControl {
   look(target: string): Promise<{ branches: Head[]; checkouts: CheckoutAt[]; merged: Set<string> }>;
   /** A commit of the project by any name it has there, or null. */
   commit(name: string): Promise<Head | null>;
-  change(commit: string, target: string): Promise<Change>;
+  /** What each commit has that the target doesn't, in order. */
+  changes(commits: readonly string[], target: string): Promise<Change[]>;
   /** Null: nothing uncommitted. */
   working(checkout: CheckoutAt): Promise<Working | null>;
   /** What of the project decides how files are merged, apart from the two commits: its attributes at the target. */
   rules(target: string): Promise<string>;
-  /** One answer for each pair, in order, under the target's rules. */
-  merges(pairs: ReadonlyArray<readonly [string, string]>, target: string): Promise<Merge[]>;
+  /** One answer for each, in order, under the target's rules. */
+  merges(asks: readonly Ask[], target: string): Promise<Merge[]>;
+  /** A tree as a commit with these parents, kept by the engine alone. The same ones give the same commit. */
+  combined(tree: string, parents: readonly string[]): Promise<string>;
   /** Whether `commit` has `ancestor` in its history. */
   contains(commit: string, ancestor: string): Promise<boolean>;
 }
 
-/** How many of a change's own commits are read. */
-export const OWN_COMMITS = 500;
 /** Merges done side by side. */
 const SIDE_BY_SIDE = 4;
 /** Uncommitted work with more paths than this is listed, not merged. */
 const WORKING_PATHS = 2000;
 const GIT_MS = 60_000;
+/** `merge-tree` takes trees with a base of their own since this one. */
+const OLDEST = [2, 45] as const;
 const OID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 
 export class GitError extends Error {
@@ -154,6 +166,8 @@ export class GitRepository implements SourceControl {
   }
 
   private async make(): Promise<string> {
+    const [major = 0, minor = 0] = (await git(["--version"])).match(/\d+/g)?.map(Number) ?? [];
+    if (major < OLDEST[0] || (major === OLDEST[0] && minor < OLDEST[1])) throw new Error(`This needs Git ${OLDEST.join(".")} or later.`);
     const common = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: this.project })).trim();
     if (!existsSync(join(this.store, "HEAD"))) {
       mkdirSync(this.store, { recursive: true });
@@ -228,18 +242,93 @@ export class GitRepository implements SourceControl {
     return commit && OID.test(commit) ? { ref: name, commit, tree: tree!, at: Number(at) * 1000 } : null;
   }
 
-  async change(commit: string, target: string): Promise<Change> {
-    const base = (await this.own(["merge-base", target, commit]).catch(() => "")).trim() || null;
-    const [files, own] = await Promise.all([
-      base ? this.touched(base, commit) : this.own(["ls-tree", "-r", "-z", "--name-only", commit]).then((o) => o.split("\0").filter(Boolean).map(added)),
-      this.own(["rev-list", `--max-count=${OWN_COMMITS}`, commit, `^${target}`]),
-    ]);
-    return { base, files, commits: own.split("\n").filter(Boolean) };
+  async changes(commits: readonly string[], target: string): Promise<Change[]> {
+    if (!commits.length) return [];
+    // Four commands for all of them, however many there are: one each would be hundreds.
+    const listed = await this.own(["rev-list", "--parents", "--stdin"], { input: `${[...new Set(commits)].join("\n")}\n^${target}\n` });
+    const parents = new Map<string, string[]>();
+    for (const line of listed.split("\n").filter(Boolean)) {
+      const [commit, ...its] = line.split(" ") as [string, ...string[]];
+      parents.set(commit, its);
+    }
+    const place = new Map([...parents.keys()].map((commit, i) => [commit, i]));
+    const found = await sideBySide(commits, SIDE_BY_SIDE, async (commit) => {
+      const [own, left, next] = [new Set<string>(), new Set<string>(), [commit]];
+      for (let at = next.pop(); at; at = next.pop()) {
+        const its = parents.get(at);
+        if (!its) left.add(at);
+        else if (!own.has(at)) {
+          own.add(at);
+          next.push(...its);
+        }
+      }
+      // It left the target at one commit, unless it merged the target since: then Git says which one counts.
+      const base = left.size > 1 ? (await this.own(["merge-base", target, commit])).trim() : ([...left][0] ?? null);
+      return { base, commits: [...own].sort((a, b) => place.get(a)! - place.get(b)!) };
+    });
+    const names = [...new Set([...commits, ...found.flatMap((f) => f.base ?? [])])];
+    const trees = new Map((await this.resolved(names.map((n) => `${n}^{tree}`))).map((tree, i) => [names[i]!, tree!]));
+    const pairs = found.map((f, i) => (f.base ? ([trees.get(f.base)!, trees.get(commits[i]!)!] as const) : null));
+    const touched = await this.differences(pairs.filter((p) => p !== null));
+    const files = await Promise.all(pairs.map((pair, i) => (pair ? touched.shift()! : this.everything(commits[i]!))));
+    const folders = files.flatMap((list, i) =>
+      [...new Set(list.flatMap((f) => (f.how === "D" ? above(f.path) : [])))].map((folder) => ({ i, folder, name: `${commits[i]}:${folder}` })),
+    );
+    const there = await this.resolved(folders.map((f) => f.name));
+    return found.map((f, i) => ({
+      ...{ base: f.base, tree: trees.get(commits[i]!)!, files: files[i]!, commits: f.commits },
+      emptied: folders.flatMap((x, n) => (x.i === i && !there[n] ? [x.folder] : [])),
+    }));
   }
 
-  /** The files that differ between two commits. */
-  async touched(from: string, to: string): Promise<FileTouched[]> {
-    return statuses(await this.own(["diff-tree", "-r", "--no-renames", "--name-status", "-z", from, to]));
+  private everything(commit: string): Promise<FileTouched[]> {
+    return this.own(["ls-tree", "-r", "-z", "--name-only", commit]).then((said) =>
+      said
+        .split("\0")
+        .filter(Boolean)
+        .map((path) => ({ path, how: "A" })),
+    );
+  }
+
+  /** The object each name stands for, or null where there is none. */
+  private async resolved(names: readonly string[]): Promise<Array<string | null>> {
+    if (!names.length) return [];
+    const said = await this.own(["cat-file", "--batch-check=%(objectname)", "-z"], { input: `${names.join("\0")}\0` });
+    // One that is missing is named in full, and a name may hold a line's end: only whole answers are taken apart.
+    const answers: Array<string | null> = [];
+    let rest = said;
+    for (const name of names) {
+      const missing = `${name} missing\n`;
+      const gone = rest.startsWith(missing);
+      const end = gone ? missing.length : rest.indexOf("\n") + 1;
+      answers.push(gone ? null : rest.slice(0, end - 1));
+      rest = rest.slice(end);
+    }
+    return answers;
+  }
+
+  /** The files that differ between two trees, for each pair. */
+  async differences(pairs: ReadonlyArray<readonly [string, string]>): Promise<FileTouched[][]> {
+    if (!pairs.length) return [];
+    const said = await this.own(["diff-tree", "--stdin", "-r", "--no-renames", "--name-status", "-z"], {
+      input: pairs.map((p) => `${p.join(" ")}\n`).join(""),
+    });
+    const lists: FileTouched[][] = [];
+    // Each pair's own line first, then a letter and a path for each file.
+    for (let at = 0; at < said.length; ) {
+      const line = /^[0-9a-f]{40,64} [0-9a-f]{40,64}\n/.exec(said.slice(at, at + 130));
+      if (line) {
+        lists.push([]);
+        at += line[0].length;
+        continue;
+      }
+      const [letter, path] = [said.indexOf("\0", at), said.indexOf("\0", said.indexOf("\0", at) + 1)];
+      const how = said.slice(at, letter);
+      lists.at(-1)!.push({ path: said.slice(letter + 1, path), how: how === "A" || how === "D" ? how : "M" });
+      at = path + 1;
+    }
+    if (lists.length !== pairs.length) throw new Error(`git answered ${lists.length} of ${pairs.length} comparisons`);
+    return lists;
   }
 
   async working(checkout: CheckoutAt): Promise<Working | null> {
@@ -295,27 +384,31 @@ export class GitRepository implements SourceControl {
     return (await this.own(["rev-parse", "--verify", "-q", `${target}:.gitattributes`]).catch(() => "")).trim() || "none";
   }
 
-  async merges(pairs: ReadonlyArray<readonly [string, string]>, target: string): Promise<Merge[]> {
-    if (!pairs.length) return [];
-    const size = Math.max(8, Math.ceil(pairs.length / SIDE_BY_SIDE));
-    const parts = Array.from({ length: Math.ceil(pairs.length / size) }, (_, i) => pairs.slice(i * size, (i + 1) * size));
+  combined(tree: string, parents: readonly string[]): Promise<string> {
+    return this.commitTree(tree, parents, "Combined", 0);
+  }
+
+  async merges(asks: readonly Ask[], target: string): Promise<Merge[]> {
+    if (!asks.length) return [];
+    const size = Math.max(8, Math.ceil(asks.length / SIDE_BY_SIDE));
+    const parts = Array.from({ length: Math.ceil(asks.length / size) }, (_, i) => asks.slice(i * size, (i + 1) * size));
     return (await sideBySide(parts, SIDE_BY_SIDE, (part) => this.batch(part, target))).flat();
   }
 
-  private async batch(pairs: ReadonlyArray<readonly [string, string]>, target: string): Promise<Merge[]> {
+  private async batch(asks: readonly Ask[], target: string): Promise<Merge[]> {
     try {
       const said = await this.own([`--attr-source=${target}`, "merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--allow-unrelated-histories"], {
-        input: pairs.map(([a, b]) => `${a} ${b}\n`).join(""),
-        ms: GIT_MS + pairs.length * 500,
+        input: asks.map(({ one, other, base }) => `${base ? `${base} -- ` : ""}${one} ${other}\n`).join(""),
+        ms: GIT_MS + asks.length * 500,
       });
       const merges = readMerges(said);
-      if (merges.length !== pairs.length) throw new Error(`git answered ${merges.length} of ${pairs.length} merges`);
+      if (merges.length !== asks.length) throw new Error(`git answered ${merges.length} of ${asks.length} merges`);
       return merges;
     } catch (error) {
-      // One commit that is gone ends the whole batch: each half is asked by itself, so only its own pairs fail.
-      if (pairs.length === 1) return [{ failed: (error as Error).message }];
-      const half = pairs.length >> 1;
-      return [...(await this.batch(pairs.slice(0, half), target)), ...(await this.batch(pairs.slice(half), target))];
+      // One that is gone ends the whole batch: each half is asked by itself, so only what names it fails.
+      if (asks.length === 1) return [{ failed: (error as Error).message }];
+      const half = asks.length >> 1;
+      return [...(await this.batch(asks.slice(0, half), target)), ...(await this.batch(asks.slice(half), target))];
     }
   }
 
@@ -343,13 +436,11 @@ export class GitRepository implements SourceControl {
   }
 }
 
-const added = (path: string): FileTouched => ({ path, how: "A" });
-
-function statuses(said: string): FileTouched[] {
-  const parts = said.split("\0");
-  const files: FileTouched[] = [];
-  for (let i = 0; i + 1 < parts.length; i += 2) files.push({ path: parts[i + 1]!, how: parts[i] === "A" ? "A" : parts[i] === "D" ? "D" : "M" });
-  return files;
+/** Every folder a path is in, the innermost first. */
+export function above(path: string): string[] {
+  const folders: string[] = [];
+  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) folders.push(path.slice(0, at));
+  return folders;
 }
 
 /** `git merge-tree --stdin -z --name-only`, one result after another. Only one that conflicts has a list of messages. */

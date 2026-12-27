@@ -1,6 +1,6 @@
 // Which branches get in each other's way, from Git's evidence alone. Pure: nothing here reads the ledger or runs Git, so
 // the engine and the experiment (experiments/development/overlap.ts) go by the same rules.
-import type { Change, ConflictAt, FileTouched, Merge } from "./git.ts";
+import { above, type Change, type ConflictAt, type FileTouched, type Merge } from "./git.ts";
 import type { OverlapKind } from "./types.ts";
 
 /** One side of a comparison: a branch's commit, or its uncommitted work committed on top of it. */
@@ -9,31 +9,24 @@ export interface Side {
   commit: string;
   change: Change;
 }
-
-/** Every folder a path is in. */
-function above(path: string): string[] {
-  const folders: string[] = [];
-  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) folders.push(path.slice(0, at));
-  return folders;
+/** Two that may meet. `shares`: they have commits in common that the target lacks. */
+export interface Pair {
+  a: Side;
+  b: Side;
+  shares: boolean;
 }
 
 /** What of a change decides whether another can touch it. */
 interface Reach {
-  side: Side;
   paths: Set<string>;
-  /** Folders it took a file out of: Git may take the whole folder for renamed, and move what others add there. */
   emptied: Set<string>;
   own: Set<string>;
 }
-function reach(side: Side): Reach {
-  const gone = side.change.files.filter((f) => f.how === "D");
-  return {
-    side,
-    paths: new Set(side.change.files.map((f) => f.path)),
-    emptied: new Set(gone.flatMap((f) => above(f.path))),
-    own: new Set(side.change.commits),
-  };
-}
+const reach = ({ change }: Side): Reach => ({
+  paths: new Set(change.files.map((f) => f.path)),
+  emptied: new Set(change.emptied),
+  own: new Set(change.commits),
+});
 const addsUnder = (files: readonly FileTouched[], folders: ReadonlySet<string>) =>
   folders.size > 0 && files.some((f) => f.how === "A" && above(f.path).some((folder) => folders.has(folder)));
 /** A file on one side stands where the other has a folder. */
@@ -45,7 +38,7 @@ const inTheWay = (files: readonly FileTouched[], paths: ReadonlySet<string>) => 
  * the other. Two branches that share commits the target lacks started from there and not from the target, so what each
  * did since isn't in these lists: they are always asked about. One that is the other's own beginning can't conflict.
  */
-export function candidates(sides: readonly Side[]): Array<[Side, Side]> {
+export function candidates(sides: readonly Side[]): Pair[] {
   const reaches = sides.map(reach);
   // By path first: most branches share nothing, and looking at every pair's lists would cost more than the merges.
   const holders = new Map<string, number[]>();
@@ -55,22 +48,23 @@ export function candidates(sides: readonly Side[]): Array<[Side, Side]> {
       if (at) at.push(i);
       else holders.set(path, [i]);
     }
-  const meeting = new Set<number>();
   const n = sides.length;
+  const meeting = new Set<number>();
   for (const at of holders.values()) for (let i = 0; i < at.length; i++) for (let j = i + 1; j < at.length; j++) meeting.add(at[i]! * n + at[j]!);
-  const pairs: Array<[Side, Side]> = [];
+  const pairs: Pair[] = [];
   for (let i = 0; i < n; i++)
     for (let j = i + 1; j < n; j++) {
-      const [a, b] = [reaches[i]!, reaches[j]!];
-      if (a.side.commit === b.side.commit || a.own.has(b.side.commit) || b.own.has(a.side.commit)) continue;
+      const [a, b, ra, rb] = [sides[i]!, sides[j]!, reaches[i]!, reaches[j]!];
+      if (a.commit === b.commit || ra.own.has(b.commit) || rb.own.has(a.commit)) continue;
+      const shares = a.change.commits.some((c) => rb.own.has(c));
       const may =
+        shares ||
         meeting.has(i * n + j) ||
-        a.side.change.commits.some((c) => b.own.has(c)) ||
-        addsUnder(b.side.change.files, a.emptied) ||
-        addsUnder(a.side.change.files, b.emptied) ||
-        inTheWay(b.side.change.files, a.paths) ||
-        inTheWay(a.side.change.files, b.paths);
-      if (may) pairs.push([a.side, b.side]);
+        addsUnder(b.change.files, ra.emptied) ||
+        addsUnder(a.change.files, rb.emptied) ||
+        inTheWay(b.change.files, ra.paths) ||
+        inTheWay(a.change.files, rb.paths);
+      if (may) pairs.push({ a, b, shares });
     }
   return pairs;
 }
@@ -79,11 +73,20 @@ export interface Finding {
   kind: OverlapKind;
   paths: ConflictAt[];
 }
-/** What a merge says of two sides. Null: they have nothing to do with each other, or it couldn't be made. */
-export function finding(merge: Merge, a: Side, b: Side): Finding | null {
+/**
+ * What a merge says of two sides. Null: they have nothing to do with each other, or it couldn't be made. `withTarget`:
+ * one of them doesn't merge with the target itself, at these paths, so the two were merged as they are, and what the
+ * target changed is in it. A conflict is theirs only at another path, one both of them touched: at these, all that is
+ * known of the two is that both changed it.
+ */
+export function finding(merge: Merge, a: Side, b: Side, withTarget?: ReadonlySet<string>): Finding | null {
   if ("failed" in merge) return null;
-  if (!merge.clean) return { kind: "conflict", paths: merge.conflicts };
   const theirs = new Set(b.change.files.map((f) => f.path));
+  if (!merge.clean) {
+    const own = new Set(a.change.files.flatMap((f) => (theirs.has(f.path) ? [f.path] : [])));
+    const paths = withTarget ? merge.conflicts.filter((c) => own.has(c.path) && !withTarget.has(c.path)) : merge.conflicts;
+    if (paths.length) return { kind: "conflict", paths };
+  }
   const both = a.change.files.filter((f) => theirs.has(f.path)).map((f) => ({ path: f.path, kind: "both changed it" }));
   return both.length ? { kind: "overlap", paths: both } : null;
 }

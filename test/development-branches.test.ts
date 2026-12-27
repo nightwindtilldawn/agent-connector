@@ -238,6 +238,22 @@ test("a branch that conflicts with the target says so, and one that was merged c
   assert.deepEqual([w.branches.row(w.repo.path, "two")!.state, w.branches.row(w.repo.path, "one")!.state], ["merged", "active"]);
 });
 
+test("a branch that is behind isn't blamed for what the target changed, nor is the one it meets", async (t) => {
+  const w = world(t);
+  w.repo.branch("behind", { "src/a.txt": lines({ 5: "behind" }) });
+  w.repo.commit({ "src/a.txt": lines({ 5: "main" }) }, "Main moves on");
+  w.repo.branch("newer", { "src/a.txt": lines({ 5: "main", 18: "newer" }) });
+  w.repo.branch("elsewhere", { "src/b.txt": lines({ 5: "elsewhere" }) });
+  assert.throws(() => w.repo.git(["merge", "newer"], join(w.repo.root, "worktrees", "behind")), "merged as they are, the two conflict");
+  w.repo.git(["merge", "--abort"], join(w.repo.root, "worktrees", "behind"));
+  await w.branches.observe(w.repo.path);
+  const { branches, overlaps } = w.branches.view(w.repo.path);
+  const ref = (id: string | null) => branches.find((b) => b.id === id)?.ref ?? "main";
+  // Both changed the file, which is all that is known of the two until the first is brought up to date.
+  const found = overlaps.map((o) => [o.kind, ...[ref(o.one), ref(o.other)].sort()].join(" "));
+  assert.deepEqual(found.sort(), ["conflict behind main", "overlap behind newer"]);
+});
+
 test("evidence is kept by commit: a second look, also by a restarted engine, asks Git for no merge", async (t) => {
   const w = world(t);
   for (const n of [1, 2, 3, 4]) w.repo.branch(`b${n}`, { "src/a.txt": lines({ 5: `b${n}` }) });
@@ -265,14 +281,8 @@ test("one commit that is gone fails its own pairs, and no others", async (t) => 
   w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
   w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
   const [one, two, gone] = [w.repo.head("one"), w.repo.head("two"), "0123456789012345678901234567890123456789"];
-  const merges = await w.source.merges(
-    [
-      [one, two],
-      [one, gone],
-      [two, w.repo.head("main")],
-    ],
-    w.repo.head("main"),
-  );
+  const ask = (a: string, b: string) => ({ one: a, other: b, base: null });
+  const merges = await w.source.merges([ask(one, two), ask(one, gone), ask(two, w.repo.head("main"))], w.repo.head("main"));
   assert.deepEqual(
     merges.map((m) => ("failed" in m ? "failed" : m.clean)),
     [false, "failed", true],

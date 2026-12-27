@@ -1,0 +1,90 @@
+{
+  "experiment": "overlap-scale",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "a first look at 100 branches takes under 20 s",
+      "held": true,
+      "measured": 9726.3
+    },
+    {
+      "what": "a look when nothing changed takes under 2 s and asks for no merge",
+      "held": true,
+      "measured": {
+        "n": 5,
+        "median": 144.3,
+        "p95": 149.4,
+        "max": 149.4
+      }
+    },
+    {
+      "what": "one branch that moved costs only its own pairs",
+      "held": true,
+      "measured": [
+        17,
+        483.2
+      ]
+    },
+    {
+      "what": "the engine is never held up for 100 ms",
+      "held": true,
+      "measured": 33.5
+    },
+    {
+      "what": "most pairs are never asked about",
+      "held": true,
+      "measured": "888 of 4950"
+    }
+  ],
+  "results": {
+    "scale": {
+      "firstLook": {
+        "ms": 9726.3,
+        "programs": 30,
+        "cpuMs": 376,
+        "longestPauseMs": 33.5,
+        "look": {
+          "branches": 100,
+          "leftOut": 350,
+          "pairs": 4950,
+          "candidates": 888,
+          "asked": 987,
+          "conflicts": 113,
+          "overlaps": 804,
+          "ms": 9725.980399999999
+        }
+      },
+      "repeatedLook": {
+        "ms": {
+          "n": 5,
+          "median": 144.3,
+          "p95": 149.4,
+          "max": 149.4
+        },
+        "programs": 5,
+        "cpuMs": 47,
+        "longestPauseMs": 16.1,
+        "asked": 0
+      },
+      "afterOneBranchMoved": {
+        "ms": 483.2,
+        "programs": 12,
+        "cpuMs": 140,
+        "longestPauseMs": 25.1,
+        "asked": 17
+      },
+      "everyPair": {
+        "pairs": 4950,
+        "sampled": 495,
+        "ms": 4518,
+        "wouldTakeMs": 45180
+      },
+      "storeKiB": 4151
+    }
+  }
+}
