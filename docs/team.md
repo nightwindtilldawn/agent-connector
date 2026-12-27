@@ -1004,31 +1004,39 @@ Each look at a checkout is compared with the one before it, and what no turn acc
 
 A project's main checkout often holds other checkouts: linked worktrees, each with sessions of its own, or a repository cloned there. A look at a folder passes them by, with everything in them. Their files belong to those checkouts, and a look at each of them shows what changed there, for the sessions that work there.
 
-Git says which folders they are, not their names. A folder is a checkout of its own when its `.git` is a Git folder with a `HEAD`, `objects` and `refs`, or a file whose one line starts with `gitdir: ` and names a folder with a `HEAD`. A folder whose `.git` only says so is read as a part of the folder around it, so a file with that one line hides nothing.
+Git says which folders they are, not their names. A folder is a checkout of its own in three cases:
+
+- Its `.git` is a Git folder: a `HEAD` that names a branch or a commit, with `objects` and `refs`.
+- It is a linked worktree: its `.git` is a file that names the record Git keeps of it, and that record names this folder's `.git` back and the repository it belongs to.
+- Its repository is kept elsewhere, as a submodule's is: its `.git` is a file that names a repository, and that repository's `core.worktree` is this folder.
+
+Each needs something written in a Git folder that names this very folder. A `.git` file that points at nothing, at a folder with a file called `HEAD`, at the repository of the folder around it or at another worktree's record makes no checkout. Such a folder is read as a part of the folder around it.
 
 | What is in the folder | The look through its files | Its snapshot |
 | --- | --- | --- |
-| A linked worktree of the same repository | Passed by | Left out. A commit there changes nothing in the folder around it |
+| A linked worktree of the same repository | Passed by | Left out, and what an earlier snapshot held at that place is taken out. A commit there changes nothing in the folder around it |
+| A worktree Git still lists, removed by hand, with the project's own files there again | Looked through | Its files |
 | A repository cloned there, or a worktree of another repository | Passed by | One entry, its commit, as before |
-| A submodule | Looked through: git lists its files for the checkout around it | One entry, its commit, as before |
+| A submodule | Looked through, whatever is in it: Git records it in the checkout's own index | One entry, its commit, as before |
+| A folder Git tracks a file in, though a checkout now stands there | Looked through | As the rows above say of what stands there |
 | A folder with a `.git` that names nothing | Looked through | Its files, as before |
 
 What is the folder's own is looked at as before: the files git tracks there, wherever they are, any file that is deleted, and every file that always needs the owner.
 
-A look holds no file of a checkout it passed by, so two looks never differ in one. Where a folder is made a repository between two looks, the files seen in it before read as deleted, which asks the owner: making a repository of a folder hides nothing that was seen there. A checkout that is one no longer has its files read as the folder's own from then on. The first look after an engine that didn't pass checkouts by is the same case: a task under way then, in a folder with checkouts inside that hold files which always need the owner, asks the owner once about those files.
+A look holds no file of a checkout it passed by, so two looks never differ in one. Where a folder is made a repository or a worktree between two looks, the files seen in it before read as deleted, which asks the owner: neither hides what was seen there. That holds for a file the snapshot held (it is taken out, and so reads as deleted) and for one the look through the folder found. A checkout that is one no longer has its files read as the folder's own from then on. The first look after an engine that didn't pass checkouts by is the same case: a task under way then, in a folder with worktrees inside, is shown once that their entries are gone, and asks the owner about files in them that always need the owner.
 
 A session at work in the folder around a checkout can still write into that checkout. A look at the folder doesn't show that. A look at the checkout does, and one is made for every session that works there.
 
 #### Why a look at a folder fails
 
-The limits are as they were: 100,000 files and folders and 10 seconds for the look through a folder, 30 seconds for each git command of its snapshot, and 5 seconds that an offer waits for a look. With the checkouts inside passed by, a main checkout with 285 worktrees and 217,000 files and folders in it reads as the 22,000 that are its own, in under 2 seconds, and its snapshot takes under a second where it took 12.
+The limits are as they were, and the time counts for every folder that is opened, also one that is then passed by: 100,000 files and folders and 10 seconds for the look through a folder, 30 seconds for each git command of its snapshot, and 5 seconds that an offer waits for a look. With the checkouts inside passed by, a main checkout with 285 worktrees and 217,000 files and folders in it reads as the 22,000 that are its own, in under 2 seconds, and its snapshot takes under a second where it took 12.
 
 A look that fails says which it was. The task's state has it as `folder`, while the task waits for a look or is listed for one:
 
 | `folder.code` | What stopped the look | What the owner is told to do |
 | --- | --- | --- |
 | `too-many-entries` | The folder holds more than `limit` files and folders outside dependency folders, build output, caches and the checkouts inside it. `most` names the folder right inside it that held the most of what was read | Move what fills it out of the folder, or open a session in a checkout of its own and name that session |
-| `too-slow` | A step took longer than it may (`ms`): reading the folder (`files`), the snapshot's git command (`snapshot`), git's list of tracked files (`git`), or the whole look for longer than an offer waits (`wait`) | Nothing at first: Team tries again. If it stays so, a checkout of its own |
+| `too-slow` | A step took longer than it may (`ms`): reading the folder (`files`), the snapshot's git command (`snapshot`) or git's list of tracked files (`git`). With `wait` nothing failed: the last offer waited for a look that wasn't over, and none has been made on a look there since | Nothing at first: Team tries again. If it stays so, a checkout of its own |
 | `unreadable` | A folder inside it couldn't be read (`path`, with the system's `error` code) | Check that it is there and can be read |
 | `snapshot-failed` | Git couldn't take the snapshot, for another reason than time (`error`, what git said) | Nothing at first: Team tries again |
 | `failed` | The look failed for another reason (`error`) | Nothing at first: Team tries again |
@@ -1036,7 +1044,9 @@ A look that fails says which it was. The task's state has it as `folder`, while 
 
 Each names the folder that was looked at, since a session can be at work in more than one. The Team page says it in words on the task's card, in place of "Its folder can't be looked at".
 
-A plan's card says the same before anybody is named: for each session the plan names to do a task, the folders it is at work in are looked at when the card is read, at most once a minute, and what stops a look is listed with what that session can't do yet. The card waits a second and a half for such a look. One that takes longer is said once it is over. That doesn't stand in the way of approving. The owner can open a session elsewhere and name it on the task afterwards.
+Where a session works in several folders, the task shows the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an offer only waited too long for.
+
+A plan's card says the same before anybody is named: for each session the plan names to do a task, the folders it is at work in, the one its client lists it in among them, are looked at when the card is read, at most once a minute, and a look that failed is listed with what that session can't do yet. A look that takes long and ends well is not: an offer can wait for it. No folder is looked at for a session that only reviews. The card waits a second and a half for such a look. One that takes longer is said once it is over. That doesn't stand in the way of approving. The owner can open a session elsewhere and name it on the task afterwards.
 
 A look that is made is used by every offer and completion that waits for that folder at the same moment, and two looks at one folder never run at once. A snapshot reads only the files whose size or time changed since the last. The look through the folder's files reads every folder each time; it isn't kept between looks, because a file that needs the owner is found by what is there now.
 

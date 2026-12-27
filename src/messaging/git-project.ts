@@ -15,7 +15,7 @@
 //
 // The files can also be gone, or name a genuine repository wrongly, and then the answer looks as good as any. What
 // shows it is the other side: a project's own list of worktrees (`claims`).
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, parse, resolve, sep } from "node:path";
 
 export interface GitProject {
@@ -70,13 +70,18 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
 
 /**
  * Whether a folder is the root of a checkout of its own, by what git itself goes by, whatever the folder is called.
- * Its .git is a Git folder with what git needs of one (HEAD, objects and refs), or a file whose one line starts with
- * "gitdir: " and names a folder with a HEAD: the record of a linked worktree, the Git folder of a submodule, or one
- * that is kept elsewhere. A .git that is a link is what it leads to.
+ * Three things are one:
+ * - a folder with a .git folder that is a repository: a HEAD that names a branch or a commit, and objects and refs;
+ * - a linked worktree: its .git is a file that names the record git keeps of it, and that record names this folder's
+ *   .git back (`gitdir`) and a repository it belongs to (`commondir`);
+ * - a folder whose repository is kept elsewhere, as a submodule's is: its .git is a file that names a repository, and
+ *   that repository says this folder is its work tree (`core.worktree`).
+ * A .git that is a link is what it leads to.
  *
- * False for a folder with no .git, for one whose .git is neither, names nothing that is there, or can't be read:
- * git wouldn't work there either, and whoever walks the checkout around it then reads the folder as a part of that,
- * which leaves nothing out. So a file that only says "gitdir:" hides nothing.
+ * Each needs something that is written in a Git folder and names this very folder. So a file that says "gitdir:" and
+ * points somewhere, at nothing, at a folder with a file called HEAD or at a repository that is another folder's, is
+ * no checkout. False too where something can't be read. Whoever walks the checkout around it then reads the folder as
+ * a part of that, which leaves nothing out.
  */
 export function checkoutRoot(dir: string): boolean {
   const git = join(dir, ".git");
@@ -84,15 +89,57 @@ export function checkoutRoot(dir: string): boolean {
     attempt(() => {
       const here = entry(git);
       if (here === null) return false;
-      if (here) return ["HEAD", "objects", "refs"].every((part) => existsSync(join(git, part)));
-      const lines = readFileSync(git, "utf8")
-        .split(/\r?\n/)
-        .filter((line) => line.trim());
-      if (lines.length !== 1 || !lines[0].startsWith("gitdir: ")) return false;
-      const named = resolve(dir, lines[0].slice("gitdir: ".length).trim());
-      return entry(named) === true && entry(join(named, "HEAD")) === false;
+      if (here) return repositoryFolder(git);
+      const named = named1(git, "gitdir: ");
+      if (named === null) return false;
+      const at = resolve(dir, named);
+      if (entry(at) !== true) return false;
+      // A linked worktree's record: it names this folder's .git, and the repository whose worktree this is.
+      if (entry(join(at, "commondir")) === false && entry(join(at, "gitdir")) === false) {
+        const [back, common] = [named1(join(at, "gitdir"), ""), named1(join(at, "commondir"), "")];
+        return back !== null && common !== null && headNames(join(at, "HEAD")) && sameFile(resolve(at, back), git) && repositoryFolder(resolve(at, common));
+      }
+      // A repository kept elsewhere: it is one, and its work tree is this folder.
+      const tree = repositoryFolder(at) ? workTree(join(at, "config")) : null;
+      return tree !== null && sameFile(resolve(at, tree), dir);
     }) === true
   );
+}
+
+/** The one line of a file, after what it has to start with. Null when it has another number of lines or starts otherwise. */
+function named1(file: string, start: string): string | null {
+  const lines = readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+  return lines.length === 1 && lines[0].startsWith(start) && lines[0].slice(start.length).trim() ? lines[0].slice(start.length).trim() : null;
+}
+
+/** Whether a HEAD is one: a file that names a ref or a commit. */
+const headNames = (file: string) => entry(file) === false && /^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})$/.test(readFileSync(file, "utf8").trim());
+
+/** Whether a folder holds what git needs of a repository. */
+const repositoryFolder = (dir: string) => entry(join(dir, "objects")) === true && entry(join(dir, "refs")) === true && headNames(join(dir, "HEAD"));
+
+/** The work tree a repository's own config names (`core.worktree`), or null. */
+function workTree(config: string): string | null {
+  if (entry(config) !== false) return null;
+  let core = false;
+  for (const line of readFileSync(config, "utf8").split(/\r?\n/)) {
+    const section = /^\s*\[([^\]\s"]+)/.exec(line);
+    if (section) core = section[1].toLowerCase() === "core";
+    const value = core ? /^\s*worktree\s*=\s*(.+?)\s*$/i.exec(line) : null;
+    if (value) return value[1].replace(/^"(.*)"$/, "$1").replaceAll("\\\\", "\\");
+  }
+  return null;
+}
+
+/** Whether two paths are one file or folder, as the system finds them. */
+function sameFile(a: string, b: string): boolean {
+  const as = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
+  if (as(resolve(a)) === as(resolve(b))) return true;
+  const real = (path: string) => attempt(() => realpathSync.native(path));
+  const [one, other] = [real(a), real(b)];
+  return one !== undefined && other !== undefined && as(one) === as(other);
 }
 
 /** Whether a folder is itself a repository, by what git needs of one: a bare one, or a Git folder kept elsewhere. */

@@ -276,7 +276,7 @@ export interface TeamWorkHost {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
   foldersOf?: (session: string) => string[];
-  /** Why the last look at a folder failed (`TeamBaselines.blockerOf`): null when it didn't, undefined when none was made. Only shown, never decided on. */
+  /** What keeps an offer from being made on a look at a folder (`TeamBaselines.blockerOf`): null when nothing does, undefined when none was made. Only shown, never decided on. */
   folderBlocker?: (folder: string) => TeamFolderBlocker | null | undefined;
   /** `TeamFolders.reaches`. Without it only a session in the very same folder is beside a turn. */
   reaches?: TeamFolders["reaches"];
@@ -958,14 +958,16 @@ export class TeamWork {
   }
 
   /** The folders a session that a task waits for may be at work in: what is known of it now, and where it was just listed. */
-  /** What stopped the last look at one of a session's folders, for the owner to be shown: the first there is. Null with none. */
+  /**
+   * What keeps an offer from being made on a look at one of a session's folders, for the owner to be shown. Of several,
+   * the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an
+   * offer only waited too long for. Null with none.
+   */
   private folderBlock(session: string | null): TeamFolderBlocker | null {
     if (!session || !this.host.folderBlocker) return null;
-    for (const folder of this.whereabouts(session)) {
-      const blocker = this.host.folderBlocker(folder);
-      if (blocker) return blocker;
-    }
-    return null;
+    const rank = (b: TeamFolderBlocker) => (b.code === "too-many-entries" ? 0 : b.code === "too-slow" && b.step === "wait" ? 2 : 1);
+    const found = this.whereabouts(session).flatMap((folder) => this.host.folderBlocker?.(folder) ?? []);
+    return found.reduce<TeamFolderBlocker | null>((first, b) => (first === null || rank(b) < rank(first) ? b : first), null);
   }
 
   whereabouts(session: string): string[] {

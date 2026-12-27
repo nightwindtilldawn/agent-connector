@@ -2306,7 +2306,8 @@ export interface OrganizationResult {
  *   it stopped, the folder right inside it that held the most, with how many (null when none held any). `nested`: the
  *   checkouts inside it that it had passed by until then.
  * - `too-slow`: a step took longer than it may (`ms`): reading the folder (`files`), the snapshot's own git command
- *   (`snapshot`), git's list of tracked files (`git`), or the whole look, for longer than an offer waits (`wait`).
+ *   (`snapshot`), or git's list of tracked files (`git`). `wait`: nothing failed, but the last offer waited `ms` for a
+ *   look at the folder that wasn't over then, and no offer has been made on a look there since.
  * - `unreadable`: a folder inside it couldn't be read (`path`, from the folder; `error`: the system's code).
  * - `snapshot-failed`: git couldn't take the snapshot, for another reason than time (`error`: what git said).
  * - `failed`: the look failed for another reason (`error`: its first line, or what git said).

@@ -5,7 +5,8 @@
 // files that always need the owner, and a submodule's files. And where a look can't be made, it says which of the
 // reasons it is, with the folder, for the owner to act on.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { checkoutRoot } from "../src/messaging/git-project.ts";
@@ -15,11 +16,13 @@ import {
   firstLine,
   type LookBlocker,
   SCAN_LIMITS,
+  submoduleRoots,
   type ScanReads,
   scanWatched,
   TeamBaselines,
   trackedFiles,
 } from "../src/team-baselines.ts";
+import { TeamWork } from "../src/team-work.ts";
 import { nestedWorktrees, WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { folderBlockAs } from "../web/src/team-view.ts";
 import { folder, git, OTHER, quickStore, setup, WORKER } from "./team-baselines-setup.ts";
@@ -88,15 +91,15 @@ test("a folder with 320 checkouts of their own and over 200,000 files in it is l
   const { root, reads, checkouts, tracked } = large();
   // How much there is, read with no limit and no word from git on what is a checkout.
   const blind: ScanReads = { ...reads, checkout: () => false };
-  const all = await scanWatched(root, { entries: 10_000_000, ms: 60_000 }, "", tracked, blind);
+  const all = await scanWatched(root, { entries: 10_000_000, ms: 60_000 }, "", tracked, { reads: blind });
   assert.ok("found" in all && all.entries > 200_000 && checkouts.length > 300, `${"found" in all && all.entries} entries`);
   // As it was: every checkout inside was read as the folder's own, and the look gave up.
-  const stopped = await scanWatched(root, SCAN_LIMITS, "", tracked, blind);
+  const stopped = await scanWatched(root, SCAN_LIMITS, "", tracked, { reads: blind });
   assert.deepEqual(["code" in stopped && stopped.code, "limit" in stopped && stopped.limit], ["too-many-entries", 100_000]);
 
   reads.listed = 0;
   const began = performance.now();
-  const scan = await scanWatched(root, SCAN_LIMITS, "", tracked, reads);
+  const scan = await scanWatched(root, SCAN_LIMITS, "", tracked, { reads });
   assert.ok("found" in scan, JSON.stringify(scan));
   // Each checkout inside was opened once, to see its .git, and nothing below it: 15,404 entries are the folder's own,
   // in the 8 folders it has beside its reports' 30.
@@ -115,7 +118,7 @@ test("a folder with 320 checkouts of their own and over 200,000 files in it is l
 
   // Each checkout inside is looked through as itself, with what is its own.
   for (const checkout of checkouts) {
-    const own = await scanWatched(join(root, checkout), SCAN_LIMITS, "", ["package.json"], reads);
+    const own = await scanWatched(join(root, checkout), SCAN_LIMITS, "", ["package.json"], { reads });
     assert.ok("found" in own, checkout);
     assert.deepEqual(
       [[...own.found].sort(), own.entries, own.nested],
@@ -136,14 +139,14 @@ test("a look that can't go through a folder says which of three stopped it: too 
   const { root, reads, tracked } = large();
   const blind: ScanReads = { ...reads, checkout: () => false };
   // Too much, also once what is a checkout is passed by: the reports alone are. It says where most of it is.
-  const much = await scanWatched(root, { entries: 14_000, ms: 10_000 }, "", tracked, reads);
+  const much = await scanWatched(root, { entries: 14_000, ms: 10_000 }, "", tracked, { reads });
   assert.ok("code" in much && much.code === "too-many-entries", JSON.stringify(much));
   assert.deepEqual([much.limit, much.most?.path, (much.most?.entries ?? 0) > 13_000, much.nested <= 320], [14_000, "reports", true, true]);
   // And as it was found: with every checkout inside read as the folder's own, most of it is theirs.
-  const most = await scanWatched(root, { entries: 150_000, ms: 10_000 }, "", tracked, blind);
+  const most = await scanWatched(root, { entries: 150_000, ms: 10_000 }, "", tracked, { reads: blind });
   assert.deepEqual(["code" in most && most.code === "too-many-entries" && most.most?.path, "nested" in most && most.nested], [".worktrees", 0]);
-  assert.deepEqual(await scanWatched(root, { entries: 3, ms: 10_000 }, "", tracked, reads), { code: "too-many-entries", limit: 3, nested: 0, most: null });
-  const slow = await scanWatched(root, { entries: 100_000, ms: -1 }, "", tracked, reads);
+  assert.deepEqual(await scanWatched(root, { entries: 3, ms: 10_000 }, "", tracked, { reads }), { code: "too-many-entries", limit: 3, nested: 0, most: null });
+  const slow = await scanWatched(root, { entries: 100_000, ms: -1 }, "", tracked, { reads });
   assert.deepEqual(["code" in slow && slow.code, "step" in slow && slow.step], ["too-slow", "files"]);
   const denied: ScanReads = {
     ...reads,
@@ -152,11 +155,11 @@ test("a look that can't go through a folder says which of three stopped it: too 
       return reads.list(path);
     },
   };
-  assert.deepEqual(await scanWatched(root, SCAN_LIMITS, "", tracked, denied), { code: "unreadable", path: "secrets", error: "EPERM" });
+  assert.deepEqual(await scanWatched(root, SCAN_LIMITS, "", tracked, { reads: denied }), { code: "unreadable", path: "secrets", error: "EPERM" });
   // A folder that went while it was looked through is only gone. The one that was asked about is not.
   const going: ScanReads = { ...reads, list: async (path) => (path.endsWith("sandbox") ? reads.list(join(path, "nowhere")) : reads.list(path)) };
-  assert.ok("found" in (await scanWatched(root, SCAN_LIMITS, "", tracked, going)));
-  assert.deepEqual(await scanWatched(join(root, "nowhere"), SCAN_LIMITS, "", [], reads), { code: "unreadable", path: "", error: "ENOENT" });
+  assert.ok("found" in (await scanWatched(root, SCAN_LIMITS, "", tracked, { reads: going })));
+  assert.deepEqual(await scanWatched(join(root, "nowhere"), SCAN_LIMITS, "", [], { reads }), { code: "unreadable", path: "", error: "ENOENT" });
 });
 
 // ---- on a disk, with git's own worktrees, a submodule and a clone ----
@@ -193,6 +196,13 @@ function nested(t: Parameters<typeof folder>[0]) {
   put(project, "fake/.env");
   put(project, "half/.git/config", "[core]\n");
   put(project, "half/.env");
+  // Nor these, each with a .git that names something real that isn't this folder's: the folder itself with a file
+  // called HEAD in it, the repository of the folder around it, and the record of another worktree.
+  put(project, "forged/.git", "gitdir: .\n");
+  put(project, "forged/HEAD", "ref: refs/heads/main\n");
+  put(project, "borrowed/.git", "gitdir: ../.git\n");
+  put(project, "other/.git", "gitdir: ../.git/worktrees/one\n");
+  for (const at of ["forged", "borrowed", "other"]) put(project, `${at}/.env`);
   return { root, project, library };
 }
 
@@ -204,7 +214,8 @@ test("what is a checkout of its own is what git says: a linked worktree, a submo
     [true, true, true, true, true],
     "worktrees, a clone, a submodule, and the repository itself",
   );
-  assert.deepEqual(["fake", "half", "docs", "elsewhere", "elsewhere/deep", ".worktrees", "nowhere"].map(is), [false, false, false, false, false, false, false]);
+  for (const not of ["fake", "half", "forged", "borrowed", "other", "docs", "elsewhere", "elsewhere/deep", ".worktrees", "nowhere"])
+    assert.equal(is(not), false, not);
   assert.equal(checkoutRoot(library), true);
   // A worktree whose record git no longer has is a folder like any other.
   rmSync(join(project, ".git", "worktrees", "two"), { recursive: true, force: true });
@@ -226,7 +237,7 @@ test("a look through a real checkout passes by the worktrees and the clone insid
   // Secrets: the folder's own, the submodule's, and those in the two folders that are no checkouts. None from a checkout inside.
   assert.deepEqual(
     seen.filter((path) => path.endsWith(".env")),
-    [".env", "fake/.env", "half/.env", "mod/.env"],
+    [".env", "borrowed/.env", "fake/.env", "forged/.env", "half/.env", "mod/.env", "other/.env"],
   );
   // Tracked files are found wherever they are: in build output, and in the submodule.
   for (const path of ["a.txt", "docs/b.txt", "build/dist/kept.js", "mod/lib.txt"]) assert.equal(scan.found.get(path), "there", path);
@@ -244,6 +255,9 @@ test("a look through a real checkout passes by the worktrees and the clone insid
 
 test("a snapshot of a checkout leaves the worktrees inside it out, so a commit there changes nothing here, and each of them has snapshots of its own", async (t) => {
   const { root, project } = nested(t);
+  // The folder that names the first worktree's record as its own: git, asked to add it, takes it for that worktree,
+  // and would follow its commits. The look through the folder reads it as the plain folder it is (the test above).
+  rmSync(join(project, "other"), { recursive: true });
   assert.deepEqual(await nestedWorktrees(project), [".worktrees/one", "elsewhere/deep/two"]);
   assert.deepEqual(await nestedWorktrees(join(project, ".worktrees/one")), [], "none inside a worktree: the others are beside it");
   assert.deepEqual(await nestedWorktrees(join(root, "nowhere")), [], "and none where git has nothing to say");
@@ -281,6 +295,161 @@ test("a snapshot of a checkout leaves the worktrees inside it out, so a commit t
   const second = await snapshots.snapshot(project, { whole: true });
   assert.deepEqual((await snapshots.changed(project, first, second)).map((f) => `${f.status} ${f.path}`).sort(), ["D docs/b.txt", "M a.txt", "M mod"]);
   assert.equal(await snapshots.snapshot(one, { whole: true }), worked, "and that is nothing to the worktree");
+});
+
+test("a submodule is the folder's own whatever is in it: one whose commit holds no file is looked through too", async (t) => {
+  const root = folder(t, "ac-team-empty-submodule-");
+  const [project, bare] = [join(root, "project"), join(root, "bare")];
+  for (const dir of [project, bare]) {
+    mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "main");
+  }
+  git(bare, "commit", "-q", "--allow-empty", "-m", "nothing in it");
+  put(project, "a.txt");
+  git(project, "add", "-A");
+  git(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", bare, "mod");
+  git(project, "commit", "-qm", "project");
+  put(project, "mod/.env", "A=1\n");
+  const [tracked, submodules] = [await trackedFiles(project, project), await submoduleRoots(project, project)];
+  // Git lists no file under it, so its files say nothing of it. Its own record does.
+  assert.deepEqual([tracked.filter((path) => path.startsWith("mod")), submodules, checkoutRoot(join(project, "mod"))], [[], ["mod"], true]);
+  const unsaid = await scanWatched(project, SCAN_LIMITS, "", tracked);
+  assert.ok("found" in unsaid && !unsaid.found.has("mod/.env") && unsaid.nested.includes("mod"), "by its files alone it would be passed by");
+  const scan = await scanWatched(project, SCAN_LIMITS, "", tracked, { submodules });
+  assert.ok("found" in scan);
+  assert.deepEqual([scan.found.has("mod/.env"), scan.nested], [true, []]);
+  // And a change of that secret is one between two looks.
+  const before = scan.found.get("mod/.env");
+  put(project, "mod/.env", "A=changed\n");
+  const after = await scanWatched(project, SCAN_LIMITS, "", tracked, { submodules });
+  assert.ok("found" in after && after.found.get("mod/.env") !== before);
+  // From a folder inside the checkout, a submodule is named from there.
+  put(project, "pkg/x.txt");
+  git(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", bare, "pkg/inner");
+  assert.deepEqual([await submoduleRoots(join(project, "pkg"), project), (await submoduleRoots(project, project)).sort()], [["inner"], ["mod", "pkg/inner"]]);
+});
+
+test("the project's own files that stood where a worktree now is read as deleted, in the snapshot and in the look", async (t) => {
+  const root = folder(t, "ac-team-worktree-over-files-");
+  const project = join(root, "project");
+  mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  put(project, "a.txt");
+  put(project, "scratch/old.txt", "kept by the project\n");
+  put(project, "scratch/.env", "A=1\n");
+  put(project, ".gitignore", ".env\n");
+  for (const args of [
+    ["add", "-A"],
+    ["commit", "-qm", "project"],
+  ])
+    git(project, ...args);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  const first = await snapshots.snapshot(project, { whole: true });
+  assert.ok((await snapshots.paths(project, first)).includes("scratch/old.txt"));
+  const seen = await scanWatched(project, SCAN_LIMITS, "", await trackedFiles(project, project));
+  assert.ok("found" in seen && seen.found.has("scratch/.env"));
+  // The folder goes, and a linked worktree is made in its place.
+  rmSync(join(project, "scratch"), { recursive: true });
+  git(project, "worktree", "add", "-q", "scratch", "-b", "scratch");
+  assert.deepEqual(await nestedWorktrees(project), ["scratch"]);
+  const second = await snapshots.snapshot(project, { whole: true });
+  const changed = (await snapshots.changed(project, first, second)).map((f) => `${f.status} ${f.path}`).sort();
+  assert.deepEqual(changed, ["D scratch/old.txt"], "the file the earlier snapshot held is gone, and the worktree is no entry");
+  assert.deepEqual(
+    (await snapshots.paths(project, second)).filter((path) => path.startsWith("scratch")),
+    [],
+  );
+  // The look: the secret that was seen there is no longer among the folder's own, so two looks differ in it.
+  const after = await scanWatched(
+    project,
+    SCAN_LIMITS,
+    "",
+    (await trackedFiles(project, project)).filter((path) => !path.startsWith("scratch/")),
+  );
+  assert.ok("found" in after && !after.found.has("scratch/.env") && after.nested.includes("scratch"));
+  // While git still tracks a file of the project's there, the folder is no checkout to pass by: it is looked through.
+  const tracked = await trackedFiles(project, project);
+  assert.ok(tracked.includes("scratch/old.txt"), "the project's index still names it");
+  const through = await scanWatched(project, SCAN_LIMITS, "", tracked);
+  assert.ok("found" in through && through.nested.length === 0, "the folder is read as the project's own");
+  assert.equal(through.found.has("scratch/old.txt"), false, "and the tracked file that is gone is not there, which two looks differ in");
+});
+
+test("an entry an earlier engine's snapshot took in for a worktree is taken out, once", async (t) => {
+  const { root, project } = nested(t);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  const store = (snapshots as unknown as { store(cwd: string): { env: Record<string, string> } }).store(project);
+  // As it was taken before: everything, the worktrees inside as one entry each.
+  await snapshots.snapshot(project, { whole: true });
+  execFileSync("git", ["-c", "core.autocrlf=false", "add", "-A", "--ignore-errors"], {
+    env: { ...process.env, ...store.env },
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  const old = execFileSync("git", ["write-tree"], { env: { ...process.env, ...store.env }, windowsHide: true })
+    .toString()
+    .trim();
+  assert.ok((await snapshots.paths(project, old)).includes(".worktrees/one"));
+  const now = await snapshots.snapshot(project, { whole: true });
+  assert.deepEqual((await snapshots.changed(project, old, now)).map((f) => `${f.status} ${f.path}`).sort(), ["D .worktrees/one", "D elsewhere/deep/two"]);
+  assert.equal(await snapshots.snapshot(project, { whole: true }), now, "and from then on nothing differs");
+});
+
+test("a worktree git still lists, whose folder holds the project's own files again, is left out no longer", async (t) => {
+  const { root, project } = nested(t);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  // Removed by hand: git keeps its record. Then ordinary files stand there.
+  rmSync(join(project, "elsewhere/deep/two"), { recursive: true });
+  put(project, "elsewhere/deep/two/plain.txt", "the project's own\n");
+  assert.match(git(project, "worktree", "list", "--porcelain").toString(), /elsewhere\/deep\/two[\s\S]*prunable/);
+  assert.deepEqual(await nestedWorktrees(project), [".worktrees/one"]);
+  const tree = await snapshots.snapshot(project, { whole: true });
+  assert.ok((await snapshots.paths(project, tree)).includes("elsewhere/deep/two/plain.txt"));
+  const scan = await scanWatched(project, SCAN_LIMITS, "", await trackedFiles(project, project));
+  assert.ok("found" in scan && !scan.nested.includes("elsewhere/deep/two"));
+});
+
+test("a worktree is found under a name that starts with two dots, and by the system's own case", async (t) => {
+  const root = folder(t, "ac-team-worktree-names-");
+  const project = join(root, "project");
+  mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  put(project, "a.txt");
+  for (const args of [
+    ["add", "-A"],
+    ["commit", "-qm", "project"],
+  ])
+    git(project, ...args);
+  git(project, "worktree", "add", "-q", "..archive/one", "-b", "one");
+  git(project, "worktree", "add", "-q", "Trees/Two", "-b", "two");
+  assert.deepEqual(await nestedWorktrees(project), ["..archive/one", "Trees/Two"]);
+  const snapshots = new WorkspaceSnapshots(join(root, "data"));
+  const held = async () => (await snapshots.paths(project, await snapshots.snapshot(project, { whole: true }))).sort();
+  assert.deepEqual(await held(), ["a.txt"]);
+  // Where the system finds a folder by any case, git's record and the disk can differ in it: still the same worktree.
+  if (process.platform !== "win32") return;
+  renameSync(join(project, "Trees"), join(project, "trees-moving"));
+  renameSync(join(project, "trees-moving"), join(project, "trees"));
+  assert.ok(checkoutRoot(join(project, "trees", "Two")));
+  assert.deepEqual(await held(), ["a.txt"]);
+});
+
+test("the time a look through a folder may take counts for the checkouts it passes by too", async () => {
+  const dir = (name: string) => ({ name, isDirectory: () => true });
+  const root = join("X:", "many");
+  const reads: ScanReads = {
+    // Only checkouts inside it, and each takes a moment to open.
+    list: async (path) => {
+      await new Promise((done) => setTimeout(done, 4));
+      return path === root ? Array.from({ length: 60 }, (_, i) => dir(`wt-${i}`)) : [{ name: ".git", isDirectory: () => false }];
+    },
+    stat: async () => ({ size: 1, mtimeMs: 1 }),
+    checkout: () => true,
+  };
+  const slow = await scanWatched(root, { entries: 100_000, ms: 40 }, "", [], { reads });
+  assert.deepEqual(["code" in slow && slow.code, "step" in slow && slow.step], ["too-slow", "files"]);
+  const fine = await scanWatched(root, { entries: 100_000, ms: 10_000 }, "", [], { reads });
+  assert.ok("found" in fine && fine.nested.length === 60 && fine.entries === 60);
 });
 
 // ---- two looks, where a checkout is inside ----
@@ -363,6 +532,40 @@ test("a task that waits for a look at its session's folder says what stopped the
   await s.stop();
 });
 
+test("a look that ends well is no failure however long it took, and an offer that couldn't wait for one says so until one could", async (t) => {
+  quickStore(t, () => {});
+  const s = await setup(folder(t, "ac-team-slow-look-"));
+  const { teamBaselines } = s.parts;
+  const deps = (teamBaselines as unknown as { deps: { waitMs?: number } }).deps;
+  await s.baseline();
+  assert.deepEqual([(await teamBaselines.beforeOffer([s.project])).size, teamBaselines.blockerOf(s.project)], [1, null]);
+  // An offer that can't wait at all: the look goes on by itself, and ends well.
+  deps.waitMs = 0;
+  assert.equal((await teamBaselines.beforeOffer([s.project])).size, 0);
+  const waited = teamBaselines.blockerOf(s.project);
+  assert.deepEqual([waited?.code, waited?.code === "too-slow" && waited.step, /project$/i.test(waited?.folder ?? "")], ["too-slow", "wait", true]);
+  await s.settled();
+  // Nothing failed: a plan's card has nothing to say of the folder. The task's card still says why no offer was made.
+  assert.deepEqual([teamBaselines.failureOf(s.project), await teamBaselines.suitability(WORKER)], [null, null]);
+  assert.equal(teamBaselines.blockerOf(s.project)?.code, "too-slow");
+  // An offer that waits for the look to its end is made on it, and nothing more is said.
+  assert.equal((await teamBaselines.beforeOffer([s.project], true)).size, 1);
+  assert.equal(teamBaselines.blockerOf(s.project), null);
+  await s.stop();
+});
+
+test("of several folders of a session, the owner is shown the one that waiting changes least", () => {
+  const made = TeamWork.prototype as unknown as { folderBlock(session: string | null): LookBlocker | null };
+  const shown = (blockers: Record<string, LookBlocker | null | undefined>, session: string | null = "s") =>
+    made.folderBlock.call({ host: { folderBlocker: (at: string) => blockers[at] }, whereabouts: () => Object.keys(blockers) } as never, session);
+  const wait: LookBlocker = { code: "too-slow", step: "wait", ms: 5_000, folder: "a" };
+  const slow: LookBlocker = { code: "too-slow", step: "snapshot", ms: 30_000, folder: "b" };
+  const full: LookBlocker = { code: "too-many-entries", limit: 100_000, nested: 0, most: null, folder: "c" };
+  // A folder an offer only waited too long for doesn't stand before one that holds too much: that one is listed at once.
+  assert.deepEqual([shown({ a: wait, b: slow, c: full }), shown({ a: wait, b: slow }), shown({ a: wait, c: null })], [full, slow, wait]);
+  assert.deepEqual([shown({ a: null, b: undefined }), shown({}), shown({ c: full }, null)], [null, null, null]);
+});
+
 test("each reason a folder can't be looked at has its own words for the owner: what was found, with the folder, and what to do", () => {
   const at = "C:\\work\\project";
   const blockers: LookBlocker[] = [
@@ -397,7 +600,7 @@ test("each reason a folder can't be looked at has its own words for the owner: w
     /more than 100,000 files and folders, not counting .* other checkouts inside it\. Of what was read, most is under reports \(16,109\)\.$/,
   );
   assert.match(page[0].recovery, /^Move what fills the folder out of it, or open a session for this task in a checkout of its own, such as a new Git worktree/);
-  assert.match(page[4].found, /took 12 s, longer than an offer waits/);
+  assert.match(page[4].found, /^The last offer waited 12 s for a look at C:\\work\\project, and the look wasn't over\. Nothing failed\.$/);
   // Of a git command that failed, what git said, and not the command.
   const failed = new Error(
     "Command failed: git -c core.autocrlf=false add -A --ignore-errors\nwarning: something else\nfatal: Unable to create 'C:/data/x.index.lock': File exists.\n\nAnother git process seems to be running",

@@ -1980,18 +1980,16 @@ test("the card says of a session named to do a task that its folder can't be loo
   const { s, run } = await lane();
   const asked: string[] = [];
   const said: Record<string, string | null | undefined> = { "alpha:a4": null, "beta:b2": "Its folder is full." };
-  (s.plans as unknown as { deps: { workFolder?: (session: string) => Promise<string | null | undefined> } }).deps.workFolder = async (session) => {
-    asked.push(session);
+  type Asks = { deps: { workFolder?: (session: string, listed: string | null) => Promise<string | null | undefined> } };
+  (s.plans as unknown as Asks).deps.workFolder = async (session, listed) => {
+    asked.push(`${session} in ${listed}`);
     return said[session];
   };
   const facts = async () => (await s.plans.card(s.waiting(run.id).id)).sessions;
   const of = (all: Awaited<ReturnType<typeof facts>>, session: string) => all.find((f) => f.session === session)!.cannotActYet;
   let all = await facts();
-  assert.deepEqual(
-    [asked.sort(), of(all, "alpha:a4"), of(all, "beta:b2")],
-    [["alpha:a4", "beta:b2"], [], []],
-    "the worker's can be, and no review waits for a look",
-  );
+  // Only the session that is to do a task is asked about, with the folder its client lists it in: no review waits for a look.
+  assert.deepEqual([asked, of(all, "alpha:a4"), of(all, "beta:b2")], [[`alpha:a4 in ${P1}`], [], []]);
   // The worker's folder holds too much: the owner reads that before approving, with what to do.
   said["alpha:a4"] = "Team couldn't look at its folder, so no task would be offered to it there: it holds too much. Open a session in a worktree.";
   all = await facts();

@@ -16,7 +16,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse, relative, resolve } from "node:path";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { checkoutRoot } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
 /** How long one git command of a snapshot may take. */
@@ -150,9 +151,12 @@ function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 
 /**
  * The linked worktrees of a folder's own repository that lie inside the folder, each by its path from it. Git's own
  * list says which they are (`git worktree list`), whatever they are called and wherever in the folder they stand. Their
- * files are those of another checkout, which has snapshots of its own. None where the folder is in no repository, git
- * can't say (one from before 2.36 has no way to name a path as it is), or that takes too long: the snapshot is then
- * taken as it always was.
+ * files are those of another checkout, which has snapshots of its own.
+ *
+ * One counts only while it is there: git keeps the record of a worktree whose folder was removed by hand (it calls
+ * it prunable), and the folder may hold the project's own files again. So a record git doubts is left out, and so is
+ * a place that is no checkout now (`checkoutRoot`). None where the folder is in no repository, git can't say (one from
+ * before 2.36 has no way to name a path as it is), or that takes too long: the snapshot is then taken as it always was.
  */
 export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[]> {
   const root = resolve(cwd);
@@ -161,14 +165,22 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
   return new Promise((done) =>
     execFile("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root, env, timeout: ms, windowsHide: true }, (error, out) => {
       if (error) return done([]);
-      const inside = out
-        .split("\0")
-        .flatMap((line) => (line.startsWith("worktree ") ? [relative(root, resolve(line.slice(9)))] : []))
-        .filter((path) => path && !path.startsWith("..") && !isAbsolute(path));
-      done([...new Set(inside.map((path) => path.replaceAll("\\", "/")))].sort());
+      // One record for each worktree, its lines ended by a NUL and the record by one more.
+      const inside = out.split("\0\0").flatMap((record) => {
+        const lines = record.split("\0").filter(Boolean);
+        const at = lines.find((line) => line.startsWith("worktree "))?.slice(9);
+        if (!at || lines.some((line) => line === "prunable" || line.startsWith("prunable "))) return [];
+        const path = relative(root, resolve(at));
+        const within = path && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+        return within && checkoutRoot(resolve(at)) ? [path.replaceAll("\\", "/")] : [];
+      });
+      done([...new Set(inside)].sort());
     }),
   );
 }
+
+/** A path named exactly, from the top of the folder. Where the system finds a file by any case, so does this. */
+const exactly = (path: string, how = "") => `:(top${how}${process.platform === "win32" || process.platform === "darwin" ? ",icase" : ""},literal)${path}`;
 
 type Named = Pick<FileChange, "status" | "path" | "old">;
 
@@ -239,15 +251,14 @@ export class WorkspaceSnapshots {
       }
       // Another checkout inside this one is left out: git would take it in as one entry that changes whenever
       // somebody commits there, and has to open each of them to do so. Named from the top (":(top)" alone is all of
-      // the folder), since git reads a path from wherever it was started, and that is not the folder. What an earlier snapshot took in of them stays as it is, and so never differs.
+      // the folder), since git reads a path from wherever it was started, and that is not the folder.
       const nested = await nestedWorktrees(cwd);
+      const names = (how?: string) => `${nested.map((path) => exactly(path, how)).join("\0")}\0`;
       const added = nested.length
-        ? run(
-            ["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"],
-            env,
-            undefined,
-            [":(top)", ...nested.map((path) => `:(top,exclude,literal)${path}`)].join("\0") + "\0",
-          )
+        ? run(["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, `:(top)\0${names(",exclude")}`)
+            // And what an earlier snapshot held there is taken out, so it reads as gone: the project's own files that
+            // stood where the worktree now is were deleted, and a worktree is no entry of this folder.
+            .then(() => run(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], env, undefined, names()))
         : run(["add", "-A", "--ignore-errors"], env);
       await added.catch((error) => {
         if (whole) throw error;

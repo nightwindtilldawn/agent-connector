@@ -693,7 +693,7 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
       label: "Its folder takes too long to look at",
       found:
         b.step === "wait"
-          ? `A look at ${b.folder} took ${seconds(b.ms)}, longer than an offer waits for one.`
+          ? `The last offer waited ${seconds(b.ms)} for a look at ${b.folder}, and the look wasn't over. Nothing failed.`
           : `${step} ${b.folder} took longer than ${seconds(b.ms)}.`,
       recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
     };

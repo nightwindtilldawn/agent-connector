@@ -445,10 +445,12 @@ export interface TeamPlansDeps {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionListing>;
   /**
    * Whether a look at the folders a session is at work in could be made now (`TeamBaselines.suitability`), in words
-   * for the card: what stops it and what to do, null when nothing does, undefined when that can't be told. Team offers
-   * a task only to a session whose folders it could look at first. Without it the card says nothing of folders.
+   * for the card: what stops it and what to do, null when nothing does, undefined when that can't be told. `listed`:
+   * the folder its client lists it in now, which an offer looks at too. Team offers a task only to a session whose
+   * folders it could look at first. Asked only of a session a plan names to do a task. Without it the card says
+   * nothing of folders.
    */
-  workFolder?: (session: string) => Promise<string | null | undefined>;
+  workFolder?: (session: string, listed: string | null) => Promise<string | null | undefined>;
   /**
    * The claim's and the review's own rules and the ledger's reading of a session's trust (WorkClaims.planReview).
    * Asked once for each card, and once in the approving transaction: what it returns reads each folder once.
@@ -845,7 +847,7 @@ export class TeamPlans {
     const first = typeof plan === "string" ? this.plan(plan) : null;
     if (!first) throw new ClaimError("unknown", "There's no such plan.");
     const listings = new Map<string, SessionListing>();
-    await this.listSessions(sessionsOf(first), listings);
+    await this.listSessions(sessionsOf(first), listings, workersOf(first));
     return this.cardNow(first.id, listings);
   }
 
@@ -862,7 +864,7 @@ export class TeamPlans {
       const waiting = this.waitingFor(run);
       const missing = waiting ? sessionsOf(waiting).filter((session) => !listings.has(session)) : [];
       if (!missing.length) break;
-      await this.listSessions(missing, listings);
+      await this.listSessions(missing, listings, waiting ? workersOf(waiting) : new Set());
     }
     // From here nothing is awaited.
     const waiting = this.waitingFor(run);
@@ -870,22 +872,13 @@ export class TeamPlans {
   }
 
   /**
-   * Asks each session's integration for it as it is now, outside any transaction, and of the folders it is at work
-   * in whether a look at them could be made, which an offer to it waits for. Those are asked for together: each can
-   * take as long as an offer waits.
+   * Asks each session's integration for it as it is now, outside any transaction. Of a session that is to do a task
+   * (`workers`), it also asks whether a look at the folders it is at work in could be made, the one it is listed in
+   * among them: an offer to it waits for such a look. No folder is looked at for a session that only reviews. The
+   * looks are waited for together, after the last listing.
    */
-  private async listSessions(sessions: readonly string[], listings: Map<string, SessionListing>) {
-    const folders = Promise.all(
-      sessions.map(async (session) => {
-        try {
-          const said = await this.deps.workFolder?.(session);
-          if (said === undefined) this.workFolders.delete(session);
-          else this.workFolders.set(session, said);
-        } catch {
-          this.workFolders.delete(session);
-        }
-      }),
-    );
+  private async listSessions(sessions: readonly string[], listings: Map<string, SessionListing>, workers: ReadonlySet<string>) {
+    const folders: Promise<void>[] = [];
     for (const session of sessions) {
       const principal = principalOf(session);
       let listing: SessionListing = { unavailable: true };
@@ -893,8 +886,16 @@ export class TeamPlans {
         if (this.deps.sessionNow) listing = await this.deps.sessionNow(principal, principal.agent);
       } catch {}
       listings.set(session, listing);
+      if (!workers.has(session) || !this.deps.workFolder) continue;
+      const listed = listing && "workspace" in listing ? listing.workspace : null;
+      folders.push(
+        (async () => this.deps.workFolder?.(session, listed))().then(
+          (said) => void (said === undefined ? this.workFolders.delete(session) : this.workFolders.set(session, said)),
+          () => void this.workFolders.delete(session),
+        ),
+      );
     }
-    await folders;
+    await Promise.all(folders);
   }
 
   /** What stops a look at each session's folders, as last asked for a card (`workFolder`). None for one that couldn't be told. */
@@ -1294,6 +1295,9 @@ export class TeamPlans {
 const PLAN_READ_ROUNDS = 3;
 
 /** The sessions a plan names, each once. */
+/** The sessions a plan names to do a task. */
+const workersOf = (plan: TeamPlan): ReadonlySet<string> => new Set(plan.proposal.tasks.flatMap((t) => (t.agent ? [t.agent] : [])));
+
 const sessionsOf = (plan: TeamPlan) => [...new Set(plan.proposal.tasks.flatMap((t) => [t.agent, t.reviewer]).filter((s): s is string => !!s))].sort();
 
 const authorDesignation = (plan: TeamPlan) => (plan.author === "owner" ? null : plan.author.designation);

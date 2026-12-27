@@ -187,8 +187,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     settings: (project) => workClaims.settings(project),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
-    workFolder: async (session) => {
-      const blocker = await teamBaselines.suitability(session);
+    workFolder: async (session, listed) => {
+      const blocker = await teamBaselines.suitability(session, listed ? [listed] : []);
       return blocker && `Team couldn't look at its folder, so no task would be offered to it there: ${blockerSaid(blocker)} ${blockerRecovery(blocker)}`;
     },
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
