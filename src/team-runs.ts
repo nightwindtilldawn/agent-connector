@@ -28,8 +28,20 @@ import {
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
+import {
+  checkoutHeld,
+  promptActivity,
+  executionMode,
+  executionPolicy,
+  executionError,
+  assertParticipant,
+  requireTarget,
+  targetEpoch,
+  type ExecutionTarget,
+} from "./team-execution.ts";
 import { askFirst } from "./transaction.ts";
 import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
+import { boundDelivery, captureDelivery, deliveryBinding, placementRefusal, validateDelivery } from "./team-delivery.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";
@@ -74,6 +86,13 @@ export const TEAM_REFUSALS = {
 } as const;
 
 export interface TeamRunsDeps {
+  /** Until this process hears back from the reply channel, an idle client is not proof of an empty dispatch queue. */
+  replyPending?: (ref: string) => boolean;
+  integrations?: import("./messaging/integration.ts").Integrations;
+  checkout?: import("./team-execution.ts").CheckoutReader;
+  /** The same fresh project instance check used for a workstream grant. */
+  scopeIdentity?: (project: string) => string | null;
+
   /** The project's settings as they stand now (src/working-claims.ts). */
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
   /**
@@ -83,7 +102,7 @@ export interface TeamRunsDeps {
    */
   reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
-  agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null }) => void;
+  agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) => void;
   /**
    * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
@@ -272,9 +291,30 @@ export interface LeadingRefusal {
  * run's id or null: anything else is refused as invalid, never guessed at. Without Team in this engine, and with
  * Team off in the project, nobody leads it: refused.
  */
-export function leadingRefusal(runs: Pick<TeamRuns, "messagesTo"> | undefined, leading: unknown, session: string): LeadingRefusal | null {
+export function leadingRefusal(
+  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget">>) | undefined,
+  leading: unknown,
+  session: string,
+): LeadingRefusal | null {
   const named = leading !== null && typeof leading === "object" && !Array.isArray(leading) ? (leading as Record<string, unknown>) : null;
   const { project, run } = named ?? {};
+  if (
+    named &&
+    Object.keys(named).length === 6 &&
+    ["project", "scope", "run", "session", "designation", "epoch"].every((k) => Object.hasOwn(named, k)) &&
+    typeof project === "string" &&
+    project.trim() &&
+    project.length <= 1024 &&
+    (named.scope === null || typeof named.scope === "string") &&
+    (run === null || typeof run === "string") &&
+    typeof named.session === "string" &&
+    typeof named.designation === "string" &&
+    Number.isSafeInteger(named.epoch)
+  ) {
+    return runs?.matchesTarget?.(named as unknown as ExecutionTarget, session)
+      ? null
+      : { status: 409, code: "not-leading", error: "The workstream, run or leader changed. Nothing was sent." };
+  }
   if (
     !named ||
     Object.keys(named).length !== 2 ||
@@ -315,9 +355,12 @@ export class TeamRuns {
     this.clock = deps.clock ?? Date.now;
     this.limiter = {
       id: "team",
+      capture: (intent) => captureDelivery(db, intent),
+      validate: (request) => validateDelivery(db, request),
+      bound: (message) => boundDelivery(db, message),
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
+      reserve: (request) => (request.delivers ? this.admit(request) : (validateDelivery(db, request) ?? { ok: true })),
       claim: (request) => this.admit(request),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
       recheck: (request) =>
@@ -333,12 +376,148 @@ export class TeamRuns {
 
   // ---- the owner's decisions ----
 
+  execution(project: string) {
+    const policy = executionPolicy(this.db, project);
+    const targets: ExecutionTarget[] = [];
+    if (policy.mode === "workstreams") {
+      const scopes = this.db.prepare("SELECT id FROM workstreams WHERE project=? AND state='active' ORDER BY position,id").all(project);
+      for (const scope of ["", ...scopes.map((s) => String(s.id))]) targets.push(this.target(project, scope));
+    }
+    const unresolved = this.unresolved(project);
+    return { ...policy, targets, ...(unresolved.length && { unresolved }) };
+  }
+
+  private unresolved(project: string) {
+    return (
+      this.db
+        .prepare(`SELECT id,session,run,sent_at AS sentAt,project='' AS unplaced FROM team_active_handoffs h WHERE uncertain=1 AND
+        NOT EXISTS(SELECT 1 FROM agent_messages m WHERE h.id LIKE 'retained:%' AND m.id=substr(h.id,10) AND m.state IN ('accepted','queued')) AND
+        (project=? OR (project='' AND (EXISTS(SELECT 1 FROM work_designations d WHERE d.session=h.session AND d.project=? AND d.state='live')
+          OR EXISTS(SELECT 1 FROM team_parallel WHERE project=?))))
+        UNION ALL SELECT id,session,run,sent_at,project='' FROM team_unresolved_deliveries
+          WHERE project=? OR (project='' AND EXISTS(SELECT 1 FROM team_parallel WHERE project=?)) ORDER BY sentAt`)
+        .all(project, project, project, project, project)
+        // Apply the same live veto to the view and both resolution checks, including
+        // the one inside the final transaction. Only durable receipts survive restart.
+        .filter((row) => !this.deps.replyPending?.(String(row.id)))
+    );
+  }
+
+  async resolveHandoff(project: unknown, id: unknown) {
+    if (typeof project !== "string" || typeof id !== "string") throw new ClaimError("invalid", "Choose the unresolved handoff.");
+    const held = this.unresolved(project).find((h) => h.id === id);
+    const stale = () => new ClaimError("stale", "Refresh the handoff and verify that the session has stopped.");
+    if (!held) throw stale();
+    const session = String(held.session);
+    if (this.deps.integrations && (await promptActivity(this.deps.integrations, session, Number(held.sentAt))) === "busy") throw stale();
+    return this.tx(() => {
+      // Recheck after the client read. A late receipt, open turn or racing
+      // resolution must not apply an owner's confirmation to a new prompt.
+      if (
+        !this.unresolved(project).some((h) => h.id === id && h.session === session) ||
+        this.db.prepare("SELECT 1 FROM turn_records WHERE session=? AND ended_at IS NULL AND idle_at IS NULL").get(session)
+      )
+        throw stale();
+      // One owner decision covers both the switch-off snapshot and any
+      // surviving journal row or debit, even if metadata expires later.
+      if (id.startsWith("retained:"))
+        this.db
+          .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
+        SELECT ?,run,session,? FROM team_prompt_handoffs WHERE id=? AND uncertain=1`)
+          .run(id.slice("retained:".length), this.clock(), id);
+      const resolved = id.startsWith("delivery:")
+        ? this.db
+            .prepare(`INSERT INTO team_delivery_resolutions(message,run,session,resolved_at)
+          SELECT message,run,session,? FROM team_unresolved_deliveries WHERE id=? AND (project=? OR project='')`)
+            .run(this.clock(), id, project)
+        : this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=? AND uncertain=1").run(id);
+      if (!resolved.changes) throw stale();
+      this.audit.record({ kind: "user" }, "work-resolve-handoff", id, "resolved", null, this.clock());
+      this.changed = true;
+      return { id };
+    });
+  }
+
+  private target(project: string, scope: string): ExecutionTarget {
+    const run = this.db.prepare("SELECT id,leader FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'").get(project, scope);
+    const d = run
+      ? typeof run.leader === "string"
+        ? leaderOf(this.db, run.leader)
+        : null
+      : (
+          this.db
+            .prepare("SELECT * FROM work_designations WHERE project=? AND scope=? AND state='live' ORDER BY created_at,id")
+            .all(project, scope) as unknown as DesignationRow[]
+        ).find((d) => leads(d) || grants(d, "offer"));
+    const participant = d && this.db.prepare("SELECT run FROM team_membership WHERE session=?").get(d.session)?.run;
+    const valid =
+      d && (!participant || participant === run?.id) && (!scope || !this.deps.scopeIdentity || d.scope_identity === this.deps.scopeIdentity(project));
+    // A dormant designation may share a session. Only a conditional handoff to
+    // that exact dormant scope can pass its own last look. Ordinary prompts,
+    // other scopes and the previous run must finish before the session is reused.
+    const draining =
+      valid &&
+      !run &&
+      this.db
+        .prepare(`SELECT 1 FROM team_draining d
+        LEFT JOIN team_prompt_handoffs h ON h.id=d.handoff
+        WHERE d.session=? AND (h.project IS NOT ? OR h.run IS NOT NULL OR h.scope IS NOT ?) LIMIT 1`)
+        .get(d.session, project, scope);
+    return {
+      project,
+      scope: scope || null,
+      run: run ? String(run.id) : null,
+      designation: valid ? d.id : null,
+      session: valid && !draining ? d.session : null,
+      epoch: targetEpoch(this.db, project, scope),
+    };
+  }
+
+  matchesTarget(expected: ExecutionTarget, session: string): boolean {
+    const { project, scope } = expected;
+    const settings = this.deps.settings(project);
+    if (settings.team === "off" || settings.mode === "off" || executionMode(this.db, project) !== "workstreams" || session !== expected.session) return false;
+    if (scope !== null && (!scope || !this.db.prepare("SELECT 1 FROM workstreams WHERE id=? AND project=? AND state='active'").get(scope, project)))
+      return false;
+    const current = this.target(project, scope ?? "");
+    return current.session === session && current.run === expected.run && current.designation === expected.designation && current.epoch === expected.epoch;
+  }
+
+  setExecution(project: unknown, mode: unknown, revision: unknown) {
+    if (typeof project !== "string" || !project.trim() || project.length > 1024 || (mode !== "single" && mode !== "workstreams"))
+      throw new ClaimError("invalid", "Choose a project and its execution mode.");
+    return this.tx(() => {
+      const policy = executionPolicy(this.db, project);
+      if (policy.revision !== revision) throw new ClaimError("stale", "The execution setting changed. Read it again.");
+      const settings = this.deps.settings(project);
+      if (settings.team === "off" || settings.mode === "off") throw new ClaimError("team-off", "Turn Team and agent claims on first.");
+      if (mode === policy.mode) return policy;
+      if (mode === "workstreams" && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='team_runs_one_per_scope'").get())
+        throw new ClaimError("unsupported", "The workstream isolation migration is required before enabling independent runs.");
+      if (mode === "workstreams" && this.deps.scopeIdentity && !this.deps.scopeIdentity(project))
+        throw new ClaimError("scope-unavailable", "The project's folder cannot be verified.");
+      if (policy.revision === 0) this.db.prepare("INSERT INTO team_execution(project,mode,revision) VALUES(?,?,1)").run(project, mode);
+      else this.db.prepare("UPDATE team_execution SET mode=?,revision=revision+1 WHERE project=?").run(mode, project);
+      this.changed = true;
+      return executionPolicy(this.db, project);
+    });
+  }
+
+  /** A stale header must never silently retarget an otherwise valid designation. */
+  chooseLeader(run: unknown, designation: unknown, epoch?: unknown) {
+    return this.tx(() => {
+      const r = this.open(run);
+      if (epoch !== undefined || executionMode(this.db, r.project) === "workstreams") requireTarget(this.db, r.project, r.leader_scope, epoch);
+      return this.setLeader(r.id, designation);
+    });
+  }
+
   /**
    * The owner starts a run: a goal in the owner's words, the one designation that leads it and a turn limit. It needs
-   * the project's Team setting and agent claims on, that designation live in the project, and no other run there
-   * that hasn't ended. Everything is read and written in one transaction.
+   * the project's Team setting and agent claims on, a live designation and the correct execution scope.
+   * Everything is read and written in one transaction.
    */
-  start(project: unknown, input: { goal?: unknown; leader?: unknown; turnLimit?: unknown }): TeamRun {
+  start(project: unknown, input: { goal?: unknown; leader?: unknown; turnLimit?: unknown; scope?: unknown; epoch?: unknown }): TeamRun {
     if (typeof project !== "string" || !project.trim() || project.length > 1024) throw new ClaimError("invalid", "A project is required.");
     const goal = typeof input?.goal === "string" ? input.goal.trim() : "";
     if (!goal || goal.length > TEAM_LIMITS.goalChars || goal.includes("\0"))
@@ -359,7 +538,16 @@ export class TeamRuns {
           "run-leader-hidden",
           `That session leads one workstream, "${hidden}", which you hid from agents, so it couldn't plan. Show the workstream to agents, or choose another leader.`,
         );
-      if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
+      const scoped = executionMode(this.db, project) === "workstreams";
+      if (scoped) {
+        if (!leader.scope || leader.scope !== input.scope) throw new ClaimError("run-leader", "Choose the leader of this workstream.");
+        requireTarget(this.db, project, leader.scope, input.epoch);
+        if (this.target(project, leader.scope).designation !== leader.id)
+          throw new ClaimError("run-leader", "Check the workstream leader and project identity.");
+        if (this.db.prepare("SELECT 1 FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'").get(project, leader.scope))
+          throw new ClaimError("run-open", "This workstream already has an open run.");
+      } else if (input.scope !== undefined || input.epoch !== undefined) throw new ClaimError("stale", "The project now uses single-run execution.");
+      else if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
         throw new ClaimError("run-open", "This project already has a run that hasn't ended. Stop it before you start another.");
       const id = randomUUID();
       this.db
@@ -428,6 +616,11 @@ export class TeamRuns {
     return this.tx(() => {
       const r = this.open(run);
       const leader = this.leading(designation, r.project);
+      if (executionMode(this.db, r.project) === "workstreams") {
+        assertParticipant(this.db, r.id, leader.session);
+        if (this.deps.scopeIdentity && this.deps.scopeIdentity(r.project) !== leader.scope_identity)
+          throw new ClaimError("scope-unavailable", "Check project identity.");
+      }
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
       // A plan the owner hasn't approved goes with the leader who proposed it, so the new one has to write its own.
       if (leader.id !== r.leader && !this.planApproved(r.id)) this.canPlan(leader);
@@ -518,6 +711,7 @@ export class TeamRuns {
     const at = this.clock();
     return this.tx(() => {
       const { row, to, revision } = this.naming(task, reviewer);
+      if (to && to === row.agent && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose an independent reviewer.");
       if (to !== row.reviewer) {
         const written = this.db
           .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision) VALUES (?, 'set-reviewer', ?, ?, ?, ?)")
@@ -536,20 +730,25 @@ export class TeamRuns {
    * The owner names another session to do one of a run's tasks, or none: with none the task is released, reserved
    * for nobody. It ends no claim or offer itself: `agentChanged` runs what follows inside this transaction.
    */
-  setAgent(task: unknown, agent: unknown): TeamRunTask {
+  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string }): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to } = this.naming(task, agent);
+      if (to && to === row.reviewer && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose a different worker or reviewer.");
       if (to !== row.agent) {
         this.db.prepare("UPDATE team_run_tasks SET agent = ? WHERE task = ?").run(to, row.task);
-        this.event(row.run, "set-agent", "owner", { task: row.task, from: row.agent, to }, at);
-        this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to });
+        this.event(row.run, "set-agent", release ? "engine" : "owner", { task: row.task, from: row.agent, to, ...release }, at);
+        this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to, ...(release && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });
   }
 
   /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */
+  private parallelTask(run: string) {
+    return !!this.db.prepare("SELECT 1 FROM team_runs WHERE id=? AND project IN (SELECT project FROM team_parallel)").get(run);
+  }
+
   private naming(task: unknown, session: unknown): { row: RunTaskRow; to: string | null; revision: number } {
     const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
@@ -560,6 +759,7 @@ export class TeamRuns {
       | { revision: number; project: string | null }
       | undefined;
     if (placed?.project !== run.project) throw new ClaimError("task-moved", "That task is no longer in the run's project, so it isn't one of the run's tasks.");
+    if (session) assertParticipant(this.db, row.run, session);
     return { row, to: session, revision: Number(placed.revision) };
   }
 
@@ -688,6 +888,7 @@ export class TeamRuns {
 
   /** The project's run that hasn't ended, or null. */
   openRun(project: string): TeamRun | null {
+    if (executionMode(this.db, project) === "workstreams") return null;
     const r = this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined;
     return r ? runOf(this.db, r) : null;
   }
@@ -711,7 +912,7 @@ export class TeamRuns {
    * leader whose calls aren't identified well enough to oversee just now is still where the owner's words go.
    */
   messagesTo(project: string): { run: string | null; session: string | null } | null {
-    if (this.deps.settings(project).team === "off") return null;
+    if (this.deps.settings(project).team === "off" || executionMode(this.db, project) === "workstreams") return null;
     const run = this.openRun(project);
     if (run) return { run: run.id, session: run.leaderSession };
     const live = this.db
@@ -914,15 +1115,11 @@ export class TeamRuns {
   // ---- the turn limit and the pauses, for the messenger ----
 
   /**
-   * Decides one delivery by what stands now, and reserves its turn: asked inside the transaction that allows the
-   * delivery, and again as the last look before its handoff. Both times it reads the same things, as they are then:
-   * Pause all, the recipient's project, the run there that hasn't ended (whichever run that is now), its pause and
-   * its limit. So a run started, paused or replaced while a delivery waited is not bypassed, nor is the run of a
-   * project the recipient came to be in meanwhile: a delivery that holds no turn of the run that exists now reserves
-   * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
-   * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
+   * Reserve in the deciding transaction and check again at each handoff. In workstreams mode the recipient alone
+   * selects the run and can't move a delivery to a new run. A paused sender can't start a turn elsewhere. A pair
+   * with no participation remains ordinary traffic. The owner's messages are never counted or held.
    *
-   * One rule says which runs have a say (Projects.whereNow). The projects the recipient may belong to are the ordinary
+   * Single mode keeps its existing accounting. The projects the recipient may belong to are the ordinary
    * placement's and the strict lookup's: a run in either holds the delivery and counts it, and so do both when both
    * have one. Any other run's project may still claim it, by its list of worktrees or, when the strict lookup found no
    * project, by the last turn counted for its folder. Lying inside a project is evidence only for the nearest one. Then
@@ -934,16 +1131,65 @@ export class TeamRuns {
    * message was allowed for any more, nothing is sent. With no run having a say, a move changes nothing here. After a
    * look at the recipient's folder the messenger asks its guards again itself, by where both are now, and says of no move.
    */
-  private admit(request: Omit<DeliveryRequest, "to"> & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
+  private admit(request: DeliveryRequest & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
     const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
-    if (request.from.kind === "user") return { ok: true };
+    // An ordinary or owner prompt has no scoped debit. Pin the checkout at
+    // native admission and refresh it on the last look, including recipients
+    // which have never held a role. Pull reads bypass admission altogether.
+    const unbound = () => {
+      // Idle single mode must not trigger a new filesystem lookup. Its
+      // per-session marker survives observation and retention, even if opt-in
+      // comes later. Use a verified location only where Team already needs one.
+      const policy = this.db
+        .prepare(`SELECT max(EXISTS(SELECT 1 FROM team_parallel p WHERE p.project=s.project)
+              OR EXISTS(SELECT 1 FROM team_runs r WHERE r.project=s.project AND r.state<>'ended')) AS locating
+              FROM work_project_settings s WHERE s.team<>'off' AND s.mode<>'off'`)
+        .get();
+      if (policy?.locating == null) return;
+      if (!policy.locating) {
+        this.db.prepare("INSERT OR IGNORE INTO team_unbound_places(message,project) VALUES(?,'')").run(request.messageId);
+        return;
+      }
+      const place = request.where();
+      if (
+        place.projects.length !== 1 ||
+        !place.project ||
+        place.projects[0] !== place.project ||
+        !this.db.prepare("SELECT 1 FROM work_project_settings WHERE project=? AND team<>'off'").get(place.project)
+      )
+        return;
+      this.db
+        .prepare(`INSERT INTO team_unbound_places(message,project,folder) VALUES(?,?,?)
+        ON CONFLICT(message) DO UPDATE SET project=excluded.project,folder=excluded.folder`)
+        .run(request.messageId, place.project, place.folder);
+    };
+    if (request.from.kind === "user") {
+      unbound();
+      return { ok: true };
+    }
     if (this.pausedAll().paused) return refused(TEAM_REFUSALS.pausedAll);
+    const binding = deliveryBinding(this.db, request);
+    if ("ok" in binding) return binding;
+    const misplaced = placementRefusal(this.db, binding, request);
+    if (misplaced) return misplaced;
+    if (!binding.run && !binding.single_run) unbound();
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
     const where = request.where();
     const counted = typeof where.project === "string" ? undefined : this.lastCountedIn(where);
-    const its = open.filter((r) => where.projects.includes(r.project));
-    if (open.some((r) => !its.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    const placed = open.filter((r) => where.projects.includes(r.project));
+    if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
+    if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
+    const its = scoped ? placed.filter((r) => r.id === binding.run) : placed;
+    if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
+      return refused("The sender's Team run is paused. Wait for the owner to resume it.");
+    // An approved project pair may include a single-mode recipient. A scoped sender still requires one
+    // unambiguous budget there, and a delayed handoff cannot switch to a replacement run.
+    if (binding.sender_run && !binding.run && (scoped || its.length !== 1 || its[0].id !== binding.single_run))
+      return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
+    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder, this.deps.checkout))
+      return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
     // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;
     if (moved?.who === "recipient") return refused(moved.how === "moved" ? TEAM_REFUSALS.recipientMoved : TEAM_REFUSALS.unplaced);
@@ -980,7 +1226,7 @@ export class TeamRuns {
   /**
    * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back,
    * whether the client refused the message at the handoff or after taking it; an uncertain outcome keeps it, for
-   * good. A turn given back stays so, and a repeated call changes nothing. A delivery that waited through a run's
+   * good. A turn given back stays so, and a repeated call changes nothing. In single mode a delivery that waited through a run's
    * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
@@ -1068,7 +1314,7 @@ export class TeamRuns {
       this.db.exec("COMMIT");
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
+      throw executionError(error);
     }
     if (this.changed) this.deps.onChange?.();
     return out;

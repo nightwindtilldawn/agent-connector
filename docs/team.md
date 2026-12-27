@@ -2,7 +2,7 @@
 
 **Status: being built, switched off, not merged.** The decision is [ADR 0007](adr/0007-team-coordination-loop.md), which the owner accepted on 25 December 2026, to be merged switched off. This page says what the code does today, and grows with each milestone.
 
-Team lets the owner give a project one goal and approve one plan. The project's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
+Team gives each run one goal and one approved plan. The owner can opt into [independent workstreams](team-workstreams.md) with a leader, plan history and turn budget per workstream. The default single-run behavior is described below. The run's leader proposes the plan. After approval the engine assigns its tasks, wakes the sessions that have work, and completes a task when an independent review passes it.
 
 ## The setting
 
@@ -132,7 +132,7 @@ Two exceptions, only while a run hasn't ended. Turn and file-change records that
 
 A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool changes a run. `list_tasks` shows its leader the run it leads.
 
-- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). A project has one run that hasn't ended.
+- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). Single mode permits one open run per project. Independent mode permits one per active workstream.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks. Approving its plan is what gives a run tasks (see [Plans](#plans)).
 - **The leader.** The run records one designation.
   - Only a designation that grants `propose` leads a run. Starting a run with a leader that only offers, or naming one to lead it, is refused with the code `run-leader-role`: "Appoint it as Team leader, then choose it to lead the run."
@@ -229,7 +229,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 
 With the run stopped, or Team switched off, no wake-up goes. Messages are decided as if there were no run. An answer collected with `get_replies` begins no turn, so nothing here holds it but a revoked access.
 
-With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
+With no run and nothing paused, ordinary delivery still needs no strict project lookup or turn charge. With Team and claims enabled, the engine keeps an unassigned handoff so a later switch to [concurrent workstreams](team-workstreams.md) cannot reuse a session while its delivery is unresolved. An owner's reply to an unblocked session reserves that handoff, attaches the receipt and records its outcome. With Team off in every project, neither path adds a Team receipt.
 
 ### Routes
 
@@ -453,7 +453,7 @@ What a clock that was set can still do:
 
 A recipient has at most one wake-up waiting and at most one outstanding, across all runs. Storage holds both rules with unique indexes.
 
-A session can have work in more than one run. Its waiting wake-up then goes for the run whose cause has waited longest among those it can be woken for now. While it waits, it can move to another run. So a run that is paused, at its limit, or in a project the session has left never holds up another run's work.
+In legacy single mode a session can have work in more than one run. Its waiting wake-up then goes for the run whose cause has waited longest among those it can be woken for now. While it waits, it can move to another run. So a run that is paused, at its limit, or in a project the session has left never holds up another run's work.
 
 | State | Meaning |
 |---|---|

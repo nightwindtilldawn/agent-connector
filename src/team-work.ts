@@ -884,6 +884,14 @@ export class TeamWork {
         });
   }
 
+  /** Only a permitted, pending designated offer has a receipt. A held contact has to be approved first. */
+  delegatedOffer(offer: string, at: number) {
+    const r = this.db.prepare("SELECT run,task FROM team_worker_requests WHERE offer=? AND action='assign' AND state='assigned'").get(offer) as
+      | { run: string; task: string }
+      | undefined;
+    if (r) this.ask(r.run, r.task, at);
+  }
+
   /**
    * Whether each blocked task waits in a circle, worked out anew from what is recorded now. The ledger keeps it with
    * the blocker, and an answer recorded since the last pass can have broken a circle or closed one.
@@ -1274,13 +1282,13 @@ export class TeamWork {
    * waits as if the plan had named the new session, and is offered to it by the rule; a released task is open to
    * claims under the project's ordinary rules.
    */
-  agentChanged(change: { run: string; task: string; from: string | null; to: string | null }, at: number): void {
+  agentChanged(change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }, at: number): void {
     if (this.activeClaim(change.task))
       throw new ClaimError("claim-live", "A session holds this task now. End its claim first, then name another session or release the task.");
-    this.host.offers.endWhere("task = ?", [change.task], change.to === null ? "released" : "worker-changed", OWNER, at);
+    this.host.offers.endWhere("task = ?", [change.task], change.to === null ? "released" : "worker-changed", change.delegated ? ENGINE : OWNER, at);
     const t = teamTask(this.db, change.task);
     if (!t) return;
-    this.unmark(t, ["unassignable"], at);
+    this.unmark(t, ["unassignable"], at, change.delegated ? ENGINE : OWNER);
     this.keep(
       { ...this.work(t), phase: "waiting", offer: null, claim: null, listed: null, listed_at: null, last: change.to === null ? "released" : "worker-changed" },
       at,

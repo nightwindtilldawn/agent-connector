@@ -1306,6 +1306,8 @@ export interface DesignationView {
 }
 
 export type ScopeRequest = {
+  /** Expected target of a workstream leader change made from Team. */
+  epoch?: number;
   kind: "delegate" | "grant" | "remove" | "suspend";
   project: string;
   scope: string;

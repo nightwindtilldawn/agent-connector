@@ -90,6 +90,7 @@ import {
   type TurnLogs,
 } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
+import { executionError, executionMode, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type OfferRow, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
@@ -216,6 +217,7 @@ export interface ClaimDeps {
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
    */
   team?: {
+    matchesTarget?(target: ExecutionTarget, session: string): boolean;
     replacing(designations: readonly string[]): (by: string, at: number) => void;
     /** The owner names a run's leader. Refuses one the run can't take. Joins this module's transaction. */
     setLeader(run: unknown, designation: string): unknown;
@@ -975,6 +977,7 @@ export class WorkClaims {
       reviewSeparation?: unknown;
       reviewTrust?: unknown;
       team?: unknown;
+      expectedRuns?: unknown;
       organize?: unknown;
       limits?: unknown;
     },
@@ -998,6 +1001,12 @@ export class WorkClaims {
       if (!(REVIEW_TRUSTS as readonly unknown[]).includes(reviewTrust))
         throw new ClaimError("invalid", `reviewTrust must be one of ${REVIEW_TRUSTS.join(", ")}.`);
       const team = change.team ?? current.team;
+      if (current.team !== "off" && current.mode !== "off" && (team === "off" || mode === "off") && executionMode(this.db, project) === "workstreams") {
+        const expected = change.expectedRuns;
+        const live = this.rows<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND state<>'ended' ORDER BY id", project).map((r) => r.id);
+        if (!Array.isArray(expected) || !expected.every((id) => typeof id === "string") || JSON.stringify([...expected].sort()) !== JSON.stringify(live))
+          throw new ClaimError("stale", "The set of open runs changed. Review all runs before turning this off.");
+      }
       if (!(TEAM_MODES as readonly unknown[]).includes(team)) throw new ClaimError("invalid", `team must be one of ${TEAM_MODES.join(", ")}.`);
       if (team === "auto" && current.team !== "auto")
         throw new ClaimError("invalid", "team can't be set to auto yet: a plan that starts without your approval isn't built. Use ask.");
@@ -1450,9 +1459,19 @@ export class WorkClaims {
    * reserved for now, if any. Only for a caller that holds the designation it names, and a task in its project: no
    * other call makes an integration look anything up.
    */
+  /** A delegated worker never gains the automatic claim reserved for a named plan offer. */
+  authorizeWorker(caller: AgentCaller, project: string, task: string, designation: string) {
+    this.checkDesignation(caller, project, designation, "offer");
+    if (this.settings(project).offers !== "designated") throw new ClaimError("owner-only", "This project only permits owner offers.");
+    const visible = this.visibleTask(caller, project, task);
+    this.requireCoverage(task, designation, caller.integration);
+    this.ready(visible);
+  }
+
   async assignTask(
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
+    delegated?: { confirmReplacement?: () => Promise<void>; beforeOffer: () => (result: AgentOutcome) => void },
   ): Promise<AgentOutcome> {
     let leader = false;
     if (args.withdraw === undefined && typeof args.task === "string" && typeof args.designation === "string") {
@@ -1467,7 +1486,9 @@ export class WorkClaims {
     }
     const reading = leader ? await this.readReservation(caller, args.task, null) : null;
     const toNow = leader ? await this.offers.eligibilityOf(args.to) : undefined;
-    return this.assign(caller, args, { reading, toNow });
+    // The named worker may have returned while the new recipient's listing was being read.
+    if (delegated?.confirmReplacement) await delegated.confirmReplacement();
+    return this.assign(caller, args, { reading, toNow, beforeOffer: delegated?.beforeOffer });
   }
 
   /**
@@ -1479,14 +1500,27 @@ export class WorkClaims {
   assign(
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
-    seen: { reading?: ReservationReading | null; toNow?: SessionNow } = {},
+    seen: { reading?: ReservationReading | null; toNow?: SessionNow; beforeOffer?: () => (result: AgentOutcome) => void } = {},
   ): AgentOutcome {
     return this.agentWrite(
       caller,
       "assign",
       args,
-      (at, project) =>
-        args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at),
+      (at, project) => {
+        const finish = seen.beforeOffer?.();
+        const result =
+          args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at);
+        if (
+          !finish &&
+          args.withdraw === undefined &&
+          typeof args.to === "string" &&
+          this.db.prepare("SELECT 1 FROM team_worker_requests WHERE action='create' AND state<>'released' AND session=?").get(args.to)
+        )
+          throw new ClaimError("reserved", "A temporary worker needs an authorized task offer.");
+        finish?.(result);
+        if (finish && result.ok && result.state === "pending" && typeof result.offer === "string") this.team.delegatedOffer(result.offer, at);
+        return result;
+      },
       (at) => this.offers.settle(seen.reading, at),
     );
   }
@@ -1739,7 +1773,19 @@ export class WorkClaims {
       "task-offered": {
         tool: "claim_task",
         check: () => {
-          const offer = this.planOffer(caller, project, this.visibleTask(caller, project, task), asked.record);
+          const visible = this.visibleTask(caller, project, task);
+          let offer = this.planOffer(caller, project, visible, asked.record);
+          if (
+            !offer &&
+            this.db
+              .prepare(`SELECT 1 FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
+            WHERE r.action='assign' AND r.offer=? AND r.session=? AND g.revoked IS NULL AND g.expires>?`)
+              .get(asked.record, session, at)
+          ) {
+            this.ready(visible);
+            offer = this.offers.named(session, project, asked.record, visible.id);
+            if (!this.claimsAtOnce(settings, caller.principal.trust)) this.requestRoom(session, settings.limits);
+          }
           if (!offer || this.offers.isDue(offer.id, at)) throw new ClaimError("no-offer", "The offer has ended.");
           this.sessionRoom(session, settings.limits, (c) => this.claimDue(c, at) !== null);
         },
@@ -2352,7 +2398,11 @@ export class WorkClaims {
     const held = approve && first.state === "held";
     const seen = held ? await this.offers.readForRelease(first) : undefined;
     const reading = held ? await this.offers.readReservation(first.task, null) : null;
-    return this.ownerOffer(reading, (at) => this.offers.decideHeld(first.id, approve, at, seen));
+    return this.ownerOffer(reading, (at) => {
+      const result = this.offers.decideHeld(first.id, approve, at, seen);
+      if (held && result.state === "pending") this.team.delegatedOffer(first.id, at);
+      return result;
+    });
   }
 
   /** The owner withdraws an offer, as their page sends it: what that may free is read first (readFreed). */
@@ -3125,25 +3175,78 @@ export class WorkClaims {
    * has the journal's record instead: the statement that records that it arrived records the answer (migration 44).
    * Every reply comes here, also with Team off: so it is a plain read first, and one row where there is an answer.
    */
-  replying(session: string): ((id?: string) => void) | undefined {
-    if (!reportedBlocked(this.db, session)) return undefined;
+  replying(session: string, target?: ExecutionTarget): import("./messaging/integration.ts").ReplyReceipt | undefined {
+    if (target && !this.deps.team?.matchesTarget?.(target, session)) throw new ClaimError("not-leading", "The leader changed before handoff.");
+    // The conditional route carries the exact target already validated. An ordinary
+    // owner reply still reserves an unassigned recipient while the prompt is queued.
+    let owner = target
+      ? { project: target.project, run: target.run }
+      : this.row<{ project: string; run: string | null }>(
+          `SELECT r.project,r.id AS run FROM team_membership m JOIN team_runs r ON r.id=m.run
+        JOIN work_project_settings active ON active.project=r.project WHERE m.session=? AND active.team<>'off' AND active.mode<>'off'
+       UNION ALL SELECT d.project,NULL FROM work_designations d
+       JOIN work_project_settings s ON s.project=d.project WHERE d.session=? AND d.state='live' AND s.team<>'off' AND s.mode<>'off' LIMIT 1`,
+          session,
+          session,
+        );
+    if (!owner && this.row("SELECT 1 FROM work_project_settings WHERE mode<>'off' AND team<>'off' LIMIT 1")) {
+      const cwd = this.row<{ cwd: string | null }>("SELECT cwd FROM sessions WHERE key=?", session)?.cwd;
+      const project = cwd ? this.deps.projectOf(cwd) : null;
+      if (!project || this.row("SELECT 1 FROM work_project_settings WHERE project=? AND mode<>'off' AND team<>'off'", project))
+        owner = { project: project ?? "", run: null };
+    }
+    const blocked = reportedBlocked(this.db, session);
+    if (!blocked && !owner) return undefined;
     // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
     const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
     const ref = `reply:${session}:${randomUUID()}`;
-    if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
+    if (owner)
+      this.db
+        .prepare("INSERT INTO team_prompt_handoffs(id,project,session,run,sent_at,scope) VALUES (?,?,?,?,?,?)")
+        .run(ref, owner.project, session, owner.run, this.clock(), target ? (target.scope ?? "") : null);
+    const answering = blocked && (!target || !!target.run) && ownerAnswered(this.db, session, ref, Number(after), this.clock(), true);
+    if (!answering && !owner) return undefined;
     this.handing.add(ref);
-    return (id) => {
+    return (id, uncertain = false) => {
       if (!this.handing.delete(ref)) return; // Told once: what its delivery says later changes nothing.
-      if (id === undefined) replyFailed(this.db, ref);
-      else {
-        replyReceipt(this.db, ref, id);
-        this.followReply(ref, id);
+      // The channel's acknowledgement can arrive after Stop or Off. Keep it
+      // through restart even while the closed Team records remain untouched.
+      if (owner && id !== undefined) this.db.prepare("INSERT INTO owner_reply_receipts(ref,receipt) VALUES(?,?)").run(ref, id);
+      if (owner && this.row("SELECT 1 FROM team_active_handoffs WHERE id=? AND frozen=0", ref)) {
+        if (uncertain) this.db.prepare("UPDATE team_prompt_handoffs SET uncertain=1 WHERE id=?").run(ref);
+        else if (id === undefined) this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(ref);
+        else this.followHandoffs();
+      }
+      if (answering) {
+        if (id === undefined) replyFailed(this.db, ref);
+        else {
+          replyReceipt(this.db, ref, id);
+          this.followReply(ref, id);
+        }
       }
       this.deps.onChange?.();
     };
   }
   /** The replies this engine is handing over right now: recorded, and their channel hasn't answered yet. */
   private readonly handing = new Set<string>();
+
+  private replyStatus(h: { session: string; receipt: string | null }) {
+    const split = h.session.indexOf(":");
+    return h.receipt ? this.deps.teamWork?.reply?.(h.session.slice(0, split), h.session.slice(split + 1), h.receipt) : undefined;
+  }
+
+  replyPending(ref: string): boolean {
+    if (this.handing.has(ref)) return true;
+    if (!ref.startsWith("reply:")) return false;
+    const h = this.row<{ session: string; receipt: string }>("SELECT session,receipt FROM team_active_handoffs WHERE id=? AND receipt IS NOT NULL", ref);
+    if (!h) return false;
+    try {
+      const state = this.replyStatus(h);
+      return state === "waiting" || state === "taken";
+    } catch {
+      return true; // A temporarily unreadable channel may still have the prompt.
+    }
+  }
 
   /**
    * What the engine can know now is taken in before anything is decided by it.
@@ -3196,7 +3299,32 @@ export class WorkClaims {
     this.hearTeam();
   }
   /** What became of the owner's replies that are on their way, at each pass. */
+  private followHandoffs() {
+    for (const h of this.rows<{ id: string; session: string; receipt: string | null; started: number }>(
+      "SELECT * FROM team_active_handoffs WHERE started=0 AND frozen=0",
+    )) {
+      if (this.handing.has(h.id)) continue;
+      let state: string | undefined;
+      try {
+        state = this.replyStatus(h);
+      } catch {
+        continue;
+      }
+      // A channel receipt proves processing for its blocker. It does not name a specific
+      // turn record. Two prompts may have the same cutoff, so never infer ownership
+      // from a later turn or use one ended turn to release multiple handoffs.
+      if (state === "refused") this.db.prepare("DELETE FROM team_prompt_handoffs WHERE id=?").run(h.id);
+      else {
+        const uncertain = state === "waiting" || state === "taken" ? 0 : 1;
+        this.db
+          .prepare("UPDATE team_prompt_handoffs SET uncertain=?,started=? WHERE id=? AND (uncertain<>? OR started<>?)")
+          .run(uncertain, Number(state === "started"), h.id, uncertain, Number(state === "started"));
+      }
+    }
+  }
+
   private followReplies() {
+    this.followHandoffs();
     for (const { ref, receipt } of unsettledReplies(this.db)) this.followReply(ref, receipt);
   }
   /**
@@ -3230,7 +3358,7 @@ export class WorkClaims {
   }
 
   /** Inside the transaction in which the owner named another session for a run's task, or released it (TeamRunsDeps.agentChanged). */
-  agentChanged(change: { run: string; task: string; from: string | null; to: string | null }) {
+  agentChanged(change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) {
     const at = this.clock();
     this.settleDue(at);
     this.team.agentChanged(change, at);
@@ -3325,6 +3453,11 @@ export class WorkClaims {
 
   private scopePreview(request: ScopeRequest) {
     const { project, scope, kind } = request;
+    if (request.epoch !== undefined) {
+      if (kind !== "grant" || typeof scope !== "string" || !scope || typeof project !== "string")
+        throw new ClaimError("invalid", "Choose a workstream leader.");
+      requireTarget(this.db, project, scope, request.epoch);
+    }
     if (typeof project !== "string" || !project || typeof scope !== "string" || !["delegate", "suspend", "grant", "remove"].includes(kind))
       throw new ClaimError("invalid", "Check the scope and action.");
     const stream = this.row<{ name: string; revision: number; state: string }>(
@@ -3390,7 +3523,7 @@ export class WorkClaims {
     };
     const serial = this.row<{ value: number }>("SELECT value FROM work_scope_serial WHERE id=1")?.value;
     const stamp = createHash("sha256")
-      .update(JSON.stringify([summary, identity, stream, serial, this.settings(project)]))
+      .update(JSON.stringify([summary, identity, stream, serial, this.settings(project), targetEpoch(this.db, project, scope)]))
       .digest("hex");
     return { summary, stamp, identity };
   }
@@ -3420,7 +3553,13 @@ export class WorkClaims {
         throw new ClaimError("stale", "Work or permissions changed. Review the action again.");
       return next.identity;
     };
-    if (r.kind === "grant") return this.designate(r.project, r.session, r.role, { scope: r.scope, verify });
+    if (r.kind === "grant") {
+      const leads =
+        r.epoch === undefined
+          ? undefined
+          : this.row<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'", r.project, r.scope);
+      return this.designate(r.project, r.session, r.role, { scope: r.scope, verify }, leads);
+    }
     return this.tx(() => {
       const at = this.clock();
       this.settleDue(at);
@@ -3496,6 +3635,16 @@ export class WorkClaims {
     const d = this.delegation(task);
     if (!t?.project || !d) throw new ClaimError("invalid", "Task unavailable.");
     const suspend = reason !== "delegate";
+    if (
+      !suspend &&
+      this.row(
+        `SELECT 1 FROM team_run_tasks t JOIN team_runs r ON r.id=t.run JOIN team_parallel p ON p.project=r.project
+      WHERE t.task=? AND r.state<>'ended' AND r.leader_scope<>?`,
+        task,
+        scope,
+      )
+    )
+      throw new ClaimError("task-moved", "Stop the workstream run before changing its task's delegation.");
     const actor: Actor = reason === "identity-changed" ? { kind: "engine", component: "scope-identity" } : { kind: "owner" };
     if (!suspend && this.scopeWork(task).length) throw new ClaimError("busy", "Resolve active work before changing delegation.");
     for (const r of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE task=? AND state='pending'", task))
@@ -3645,7 +3794,7 @@ export class WorkClaims {
       }
     }, true);
     if (this.changed) this.deps.onChange?.();
-    if (failed) throw failure;
+    if (failed) throw executionError(failure);
     if (asks) this.readSoon();
     return result as T;
   }
@@ -3665,6 +3814,15 @@ export class WorkClaims {
     }
     // Offers past their fixed expiry, and held offers the owner didn't answer: each end releases what it reserved.
     this.offers.settleDue(at);
+    if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) >= 47)
+      this.offers.endWhere(
+        `id IN (SELECT r.offer FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission
+      WHERE r.action='assign' AND r.offer IS NOT NULL AND (g.revoked IS NOT NULL OR g.expires<=?))`,
+        [at],
+        "team-rules-ended",
+        ENGINE_ACTOR,
+        at,
+      );
     // Reviews past their lapse time, and those of a reviewer whose access was revoked: each end frees its proposal.
     this.reviews.settleDue(at);
   }
@@ -3791,8 +3949,9 @@ export class WorkClaims {
       } catch (error) {
         this.db.exec("ROLLBACK TO work_agent_write");
         this.db.exec("RELEASE work_agent_write");
-        if (!(error instanceof ClaimError)) throw error;
-        return call.refuse(error);
+        const refusal = executionError(error);
+        if (!(refusal instanceof ClaimError)) throw refusal;
+        return call.refuse(refusal);
       }
       if (!outcome.ok) {
         this.db.exec("ROLLBACK TO work_agent_write");
@@ -4430,8 +4589,11 @@ export class WorkClaims {
   /** The project's run that hasn't ended, when one of these designations leads it and agents and Team are on there, or null. */
   private runLedBy(grants: DesignationRow[], project: string, settings: ProjectWorkSettings): { id: string; leader: string } | null {
     if (settings.mode === "off" || settings.team === "off") return null;
-    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
-    return run?.leader && grants.some((d) => d.id === run.leader) ? { id: run.id, leader: run.leader } : null;
+    const runs = this.rows<{ id: string; leader: string }>(
+      "SELECT id,leader FROM team_runs WHERE project=? AND state<>'ended' AND leader IS NOT NULL",
+      project,
+    ).filter((run) => grants.some((d) => d.id === run.leader));
+    return runs.length === 1 ? runs[0] : null;
   }
 
   /**

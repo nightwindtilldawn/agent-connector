@@ -145,7 +145,7 @@ export function sentStore(deps: SentStoreDeps): SentStore {
     async send(project, { session, text, leading, stream }) {
       const local = `local:${now()}:${mine}:${++made}`;
       inFlight.add(local);
-      apply(project, { type: "send", local, session, text, stream, at: now() });
+      apply(project, { type: "send", local, session, text, stream, target: "epoch" in leading ? leading : undefined, at: now() });
       // An answer that doesn't come is no reason to hold the composer for ever. The request stays out: if its answer
       // comes after all, the message gets it.
       const enough = after(deps.patience ?? SEND_PATIENCE, () => apply(project, { type: "unanswered", local, reason: SLOW_ANSWER }));

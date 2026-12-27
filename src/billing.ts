@@ -3,7 +3,7 @@ import { validIntegrationId } from "./agents/types.ts";
 import { accountSignals, paidLabels, threshold, type BillingView, type PaidSource, type Rule } from "./billing-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import type { AgentIntegration } from "./messaging/integration.ts";
+import type { AgentIntegration, ReplyReceipt } from "./messaging/integration.ts";
 import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
@@ -463,12 +463,12 @@ export class Billing {
   }
   /**
    * `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look.
-   * `replying`: told of the owner's reply before it is handed over, and then of what became of it. It never changes the result.
+   * `replying`: told of the owner's reply before it is handed over, and then of what became of it. A failure to reserve the handoff stops dispatch.
    */
   guard(
     i: AgentIntegration,
     before: (session: string) => Promise<unknown> | undefined = () => undefined,
-    replying: (session: string) => ((id?: string) => void) | undefined = () => undefined,
+    replying: (session: string) => ReplyReceipt | undefined = () => undefined,
   ): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
@@ -608,26 +608,29 @@ export class Billing {
       ...(replies && {
         replies: {
           ...replies,
-          send: async (session, text, _billingId, ownerCurrent) => {
+          send: async (session, text, _billingId, ownerCurrent, beforePrompt) => {
             const failed = (error: unknown) => console.error(`[reply] not recorded for ${i.id}: ${(error as Error).message}`);
-            let noted: ((id?: string) => void) | undefined;
+            let noted: ReplyReceipt | undefined;
             try {
-              noted = replying(session);
+              noted = beforePrompt?.record ? beforePrompt.record() : replying(session);
             } catch (error) {
               failed(error);
+              return { error: "Could not record the owner handoff. Nothing was dispatched." };
             }
-            let result: { id: string } | { error: string } | undefined;
+            let result: { id: string } | { error: string; uncertain?: boolean } | undefined;
             try {
               result = await run<{ id: string } | { error: string }>(
                 session,
                 "reply",
-                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
+                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined, beforePrompt),
                 (error) => ({ error }),
+                { lastLook: beforePrompt },
               );
               return result;
             } finally {
               try {
-                noted?.(result && "id" in result ? result.id : undefined);
+                if (result && "id" in result) noted?.(result.id);
+                else noted?.(undefined, !result || !!result.uncertain);
               } catch (error) {
                 failed(error);
               }

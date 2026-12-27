@@ -157,7 +157,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     assert.equal(startLeaders(data).why, "A run needs a leader. Choose one under Leader first.");
     // Reading asked for the runs, the workstreams, the sessions, what billing holds, how sessions are organized and whether agent messaging is on, of this project, and for no plan: there is no run.
     // And for the board, in the same read: who leads outside a run is on it, and the page sends to that leader.
-    const query = `?project=${encodeURIComponent(world.project).replaceAll("%20", "+")}`;
+    const query = `?${new URLSearchParams({ project: world.project })}`;
     sent.length = 0;
     await loadTeam(world.project, undefined, "");
     assert.deepEqual(sent.map((r) => r.path).sort(), [
@@ -166,7 +166,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
       `${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`,
       `/api/v1/working-state/organization${query}`,
       PLANS + query,
-      RUNS + query,
+      RUNS + query + "&scoped=1",
       WAKES + query,
     ]);
 

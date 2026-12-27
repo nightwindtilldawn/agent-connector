@@ -12,7 +12,19 @@ export interface NativeModels {
   /** Whether the installation that gave this list is still the one a launch would use. */
   current(): boolean;
 }
+export interface WorkerChoice {
+  token: string;
+  id: string;
+  model: string;
+  review?: string;
+}
+export interface WorkerStart {
+  current(): void;
+  open(name: string, authorize: () => void): Promise<string>;
+}
 export interface NativeStart {
+  /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
+  blankWorker?: true;
   note: string;
   /** What the installed client offers now. Absent: the client's own default is the only choice. */
   models?(): Promise<NativeModels>;
@@ -184,6 +196,45 @@ export class NativeStarts {
     const review = { id: randomUUID(), start, model, key };
     p.review = review;
     return { id: review.id, rows };
+  }
+
+  /** Consume the desktop preview. Only this engine can reuse its exact reviewed installation for the approved lease. */
+  async delegate(project: string, { token, id, model, review }: WorkerChoice, expires: number): Promise<WorkerStart> {
+    const p = this.pending.get(token);
+    this.pending.delete(token);
+    const provider = this.integrations.get(id);
+    const start = provider?.workbench?.nativeStart;
+    if (!p || p.project !== project || !provider || !start?.blankWorker || !start.models) throw new LaunchRefusal(changed);
+    const chosen = await this.chosen(p, id, start, model);
+    const shown = p.review;
+    if (start.review && (!shown || shown.id !== review || shown.start !== start || shown.model !== model)) throw new LaunchRefusal(changed);
+    this.gate(p, id, provider, start, chosen)();
+    const gate = this.gate({ ...p, until: expires }, id, provider, start, chosen);
+    const { open, models, review: settings } = start;
+    const current = () => {
+      if (this.integrations.get(id) !== provider || !start.blankWorker || open !== start.open || models !== start.models || settings !== start.review)
+        throw new LaunchRefusal(changed);
+      gate();
+    };
+    return {
+      current,
+      open: async (name, authorize) => {
+        if (this.busy.has(id)) throw new LaunchRefusal("Another session is opening.");
+        this.busy.add(id);
+        try {
+          const recheck = () => {
+            current();
+            authorize();
+          };
+          recheck();
+          const key = await start.open(project, name, recheck, model, shown?.key);
+          if (!/^[\w-]{1,128}$/.test(key)) throw Error(changed);
+          return id + ":" + key;
+        } finally {
+          this.busy.delete(id);
+        }
+      },
+    };
   }
 
   async open(token: string, id: string, name: string, model?: string, reviewed?: string) {

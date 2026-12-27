@@ -1853,6 +1853,12 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
+    // Migration 46 supersedes only the project-only index. The original default is guarded by team_run_single.
+    if (o.type === "index" && o.name === "team_runs_one_open") {
+      assert.match(schema.get("index team_runs_one_per_scope")!, /UNIQUE INDEX .* ON team_runs\(project,leader_scope\) WHERE state <> 'ended'/);
+      assert.match(schema.get("trigger team_run_single")!, /NOT IN \(SELECT project FROM team_parallel\)/);
+      continue;
+    }
     // Milestone 6 adds the folder a turn began in and when what a run was charged for left.
     const added: Record<string, [string, string]> = {
       "table turn_records": ["late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,"],
