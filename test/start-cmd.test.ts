@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { tempDir } from "./temp-dir.ts";
@@ -24,12 +24,23 @@ test("start.cmd explains lockfile recovery after a failed build without installi
       "exit /b 0",
     ].join("\r\n"),
   );
-  // Stop at the preparation step. Neither npm nor Electron can run on this PATH.
-  writeFileSync(join(dir, "node.cmd"), "@echo Reached preparation\r\n@exit /b 0\r\n");
-  const run = (badSource = false) => {
+  // The installer is called, so returns to the launcher. Preparation transfers control to this
+  // stub without CALL so a successful check also ends here. No executable is launched.
+  writeFileSync(
+    join(dir, "node.cmd"),
+    [
+      "@echo off",
+      'if /i "%~nx1"=="prepare.mjs" (echo Reached preparation & exit /b 0)',
+      'if /i not "%~nx1"=="install.js" exit /b 9',
+      "echo Electron installer",
+      "if not defined SKIP_BINARY type nul > node_modules\\electron\\dist\\electron.exe",
+      "exit /b 0",
+    ].join("\r\n"),
+  );
+  const run = (badSource = false, skipBinary = false) => {
     const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "start.cmd"], {
       cwd: dir,
-      env: { SystemRoot: process.env.SystemRoot, PATH: dir, PATHEXT: ".CMD", BAD_SOURCE: badSource ? "1" : "" },
+      env: { SystemRoot: process.env.SystemRoot, PATH: dir, PATHEXT: ".CMD", BAD_SOURCE: badSource ? "1" : "", SKIP_BINARY: skipBinary ? "1" : "" },
       windowsHide: true,
       encoding: "utf8",
       timeout: 5000,
@@ -37,14 +48,14 @@ test("start.cmd explains lockfile recovery after a failed build without installi
     });
     assert.ifError(result.error);
     assert.doesNotMatch(result.stdout, /^npm (?:install|ci)/m);
-    assert.match(result.stdout, /^npm run build:web/m);
+    if (!skipBinary) assert.match(result.stdout, /^npm run build:web/m);
     return result;
   };
   for (const name of ["lowlight", "mermaid"]) {
     const stale = run();
     assert.equal(stale.status, 1);
     assert.ok(stale.stdout.includes("Missing " + name));
-    assert.match(stale.stdout, /If .*package-lock\.json.*npm ci/);
+    assert.match(stale.stdout, /If .*package-lock\.json.*quit Agent Connector.*npm ci/);
     assert.doesNotMatch(stale.stdout, /Reached preparation/);
     mkdirSync(join(modules, name));
   }
@@ -56,4 +67,16 @@ test("start.cmd explains lockfile recovery after a failed build without installi
   assert.equal(unrelated.status, 1);
   assert.match(unrelated.stdout, /Syntax error/);
   assert.doesNotMatch(unrelated.stdout, /Reached preparation/);
+
+  // After npm ci, Electron 45 supplies install.js but hasn't fetched its own binary yet.
+  unlinkSync(join(modules, "electron", "dist", "electron.exe"));
+  writeFileSync(join(modules, "electron", "install.js"), "");
+  const skipped = run(false, true);
+  assert.equal(skipped.status, 1);
+  assert.match(skipped.stdout, /Electron installer/);
+  assert.doesNotMatch(skipped.stdout, /Reached preparation/);
+  const restored = run();
+  assert.equal(restored.status, 0);
+  assert.match(restored.stdout, /Electron installer.*Reached preparation/s);
+  assert.doesNotMatch(run().stdout, /Electron installer/);
 });
