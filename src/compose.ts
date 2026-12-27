@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Agent } from "./agents/types.ts";
 import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
+import { bringBack } from "./deployment/kept.ts";
 import { Development, type DevelopmentDeps } from "./development/development.ts";
 import { developmentTool } from "./development/tool.ts";
 import { recoverBillingRequests } from "./billing-requests.ts";
@@ -79,6 +80,13 @@ export type EngineParts = ReturnType<typeof composeEngine>;
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
 export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits, development: outside }: ComposeOptions) {
   const db = openDb(ledger);
+  // After a restoration to a version that had no place for them: what stays comes back before anything is allowed by it.
+  try {
+    for (const [table, rows] of Object.entries(bringBack(db, dataDir))) console.log(`[deployment] ${rows} kept rows of ${table} are back.`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   // Under the directory lock, before any integration can dispatch or poll a recovered task.
   recoverBillingRequests(db);
   const engine = new Engine(db, agents);

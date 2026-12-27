@@ -3,94 +3,97 @@
 // other version opens a copy of the ledger, and what is in the ledger now that a checkpoint doesn't have. A plan
 // changes nothing. What stands in the way is a blocker, and a plan with one can't be carried out.
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { copyLedger, inspect, isKey, isSetting, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, scrap, shaOf, verifyCheckpoint } from "./checkpoint.ts";
-import type { By, Check, Checkpoint, Deployment, DeploymentHistory, Plan, Version } from "./history.ts";
+import { copyLedger, inspect, isKey, isSetting, KEPT, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, scrap, shaOf, verifyCheckpoint } from "./checkpoint.ts";
+import type { By, Check, Checkpoint, DeploymentHistory, Plan, Version } from "./history.ts";
 import { Installation } from "./installation.ts";
-import { fingerprint, kindOf, type Lost, lostBetween, reconcile } from "./reconcile.ts";
+import { putAside } from "./kept.ts";
+import { fingerprint, kindOf, lostBetween, reconcile, rewritten } from "./reconcile.ts";
+import type { PlanBody, Upgraded } from "./types.ts";
 
-export interface PlanBody extends Record<string, unknown> {
-  folder: string;
-  from: Version;
-  to: Version;
-  /** `code`: only the version changes. `code-and-data`: the ledger and the settings go back to the checkpoint too. */
-  mode: "code" | "code-and-data";
-  checkpoint: { id: string; digest: string; at: number } | null;
-  restores: string | null;
-  /** Pull requests that come in, and those that are only in the version that is left. */
-  pulls: Deployment["pulls"];
-  without: Deployment["pulls"];
-  /** The ledger's schema now, and after it. */
-  schema: { now: number | null; after: number | null };
-  packages: boolean;
-  lost: Lost[];
-  /** Records that don't go back, by kind, and how many of the checkpoint's are made what they are now. */
-  stays: Record<string, number>;
-  /** A digest by kind of everything that could be lost. What is approved is losing exactly this. */
-  scope: Record<string, string>;
-  /** Settings files that go back too, because that was asked for. The others stay as they are. */
-  settings: string[];
-  checks: Check[];
-  blockers: string[];
-  warnings: string[];
-  start: "app" | "engine";
-}
+export type { PlanBody };
 
+const byKind = (tables: Record<string, number>) => {
+  const out: Record<string, number> = {};
+  for (const [table, rows] of Object.entries(tables)) out[kindOf(table).what] = (out[kindOf(table).what] ?? 0) + rows;
+  return out;
+};
 /**
- * The ledger a restoration puts in place, made in `to` from the checkpoint's and the present one: the earlier records,
- * with permissions, approvals and deliveries as they are now. With it, what the present one has and this hasn't. Both
- * are files nobody writes.
+ * The ledger a restoration puts in place, made in the folder `to` from the checkpoint's and the present one: the earlier
+ * records, with permissions, approvals and deliveries as they are now. Beside it, what stays and has no place in it.
+ * With them, what the present one has and these haven't. Both are files nobody writes. `dataDir` is where an earlier
+ * restoration may have left something aside.
  */
-export async function restoredLedger(then: string, now: string, to: string): Promise<Pick<PlanBody, "lost" | "stays" | "scope">> {
-  rmSync(to, { force: true });
-  await copyLedger(then, to);
-  const stays: Record<string, number> = {};
-  for (const [table, rows] of Object.entries(reconcile(to, now))) stays[kindOf(table).what] = (stays[kindOf(table).what] ?? 0) + rows;
-  return { stays, lost: lostBetween(now, to), scope: fingerprint(now) };
+export async function restoredLedger(then: string, now: string, to: string, dataDir: string): Promise<Pick<PlanBody, "lost" | "stays" | "aside" | "scope">> {
+  const ledger = join(to, LEDGER);
+  rmSync(ledger, { force: true });
+  await copyLedger(then, ledger);
+  const stays = byKind(reconcile(ledger, now));
+  const aside = byKind(putAside(ledger, now, join(dataDir, KEPT), join(to, KEPT)));
+  return { stays, aside, lost: lostBetween(now, ledger), scope: fingerprint(now) };
 }
 
-const OPENS = `const { openDb } = await import(process.argv[2]); openDb(process.argv[3]).close();`;
-/** A version's own code opens a copy of a ledger, as it would at its first start. It never gets the ledger itself. */
-export async function rehearse(
-  installation: Installation,
-  commit: string,
-  ledger: string,
-): Promise<{ check: Check; schema: number | null; rows: Record<string, number> }> {
+/** The scope of an approval of an upgrade: how much of each kind goes, and which kinds are rewritten. */
+export const upgradeScope = (upgrade: readonly Upgraded[]): Record<string, string> =>
+  Object.fromEntries(upgrade.map((u) => [u.what, `${u.gone} gone${u.changed ? ", some rewritten" : ""}`]));
+
+const OPENS = `const { openDb } = await import(process.argv[2]);
+const db = openDb(process.argv[3]);
+if (process.argv[4]) (await import(process.argv[4])).bringBack(db, process.cwd());
+db.close();`;
+export interface Rehearsed {
+  check: Check;
+  schema: number | null;
+  /** What its upgrade takes out or rewrites, and the tables that had something and have nothing after it. */
+  upgrade: Upgraded[];
+  emptied: string[];
+}
+/**
+ * A version's own code opens a copy of a ledger, as it would at its first start, with what was put aside for it (`kept`).
+ * It never gets the ledger itself.
+ */
+export async function rehearse(installation: Installation, commit: string, ledger: string, kept: string): Promise<Rehearsed> {
   const at = mkdtempSync(join(tmpdir(), "ac-rehearse-"));
   const began = Date.now();
   const name = "Tried on a copy of the ledger";
   try {
     const [copy, script] = [join(at, LEDGER), join(at, "opens.mjs")];
     await copyLedger(ledger, copy);
+    await copyLedger(copy, join(at, "before.db"));
     const before = inspect(copy);
     await installation.export(commit, join(at, "version"));
     writeFileSync(script, OPENS);
-    const code = pathToFileURL(join(at, "version", "src", "db.ts")).href;
+    const part = (...path: string[]) => join(at, "version", "src", ...path);
+    const code = [pathToFileURL(part("db.ts")).href, copy];
+    if (existsSync(kept) && existsSync(part("deployment", "kept.ts"))) {
+      copyFileSync(kept, join(at, KEPT));
+      code.push(pathToFileURL(part("deployment", "kept.ts")).href);
+    }
     // Without the owner's data folder in its surroundings: whatever this version does, it can't reach it.
     const env = { ...process.env, AGENT_CONNECTOR_DATA: at, LOCALAPPDATA: at };
     const said = await new Promise<string | null>((done) =>
-      execFile(process.execPath, ["--no-warnings", script, code, copy], { cwd: at, env, timeout: 10 * 60_000, windowsHide: true }, (error, _out, err) =>
+      execFile(process.execPath, ["--no-warnings", script, ...code], { cwd: at, env, timeout: 10 * 60_000, windowsHide: true }, (error, _out, err) =>
         done(error ? (/^\w*Error: (.+)$/m.exec(err)?.[1] ?? error.message.split("\n")[0]!) : null),
       ),
     );
-    if (said) return { check: { name, ok: false, detail: said }, schema: null, rows: {} };
+    if (said) return { check: { name, ok: false, detail: said }, schema: null, upgrade: [], emptied: [] };
     const after = inspect(copy);
-    const gone = Object.keys(before.rows).filter((t) => before.rows[t] && !after.rows[t]);
+    const upgrade = rewritten(join(at, "before.db"), copy);
+    const emptied = Object.keys(before.rows).filter((t) => before.rows[t] && !after.rows[t]);
     const detail = `${before.schema === after.schema ? `Schema ${after.schema}, unchanged` : `Schema ${before.schema} to ${after.schema}`}, in ${Math.round((Date.now() - began) / 100) / 10} s.`;
-    return {
-      check: { name, ok: true, detail: gone.length ? `${detail} Emptied or removed: ${gone.join(", ")}.` : detail },
-      schema: after.schema,
-      rows: after.rows,
-    };
+    const says = upgrade.length ? ` The upgrade removes or rewrites records: ${upgrade.map(upgraded).join("; ")}.` : " Every record is still there as it was.";
+    return { check: { name, ok: true, detail: detail + says }, schema: after.schema, upgrade, emptied };
   } catch (error) {
-    return { check: { name, ok: false, detail: (error as Error).message }, schema: null, rows: {} };
+    return { check: { name, ok: false, detail: (error as Error).message }, schema: null, upgrade: [], emptied: [] };
   } finally {
     await scrap(at);
   }
 }
+
+export const upgraded = (u: Upgraded) => `${u.what}: ${[...(u.gone ? [`${u.gone} gone`] : []), ...(u.changed ? [`${u.changed} rewritten`] : [])].join(", ")}`;
 
 export interface Ask {
   dataDir: string;
@@ -125,6 +128,8 @@ async function common(ask: Ask, installation: Installation, from: Awaited<Return
   return { blockers, warnings, checks, pulls, without, packages };
 }
 
+const NOTHING_LOST: Pick<PlanBody, "lost" | "stays" | "aside" | "scope"> = { lost: [], stays: {}, aside: {}, scope: {} };
+
 export async function planDeployment(history: DeploymentHistory, ask: Ask, version: string): Promise<Plan> {
   const installation = new Installation(ask.folder);
   const from = await installation.now();
@@ -135,22 +140,24 @@ export async function planDeployment(history: DeploymentHistory, ask: Ask, versi
   const now = schemaOf(ledger);
   if (c.without.length) c.warnings.push(`${c.without.length} merged changes that are installed now aren't in ${short(to)}.`);
   let after = to.schema;
+  let upgrade: Upgraded[] = [];
   if (now !== null && to.schema !== null && to.schema < now)
     c.blockers.push(`${short(to)} reads ledgers up to schema ${to.schema}, and this one has ${now}. Going back to it is a restoration.`);
   else if (now !== null && to.commit) {
-    const tried = await rehearse(installation, to.commit, ledger);
+    const tried = await rehearse(installation, to.commit, ledger, join(ask.dataDir, KEPT));
     c.checks.push(tried.check);
-    after = tried.schema;
+    [after, upgrade] = [tried.schema, tried.upgrade];
     if (!tried.check.ok) c.blockers.push(`${short(to)} can't open a copy of the ledger: ${tried.check.detail}`);
   }
   const body: PlanBody = {
     ...{ folder: ask.folder, from: bare(from), to, mode: "code", checkpoint: null, restores: null, pulls: c.pulls, without: c.without, schema: { now, after } },
     ...{
       packages: c.packages,
-      lost: [],
-      stays: {},
-      scope: {},
+      ...NOTHING_LOST,
+      upgrade,
+      scope: upgradeScope(upgrade),
       settings: [],
+      replaces: {},
       checks: c.checks,
       blockers: c.blockers,
       warnings: c.warnings,
@@ -183,15 +190,18 @@ export async function planRestoration(
   const reads = now === null || (to.schema !== null && to.schema >= now);
   const mode = reads && !data ? "code" : "code-and-data";
   let after = now;
-  let restored: Pick<PlanBody, "lost" | "stays" | "scope"> = { lost: [], stays: {}, scope: {} };
-  const rehearsed = async (file: string, which: string) => {
-    const tried = await rehearse(installation, to.commit!, file);
+  let restored = NOTHING_LOST;
+  let upgrade: Upgraded[] = [];
+  const rehearsed = async (file: string, which: string, kept: string) => {
+    const tried = await rehearse(installation, to.commit!, file, kept);
     c.checks.push(tried.check);
     if (!tried.check.ok) c.blockers.push(`${short(to)} can't open ${which}: ${tried.check.detail}`);
+    upgrade = tried.upgrade;
     return tried.schema;
   };
   if (mode === "code") {
-    if (now !== null) await rehearsed(ledger, "a copy of the ledger as it is");
+    if (now !== null) after = await rehearsed(ledger, "a copy of the ledger as it is", join(ask.dataDir, KEPT));
+    restored = { ...restored, scope: upgradeScope(upgrade) };
   } else if (!taken)
     c.blockers.push(`${short(to)} can't read the ledger as it is now (schema ${now}), and there is no checkpoint from before this deployment.`);
   else {
@@ -203,8 +213,8 @@ export async function planRestoration(
       const at = mkdtempSync(join(tmpdir(), "ac-restores-"));
       try {
         await copyLedger(ledger, join(at, "now.db"));
-        restored = await restoredLedger(join(taken.folder, LEDGER), join(at, "now.db"), join(at, "then.db"));
-        after = await rehearsed(join(at, "then.db"), "the ledger as it would be");
+        restored = await restoredLedger(join(taken.folder, LEDGER), join(at, "now.db"), at, ask.dataDir);
+        after = await rehearsed(join(at, LEDGER), "the ledger as it would be", join(at, KEPT));
       } catch (error) {
         c.blockers.push(`The ledger to go back to can't be made: ${(error as Error).message}`);
       } finally {
@@ -226,22 +236,25 @@ export async function planRestoration(
   if (staying.length) c.warnings.push(`Settings written since then stay as they are: ${staying.join(", ")}. ${short(to)} may not know all that is in them.`);
   const body: PlanBody = {
     ...{ folder: ask.folder, from: bare(from), to, mode, checkpoint: mode === "code" || !taken ? null : { id: taken.id, digest: taken.digest, at: taken.at } },
-    ...{ restores: undone.id, pulls: c.pulls, without: c.without, schema: { now, after }, packages: c.packages, ...restored, settings },
-    ...{ checks: c.checks, blockers: c.blockers, warnings: c.warnings, start: ask.start ?? "app" },
+    ...{ restores: undone.id, pulls: c.pulls, without: c.without, schema: { now, after }, packages: c.packages, ...restored, upgrade, settings },
+    ...{ replaces: await digestsOf(ask.dataDir, settings), checks: c.checks, blockers: c.blockers, warnings: c.warnings, start: ask.start ?? "app" },
   };
   return history.plan("restoration", ask.by, body);
 }
 
 const bare = ({ commit, tree, branch, schema }: Version): Version => ({ commit, tree, branch, schema });
 
+/** What each of these files is now, by its digest, or null where it isn't there. */
+export async function digestsOf(folder: string, names: readonly string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  for (const name of names) out[name] = existsSync(join(folder, name)) ? await shaOf(join(folder, name)) : null;
+  return out;
+}
+
 /** The settings files that aren't as they were at a checkpoint. */
 async function changedSettings(dataDir: string, checkpoint: Checkpoint): Promise<string[]> {
   const { files } = manifestOf(checkpoint);
   const names = new Set([...Object.keys(files).filter(isSetting), ...readdirSync(dataDir).filter(isSetting)]);
-  const out: string[] = [];
-  for (const f of names) {
-    const now = existsSync(join(dataDir, f)) ? await shaOf(join(dataDir, f)) : null;
-    if (now !== (files[f]?.sha256 ?? null)) out.push(f);
-  }
-  return out.sort();
+  const now = await digestsOf(dataDir, [...names]);
+  return [...names].filter((f) => now[f] !== (files[f]?.sha256 ?? null)).sort();
 }

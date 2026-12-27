@@ -68,9 +68,12 @@ export class GithubActions implements CiSource {
   private readonly gh: Gh;
   private readonly remote: (project: string) => Promise<string | null>;
   private readonly clock: () => number;
-  /** Runs as they were read last, so that one that hasn't changed costs no second request. */
-  private readonly seen = new Map<string, string>();
-  private readonly asked = new Map<string, number>();
+  /**
+   * Runs as each project was given them last, so that one that hasn't changed costs no second request, and since when a
+   * commit was asked for by name. Two projects may be clones of one repository: each is given everything.
+   */
+  private readonly seen = new Map<string, Map<string, string>>();
+  private readonly asked = new Map<string, Map<string, number>>();
 
   constructor(remote: (project: string) => Promise<string | null>, call: Gh = gh, clock: () => number = Date.now) {
     this.remote = remote;
@@ -94,16 +97,19 @@ export class GithubActions implements CiSource {
     const { workflow_runs: latest } = await this.read<{ workflow_runs: RunData[] }>(`repos/${repository}/actions/runs?per_page=100&exclude_pull_requests=true`);
     const runs = latest.filter((r) => wanted.has(r.head_sha));
     const now = this.clock();
-    const missing = commits.filter((c) => !runs.some((r) => r.head_sha === c) && now - (this.asked.get(c) ?? -Infinity) > BY_NAME_MS).slice(0, BY_NAME);
+    const [seen, asked] = [this.seen.get(project) ?? new Map<string, string>(), this.asked.get(project) ?? new Map<string, number>()];
+    this.seen.set(project, seen);
+    this.asked.set(project, asked);
+    const missing = commits.filter((c) => !runs.some((r) => r.head_sha === c) && now - (asked.get(c) ?? -Infinity) > BY_NAME_MS).slice(0, BY_NAME);
     for (const commit of missing) {
       runs.push(...(await this.read<{ workflow_runs: RunData[] }>(`repos/${repository}/actions/runs?head_sha=${commit}&per_page=20`)).workflow_runs);
-      this.asked.set(commit, now);
+      asked.set(commit, now);
     }
     const out: CiRun[] = [];
     const read = new Map<string, string>();
     for (const run of runs) {
       const version = `${run.run_attempt} ${run.status} ${run.conclusion} ${run.updated_at}`;
-      if (this.seen.get(String(run.id)) === version) continue;
+      if (seen.get(String(run.id)) === version) continue;
       const jobs = await this.jobs(`repos/${repository}/actions/runs/${run.id}/jobs?filter=all`);
       const workflow = run.name ?? "Workflow";
       const about = { run: String(run.id), commit: run.head_sha };
@@ -130,7 +136,7 @@ export class GithubActions implements CiSource {
       read.set(String(run.id), version);
     }
     // Only now: after an error in between nobody was given what was read before it, and it is read again.
-    for (const [id, version] of read) this.seen.set(id, version);
+    for (const [id, version] of read) seen.set(id, version);
     return out;
   }
 
@@ -160,8 +166,8 @@ export class GithubActions implements CiSource {
     return open.filter((p) => p.head.repo?.full_name.toLowerCase() === repository.toLowerCase()).map((p) => ({ number: p.number, ref: p.head.ref }));
   }
 
-  /** Forgets what it read, so the next pass reads every run again: what it told wasn't kept. */
-  forget(): void {
-    this.seen.clear();
+  /** Forgets what it gave a project, so its next pass reads every run again: what it told wasn't kept. */
+  forget(project: string): void {
+    this.seen.delete(project);
   }
 }

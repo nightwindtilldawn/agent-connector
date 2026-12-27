@@ -57,7 +57,11 @@ export async function developmentApi({ development, deployments, projects }: Dev
   }
 
   if (deployments) {
-    if (at("GET", "deployments")) return { status: 200, body: { ...deployments.view(), canChange: desktop } };
+    if (at("GET", "deployments")) {
+      const view = deployments.view();
+      // The project this installation is a checkout of: its page shows them.
+      return { status: 200, body: { ...view, project: projects?.contactPlacement(view.folder)?.project?.id ?? null, canChange: desktop } };
+    }
     if (at("GET", "deployments/plans")) {
       const plan = deployments.plan(query.get("plan") ?? "");
       return plan ? { status: 200, body: plan } : { status: 404, body: { error: "There is no such plan on record." } };

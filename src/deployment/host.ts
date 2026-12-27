@@ -2,7 +2,7 @@
 // for finding and asking an engine are the app's own (app/engine.mjs).
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../../app/engine.mjs";
 import type { Host } from "./carry.ts";
@@ -18,19 +18,30 @@ const SESSION =
   /^(CLAUDE|CLAUDECODE|AI_AGENT|GIT_|WT_|NO_COLOR|FORCE_COLOR|MSYS|MINGW|npm_|NODE_OPTIONS|ELECTRON_|ANTHROPIC_|OPENAI_|CODEX_|SHLVL$|TERM|OLDPWD$|PWD$)/i;
 export const clean = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION.test(k)));
 
-/** What this process's parent is, by its command line. */
-function parentOf(pid: number): Promise<{ pid: number; command: string } | null> {
-  if (process.platform !== "win32") return Promise.resolve(null);
-  const ask = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; $q = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)"; if ($q -and $q.CreationDate -le $p.CreationDate) { @{ pid = $q.ProcessId; command = $q.CommandLine } | ConvertTo-Json -Compress }`;
+interface Process {
+  pid: number;
+  command: string | null;
+}
+/** A process and its parent, by their command lines. */
+function processOf(pid: number): Promise<{ own: Process | null; parent: Process | null }> {
+  const unknown = { own: null, parent: null };
+  if (process.platform !== "win32") return Promise.resolve(unknown);
+  const ask = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; $q = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)"; $r = @{ own = $null; parent = $null }; if ($p) { $r.own = @{ pid = $p.ProcessId; command = $p.CommandLine } }; if ($q -and $q.CreationDate -le $p.CreationDate) { $r.parent = @{ pid = $q.ProcessId; command = $q.CommandLine } }; $r | ConvertTo-Json -Compress`;
   return new Promise((done) =>
     execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ask], { timeout: 20_000, windowsHide: true }, (error, out) => {
       try {
-        done(error || !out.trim() ? null : (JSON.parse(out) as { pid: number; command: string }));
+        done(error || !out.trim() ? unknown : (JSON.parse(out) as { own: Process | null; parent: Process | null }));
       } catch {
-        done(null);
+        done(unknown);
       }
     }),
   );
+}
+/** The installation an engine was started from, by its command line. Null: that names no whole path. */
+export function installationIn(command: string | null): string | null {
+  const [, quoted, bare] = /"([^"]+[\\/]src[\\/]main\.ts)"|(?:^|\s)(\S+[\\/]src[\\/]main\.ts)(?=\s|$)/i.exec(command ?? "") ?? [];
+  const file = quoted ?? bare;
+  return file && isAbsolute(file) ? resolve(file, "../..") : null;
 }
 const isApp = (command: string | null) => /electron/i.test(command ?? "") && /app[\\/]main\.mjs/i.test(command ?? "");
 
@@ -49,8 +60,8 @@ export async function answered(dataDir: string, ended: () => string | null, forM
 }
 
 export class LocalHost implements Host {
+  readonly folder: string;
   private readonly dataDir: string;
-  private readonly folder: string;
   constructor(dataDir: string, folder: string) {
     this.dataDir = dataDir;
     this.folder = folder;
@@ -58,17 +69,20 @@ export class LocalHost implements Host {
   async running(): Promise<{ pid: number } | null> {
     return runningEngine(this.dataDir);
   }
+  async folderOf(pid: number): Promise<string | null> {
+    return installationIn((await processOf(pid)).own?.command ?? null);
+  }
   /** How the engine that runs was started: by the desktop app, or by itself. */
   async kind(): Promise<PlanBody["start"]> {
     const engine = await this.running();
-    return engine && !isApp((await parentOf(engine.pid))?.command ?? null) ? "engine" : "app";
+    return engine && !isApp((await processOf(engine.pid)).parent?.command ?? null) ? "engine" : "app";
   }
   async stop(): Promise<void> {
     const named = readServerFile(this.dataDir);
     if (!named || !alive(named.pid)) return;
     // Only an engine that answers as this data folder's own is ended. A process id alone may be another program's by now.
     if (!(await this.running())) throw new Error(`Process ${named.pid} is named as the engine and doesn't answer. End it by hand first.`);
-    const app = await parentOf(named.pid);
+    const app = (await processOf(named.pid)).parent;
     // The app would start its engine again, so it goes first. The engine ends with it.
     process.kill(app && isApp(app.command) ? app.pid : named.pid);
     for (const end = Date.now() + STOP_MS; alive(named.pid); await wait(50)) if (Date.now() > end) throw new Error("Agent Connector didn't stop.");
@@ -119,6 +133,8 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
   }
   // Recorded before anything happens: the approval is spent, also if this ends in the next moment.
   await call(`/${id}/step`, { use: scope.uses[0], step: plan.kind });
+  // It was for this one time. Left open it would hold up the next request until it runs out.
+  await call(`/${id}/end`).catch(() => {});
   return { kind: "approved", request: id, digest: plan.digest, at: Date.now() };
 }
 

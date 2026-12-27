@@ -291,6 +291,43 @@ test("a result is stale once a branch, the target or a check changes, and the sa
   assert.match(w.integrations.view(third.id)!.stale!, /checks/);
 });
 
+test("a look by anybody while a check runs, or after it, takes the result back before it is published or shown", async (t) => {
+  // What happens during the check, by the time it answers that all is well.
+  let meanwhile: () => Promise<unknown> = async () => {};
+  const run: Runner = async () => {
+    await meanwhile();
+    return { exit: 0, ms: 1, tail: "", passed: true };
+  };
+  const w = await world(t, {}, run);
+  const one = await w.finished("one", { "one.txt": "1\n" });
+  await w.finished("two", { "two.txt": "1\n" });
+  const moved = async (what: () => void, says: RegExp) => {
+    meanwhile = async () => {
+      what();
+      await w.branches.observe(w.repo.path); // as another session's report does: no pass of the engine comes in between
+    };
+    const v = await w.integrate();
+    assert.deepEqual([v.state, v.results.map((r) => r.passed)], ["interrupted", [true]], "what the check said of its tree is kept, and is no result");
+    assert.match(v.stale!, says);
+    assert.deepEqual(w.told(LEAD), []);
+  };
+  w.leads(LEAD);
+  await moved(() => void w.repo.commit({ "one.txt": "2\n" }, "More", one), /^one moved on$/);
+  await w.branches.complete(w.caller("claude:one"), "one", w.repo.head("one"));
+  await moved(() => void w.repo.commit({ "docs.txt": "x\n" }, "The target moves"), /^main moved on$/);
+  meanwhile = () => w.branches.complete(w.caller("claude:two"), "two", null);
+  assert.match((await w.integrate()).stale!, /^two was opened again$/);
+  await w.branches.complete(w.caller("claude:two"), "two", w.repo.head("two"));
+  meanwhile = async () => {};
+  const v = await w.integrate();
+  assert.deepEqual([v.state, v.stale], ["passed", null]);
+  // And afterwards: what is shown is about how things are, though nothing has recorded yet that it is out of date.
+  w.repo.commit({ "one.txt": "3\n" }, "Still more", one);
+  await w.branches.observe(w.repo.path);
+  const later = w.integrations.view(v.id)!;
+  assert.deepEqual([later.state, later.stale, later.tree], ["passed", "one moved on", v.tree], "what it was stays on record");
+});
+
 test("a check that passed on a tree isn't run on that tree again", async (t) => {
   const ran: string[] = [];
   const w = await world(t, {}, async (command, options) => {

@@ -3,13 +3,22 @@
 // carries a plan out calls them (src/deployment/carry.ts).
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { LOCK_FILE } from "./gate.ts";
 import type { Deployment, Version } from "./history.ts";
 
 const GIT_MS = 120_000;
 const LOCK = "package-lock.json";
 const MODULES = "node_modules";
+/** Without what a Git that started this one may have set. */
+const gitEnv = () => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))),
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_OPTIONAL_LOCKS: "0",
+});
+
+export const changedBySomebody = (files: readonly string[]) =>
+  `Files of the installation were changed by somebody else: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}.`;
 
 export class Installation {
   readonly folder: string;
@@ -17,23 +26,24 @@ export class Installation {
     this.folder = folder;
   }
 
-  private git(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
-    const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
-    return new Promise((done, fail) =>
-      execFile(
+  private git(args: readonly string[], env: Record<string, string> = {}, input = ""): Promise<string> {
+    return new Promise((done, fail) => {
+      const child = execFile(
         "git",
         [...args],
         {
           cwd: this.folder,
-          env: { ...clean, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...env },
+          env: { ...gitEnv(), ...env },
           encoding: "utf8",
           maxBuffer: 1 << 28,
           timeout: GIT_MS,
           windowsHide: true,
         },
         (error, out, said) => (error ? fail(new Error(said.trim().split("\n")[0] || error.message)) : done(out)),
-      ),
-    );
+      );
+      child.stdin?.on("error", () => {}); // it ended without reading it
+      child.stdin?.end(input);
+    });
   }
   private ask = (args: readonly string[]) =>
     this.git(args).then(
@@ -68,6 +78,8 @@ export class Installation {
   }
   /** Whether a version takes the lock of its data folder before it opens the ledger (src/deployment/gate.ts). */
   locks = async (commit: string) => ((await this.ask(["show", `${commit}:src/main.ts`])) ?? "").includes(LOCK_FILE);
+  /** Whether a version writes down its own starts, with the version it is (src/deployment/engine.ts). */
+  records = async (commit: string) => (await this.ask(["rev-parse", "--verify", "--quiet", `${commit}:src/deployment/engine.ts`])) !== null;
   contains = (commit: string, other: string) =>
     this.git(["merge-base", "--is-ancestor", other, commit]).then(
       () => true,
@@ -102,21 +114,76 @@ export class Installation {
   }
 
   /**
-   * Moves the checkout to a version. `ours`: a move of this very run was cut short, so what is changed in tracked files
-   * is that move's own half-written work, which goes to `keep` before it is undone. Otherwise a changed file stops it.
+   * What a move between two versions that was cut short left of itself, and what of the changes in tracked files it
+   * doesn't explain: those are somebody's. Its own are the files that differ between the two, each as one of them has it,
+   * gone, or the beginning of it, as a file is that was being written. `added`: files only the other version has.
    */
-  async move(to: Version, ours: number | null = null, keep: string | null = null): Promise<void> {
+  async halfway(one: string, other: string): Promise<{ foreign: string[]; added: string[] }> {
+    const names = async (args: string[]) => (await this.git(args)).split("\0").filter(Boolean);
+    const files = async (commit: string) =>
+      new Map((await names(["ls-tree", "-r", "-z", commit])).map((l) => [l.slice(l.indexOf("\t") + 1), l.split(/[ \t]/)[2]!] as const));
+    const [changed, moves, first, second, head] = [
+      await this.changes(),
+      new Set(await names(["diff", "--name-only", "--no-renames", "-z", one, other])),
+      await files(one),
+      await files(other),
+      await files("HEAD"),
+    ];
+    const its = async (path: string) => {
+      const file = join(this.folder, path);
+      if (!existsSync(file)) return true;
+      if (!statSync(file).isFile()) return false;
+      const sha = (await this.git(["hash-object", "--stdin-paths"], {}, `${path}\n`)).trim();
+      const blobs = [first.get(path), second.get(path)].filter((b) => b !== undefined);
+      if (blobs.includes(sha)) return true;
+      const has = readFileSync(file);
+      for (const commit of [one, other]) {
+        const whole = await this.whole(commit, path);
+        if (whole && has.length < whole.length && whole.subarray(0, has.length).equals(has)) return true;
+      }
+      return false;
+    };
+    const foreign: string[] = [];
+    for (const path of changed) if (!moves.has(path) || !(await its(path))) foreign.push(path);
+    const added: string[] = [];
+    for (const path of moves) if (!head.has(path) && !changed.includes(path) && existsSync(join(this.folder, path)) && (await its(path))) added.push(path);
+    return { foreign, added };
+  }
+  /** The tracked files that aren't as the installed version has them. */
+  changes = async () => (await this.git(["diff", "--name-only", "--no-renames", "-z", "HEAD"])).split("\0").filter(Boolean);
+  /** A file of a version as a checkout writes it. */
+  private whole(commit: string, path: string): Promise<Buffer | null> {
+    const how = { cwd: this.folder, env: gitEnv(), encoding: "buffer", maxBuffer: 1 << 28, timeout: GIT_MS, windowsHide: true } as const;
+    return new Promise((done) => execFile("git", ["cat-file", "--filters", `${commit}:${path}`], how, (error, out) => done(error ? null : out)));
+  }
+
+  /**
+   * Moves the checkout to a version. `cut`: a move of a run that began then was cut short, on its way between `to` and
+   * that other version. Whoever says so has made sure that what is changed is that move's own half-written work
+   * (`halfway`). It goes to the folder `keep` before it is undone. Otherwise a changed file stops it.
+   */
+  async move(to: Version, cut: { at: number; other: string; keep: string } | null = null): Promise<void> {
     const lock = await this.git(["rev-parse", "--git-path", "index.lock"]).then(
       (p) => join(this.folder, p.trim()),
       () => null,
     );
     // A Git that was ended leaves its lock. Only one that is this run's is put aside: younger than the run, and at rest.
-    if (ours !== null && lock && existsSync(lock) && statSync(lock).mtimeMs >= ours && Date.now() - statSync(lock).mtimeMs > 2_000)
+    if (cut && lock && existsSync(lock) && statSync(lock).mtimeMs >= cut.at && Date.now() - statSync(lock).mtimeMs > 2_000)
       renameSync(lock, `${lock}.left-${Date.now()}`);
-    if (ours !== null && (await this.ask(["status", "--porcelain", "--untracked-files=no"]))) {
-      // Were some of it somebody's after all, it is in this file.
-      if (keep) writeFileSync(keep, await this.git(["diff", "--binary", "HEAD"]));
-      await this.git(["reset", "--quiet", "--hard", "HEAD"]);
+    if (cut) {
+      const { foreign, added } = await this.halfway(to.commit!, cut.other);
+      if (foreign.length) throw new Error(changedBySomebody(foreign));
+      // Files that only the other version has, and Git hadn't written down yet: they would stop the next move to it.
+      for (const path of added) {
+        const aside = join(cut.keep, "left", path);
+        mkdirSync(dirname(aside), { recursive: true });
+        renameSync(join(this.folder, path), aside);
+      }
+      if (await this.ask(["status", "--porcelain", "--untracked-files=no"])) {
+        mkdirSync(cut.keep, { recursive: true });
+        writeFileSync(join(cut.keep, "left.patch"), await this.git(["diff", "--binary", "HEAD"]));
+        await this.git(["reset", "--quiet", "--hard", "HEAD"]);
+      }
     }
     const named = to.branch && (await this.ask(["rev-parse", "--verify", "--quiet", `refs/heads/${to.branch}`]));
     if (to.branch && named === to.commit) await this.git(["switch", "--quiet", to.branch]);

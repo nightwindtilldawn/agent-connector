@@ -175,9 +175,8 @@ export class IntegrationManager {
     if (refs !== null && (!Array.isArray(refs) || !refs.length || !refs.every((r) => typeof r === "string" && BRANCH_NAME.test(r))))
       throw new DevelopmentError("invalid", "Name the branches to integrate.");
     by.allowed();
-    // As they are now, not as the last look saw them.
-    await this.deps.branches.observe(project);
-    const target = await this.deps.branches.target(project);
+    // As they are now, not as the last look saw them. The target is the one this look compared with.
+    const { target } = await this.deps.branches.observe(project);
     const chosen = this.chosen(project, refs as string[] | null);
     if (!chosen.length) throw new DevelopmentError("refused", "No branch is reported complete.");
     if (chosen.length > MOST_INPUTS) throw new DevelopmentError("invalid", `An integration takes at most ${MOST_INPUTS} branches.`);
@@ -187,8 +186,8 @@ export class IntegrationManager {
     const same = writeTransaction(this.db, () => {
       // All of it took a while, and is asked again where it counts: who starts it, and what it was made from.
       by.allowed();
-      if (this.terms(project, target, inputs).key !== terms.key)
-        throw new DevelopmentError("stale", "The checks, a resolution or what a branch builds on changed just now. Start it again.");
+      const why = this.outdated(project, target, inputs, terms.key);
+      if (why) throw new DevelopmentError("stale", `${why[0]!.toUpperCase()}${why.slice(1)} just now. Start it again.`);
       // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
       const same = this.db
         .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
@@ -212,7 +211,8 @@ export class IntegrationManager {
     const still = () => {
       stop.signal.throwIfAborted();
       by.allowed();
-      if (this.terms(project, target, inputs).key !== terms.key) throw new DevelopmentError("stale", CHANGED);
+      const why = this.outdated(project, target, inputs, terms.key);
+      if (why) throw new DevelopmentError("stale", why);
     };
     const done = this.work(id, project, target, { inputs, needs, ...terms }, stop.signal, still)
       .catch((error: Error) => {
@@ -278,9 +278,9 @@ export class IntegrationManager {
         at: Number(r.committed_at),
       })),
     );
-    const commit = new Map(chosen.map((r) => [r.ref, r.commit_id]));
+    const row = new Map(chosen.map((r) => [r.ref, r]));
     const input = (ref: string, why: string, outcome: IntegrationInput["outcome"]): IntegrationInput => ({
-      ...{ ref, commit: commit.get(ref)!, why, outcome },
+      ...{ ref, commit: row.get(ref)!.commit_id, complete: row.get(ref)!.state === "complete", why, outcome },
       ...{ conflicts: [], against: null, resolution: null },
     });
     const inputs = [
@@ -312,6 +312,31 @@ export class IntegrationManager {
     });
     const key = digest([target.commit, [...at], needs, checks, setup, approved.map((r) => r.commit).sort()]);
     return { checks, setup, approved, key };
+  }
+
+  /**
+   * Why what was made from these is no longer about how things are, or null. By the ledger and the last look alone, so it
+   * can be asked inside a transaction and wherever a result is shown: whoever looked last, an old result never passes
+   * for a present one.
+   */
+  private outdated(
+    project: string,
+    target: { ref: string; commit: string },
+    inputs: ReadonlyArray<Pick<IntegrationInput, "ref" | "commit" | "complete">>,
+    key: string,
+  ): string | null {
+    const seen = this.deps.branches.lastTarget(project);
+    if (seen && seen.ref !== target.ref) return `the target is ${seen.ref} now`;
+    if (seen && seen.commit !== target.commit) return `${target.ref} moved on`;
+    const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
+    for (const { ref, commit, complete } of inputs) {
+      const row = rows.get(ref);
+      if (!row || row.state === "gone") return `${ref} is gone`;
+      if (row.state === "merged") return `${ref} was merged`;
+      if (row.commit_id !== commit) return `${ref} moved on`;
+      if (complete && row.state !== "complete") return `${ref} was opened again`;
+    }
+    return this.terms(project, target, inputs).key === key ? null : CHANGED;
   }
 
   // ---- the work ----
@@ -556,15 +581,14 @@ export class IntegrationManager {
   // ---- whether it still counts ----
 
   /** After a look: what no longer matches it is stale, and one that is running on it is stopped. */
-  async refresh(project: string): Promise<void> {
+  refresh(project: string): void {
     const open = this.db.prepare("SELECT * FROM development_integrations WHERE project = ? AND stale IS NULL ORDER BY at").all(project) as unknown as Row[];
     const waiting = this.resolutions(project).filter((r) => r.state === "proposed" || r.state === "approved");
     if (!open.length && !waiting.length) return;
-    const target = await this.deps.branches.target(project);
     const now = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
     const moved = (part: { ref: string; commit: string }) => {
       const row = now.get(part.ref);
-      return row?.state === "merged" ? `${part.ref} was merged` : row?.state === "gone" ? `${part.ref} is gone` : row?.commit_id !== part.commit;
+      return !row || row.state === "merged" || row.state === "gone" || row.commit_id !== part.commit;
     };
     let changed = false;
     writeTransaction(this.db, () => {
@@ -575,19 +599,7 @@ export class IntegrationManager {
           changed = true;
         }
       for (const row of open) {
-        const inputs = JSON.parse(row.inputs) as IntegrationInput[];
-        const which = inputs.find(moved);
-        const said = which && moved(which);
-        const why =
-          target.commit !== row.target_commit
-            ? `${row.target} moved on`
-            : which
-              ? typeof said === "string"
-                ? said
-                : `${which.ref} moved on`
-              : this.terms(project, { ref: row.target, commit: target.commit }, inputs).key !== row.key
-                ? CHANGED
-                : null;
+        const why = this.outdated(project, { ref: row.target, commit: row.target_commit }, JSON.parse(row.inputs), row.key);
         if (!why) continue;
         this.db.prepare("UPDATE development_integrations SET stale = ? WHERE id = ?").run(why, row.id);
         this.deps.notices.withdraw(row.id);
@@ -635,7 +647,8 @@ export class IntegrationManager {
     const { project, session } = this.deps.branches.admitted(caller);
     const row = typeof integration === "string" ? this.row(integration) : undefined;
     if (!row || row.project !== project) throw new DevelopmentError("unknown", "There is no such integration here.");
-    if (row.stale) throw new DevelopmentError("stale", `That integration is out of date: ${row.stale}. Start it again.`);
+    const { stale } = this.shown(row);
+    if (stale) throw new DevelopmentError("stale", `That integration is out of date: ${stale}. Start it again.`);
     const source = this.deps.source(project);
     const named = typeof commit === "string" && /^[0-9a-f]{40,64}$/.test(commit) ? await source.commit(commit) : null;
     if (named?.commit !== commit || !named) throw new DevelopmentError("invalid", "Name the resolution's full commit id.");
@@ -694,7 +707,7 @@ export class IntegrationManager {
       new AuditLog(this.db).record({ kind: "user" }, "development-resolution", row.project, approve === true ? "approved" : "declined", `${id}@${shown}`, now);
       return row;
     });
-    await this.refresh(row.project); // the approval is part of what the old one was made from
+    this.refresh(row.project); // the approval is part of what the old one was made from
     this.deps.onChange?.();
     if (approve === true) {
       const refs = (JSON.parse(this.row(row.integration)!.inputs) as IntegrationInput[]).map((i) => i.ref);
@@ -723,8 +736,10 @@ export class IntegrationManager {
     const results = this.db.prepare("SELECT * FROM development_checks WHERE integration = ? ORDER BY seq").all(r.id) as unknown as Array<
       Record<"name" | "label" | "tree" | "parts" | "tail", string> & Record<"passed" | "code" | "ms" | "reused", number | null>
     >;
+    const [target, inputs] = [{ ref: r.target, commit: r.target_commit }, JSON.parse(r.inputs) as IntegrationInput[]];
     return {
-      ...{ id: r.id, state: r.state, stale: r.stale, target: { ref: r.target, commit: r.target_commit }, inputs: JSON.parse(r.inputs) },
+      // Also between a look and the pass that records what follows from it.
+      ...{ id: r.id, state: r.state, stale: r.stale ?? this.outdated(r.project, target, inputs, r.key), target, inputs },
       ...{ commit: r.commit_id, tree: r.tree, failures: JSON.parse(r.failures), by: r.by_session },
       results: results.map((c) => ({
         ...{ check: c.name, label: c.label, tree: c.tree, of: JSON.parse(c.parts), passed: c.passed === null ? null : !!c.passed },

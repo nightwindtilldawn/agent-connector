@@ -5,26 +5,10 @@ import { execFile } from "node:child_process";
 import { join } from "node:path";
 import type { OperationScope } from "../operation-registry.ts";
 import type { RecordedRun } from "./engine.ts";
-import type { By, Checkpoint, Deployment, Plan, Version } from "./history.ts";
 import { scopeOf } from "./host.ts";
-import type { PlanBody } from "./plan.ts";
+import type { By, DeploymentsView, Plan, PlanBody, PlanView } from "./types.ts";
 
-export interface DeploymentsView {
-  /** What runs now. Null: it isn't on record, for the reason in `trouble`. */
-  now: { version: Version; folder: string; changed: boolean; since: number } | null;
-  deployments: Deployment[];
-  checkpoints: Checkpoint[];
-  trouble: string | null;
-}
-export interface PlanView {
-  id: string;
-  digest: string;
-  kind: Plan["kind"];
-  at: number;
-  body: PlanBody;
-  /** The command that carries it out. */
-  command: string;
-}
+export type { DeploymentsView, PlanView };
 
 const PLAN_MS = 10 * 60_000;
 
@@ -46,12 +30,12 @@ export class DeploymentsPage {
 
   view(): DeploymentsView {
     const trouble = this.run() ? this.run()!.trouble : "This start isn't recorded yet.";
-    const none: DeploymentsView = { now: null, deployments: [], checkpoints: [], trouble };
+    const none: DeploymentsView = { folder: this.folder, now: null, deployments: [], checkpoints: [], trouble };
     if (!this.history) return none;
     try {
       const last = this.history.lastRun();
       const now = last && last.pid === process.pid ? { version: last.version, folder: last.folder, changed: last.changed, since: last.startedAt } : null;
-      return { now, deployments: this.history.list(30), checkpoints: this.history.checkpoints().slice(0, 30), trouble };
+      return { folder: this.folder, now, deployments: this.history.list(30), checkpoints: this.history.checkpoints().slice(0, 30), trouble };
     } catch (error) {
       return { ...none, trouble: (error as Error).message };
     }

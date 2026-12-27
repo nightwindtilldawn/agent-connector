@@ -9,83 +9,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Authorization, By, Checkpoint, Deployment, DeploymentKind, DeploymentState, Plan, Version } from "./types.ts";
 
 export const HISTORY_FILE = "deployments.db";
 const VERSION = 1;
 
-/** A version of the application: a commit, and the ledger schema its code writes. Null: not known. */
-export interface Version {
-  commit: string | null;
-  tree: string | null;
-  branch: string | null;
-  schema: number | null;
-}
-/** Who had it done. `unknown` is an answer: nobody recorded it, and it is never worked out from other signs. */
-export type By = { kind: "session"; session: string } | { kind: "owner" } | { kind: "unknown" };
-/** On whose word. */
-export type Authorization =
-  | { kind: "approved"; request: string; digest: string; at: number }
-  /** What the owner said of it afterwards, as their statement. */
-  | { kind: "stated"; words: string; at: number }
-  | { kind: "none" }
-  | { kind: "unknown" };
-export interface Check {
-  name: string;
-  ok: boolean;
-  detail: string;
-}
-export type DeploymentKind = "first" | "deployment" | "restoration" | "outside";
-/**
- * `running`: a command is carrying it out, or was stopped while it did. `done`: the version runs and its checks passed.
- * `failed`: it runs, or should, and a check failed. `undone`: taken back before it had any effect.
- */
-export type DeploymentState = "running" | "done" | "failed" | "undone" | "seen";
-export interface Deployment {
-  id: string;
-  kind: DeploymentKind;
-  state: DeploymentState;
-  /** The installation's folder. */
-  folder: string;
-  from: Version;
-  to: Version;
-  by: By;
-  authorization: Authorization;
-  pulls: Array<{ number: number | null; title: string; commit: string }>;
-  checkpoint: string | null;
-  /** The deployment a restoration takes back. */
-  restores: string | null;
-  plan: string | null;
-  checksBefore: Check[];
-  checksAfter: Check[];
-  startedAt: number;
-  /** When the engine was stopped and when it answered again. For one seen from outside: last seen, and seen again. */
-  downFrom: number | null;
-  downTo: number | null;
-  endedAt: number | null;
-  detail: string | null;
-  steps: Array<{ step: string; state: "begun" | "done" | "failed"; at: number; detail: string | null }>;
-}
-export interface Plan {
-  id: string;
-  digest: string;
-  kind: "deployment" | "restoration";
-  by: By;
-  body: Record<string, unknown>;
-  at: number;
-}
-export interface Checkpoint {
-  id: string;
-  folder: string;
-  version: Version;
-  /** Of its manifest, which names the digest of every file in it. */
-  digest: string;
-  bytes: number;
-  files: number;
-  at: number;
-  verifiedAt: number | null;
-  /** Why it can't be used, as the last verification found, or null. */
-  problem: string | null;
-}
+export type * from "./types.ts";
 
 type Row = Record<string, unknown>;
 const json = (v: unknown) => JSON.stringify(v);
@@ -222,6 +151,13 @@ export class DeploymentHistory {
     if (!r) return null;
     const version = { commit: r.commit_id, tree: r.tree, branch: r.branch, schema: r.schema } as Version;
     return { pid: Number(r.pid), folder: String(r.folder), version, changed: !!r.changed, startedAt: Number(r.started_at) };
+  }
+  /** What the engine with this process id wrote down of its own start, where that was no earlier than `since`. */
+  runOf(pid: number, since: number): { folder: string; commit: string | null } | null {
+    const r = this.db
+      .prepare("SELECT folder, commit_id FROM runs WHERE pid = ? AND ended_at IS NULL AND seen_at >= ? ORDER BY started_at DESC LIMIT 1")
+      .get(pid, since) as Row | undefined;
+    return r ? { folder: String(r.folder), commit: r.commit_id as string | null } : null;
   }
   /** The engine still runs. This is what an outage nobody recorded is measured by. */
   seen(run: string): void {

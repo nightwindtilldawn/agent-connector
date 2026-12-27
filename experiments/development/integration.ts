@@ -43,6 +43,7 @@ async function integrate(w: World): Promise<IntegrationView> {
   await w.integrations.settled(w.repo.path);
   return w.integrations.view(id)!;
 }
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const sorted = (groups: readonly (readonly string[])[]) => groups.map((g) => [...g].sort().join("+")).sort();
 
 /** One to three faults: a branch's own, a pair's or a trio's, no two of them about the same branch. */
@@ -62,19 +63,27 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           const w = development(scope, { files: { "README.md": "x\n" } });
           await importCommits(w.repo.path, history(chance(seed), 60, 12, 8));
           w.repo.git(["reset", "-q", "--hard", "main"]);
-          await complete(w, Array.from({ length: 12 }, (_, i) => `b${i}`));
+          const made = Array.from({ length: 12 }, (_, i) => `b${i}`);
+          await complete(w, made);
           const its = await measured(() => integrate(w));
           const by = join(w.repo.root, "by-hand");
           w.repo.git(["worktree", "add", "-q", "--detach", by, "main"]);
           // What each branch was made on is told by its commits. One waits for those that aren't in, whatever the
           // integration made of it. In which order they are tried is the integration's choice, so long as that holds.
+          // That none was forgotten, and that the order holds, is told by the commits too, and not by what it answered.
           const refs = its.value.inputs.map((i) => i.ref);
+          const everyOne = same([...refs].sort(), [...made].sort());
           const on = async (ref: string) =>
-            (await Promise.all(refs.map(async (r) => (r !== ref && (await run("git", ["merge-base", "--is-ancestor", r, ref], by)).code === 0 ? [r] : [])))).flat();
+            (await Promise.all(made.map(async (r) => (r !== ref && (await run("git", ["merge-base", "--is-ancestor", r, ref], by)).code === 0 ? [r] : [])))).flat();
           const expected: string[] = [];
           const inside = new Set<string>();
-          for (const ref of refs) {
-            const below = await on(ref);
+          const early: string[] = [];
+          const under = new Map<string, string[]>();
+          for (const ref of made) under.set(ref, await on(ref));
+          for (const [i, ref] of refs.entries()) {
+            const below = under.get(ref)!;
+            // One before what it is made on, unless each has the other's whole beginning.
+            early.push(...below.filter((r) => refs.indexOf(r) > i && !under.get(r)!.includes(ref)).map((r) => `${ref} before ${r}`));
             // A branch that is another's whole beginning and one that is the same commit are in a circle: neither is made here.
             const outcome = below.some((r) => !inside.has(r)) ? "waiting" : (await merges(by, ref)) ? "merged" : "conflict";
             if (outcome === "merged") inside.add(ref);
@@ -87,6 +96,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
             merged: inside.size,
             waiting: expected.filter((e) => e.endsWith("waiting")).length,
             leftOut: refs.length - inside.size,
+            ...{ everyOne, early },
             sameBranches: said.join() === expected.join(),
             sameTree: its.value.tree === w.repo.git(["rev-parse", "HEAD^{tree}"], by),
           };
@@ -96,6 +106,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         results: each,
         verdicts: [
           { what: "the combined tree is the one merging by hand gives, with the same branches left out", held: each.every((e) => e.sameTree && e.sameBranches), measured: each },
+          { what: "every branch that was reported complete is in it, once, and none before one it is made on", held: each.every((e) => e.everyOne && !e.early.length), measured: each.map((e) => [e.everyOne, e.early]) },
           { what: "the histories have conflicts in them, and branches that wait for one", held: each.some((e) => e.leftOut > e.waiting) && each.some((e) => e.waiting > 0), measured: each.map((e) => [e.leftOut - e.waiting, e.waiting]) },
         ],
       };
@@ -144,17 +155,20 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
           await wait(c.whole(2500));
           const during = w.integrations.view(id)!.state;
           await importCommits(w.repo.path, [{ ref: "b1", from: before, files: { "flags/b1": `moved ${i}\n` }, at: Math.floor(Date.now() / 1000) }]);
-          await w.look();
+          // Every other time only somebody's look sees it, as after another session's report: the engine's own pass, which
+          // records what follows, hasn't come yet.
+          if (i % 2) await w.branches.observe(w.repo.path);
+          else await w.look();
           await w.integrations.settled(w.repo.path);
           const v = w.integrations.view(id)!;
           const wrong = w.integrations.list(w.repo.path).filter((x) => !x.stale && x.inputs.some((input) => input.commit !== w.repo.head(input.ref)));
-          return { during, after: v.state, stale: v.stale, wrong: wrong.length, left: readdirSync(w.folder).length };
+          return { seenBy: i % 2 ? "a look" : "a pass", during, after: v.state, stale: v.stale, wrong: wrong.length, left: readdirSync(w.folder).length };
         }),
       );
       return {
         results: each,
         verdicts: [
-          { what: "no result still counts for commits its branches have left", held: each.every((e) => e.wrong === 0 && e.stale === "b1 moved on"), measured: each.map((e) => `${e.during} -> ${e.after}, ${e.stale}`) },
+          { what: "no result still counts for commits its branches have left", held: each.every((e) => e.wrong === 0 && e.stale === "b1 moved on"), measured: each.map((e) => `${e.seenBy}: ${e.during} -> ${e.after}, ${e.stale}`) },
           { what: "a stopped one leaves no checkout", held: each.every((e) => e.left === 0), measured: each.map((e) => e.left) },
           { what: "branches moved both while it ran and after", held: new Set(each.map((e) => e.after)).size > 1, measured: [...new Set(each.map((e) => e.after))] },
         ],

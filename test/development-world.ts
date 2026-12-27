@@ -39,7 +39,7 @@ export function engineOn(
   /** One pass of the engine: a look, and what follows from it. */
   const look = async () => {
     await branches.observe(project);
-    await integrations.refresh(project);
+    integrations.refresh(project);
     await ci.pass(project);
   };
   return { projects, notices, source: parts.repository(project), branches, integrations, ci, look, folder, development: parts };

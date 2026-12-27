@@ -16,7 +16,7 @@ import { dataDirOf } from "../../app/engine.mjs";
 import { type Carry, carryOut, recover, Refused, settleAsItIs } from "./carry.ts";
 import { type By, type Deployment, DeploymentHistory, type Plan } from "./history.ts";
 import { approveInDialog, approveThroughEngine, askInDialog, clean, LocalHost } from "./host.ts";
-import { type Ask, planDeployment, planRestoration, type PlanBody } from "./plan.ts";
+import { type Ask, planDeployment, planRestoration, type PlanBody, upgraded } from "./plan.ts";
 
 const COPIED = "AGENT_CONNECTOR_DEPLOY_FROM";
 const dataDir = dataDirOf();
@@ -35,11 +35,17 @@ export function words(plan: Plan): string {
   ];
   if (b.mode === "code-and-data") {
     lines.push(`The ledger goes back to ${new Date(b.checkpoint?.at ?? 0).toLocaleString()}. What was recorded since then is no longer in it:`);
-    for (const l of b.lost) lines.push(`  ${l.what}: ${l.added} new, ${l.changed} changed, ${l.removed} deleted${l.again ? " (read again by itself)" : ""}`);
+    for (const l of b.lost)
+      lines.push(
+        `  ${l.what}: ${l.added} new, ${l.changed} changed, ${l.removed} deleted${l.again ? " (read again by itself)" : l.ongoing ? ", and what agents add until the stop" : ""}`,
+      );
     if (!b.lost.length) lines.push("  Nothing.");
+    const aside = Object.entries(b.aside).map(([what, rows]) => `${what} (${rows})`);
+    if (aside.length) lines.push(`Kept for a version that has a place for them: ${aside.join(", ")}.`);
     if (b.settings.length) lines.push(`Settings files that go back too: ${b.settings.join(", ")}.`);
     lines.push("All of it is kept in a checkpoint that is made first.");
-  } else if (plan.kind === "restoration") lines.push("No data is lost: that version can read the ledger as it is.");
+  } else if (plan.kind === "restoration") lines.push("The ledger stays: that version can read it as it is.");
+  if (b.upgrade.length) lines.push("Its upgrade removes or rewrites records of the ledger:", ...b.upgrade.map((u) => `  ${upgraded(u)}`));
   for (const c of b.checks) lines.push(`${c.ok ? "OK" : "NOT OK"}  ${c.name}: ${c.detail}`);
   for (const w of b.warnings) lines.push(`Note: ${w}`);
   for (const x of b.blockers) lines.push(`In the way: ${x}`);

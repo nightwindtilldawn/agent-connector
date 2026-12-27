@@ -2,7 +2,8 @@
 // it: a permission that was taken back, an approval that was used, a message that was sent. Were it put in place as it
 // is, all of that would be so again. So before anything can open it, those records are made what they are now:
 //
-//   stays     Spent, taken away, paid, or on record. The present rows, all of them and no others.
+//   stays     Spent, taken away, paid, or on record. The present rows, all of them and no others. Where the earlier
+//             version has no place for them, they wait beside the ledger for one that has (src/deployment/kept.ts).
 //   as now    Grants, and what waits to be sent or done. Only what was there then and is still there now, in its present
 //             state. What was given since isn't added, and what was taken back since is gone.
 //   as then   Everything else is content, and comes from the checkpoint.
@@ -10,13 +11,16 @@
 // Every table of the ledger has to be in one of the lists: test/deployment-records.test.ts fails for one that isn't.
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import type { Lost, Upgraded } from "./types.ts";
 import { quote, tablesOf } from "./checkpoint.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(operation_|billing_|audit_log$)/, "stays"],
   [/^agent_(access_revocations|pair_manual|projects_unregistered)$/, "stays"],
-  [/^(owner_reply_receipts|codex_question_receipts|message_purge_cleanup|development_reruns|initiative_suppression)$/, "stays"],
+  [/^(owner_reply_receipts|codex_question_receipts|message_purge_cleanup|initiative_suppression)$/, "stays"],
+  // Branches, checks and retries are outside, and none of it goes back with the ledger. What was tried and told stays so.
+  [/^development_(branches|runs|reruns|failures|integrations|checks|notices)$/, "stays"],
   [/^knowledge_(access_epochs|trust_exclusions|trust_events|read_debits|context_)/, "stays"],
   // An id that was given once is never given again, and a history has no gaps.
   [/^work_((designation|offer|review)_ids|scope_endings|scope_serial|events|task_history|policy_decisions|delegations|agent_requests)$/, "stays"],
@@ -27,35 +31,43 @@ const PAUSE = "team_pause";
 /** What becomes of a table in a restoration, or null for one nobody has thought about. */
 export const ruleOf = (table: string): Rule | null => RULES.find(([names]) => names.test(table))?.[1] ?? null;
 
-/** The owner's words for the ledger's tables, by how they begin, and whether the engine reads them again by itself. */
-const KINDS: ReadonlyArray<readonly [RegExp, string, boolean]> = [
-  [/^(files$|sessions$|events$|turn_|session_files$)/, "Sessions, turns and usage", true],
-  [/^development_/, "Branches and checks", true],
-  [/^(agent_(messages|exchange)|message_|owner_reply_|codex_question_)/, "Messages between agents", false],
-  [/^agent_/, "Permissions of agents", false],
-  [/^work_/, "Tasks, claims and reviews", false],
-  [/^team_/, "Team runs", false],
-  [/^knowledge_/, "Shared Memory", false],
-  [/^(workstream|organize|session_|initiative_)/, "Workstreams", false],
-  [/^billing_/, "Billing records", false],
-  [/^operation_/, "Approvals of operations", false],
-  [/^audit_log$/, "Audit record", false],
+/**
+ * The owner's words for the ledger's tables, by how they begin. `again`: the engine reads all of it again by itself, from
+ * the agents' own files or from Git. `ongoing`: agents at work add to it all the time, so what comes until the stop is
+ * said to go too, and is no reason to ask again.
+ */
+const KINDS: ReadonlyArray<readonly [RegExp, string, ("again" | "ongoing")?]> = [
+  [/^(files|sessions|events)$/, "Sessions and usage", "again"],
+  [/^(turn_|session_files$)/, "Turns and what they changed", "ongoing"],
+  [/^development_(merges|overlaps)$/, "Comparisons of branches", "again"],
+  [/^development_/, "Development coordination", undefined],
+  [/^(agent_(messages|exchange)|message_|owner_reply_|codex_question_)/, "Messages between agents"],
+  [/^agent_/, "Permissions of agents"],
+  [/^work_/, "Tasks, claims and reviews"],
+  [/^team_/, "Team runs"],
+  [/^knowledge_/, "Shared Memory"],
+  [/^(workstream|organize|session_|initiative_)/, "Workstreams"],
+  [/^billing_/, "Billing records"],
+  [/^operation_/, "Approvals of operations"],
+  [/^audit_log$/, "Audit record"],
 ];
-export const kindOf = (table: string): { what: string; again: boolean } => {
-  const [, what, again] = KINDS.find(([begins]) => begins.test(table)) ?? [null, "Settings and other records", false];
-  return { what, again };
+export const kindOf = (table: string): Pick<Lost, "what" | "again" | "ongoing"> => {
+  const [, what, how] = KINDS.find(([begins]) => begins.test(table)) ?? [null, "Settings and other records"];
+  return { what, again: how === "again", ongoing: how === "ongoing" };
 };
 
-/** How a table's rows are told apart, and the columns two ledgers have of it in common. */
-function shape(db: DatabaseSync, table: string, other: string) {
-  const columns = (schema: string) =>
-    db.prepare("SELECT name, pk FROM pragma_table_info(?, ?) ORDER BY pk").all(table, schema) as Array<{ name: string; pk: number }>;
-  const [mine, theirs] = [columns("main"), columns(other)];
+/** How a table's rows are told apart, and the columns two ledgers have of it in common. `as`: its name in the other one. */
+export function shape(db: DatabaseSync, table: string, other: string, as = table) {
+  const columns = (schema: string, name: string) =>
+    db.prepare("SELECT name, pk FROM pragma_table_info(?, ?) ORDER BY pk").all(name, schema) as Array<{ name: string; pk: number }>;
+  const [mine, theirs] = [columns("main", table), columns(other, as)];
   const keys = mine.filter((c) => Number(c.pk)).map((c) => quote(c.name));
   const rowid = !/WITHOUT\s+ROWID/i.test(String(db.prepare("SELECT sql FROM main.sqlite_schema WHERE type = 'table' AND name = ?").get(table)?.sql));
   const key = keys.length ? keys : ["rowid"];
   const both = mine.filter((c) => theirs.some((x) => x.name === c.name)).map((c) => quote(c.name));
-  return { rowid, both, rest: both.filter((c) => !keys.includes(c)), same: key.map((k) => `a.${k} IS b.${k}`).join(" AND ") };
+  const only = mine.filter((c) => !theirs.some((x) => x.name === c.name)).map((c) => quote(c.name));
+  const same = key.map((k) => `a.${k} IS b.${k}`).join(" AND ");
+  return { rowid, keyed: keys.length > 0, both, only, rest: both.filter((c) => !keys.includes(c)), same };
 }
 
 /**
@@ -131,7 +143,7 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
 }
 
 /** A row that refers to one made since brings it along. One whose other end is gone now goes too. */
-function references(db: DatabaseSync, add: (table: string, n: number | bigint) => void): void {
+export function references(db: DatabaseSync, add: (table: string, n: number | bigint) => void): void {
   for (let round = 0; ; round++) {
     const broken = db.prepare('SELECT DISTINCT "table" AS child, parent, fkid FROM pragma_foreign_key_check').all() as Array<{
       child: string;
@@ -166,18 +178,10 @@ function references(db: DatabaseSync, add: (table: string, n: number | bigint) =
   }
 }
 
-/** What the ledger has now that the restored one won't, for one kind of record. */
-export interface Lost {
-  what: string;
-  /** Rows made since, rows changed since (which would be as they were), and rows deleted since (which would be back). */
-  added: number;
-  changed: number;
-  removed: number;
-  /** Whether the engine reads it again by itself, from the agents' own files or from Git. */
-  again: boolean;
-}
-
-/** What one ledger has that another doesn't, counted by primary key. Both are only read. */
+/**
+ * What one ledger has that another doesn't, counted by primary key. Both are only read. What stays is never lost: where
+ * the other has no place for it, it is put aside.
+ */
 export function lostBetween(now: string, other: string): Lost[] {
   const db = new DatabaseSync(now, { readOnly: true });
   try {
@@ -190,8 +194,9 @@ export function lostBetween(now: string, other: string): Lost[] {
     for (const table of new Set([...after, ...before])) {
       if (table === PAUSE) continue; // paused on purpose, and nothing of it is lost
       const t = quote(table);
-      const { what, again } = kindOf(table);
-      const l = by.get(what) ?? { what, added: 0, changed: 0, removed: 0, again };
+      if (ruleOf(table) === "stays") continue;
+      const { what, again, ongoing } = kindOf(table);
+      const l = by.get(what) ?? { what, added: 0, changed: 0, removed: 0, again, ongoing };
       by.set(what, l);
       if (!before.has(table)) l.added += count(`SELECT count(*) AS n FROM main.${t}`);
       else if (!after.includes(table)) l.removed += count(`SELECT count(*) AS n FROM was.${t}`);
@@ -214,8 +219,41 @@ export function lostBetween(now: string, other: string): Lost[] {
 }
 
 /**
+ * What a new version's upgrade takes out of a ledger or rewrites in it, by kind: rows whose key isn't there any more under
+ * the same name, and rows that say something else, or lose a column that said something. Both files are only read.
+ */
+export function rewritten(before: string, after: string): Upgraded[] {
+  const db = new DatabaseSync(before, { readOnly: true });
+  try {
+    db.prepare("ATTACH DATABASE ? AS next").run(after);
+    db.exec("BEGIN");
+    const there = new Set(tablesOf(db, "next"));
+    const count = (sql: string) => Number(db.prepare(sql).get()?.n);
+    const by = new Map<string, Upgraded>();
+    for (const table of tablesOf(db)) {
+      const t = quote(table);
+      const { what } = kindOf(table);
+      const u = by.get(what) ?? { what, gone: 0, changed: 0 };
+      by.set(what, u);
+      if (!there.has(table)) {
+        u.gone += count(`SELECT count(*) AS n FROM main.${t}`);
+        continue;
+      }
+      const { rest, only, same } = shape(db, table, "next");
+      u.gone += count(`SELECT count(*) AS n FROM main.${t} a WHERE NOT EXISTS (SELECT 1 FROM next.${t} b WHERE ${same})`);
+      const differs = [...rest.map((c) => `a.${c} IS NOT b.${c}`), ...only.map((c) => `a.${c} IS NOT NULL`)];
+      if (differs.length) u.changed += count(`SELECT count(*) AS n FROM main.${t} a JOIN next.${t} b ON ${same} WHERE ${differs.join(" OR ")}`);
+    }
+    return [...by.values()].filter((u) => u.gone || u.changed).sort((a, b) => b.gone - a.gone || b.changed - a.changed);
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * A digest of everything a restoration could lose, by kind. Two that are the same mean that nothing was added, changed
- * or deleted in between. What stays anyway isn't in it, nor what is read again.
+ * or deleted in between. What stays anyway isn't in it, nor what is read again, nor what the owner was told goes up to
+ * the stop.
  */
 export function fingerprint(file: string): Record<string, string> {
   const db = new DatabaseSync(file, { readOnly: true });
@@ -223,8 +261,8 @@ export function fingerprint(file: string): Record<string, string> {
     db.exec("BEGIN");
     const by = new Map<string, ReturnType<typeof createHash>>();
     for (const table of tablesOf(db)) {
-      const { what, again } = kindOf(table);
-      if (again || ruleOf(table) === "stays") continue;
+      const { what, again, ongoing } = kindOf(table);
+      if (again || ongoing || ruleOf(table) === "stays") continue;
       if (!by.has(what)) by.set(what, createHash("sha256"));
       const hash = by.get(what)!;
       const columns = (db.prepare("SELECT name, pk FROM pragma_table_info(?)").all(table) as Array<{ name: string; pk: number }>).map((c) => c);

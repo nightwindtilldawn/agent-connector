@@ -44,7 +44,7 @@ export interface CiSource {
   /** The open pull requests, by their branches. */
   pulls?(project: string): Promise<Array<{ number: number; ref: string }>>;
   /** What was answered wasn't kept: it is to be answered again. */
-  forget(): void;
+  forget(project: string): void;
 }
 
 /** A result of one of the owner's own checks, from an integration. */
@@ -206,7 +206,7 @@ export class CiMonitor {
         try {
           this.keep(project, source.id, runs);
         } catch (error) {
-          source.forget();
+          source.forget(project);
           throw error;
         }
       }

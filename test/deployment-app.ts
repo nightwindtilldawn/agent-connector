@@ -55,12 +55,13 @@ const db = openDb(join(data, "ledger.db"));
 const instance = String(Math.random());
 const server = createServer((_, res) => res.end(JSON.stringify({ name: "mini", pid: process.pid, instance })));
 server.listen(0, "127.0.0.1", () => {
-  writeFileSync(join(data, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port, pid: process.pid, instance }));
+  const folder = join(import.meta.dirname, "..");
+  writeFileSync(join(data, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port, pid: process.pid, instance, folder }));
 });
 void db;
 `;
 /** The files of a version. */
-const version = (schema: number, more: Files = {}): Files => ({
+export const version = (schema: number, more: Files = {}): Files => ({
   "src/migrations.ts": migrations(schema),
   "src/db.ts": DB,
   "src/main.ts": MAIN,
@@ -81,13 +82,18 @@ export async function packagesOf(into: string) {
 /** Starts and ends engines quickly, and knows only its own. */
 export class TestHost implements Host {
   readonly started: ChildProcess[] = [];
+  readonly folder: string;
   private readonly dataDir: string;
-  private readonly folder: string;
   constructor(dataDir: string, folder: string) {
     this.dataDir = dataDir;
     this.folder = folder;
   }
   running = () => runningEngine(this.dataDir) as Promise<{ pid: number } | null>;
+  /** These say it themselves. The real way is by the process (src/deployment/host.ts), and takes a second. */
+  async folderOf(pid: number) {
+    const named = readServerFile(this.dataDir) as { pid: number; folder?: string } | null;
+    return named?.pid === pid ? (named.folder ?? null) : null;
+  }
   async stop() {
     const named = readServerFile(this.dataDir);
     if (!named || !(await this.running())) return;
@@ -119,8 +125,6 @@ export class TestHost implements Host {
 export function installed(t: { after(fn: () => void): void }) {
   const scope = ending(t);
   const repo = new Repo(scope, version(1));
-  const folder = repo.path;
-  const dataDir = tempDir(scope, "ac-app-data-");
   const one = repo.head("main");
   const later = (ref: string, files: Files, from = "main") => {
     repo.git(["switch", "-q", "-c", ref, from]);
@@ -141,6 +145,12 @@ export function installed(t: { after(fn: () => void): void }) {
     /** Has other packages. */
     packages: later("packages", version(2, { "package-lock.json": LOCK2 })),
   };
+  return { ...application(scope, repo, repo.path), versions };
+}
+
+/** What a repository has at this folder, a checkout of it, as an installation with a data folder and settings of its own. */
+export function application(scope: { after(fn: () => void): void }, repo: Repo, folder: string) {
+  const dataDir = tempDir(scope, "ac-app-data-");
   mkdirSync(join(folder, "node_modules"), { recursive: true });
   writeFileSync(join(folder, "node_modules", "which.txt"), "one");
   writeFileSync(join(dataDir, "messaging-policy.json"), '{ "enabled": false }\n');
@@ -174,7 +184,7 @@ export function installed(t: { after(fn: () => void): void }) {
     install: packagesOf,
   };
   return {
-    ...{ scope, repo, folder, dataDir, versions, host, history, ledger, carry, said },
+    ...{ scope, repo, folder, dataDir, host, history, ledger, carry, said },
     ask: { dataDir, folder, by: { kind: "session", session: "claude:deployer" }, start: "engine" } as const,
     write: (text: string) => ledger((db) => db.prepare("INSERT INTO agent_messages (text) VALUES (?)").run(text)),
     /** What is in a workstream's name: content, which a restoration brings back. */
@@ -186,6 +196,6 @@ export function installed(t: { after(fn: () => void): void }) {
     messages: () => ledger((db) => (db.prepare("SELECT text FROM agent_messages ORDER BY id").all() as Array<{ text: string }>).map((r) => r.text)),
     schema: () => ledger((db) => Number(db.prepare("PRAGMA user_version").get()!.user_version)),
     packages: () => (existsSync(join(folder, "node_modules", "which.txt")) ? readFileSync(join(folder, "node_modules", "which.txt"), "utf8") : null),
-    at: () => repo.head("HEAD"),
+    at: () => repo.git(["rev-parse", "HEAD"], folder),
   };
 }

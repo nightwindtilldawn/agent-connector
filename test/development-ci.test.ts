@@ -61,6 +61,19 @@ test("a regression is told to its worker once, with what failed, and is verified
   assert.deepEqual([w.failure().state, w.failure().corrections, w.told()], ["verified", 0, [`ci-verified regression ${commit.slice(0, 7)}`]]);
 });
 
+test("the checks of the target's commit don't make a branch finished that has nothing of its own yet", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  const other = w.repo.branch("other");
+  w.repo.write({ "one.txt": "other\n", "two.txt": "other\n" }, other);
+  w.session("codex:other", other);
+  await w.pass();
+  await w.pass();
+  const [found] = w.branches.overlaps(w.repo.path);
+  const ref = (id: string | null) => w.branches.rows(w.repo.path).find((b) => b.id === id)?.ref;
+  assert.deepEqual([found!.kind, found!.uncommitted, ref(found!.first), found!.why], ["conflict", true, "feature", "it changes fewer files"]);
+});
+
 test("failed corrections are bounded: the last is escalated, and its worker is told no more", async (t) => {
   const w = await world(t, { corrections: 2 });
   w.leads(LEAD);
@@ -306,6 +319,30 @@ test("a log that is gone holds up no other, and a pull request is linked to its 
     ],
   );
   assert.equal(w.branches.row(w.repo.path, "feature")!.pull, 7);
+});
+
+test("two projects that are clones of one repository are each given its runs, also one asked for by name", async () => {
+  let now = 1_000_000_000_000;
+  const github = new FakeGithub(() => now);
+  const [source, commit, old] = [github.source(), "a".repeat(40), "b".repeat(40)];
+  github.run(old, [fails("tests", "an old one")]);
+  for (let i = 0; i < 100; i++) github.run("c".repeat(40), [passes()]);
+  const run = github.run(commit, [fails("tests", "adds two numbers")]);
+  const given = async (project: string) => (await source.runs(project, [commit, old])).map((r) => `${r.commit[0]} ${r.state}`);
+  assert.deepEqual(await given("C:/one"), ["a failed", "b failed"]);
+  assert.deepEqual(await given("C:/two"), ["a failed", "b failed"], "what the first was given isn't used up");
+  assert.deepEqual([await given("C:/one"), await given("C:/two")], [[], []]);
+  source.forget("C:/one");
+  now += 60 * 60_000;
+  assert.deepEqual([await given("C:/one"), await given("C:/two")], [["a failed", "b failed"], []], "one that couldn't be kept is given again, to that one");
+  github.again(run, [passes()]);
+  assert.deepEqual(
+    [await given("C:/one"), await given("C:/two")],
+    [
+      ["a failed", "a passed"],
+      ["a failed", "a passed"],
+    ],
+  );
 });
 
 test("an unchanged run is read once, and with GitHub off nothing is asked", async (t) => {

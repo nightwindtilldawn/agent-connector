@@ -111,7 +111,7 @@ export class Development {
     for (const project of on) {
       try {
         await this.branches.observe(project);
-        await this.integrations.refresh(project);
+        this.integrations.refresh(project);
         const now = this.clock();
         if (now - (this.checkedAt.get(project) ?? Number.NEGATIVE_INFINITY) >= CI_EVERY_MS) {
           await this.ci.pass(project);

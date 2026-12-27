@@ -1,12 +1,16 @@
 // What an earlier ledger must not bring back (src/deployment/reconcile.ts), on the real ledger with all of its own rules.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openDb } from "../src/db.ts";
-import { copyLedger, inspect, tablesOf } from "../src/deployment/checkpoint.ts";
-import { fingerprint, kindOf, lostBetween, reconcile, ruleOf } from "../src/deployment/reconcile.ts";
+import { copyLedger, inspect, KEPT, LEDGER, tablesOf } from "../src/deployment/checkpoint.ts";
+import { bringBack } from "../src/deployment/kept.ts";
+import { restoredLedger } from "../src/deployment/plan.ts";
+import { fingerprint, kindOf, lostBetween, reconcile, rewritten, ruleOf } from "../src/deployment/reconcile.ts";
+import { MIGRATIONS } from "../src/migrations.ts";
 import { Operations } from "../src/operations.ts";
 import { ending } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
@@ -184,4 +188,100 @@ test("a row that refers to one made since brings it along, and one whose other e
   assert.deepEqual(list(db, "SELECT * FROM team_former"), [], "nothing says any more whether these hold");
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();
+});
+
+/** What development coordination has on record of one branch: a used retry, a failure with its count, a notice, settings. */
+const DEVELOPMENT = `
+  INSERT INTO development_projects VALUES ('p', 'coordinate', '{}', 3, 1);
+  INSERT INTO development_branches (id, project, ref, session, source, state, commit_id, tree, files, committed_at, changed_at, seen_at)
+    VALUES ('db-1', 'p', 'one', 'claude:1', 'registered', 'active', 'c', 't', 1, 1, 1, 1);
+  INSERT INTO development_reruns VALUES ('p', 'github', '7', 1, 'asked', 1);
+  INSERT INTO development_failures (id, project, branch, source, name, first_commit, commit_id, run, attempt, class, why, corrections, state, opened_at, at)
+    VALUES ('df-1', 'p', 'db-1', 'github', 'CI / tests', 'c', 'c', '7', 1, 'regression', 'w', 2, 'correcting', 1, 1);
+  INSERT INTO development_notices (id, project, session, kind, about, key, facts, state, at, settled_at)
+    VALUES ('dn-1', 'p', 'claude:1', 'ci-failed', 'df-1', 'k', '{}', 'seen', 1, 1);`;
+
+// Reported by the second independent review: a retry that was made could be made again after going back to a version
+// without the table for it, and forward again.
+test("what stays survives a version that has no place for it, and comes back with the next one that has", async (t) => {
+  const at = tempDir(ending(t), "ac-records-");
+  const [file, former] = [(name: string) => join(at, name), MIGRATIONS.filter((m) => m.version <= 50)];
+  openDb(file("then.db"), former).close();
+  await copyLedger(file("then.db"), file("now.db"));
+  const db = openDb(file("now.db"));
+  db.exec(DEVELOPMENT);
+  db.close();
+  mkdirSync(file("work"));
+  const first = await restoredLedger(file("then.db"), file("now.db"), file("work"), at);
+  assert.deepEqual(
+    [first.aside, first.lost],
+    [{ "Development coordination": 4 }, [{ what: "Development coordination", added: 1, changed: 0, removed: 0, again: false, ongoing: false }]],
+  );
+  // The settings let the engine run commands, so like any permission they are given again, and not brought back. That is
+  // a loss the owner is shown, and asked about again when it grows.
+  const more = new DatabaseSync(file("now.db"));
+  more.exec("INSERT INTO development_projects VALUES ('q', 'observe', '{}', 1, 1)");
+  more.close();
+  assert.notEqual(fingerprint(file("now.db"))["Development coordination"], first.scope["Development coordination"]);
+
+  // The earlier version runs on it, and later one that knows the tables again.
+  renameSync(join(file("work"), KEPT), file(KEPT));
+  const earlier = openDb(join(file("work"), LEDGER), former);
+  assert.throws(() => earlier.prepare("SELECT * FROM development_reruns"), /no such table/);
+  assert.deepEqual(bringBack(earlier, at), {}, "a version without a place for them leaves them where they are");
+  earlier.close();
+  // Another restoration in between keeps what is still aside.
+  mkdirSync(file("again"));
+  assert.deepEqual((await restoredLedger(file("then.db"), join(file("work"), LEDGER), file("again"), at)).aside, { "Development coordination": 4 });
+  const later = openDb(join(file("work"), LEDGER));
+  const back = { development_branches: 1, development_failures: 1, development_notices: 1, development_reruns: 1 };
+  assert.deepEqual(bringBack(later, at), back);
+  assert.deepEqual(bringBack(later, at), {}, "once");
+  assert.deepEqual(list(later, "SELECT run, attempt, state FROM development_reruns"), ["7 1 asked"]);
+  assert.deepEqual(list(later, "SELECT corrections, state FROM development_failures"), ["2 correcting"]);
+  assert.deepEqual(list(later, "SELECT count(*) FROM development_projects"), ["0"]);
+  assert.throws(() => later.exec("UPDATE development_failures SET corrections = 0"), /keeps the count/, "the ledger's own rules are there");
+  later.close();
+  // One that can't come back stops the engine: going on without it would allow again what was used.
+  const spoilt = new DatabaseSync(join(file("again"), KEPT));
+  spoilt.exec("UPDATE rows_1 SET project = NULL; UPDATE rows_2 SET project = NULL; UPDATE rows_3 SET project = NULL; UPDATE rows_4 SET project = NULL");
+  spoilt.close();
+  const other = openDb(file("fresh.db"));
+  assert.throws(() => bringBack(other, file("again")), /can't be brought back: .*kept-records\.db/);
+  assert.deepEqual(list(other, "SELECT count(*) FROM development_branches"), ["0"], "all or nothing");
+  other.close();
+  assert.ok(existsSync(join(file("again"), KEPT)));
+});
+
+test("a column the earlier version doesn't have is kept too, and an upgrade says what it takes out or rewrites", async (t) => {
+  const at = tempDir(ending(t), "ac-records-");
+  const make = (name: string, sql: string) => {
+    const db = new DatabaseSync(join(at, name));
+    db.exec(sql);
+    db.close();
+    return join(at, name);
+  };
+  const steps = "CREATE TABLE operation_steps (operation TEXT, use TEXT, step TEXT";
+  const then = make("then.db", `${steps}); INSERT INTO operation_steps VALUES ('o', 'u', 's')`);
+  const now = make("now.db", `${steps}, spent TEXT); INSERT INTO operation_steps VALUES ('o', 'u', 's', 'at noon'), ('o', 'v', 's', NULL)`);
+  mkdirSync(join(at, "to"));
+  assert.deepEqual((await restoredLedger(then, now, join(at, "to"), at)).aside, { "Approvals of operations": 1 });
+  const db = new DatabaseSync(join(at, "to", LEDGER));
+  db.exec("ALTER TABLE operation_steps ADD COLUMN spent TEXT");
+  assert.deepEqual(bringBack(db, join(at, "to")), { operation_steps: 1 });
+  assert.deepEqual(list(db, "SELECT use, spent FROM operation_steps ORDER BY use"), ["u at noon", "v "]);
+  db.close();
+
+  const before = make(
+    "before.db",
+    "CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT, note TEXT); INSERT INTO agent_messages VALUES (1, 'a', NULL), (2, 'b', 'n'), (3, 'c', NULL); CREATE TABLE team_runs (id TEXT PRIMARY KEY); INSERT INTO team_runs VALUES ('r'); CREATE TABLE workstreams (id TEXT PRIMARY KEY); INSERT INTO workstreams VALUES ('w')",
+  );
+  const after = make(
+    "after.db",
+    "CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT); INSERT INTO agent_messages VALUES (2, 'b'), (3, 'C'), (4, 'new'); CREATE TABLE workstreams (id TEXT PRIMARY KEY, more TEXT); INSERT INTO workstreams VALUES ('w', 'x')",
+  );
+  assert.deepEqual(rewritten(before, after), [
+    { what: "Messages between agents", gone: 1, changed: 2 },
+    { what: "Team runs", gone: 1, changed: 0 },
+  ]);
 });

@@ -11,6 +11,8 @@ import { pipeline } from "node:stream/promises";
 import type { Checkpoint, Version } from "./history.ts";
 
 export const LEDGER = "ledger.db";
+/** What an earlier version has no place for, beside the ledger (src/deployment/kept.ts). */
+export const KEPT = "kept-records.db";
 const MANIFEST = "manifest.json";
 export const isKey = (name: string) => ["agent-key", "workbench-key", "browser-session-generation"].includes(name);
 /** Settings an engine reads, by their form, and its keys. `server.json` only describes the engine that runs. */
@@ -98,7 +100,7 @@ export async function copyLedger(from: string, to: string): Promise<void> {
 
 /** Every file of the data folder a checkpoint holds, by its path there. */
 export function kept(dataDir: string): string[] {
-  const out = readdirSync(dataDir).filter((f) => isSetting(f) && statSync(join(dataDir, f)).isFile());
+  const out = readdirSync(dataDir).filter((f) => (isSetting(f) || f === KEPT) && statSync(join(dataDir, f)).isFile());
   const walk = (folder: string) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const path = join(folder, entry.name);
@@ -163,7 +165,7 @@ export async function takeCheckpoint(from: {
     ...{ format: 1, id, at, version: { ...version, schema: facts.schema }, runtime: from.runtime, files },
     ledger: { sha256: await shaOf(join(folder, LEDGER)), bytes: statSync(join(folder, LEDGER)).size, ...facts },
     leftOut: readdirSync(dataDir).filter(
-      (f) => !isSetting(f) && !FOLDERS.includes(f) && !f.startsWith(LEDGER) && !/^(engine-lock|server\.json|.*\.log)/.test(f),
+      (f) => !isSetting(f) && f !== KEPT && !FOLDERS.includes(f) && !f.startsWith(LEDGER) && !/^(engine-lock|server\.json|.*\.log)/.test(f),
     ),
   };
   const text = `${JSON.stringify(manifest, null, 1)}\n`;

@@ -151,6 +151,11 @@ export class Branches {
     throw new DevelopmentError("unknown", target ? `The project has no branch ${target}.` : "The project has no origin/main, main or master.");
   }
 
+  /** What the last look compared with. Null: there was none since the engine began. */
+  lastTarget(project: string): Head | null {
+    return this.looks.get(project)?.look?.target ?? null;
+  }
+
   /** One look at a project. A call while one is running gets that one's answer. */
   observe(project: string): Promise<Look> {
     const running = this.looking.get(project);
@@ -478,9 +483,10 @@ export class Branches {
     const rank = (s: Seen): Rank => ({
       id: s.id,
       after: (s.row ? (JSON.parse(s.row.needs) as string[]) : []).flatMap((ref) => refIds.get(ref) ?? []),
-      complete: s.state === "complete" || this.deps.ci?.(project, s.head.commit)?.state === "passed",
+      // Checks speak for commits of its own. One that only has work nobody committed yet still stands on the target's.
+      complete: s.state === "complete" || (!s.working && s.change.base !== s.head.commit && this.deps.ci?.(project, s.head.commit)?.state === "passed"),
       conflicts: degree.get(s.id) ?? 0,
-      files: s.change.files.length,
+      files: Math.max(s.change.files.length, s.working ? s.working.files.length + s.working.unread.length : 0),
       at: s.head.at,
     });
     const open = new Map(this.overlapRows(project).map((r) => [pairKey(r.one, r.other ?? ""), r]));

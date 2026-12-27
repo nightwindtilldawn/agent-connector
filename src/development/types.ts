@@ -121,6 +121,8 @@ export type IntegrationState = (typeof INTEGRATION_STATES)[number];
 export interface IntegrationInput {
   ref: string;
   commit: string;
+  /** Whether it was reported complete. One that is opened again since makes the result out of date. */
+  complete: boolean;
   /** What put it at its place in the order. */
   why: string;
   /** `waiting`: what it needs isn't in. `resolved`: an approved resolution stood in for it. */

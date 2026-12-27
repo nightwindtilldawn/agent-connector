@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { type Carry, carryOut, recover } from "../../src/deployment/carry.ts";
 import { copyLedger, LEDGER, tablesOf } from "../../src/deployment/checkpoint.ts";
+import * as gate from "../../src/deployment/gate.ts";
 import { DeploymentHistory } from "../../src/deployment/history.ts";
 import { LocalHost } from "../../src/deployment/host.ts";
 import { type PlanBody, planDeployment, planRestoration, restoredLedger } from "../../src/deployment/plan.ts";
@@ -30,9 +31,10 @@ const KINDS = ["deployment", "deployment with packages", "restoration", "restora
 type Kind = (typeof KINDS)[number];
 type App = ReturnType<typeof installed>;
 
-/** Everything that has to belong together. */
-const generation = (a: App) => ({
-  at: a.at() === a.versions.one ? "one" : "later",
+/** Everything that has to belong together. The exact version: any other than the two is said to be what it is. */
+const generation = (a: App, target: string) => ({
+  at: { [a.versions.one]: "one", [target]: "later" }[a.at()] ?? a.at(),
+  files: a.repo.git(["status", "--porcelain"]),
   schema: a.schema(),
   messages: a.messages().length,
   name: a.named(),
@@ -40,8 +42,8 @@ const generation = (a: App) => ({
   packages: a.packages(),
 });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const FORMER = { at: "one", schema: 1, messages: 1, name: "First name", minutes: 30, packages: "one" };
-const later = (packages: boolean) => ({ at: "later", schema: 2, messages: 2, name: "Second name", minutes: 60, packages: packages ? "two" : "one" });
+const FORMER = { at: "one", files: "", schema: 1, messages: 1, name: "First name", minutes: 30, packages: "one" };
+const later = (packages: boolean) => ({ at: "later", files: "", schema: 2, messages: 2, name: "Second name", minutes: 60, packages: packages ? "two" : "one" });
 
 /** An installation just before what is to be cut short, and its plan. `rows`: how much the ledger holds besides. */
 async function ready(scope: { after(fn: () => void): void }, kind: Kind, rows = 0) {
@@ -54,7 +56,8 @@ async function ready(scope: { after(fn: () => void): void }, kind: Kind, rows = 
       db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows}) INSERT INTO sessions SELECT 'k' || i, hex(randomblob(500)) FROM n`),
     );
   const packages = kind.endsWith("packages");
-  let plan = await planDeployment(a.history, a.ask, packages ? a.versions.packages : a.versions.two);
+  const target = packages ? a.versions.packages : a.versions.two;
+  let plan = await planDeployment(a.history, a.ask, target);
   // What a deployment begins with, and what it ends with: the same records under the later version.
   let [before, after] = [FORMER, { ...FORMER, at: "later", schema: 2, packages: packages ? "two" : "one" }];
   if (kind.startsWith("restoration")) {
@@ -65,7 +68,7 @@ async function ready(scope: { after(fn: () => void): void }, kind: Kind, rows = 
     plan = await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] });
     [before, after] = [later(packages), FORMER];
   }
-  return { a, plan, before, after };
+  return { a, plan, before, after, target };
 }
 
 /**
@@ -101,8 +104,11 @@ interface Outcome {
   kind: Kind;
   cut: string | number;
   then: string | null;
-  /** What came of starting the application on what was left: nothing started, or on what. */
-  opened: "closed" | "whole" | "MIXED";
+  /**
+   * What came of starting the application on what was left: the closed gate refused it, it ran already or was started, on
+   * what, or it didn't start for another reason, which is named.
+   */
+  opened: "closed" | "running" | "whole" | "MIXED" | string;
   state: string;
   end: "before" | "after" | "MIXED";
   runs: boolean;
@@ -110,19 +116,20 @@ interface Outcome {
 }
 async function cutShort(kind: Kind, cut: string | number, then: string | null, rows = 0): Promise<Outcome | null> {
   return lab(async (scope) => {
-    const { a, plan, before, after } = await ready(scope, kind, rows);
+    const { a, plan, before, after, target } = await ready(scope, kind, rows);
     const { killed } = await command(a, plan.id, cut);
     if (!killed) return null; // it was faster
     if (!a.history.running()) return null; // killed before it began anything
     const which = () => {
-      const now = generation(a);
+      const now = generation(a, target);
       return same(now, before) ? "before" : same(now, after) ? "after" : (`MIXED` as const);
     };
-    let opened: Outcome["opened"] = "closed";
-    if (!(await a.host.running()))
-      await a.host.start().then(
-        () => void (opened = which() === "MIXED" ? "MIXED" : "whole"),
-        () => {},
+    let opened: Outcome["opened"];
+    if (await a.host.running()) opened = which() === "MIXED" ? "MIXED" : "running";
+    else
+      opened = await a.host.start().then(
+        () => (which() === "MIXED" ? "MIXED" : "whole"),
+        (error: Error) => (gate.closed(a.dataDir) && /not a database/.test(error.message) ? "closed" : `failed: ${error.message}`),
       );
     if (then) await command(a, "recover", then);
     const began = performance.now();
@@ -160,6 +167,11 @@ const whole = (all: readonly Outcome[]): Verdict[] => [
     measured: all.filter((o) => o.opened === "MIXED").map((o) => `${o.kind}, ${o.cut}`),
   },
   {
+    what: "and every start that failed was refused by the closed gate, for no other reason",
+    held: all.every((o) => ["closed", "running", "whole", "MIXED"].includes(o.opened)),
+    measured: all.filter((o) => o.opened.startsWith("failed")).map((o) => `${o.kind}, ${o.cut}: ${o.opened}`),
+  },
+  {
     what: "after settling it, everything is as before or as approved, never something between",
     held: all.every((o) => o.end !== "MIXED"),
     measured: all.filter((o) => o.end === "MIXED").map((o) => `${o.kind}, ${o.cut}, ${o.then}`),
@@ -175,7 +187,11 @@ const summary = (all: readonly Outcome[]) => ({
   putBack: all.filter((o) => o.end === "before").length,
   finished: all.filter((o) => o.end === "after").length,
   mixed: all.filter((o) => o.end === "MIXED").length,
-  startedInBetween: { refused: all.filter((o) => o.opened === "closed").length, onAWholeOne: all.filter((o) => o.opened === "whole").length },
+  inBetween: {
+    refusedByTheGate: all.filter((o) => o.opened === "closed").length,
+    ranAlready: all.filter((o) => o.opened === "running").length,
+    startedOnAWholeOne: all.filter((o) => o.opened === "whole").length,
+  },
   recoveryMs: spread(all.map((o) => o.recoveryMs)),
 });
 
@@ -207,6 +223,8 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     });
     // Where the first run of this found a fault: the engine it started is still opening the ledger.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `start: the gate is open +${40 + 45 * i}`, then: null, rows });
+    // And while Git moves the files, which takes no longer than this.
+    for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `code: begun +${5 + 12 * i}`, then: null, rows });
     const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
     return {
       results: { lastsMs: lasts.map((l) => round(l.ms, 0)), tried: jobs.length, ...summary(all), each: all },
@@ -235,7 +253,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
 /** The same by hand, stopped after one of its steps. Then somebody starts the application. */
 async function plain(after: string): Promise<Record<string, unknown>> {
   return lab(async (scope) => {
-    const { a, before, after: approved } = await ready(scope, "restoration");
+    const { a, before, after: approved, target } = await ready(scope, "restoration");
     const copy = join(a.dataDir, "copy.db");
     // The copy from before the deployment is the checkpoint's here, so only the way back is by hand.
     const taken = a.history.checkpoints().at(-1)!;
@@ -269,7 +287,7 @@ async function plain(after: string): Promise<Record<string, unknown>> {
     let said: string | null = null;
     await (async () => {
       if (!(await a.host.running())) await a.host.start();
-      const now = generation(a);
+      const now = generation(a, target);
       opened = same(now, before) || same(now, approved) ? "whole" : "MIXED";
       said = JSON.stringify(now);
     })().catch((error) => (said = (error as Error).message));
@@ -379,10 +397,11 @@ async function loss(scope: { after(fn: () => void): void }) {
     }
   });
   await copyLedger(file(LEDGER), file("now.db"));
-  const preview = await measured(() => restoredLedger(file("then.db"), file("now.db"), file("to.db")));
+  mkdirSync(file("restored"));
+  const preview = await measured(() => restoredLedger(file("then.db"), file("now.db"), file("restored"), at));
   const said = preview.value.lost;
   // The truth: the three ledgers, read whole and compared here.
-  const [then, now, to] = [rowsOf(file("then.db")), rowsOf(file("now.db")), rowsOf(file("to.db"))];
+  const [then, now, to] = [rowsOf(file("then.db")), rowsOf(file("now.db")), rowsOf(join(file("restored"), LEDGER))];
   const truth = new Map<string, [number, number, number]>();
   const revived: string[] = [];
   let carriedOver = 0;
@@ -478,18 +497,25 @@ async function real(scope: { after(fn: () => void): void }) {
     const upgraded = schema();
     await wait(500);
     name("since");
+    // A retry that was made and a failure's count, in tables that main has no place for.
+    const retries = () => ledger((db) => db.prepare("SELECT run, attempt, state FROM development_reruns").all().map((x) => Object.values(x).join(" ")));
+    ledger((db) => db.exec("INSERT INTO development_reruns VALUES ('p', 'github', '7', 1, 'asked', 1)"));
     const back = await measured(() => planRestoration(history, ask, d.id));
     const r = await carryOut(carry, back.value.id);
+    const schemaBack = schema();
+    const again = await carryOut(carry, (await planDeployment(history, ask, next)).id);
+    const used = retries();
     const down = (x: typeof d) => round((x.downTo ?? 0) - (x.downFrom ?? 0), 0);
     return {
       results: {
-        ...{ from: former.slice(0, 8), to: next.slice(0, 8), schemas: [first, upgraded, schema()] },
+        ...{ from: former.slice(0, 8), to: next.slice(0, 8), schemas: [first, upgraded, schemaBack, schema()] },
         deployment: { state: d.state, detail: d.detail, planMs: round(plan.ms, 0), downMs: down(d), checks: d.checksAfter, blockers: (plan.value.body as PlanBody).blockers },
-        restoration: { state: r.state, detail: r.detail, planMs: round(back.ms, 0), downMs: down(r), checks: r.checksAfter, lost: (back.value.body as PlanBody).lost, blockers: (back.value.body as PlanBody).blockers },
+        restoration: { state: r.state, detail: r.detail, planMs: round(back.ms, 0), downMs: down(r), checks: r.checksAfter, lost: (back.value.body as PlanBody).lost, aside: (back.value.body as PlanBody).aside, blockers: (back.value.body as PlanBody).blockers },
       },
       verdicts: [
         { what: "the real engine of this branch takes main's ledger over, and main's engine runs again on the restored one", held: d.state === "done" && r.state === "done", measured: [d.detail, r.detail] },
-        { what: "the schema went up and came back", held: upgraded > first && schema() === first, measured: [first, upgraded, schema()] },
+        { what: "the schema went up and came back", held: upgraded > first && schemaBack === first, measured: [first, upgraded, schemaBack] },
+        { what: "what was used under the later schema is still used when that version is deployed again", held: again.state === "done" && same(used, ["7 1 asked"]), measured: [again.detail, used] },
         { what: "what was there before is there, and what came after is only in the checkpoint", held: same(name(), ["before"]), measured: name() },
       ],
     };
