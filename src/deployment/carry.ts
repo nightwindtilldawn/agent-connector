@@ -279,10 +279,11 @@ class Run {
       }
       return await this.finish();
     } catch (error) {
-      if (await this.pastTheTurn()) throw this.unfinished((error as Error).message);
+      const why = (error as Error).message;
+      if (await this.pastTheTurn()) throw this.unfinished(why);
       const unclear = await this.unclear();
-      if (unclear) throw this.unfinished(`${(error as Error).message} ${unclear}`);
-      return this.back((error as Error).message);
+      if (unclear) throw this.unfinished(why === unclear ? why : `${why} ${unclear}`);
+      return this.back(why);
     }
   }
   private unfinished = (why: string) => new Error(`${why} It isn't finished, and nothing starts before it is. Try again with:\n${this.c.settle}`);
@@ -348,9 +349,10 @@ class Run {
     this.nothingBeside();
     return this.differ(await this.now(Object.keys(then)), then);
   }
+  /** Nobody took the installation somewhere else, opened the gate, or wrote what this run goes by. */
   private async unchanged(): Promise<void> {
-    const late = await this.late();
-    if (late) throw new Error(late);
+    const wrong = (await this.unclear()) ?? (await this.late());
+    if (wrong) throw new Error(wrong);
   }
 
   /**

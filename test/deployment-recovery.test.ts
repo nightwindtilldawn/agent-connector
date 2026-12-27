@@ -216,6 +216,24 @@ test("a version is started only on the ledger it was tried on, also where somebo
   assert.match(d.detail!, /^ledger\.db was written by somebody else after the engine had ended/);
 });
 
+test("an installation that somebody moves while the owner is asked again is left where they put it", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("A");
+  const target = small(a, 2);
+  const plan = await planDeployment(a.history, a.ask, target);
+  const { carry } = slowly(
+    a,
+    () => a.write("B"),
+    () => a.repo.git(["switch", "-q", "--detach", a.versions.plain]),
+  );
+  await assert.rejects(carryOut(carry, plan.id), /The installation is at \w{8}, and this left it at \w{8}\. It isn't finished/);
+  assert.deepEqual([a.at(), a.messages(), await a.host.running()], [a.versions.plain, ["A", "B"], null]);
+  await assert.rejects(recover(a.carry), /nothing was changed/);
+  a.repo.git(["switch", "-q", "main"]);
+  assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.messages()], ["undone", a.versions.one, ["A", "B"]]);
+});
+
 test("a version that upgrades nothing is tried again after the stop too", async (t) => {
   const a = installed(t);
   await a.host.start();
