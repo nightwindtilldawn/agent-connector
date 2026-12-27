@@ -876,6 +876,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Changed
 
 - The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
+- When old designations reach their retention limit, housekeeping checks run history once for all former leaders.
 - Team runs now read recorded role actions directly from the role registry, removing a circular dependency on task claims.
 
 - **CI runs the tests in eight parts at once**, where it ran them in four. A run takes as long as its slowest part, and with four the slowest took 13 to 17 minutes. Node gives each test file to exactly one part by its place in the list of files, so every test still runs once. The job `check` is green only when every part passed, as before, and `npm run check` is unchanged. A part still takes as long as its slowest file, and two files set that: `test/team-baselines.test.ts` took about 14 minutes by itself and `test/team-work.test.ts` about 6. They are now seven files and three, cut between tests by how long each took, with what the parts share in `test/team-baselines-setup.ts` and `test/team-work-setup.ts`. No test was changed, added or removed.
