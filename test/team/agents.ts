@@ -39,6 +39,8 @@ export const TEST_AGENT_TOOLS = [
   // Session organization's (docs/session-organization.md): offered only while a project has it on.
   "organize_sessions",
   "team_overview",
+  // Development coordination's (docs/development-coordination.md): offered only while a project coordinates its branches.
+  "development",
 ] as const;
 
 /** The environment variable a corroborated test agent's relay reads its session id from, as Claude Code's does. */

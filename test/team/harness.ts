@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
 import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
+import type { DeploymentsPage } from "../../src/deployment/page.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
@@ -77,6 +78,10 @@ export interface HarnessOptions {
   port?: number;
   /** The built page's folder, for a harness someone looks at. Without one there is no website, only the API. */
   webDir?: string;
+  /** Development coordination's outside, such as a simulated GitHub (test/development-rehearsal.ts). */
+  development?: NonNullable<Parameters<typeof composeEngine>[0]["development"]>;
+  /** The installation whose deployments the page shows. */
+  deployments?: DeploymentsPage;
 }
 
 /** How long a test agent works on a file. */
@@ -233,6 +238,7 @@ export class Harness {
     await new Promise<void>((r) => parts.server.close(() => r()));
     await parts.turns.turnChanges.settled().catch(() => {});
     await parts.teamBaselines.settled().catch(() => {});
+    await parts.development.close();
     parts.db.close();
   }
 
@@ -344,6 +350,7 @@ export class Harness {
       },
       // A wake-up waits while this computer is short of memory: a rehearsal's never is.
       freeMemoryMb: () => 64_000,
+      ...(this.options.development && { development: this.options.development }),
     });
     const port = this.options.port ?? (await freePort());
     const server = startServer({
@@ -356,6 +363,7 @@ export class Harness {
       port,
       workbenchKey: this.workbenchKey,
       instance: this.instance,
+      ...(this.options.deployments && { deployments: this.options.deployments }),
     });
     await once(server, "listening");
     const turns = watchTurns(parts);
