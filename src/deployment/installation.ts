@@ -3,7 +3,7 @@
 // carries a plan out calls them (src/deployment/carry.ts).
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { LOCK_FILE } from "./gate.ts";
 import type { Deployment, Version } from "./history.ts";
@@ -167,7 +167,8 @@ export class Installation {
    */
   async move(to: Version, cut: { at: number; other: string; keep: string } | null = null): Promise<void> {
     const lock = await this.git(["rev-parse", "--git-path", "index.lock"]).then(
-      (p) => join(this.folder, p.trim()),
+      // In a checkout that is a worktree of another one, Git says a whole path.
+      (p) => resolve(this.folder, p.trim()),
       () => null,
     );
     if (cut && lock) await this.released(lock, cut.at);

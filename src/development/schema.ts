@@ -31,8 +31,9 @@ export function developmentSchema(db: Db): void {
     ) WITHOUT ROWID;
 
     -- What a project's branches were last compared with, written with them: a result made on another commit is out of date.
+    -- chosen: the target that Settings named then. NULL: none, so it was found by itself.
     CREATE TABLE development_targets (
-      project TEXT PRIMARY KEY, ref TEXT NOT NULL, commit_id TEXT NOT NULL, seen_at INTEGER NOT NULL
+      project TEXT PRIMARY KEY, chosen TEXT, ref TEXT NOT NULL, commit_id TEXT NOT NULL, seen_at INTEGER NOT NULL
     ) WITHOUT ROWID;
 
     CREATE TABLE development_branches (

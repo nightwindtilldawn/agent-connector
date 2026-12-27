@@ -1,13 +1,14 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | random | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | random | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
 // it is about: results/rollback-foreign-before.json is the same with the code of 0ffcb62d. `meanwhile` kills nothing:
 // somebody else writes one of the files at every point the command passes, or while it asks the owner again
-// (results/rollback-meanwhile-before.json: the code of 499bbbe1). `random` kills at any moment,
+// (results/rollback-meanwhile-before.json: the code of 499bbbe1). `inside` is the same for the files of the checkpoints
+// and those the command prepares (results/rollback-inside-before.json: the code of 0b0401a4). `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts.
 // `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
@@ -16,6 +17,7 @@
 // experiment's own. No production folder is opened.
 import { execFileSync, fork } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { freemem } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
@@ -201,46 +203,140 @@ interface Crossed {
   point: string;
   file: string;
   state: string;
-  /** Whether what they wrote is there at the end, as they wrote it. */
+  /** Whether the checkpoint that the command made after the stop has what they wrote. Then it was tried, and asked about. */
+  aside: boolean;
+  /** Whether it was in the live file when the gate was opened for the approved version. Null: it never was opened for it. */
+  started: boolean | null;
+  /** Whether it is there at the end, as they wrote it. */
   kept: boolean;
-  /** Whether all of it is as before, but for theirs. As approved, but for theirs. */
+  /** Whether the version and the schema are those from before, the approved ones, or neither. */
   is: "before" | "approved" | "neither";
 }
 const ASKED = "the owner is asked again";
+const THEIRS = '{ "minutes": 10 }\n';
+/** Whether a file, the ledger or another, has what somebody else wrote. */
+function has(file: string): boolean {
+  if (!existsSync(file)) return false;
+  if (!file.endsWith(LEDGER)) return readFileSync(file, "utf8") === THEIRS;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare("SELECT 1 FROM agent_messages WHERE text = 'by hand'").get() !== undefined;
+  } finally {
+    db.close();
+  }
+}
+/** Which version and schema an application is at after a command: those from before it, the approved ones, or neither. */
+function which(a: App, kind: Kind, target: string): Crossed["is"] {
+  const now = generation(a, target);
+  const [back, there] = kind === "restoration" ? ["later", "one"] : ["one", "later"];
+  const at = (name: string) => now.at === name && now.schema === (name === "one" ? 1 : 2);
+  return at(back!) ? "before" : at(there!) ? "approved" : "neither";
+}
 /**
- * A command that runs to its end, and somebody else who writes one of its files at one point of it. Before the stop
- * something was recorded that the plan doesn't know, so it asks the owner once more, which can take any time.
+ * A command that runs to its end, and what somebody else does at one point of it. Before the stop something was recorded
+ * that the plan doesn't know, so a restoration asks the owner once more, which can take any time.
  */
+async function during(a: App, plan: string, point: string, act: () => void, seen: (here: string) => void = () => {}) {
+  const d = await carryOut(
+    {
+      ...a.carry,
+      approve: async (p, since) => {
+        if (since === null) a.named("Before the stop");
+        else if (point === ASKED) act();
+        return a.carry.approve(p, since);
+      },
+      at: (here) => {
+        seen(here);
+        if (here === point) act();
+      },
+    },
+    plan,
+  ).catch((error: Error) => ({ state: `stopped: ${error.message}` }));
+  return d.state;
+}
 async function crossed(kind: Kind, point: string, file: string): Promise<Crossed> {
   return lab(async (scope) => {
     const { a, plan, target } = await ready(scope, kind);
     const at = join(a.dataDir, file);
-    const theirs = '{ "minutes": 10 }\n';
-    const write = () => (file === LEDGER ? byHand(a) : writeFileSync(at, theirs));
-    const d = await carryOut(
-      {
-        ...a.carry,
-        approve: async (p, since) => {
-          if (since === null) a.named("Before the stop");
-          else if (point === ASKED) write();
-          return a.carry.approve(p, since);
-        },
-        at: (here) => void (here === point && write()),
-      },
+    let started: boolean | null = null;
+    const state = await during(
+      a,
       plan.id,
-    ).catch((error: Error) => ({ state: `stopped: ${error.message}` }));
-    const now = generation(a, target);
-    const kept = file === LEDGER ? a.messages().includes("by hand") : existsSync(at) && readFileSync(at, "utf8") === theirs;
-    const [back, there] = [kind === "restoration" ? "later" : "one", kind === "restoration" ? "one" : "later"];
-    const is = now.at === back && now.schema === (back === "one" ? 1 : 2) ? "before" : now.at === there && now.schema === (there === "one" ? 1 : 2) ? "approved" : "neither";
-    return { kind, point, file, state: d.state, kept, is };
+      point,
+      () => (file === LEDGER ? byHand(a) : writeFileSync(at, THEIRS)),
+      (here) => {
+        if (here === "start: the gate is open") started = has(at);
+      },
+    );
+    const run = a.history.list(1)[0]!;
+    const made = a.history.checkpoints().find((x) => x.id === run.checkpoint);
+    const aside = made !== undefined && has(join(made.folder, ...(file === LEDGER ? [LEDGER] : ["files", file])));
+    return { kind, point, file, state, aside, started, kept: has(at), is: which(a, kind, target) };
   });
 }
 
-/** Does jobs in programs of their own, eight at a time: each has an engine, a Git repository and a ledger. */
-async function pool<T>(jobs: readonly unknown[], at = 8): Promise<T[]> {
+const INSIDE = ["the ledger it put aside", "the ledger it prepared", "the ledger to go back to", "the setting to go back to"] as const;
+interface Inside {
+  kind: Kind;
+  point: string;
+  what: (typeof INSIDE)[number];
+  state: string;
+  /** Whether what they changed is in the live files at the end. */
+  arrived: boolean;
+  is: Crossed["is"];
+}
+/** The same, and what they write is a file of a checkpoint, or one that the command prepared. Null: it isn't there at that point. */
+async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<Inside | null> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, kind);
+    const earlier = (plan.body as PlanBody).checkpoint?.id;
+    const folder = (id: string | null | undefined) => a.history.checkpoints().find((x) => x.id === id)?.folder ?? "nowhere";
+    let done = false;
+    const state = await during(a, plan.id, point, () => {
+      const run = a.history.running()!;
+      const file = {
+        "the ledger it put aside": join(folder(run.checkpoint), LEDGER),
+        "the ledger it prepared": join(a.dataDir, "checkpoints", `${run.id}.work`, LEDGER),
+        "the ledger to go back to": join(folder(earlier), LEDGER),
+        "the setting to go back to": join(folder(earlier), "files", "session-limits.json"),
+      }[what];
+      if (!existsSync(file)) return;
+      done = true;
+      if (!file.endsWith(LEDGER)) return writeFileSync(file, THEIRS);
+      const db = new DatabaseSync(file);
+      db.exec("UPDATE agent_messages SET text = 'by hand'");
+      db.close();
+    });
+    if (!done) return null;
+    return { kind, point, what, state, arrived: has(join(a.dataDir, LEDGER)) || has(join(a.dataDir, "session-limits.json")), is: which(a, kind, target) };
+  });
+}
+
+const ends = (all: ReadonlyArray<{ state: string }>) => ({
+  ...Object.fromEntries(["done", "undone", "failed"].map((s) => [s, all.filter((o) => o.state === s).length])),
+  stopped: all.filter((o) => o.state.startsWith("stopped")).length,
+});
+const settledRight = (o: { state: string; is: Crossed["is"] }) =>
+  o.state === "done" ? o.is === "approved" : o.state === "undone" ? o.is === "before" : o.state.startsWith("stopped");
+/** A job for each of these files at each point of a command, from that point until the gate is opened, and while the owner is asked again. */
+async function between(from: string, of: (kind: Kind) => { do: string; files: readonly string[] }) {
+  const kinds = ["deployment", "restoration"] as const;
+  const points = await pool<{ passed: string[] }>(kinds.map((kind) => ({ do: "points", kind })));
+  return kinds.flatMap((kind, i) => {
+    const { passed } = points[i]!;
+    const { files, ...job } = of(kind);
+    // A deployment asks again only where its upgrade changes records, and the one here doesn't.
+    const at = [...passed.slice(passed.indexOf(from), passed.indexOf("start: the gate is open")), ...(kind === "restoration" ? [ASKED] : [])];
+    return at.flatMap((point) => files.map((file) => ({ ...job, kind, point, file })));
+  });
+}
+
+/** Does jobs in programs of their own, some at a time: each has an engine, a Git repository and a ledger. */
+async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
   const out: T[] = [];
   let next = 0;
+  // Each takes about 300 MB with its engines, and the computer has other work.
+  const at = Math.max(1, Math.min(most, Math.floor(freemem() / 2 ** 20 / 400)));
   await Promise.all(
     Array.from({ length: at }, async () => {
       for (let i = next++; i < jobs.length; i = next++) {
@@ -332,29 +428,38 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     };
   },
   meanwhile: async () => {
-    const kinds = ["deployment", "restoration"] as const;
-    const points = await pool<{ passed: string[] }>(kinds.map((kind) => ({ do: "points", kind })));
-    const jobs = kinds.flatMap((kind, i) => {
-      const passed = points[i]!.passed;
-      // From the stop until the version may write itself. A deployment asks again only where its upgrade changes records.
-      const from = passed.indexOf("stop: the engine has ended");
-      const between = passed.slice(from, passed.indexOf("start: the gate is open"));
-      const files = kind === "restoration" ? [LEDGER, "session-limits.json", "kept-records.db"] : [LEDGER, "kept-records.db"];
-      return [...between, ...(kind === "restoration" ? [ASKED] : [])].flatMap((point) => files.map((file) => ({ do: "crossed", kind, point, file })));
-    });
-    const all = await pool<Crossed>(jobs, 10);
+    const all = await pool<Crossed>(
+      await between("stop: the engine has ended", (kind) => ({ do: "crossed", files: kind === "restoration" ? [LEDGER, "session-limits.json", "kept-records.db"] : [LEDGER, "kept-records.db"] })),
+      10,
+    );
     const those = (which: (o: Crossed) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.file}: ${o.state.slice(0, 60)}`);
-    // Until the checkpoint is made, what is written is part of what is put aside, tried and asked about.
-    const early = (o: Crossed) => /^(stop|checkpoint: begun)/.test(o.point);
-    const lost = those((o) => !o.kept && !early(o));
-    const untried = those((o) => o.state === "done" && !early(o));
+    const lost = those((o) => !o.aside && !o.kept);
+    const untried = those((o) => !o.aside && o.started === true);
+    const late = all.filter((o) => !o.aside);
     return {
-      results: { cases: all.length, ...Object.fromEntries(["done", "undone", "failed"].map((s) => [s, all.filter((o) => o.state === s).length])), stopped: those((o) => o.state.startsWith("stopped")).length, lost: lost.length, each: all },
+      results: { cases: all.length, inTheCheckpoint: all.length - late.length, later: { of: late.length, ...ends(late) }, lost: lost.length, startedOnUntried: untried.length, each: all },
       verdicts: [
-        { what: "what somebody else wrote after the checkpoint is there at the end, wherever it came", held: !lost.length, measured: lost },
-        { what: "and no version is started on files that weren't what was put aside and tried", held: !untried.length, measured: untried },
-        { what: "what came before the checkpoint is in it", held: all.every((o) => !early(o) || o.kept || o.state === "done"), measured: those((o) => early(o) && !o.kept && o.state !== "done") },
-        { what: "it ends as approved, or puts everything back but theirs, or stops and says why", held: all.every((o) => (o.state === "done" ? o.is === "approved" : o.state === "undone" ? o.is === "before" : o.state.startsWith("stopped"))), measured: those((o) => o.state === "failed" || o.is === "neither") },
+        { what: "what somebody else wrote, and the checkpoint doesn't have, is there at the end", held: !lost.length, measured: lost },
+        { what: "and it is in no file that the gate is opened on for the approved version", held: !untried.length, measured: untried },
+        { what: "what the checkpoint has was tried and asked about: the command is done, or what they wrote is still there", held: all.every((o) => !o.aside || o.state === "done" || o.kept), measured: those((o) => o.aside && o.state !== "done" && !o.kept) },
+        { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
+      ],
+    };
+  },
+  inside: async () => {
+    const jobs = await between("checkpoint: done", (kind) => ({ do: "inside", files: kind === "restoration" ? INSIDE : INSIDE.slice(0, 1) }));
+    const all = (await pool<Inside | null>(jobs, 10)).filter((o) => o !== null);
+    const those = (which: (o: Inside) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.what}: ${o.state.slice(0, 60)}`);
+    const arrived = those((o) => o.arrived);
+    // Until the try begins. From then on the checkpoint's ledger isn't read any more by a command that goes on.
+    const before = (o: Inside) => o.what === "the ledger it put aside" && /^(checkpoint: done|upgrade: begun|stage: begun)$/.test(o.point);
+    const passed = those((o) => before(o) && o.state === "done");
+    return {
+      results: { cases: all.length, ...ends(all), arrived: arrived.length, triedOnAChangedOne: passed.length, each: all },
+      verdicts: [
+        { what: "nothing that somebody changed in a checkpoint or among what was prepared is put in place", held: !arrived.length, measured: arrived },
+        { what: "no version is tried on a checkpoint that somebody changed, and started then", held: !passed.length && all.some(before), measured: passed },
+        { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
       ],
     };
   },
@@ -681,10 +786,12 @@ if (process.argv[2] === "job") {
           ? await meddled(String(job.cut), job.file)
           : job.do === "crossed"
             ? await crossed(job.kind, job.point, job.file)
-            : await lab(async (scope) => {
-            const { a, plan } = await ready(scope, job.kind, job.rows);
-            return command(a, plan.id, null);
-          });
+            : job.do === "inside"
+              ? await inside(job.kind, job.point, job.file as Inside["what"])
+              : await lab(async (scope) => {
+                  const { a, plan } = await ready(scope, job.kind, job.rows);
+                  return command(a, plan.id, null);
+                });
   process.send?.(done, undefined, undefined, () => process.disconnect?.());
 } else {
   const asked = process.argv.slice(2);

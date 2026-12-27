@@ -30,7 +30,7 @@ timestamp of a loose object the project already has, instead of storing it a sec
 **3. Evidence is tied to exact commits.** Merging two fixed commits always gives the same answer, so that answer is kept by the pair and never goes
 stale. What goes stale is its use: a finding, an integration or a check counts only while the commits it names are still the current ones. That is
 compared where a result is used or shown, with what the last look found, whoever looked. Waiting for a pass to mark it outdated would show the old one meanwhile.
-What a look found, the target's commit included, is in the ledger, so the next engine knows it too. A result for a branch that Settings no longer name as the target is out of date at once, without a look.
+What a look found, the target's commit included, is in the ledger, so the next engine knows it too. Once Settings say something else of the target, also when they name none any more, no result counts before a look has found which branch that is.
 
 **4. An overlap is not a conflict.** *Overlap*: both sides touched something in common, and Git merges it. *Conflict*: Git's own merge
 of these two fails, and the paths and reasons are Git's. An overlap never interrupts anybody. Two branches are compared as each would be integrated, on the target as
@@ -82,7 +82,8 @@ cut leaves the gate closed. This version shows the words, which name the command
 - The gate keeps engines out, and no other program. While the owner is asked again, which can take any time, somebody can write the ledger or a settings file with another tool. So everything after the stop goes by the checkpoint made there: what is
   asked, what is tried and what is prepared. The live files it goes by (the ledger, `kept-records.db` and the settings that go back) are compared by their digests after every wait, before each is replaced, and right before the gate is opened. The installation is looked at too. Where one
   was written, everything is put back but theirs. Where the ledger is replaced already, it stops: once they have moved their file out of the data folder, the next command finishes.
-- What remains is the moment between the last comparison and the rename or the opening, a few milliseconds.
+- The same goes for what a run reads of a checkpoint and for what it prepares from one. The digests are those of the checkpoint's own list, or are taken before the version is tried. Each file is compared before and after it is used, after every wait, and before the first file is replaced.
+- What remains is the moment between the last comparison and the rename or the opening, a few milliseconds. And the packages that a version brings are installed while the engine still runs, and aren't compared again before they take their place.
 - A plan is for one installation, and only that one carries it out. The engine that answers afterwards must be of that installation: its command line says so, or else the record of its own start.
 - What is recorded between the plan and the stop would be lost too. After the stop nothing writes any more, so the loss is counted once more. If it is another one, the owner is asked again about exactly that. Without a yes, everything goes back to how it was.
 - A deployment whose checks fail afterwards stays as it is and offers the restoration, which needs its own approval. Nothing is ever restored by itself.

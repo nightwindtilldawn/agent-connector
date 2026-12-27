@@ -5,19 +5,21 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
 import * as gate from "../src/deployment/gate.ts";
 import { type PlanBody, planDeployment, planRestoration } from "../src/deployment/plan.ts";
-import { installed } from "./deployment-app.ts";
+import { application, installed } from "./deployment-app.ts";
+import { tempDir } from "./temp-dir.ts";
 
 const body = (p: { body: unknown }) => p.body as PlanBody;
 
 type App = ReturnType<typeof installed>;
 /** Carries a plan out in a program of its own that is killed at one point. */
-async function cut(a: App, plan: string, point: string) {
+async function cut(a: Omit<App, "versions">, plan: string, point: string) {
   const child = fork(join(import.meta.dirname, "deployment-cut.ts"), [a.folder, a.dataDir, plan, point], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   await new Promise((done) => child.once("exit", done));
   assert.ok(a.history.running(), "it was cut short");
@@ -123,13 +125,20 @@ test("a file somebody edited is never taken back, and one that was being written
 test("a Git that a killed command had started is waited for, and the lock of one that was ended is put aside", async (t) => {
   const a = installed(t);
   await a.host.start();
-  const lock = join(a.folder, ".git", "index.lock");
-  const left = () => readdirSync(join(a.folder, ".git")).filter((f) => f.startsWith("index.lock")).length;
-  for (const ends of [true, false]) {
-    await cut(a, (await planDeployment(a.history, a.ask, a.versions.two)).id, "code: begun");
-    writeFileSync(lock, "");
-    if (ends) setTimeout(() => rmSync(lock), 500);
-    assert.deepEqual([(await recover(a.carry))!.state, a.at(), left()], ["undone", a.versions.one, ends ? 0 : 1]);
+  // A checkout of its own, and one that is a worktree of another: its lock is elsewhere.
+  a.repo.git(["worktree", "add", "-q", "--detach", join(tempDir(a.scope, "ac-linked-"), "app"), a.versions.one]);
+  const linked = a.repo.git(["worktree", "list", "--porcelain"]).match(/^worktree (.*ac-linked-.*)$/m)![1]!;
+  const b = application(a.scope, a.repo, linked);
+  await b.host.start();
+  for (const app of [a, b]) {
+    const lock = resolve(app.folder, a.repo.git(["rev-parse", "--git-path", "index.lock"], app.folder));
+    const left = () => readdirSync(dirname(lock)).filter((f) => f.startsWith("index.lock")).length;
+    for (const ends of [true, false]) {
+      await cut(app, (await planDeployment(app.history, app.ask, a.versions.two)).id, "code: begun");
+      writeFileSync(lock, "");
+      if (ends) setTimeout(() => rmSync(lock), 500);
+      assert.deepEqual([(await recover(app.carry))!.state, app.at(), left()], ["undone", a.versions.one, ends ? 0 : 1]);
+    }
   }
 });
 
@@ -214,6 +223,62 @@ for (const file of ["ledger.db", "session-limits.json", "kept-records.db"] as co
     else assert.ok(readFileSync(at).equals(theirs));
     assert.ok(await a.host.running(), "and the version that was there runs again");
   });
+
+// Reported by the fifth independent review: what a run reads of a checkpoint, and what it prepared, can be written too.
+for (const [what, path] of [
+  ["the ledger that was prepared", (a: App) => join(a.dataDir, "checkpoints", `${a.history.running()!.id}.work`, "ledger.db")],
+  ["a settings file of the checkpoint it goes back to", (_: App, back: string) => join(back, "files", "session-limits.json")],
+] as const)
+  test(`a restoration doesn't put ${what} in place once somebody changed it`, async (t) => {
+    const a = installed(t);
+    await a.host.start();
+    a.write("before");
+    a.write("before too");
+    a.named("First name");
+    const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+    const [limits, back] = [join(a.dataDir, "session-limits.json"), a.history.checkpoints().find((x) => x.id === a.history.of(d.id)!.checkpoint)!];
+    writeFileSync(limits, '{ "minutes": 20 }\n');
+    const plan = await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] });
+    const { asked, carry } = slowly(
+      a,
+      () => a.named("Before the stop"),
+      () => {
+        const at = path(a, back.folder);
+        if (at.endsWith(".json")) return writeFileSync(at, '{ "minutes": 10 }\n');
+        const db = new DatabaseSync(at);
+        db.exec("DELETE FROM agent_messages WHERE id = 2");
+        db.close();
+      },
+    );
+    const r = await carryOut(carry, plan.id);
+    assert.deepEqual([r.state, asked.length], ["undone", 2]);
+    assert.match(r.detail!, /isn't what was put aside there\. Somebody else changed it/);
+    assert.deepEqual(
+      [a.at(), a.messages(), a.named(), readFileSync(limits, "utf8")],
+      [a.versions.two, ["before", "before too"], "Before the stop", '{ "minutes": 20 }\n'],
+    );
+  });
+
+test("a checkpoint that somebody changed isn't what a version is tried on", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  a.write("a");
+  const plan = await planDeployment(a.history, a.ask, small(a, 1));
+  const { asked, carry } = slowly(
+    a,
+    () => a.write("B"),
+    () => {},
+  );
+  const at = (point: string) => {
+    if (point !== "checkpoint: done") return;
+    const db = new DatabaseSync(join(a.history.checkpoints().find((x) => x.id === a.history.running()!.checkpoint)!.folder, "ledger.db"));
+    db.exec("UPDATE agent_messages SET text = lower(text)");
+    db.close();
+  };
+  const d = await carryOut({ ...carry, at }, plan.id);
+  assert.deepEqual([d.state, asked, a.at(), a.messages()], ["undone", [null], a.versions.one, ["a", "B"]]);
+  assert.match(d.detail!, /ledger\.db isn't what was put aside there/);
+});
 
 test("a version is started only on the ledger it was tried on, also where somebody writes while the owner is asked again", async (t) => {
   const a = installed(t);

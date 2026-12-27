@@ -17,6 +17,8 @@
 // the owner is asked about again, what is tried and what is prepared all come from there. The files that were there then
 // are known by their digests. They are compared after every wait, before each of them is replaced, and right before the
 // gate is opened. Where somebody wrote one since, that isn't what was approved: it is put back, or stopped, and theirs stays.
+// The same goes for the checkpoints and for what the run prepares from them: each file it reads there has a digest on
+// record from before it was tried or shown to the owner, and any other one ends the run.
 //
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -329,11 +331,25 @@ class Run {
     if (late) throw new Error(late);
     return found;
   }
-  /** Where this run's own checkpoint is: the files as they were after the stop. */
+  /** This run's own checkpoint: the files as they were after the stop. `has`: what those that are read have to be. */
   private present() {
     const { history } = this.c;
-    const { folder } = history.checkpoints().find((x) => x.id === history.of(this.id)!.checkpoint)!;
-    return { ledger: join(folder, LEDGER), files: join(folder, "files") };
+    const taken = history.checkpoints().find((x) => x.id === history.of(this.id)!.checkpoint)!;
+    const { ledger, files } = manifestOf(taken);
+    const at = { ledger: join(taken.folder, LEDGER), files: join(taken.folder, "files") };
+    return { ...at, has: { [at.ledger]: ledger.sha256, [join(at.files, KEPT)]: files[KEPT]?.sha256 ?? null } };
+  }
+  /** Each of these files, by its path, is exactly what is on record of it. */
+  private async exactly(files: Record<string, string | null>): Promise<void> {
+    for (const [path, sha] of Object.entries(files))
+      if ((existsSync(path) ? await shaOf(path) : null) !== sha) throw new Error(`${path} isn't what was put aside there. Somebody else changed it.`);
+  }
+  /** Works from these files. They have to be so before it and after it, or what came of it says nothing of them. */
+  private async from<T>(files: Record<string, string | null>, work: () => Promise<T>): Promise<T> {
+    await this.exactly(files);
+    const result = await work();
+    await this.exactly(files);
+    return result;
   }
   /** What the files this run goes by were after the stop, by their digests. Null: there was none. */
   private stopped(): Record<string, string | null> {
@@ -397,11 +413,17 @@ class Run {
     return schema === body.schema.now ? null : `The ledger has schema ${schema}, and this left it at ${body.schema.now}.`;
   }
 
+  /** The checkpoint a restoration goes back to. `has`: what those of its files that are read have to be. */
   private source() {
     const taken = this.c.history.checkpoints().find((x) => x.id === this.body.checkpoint?.id && x.digest === this.body.checkpoint.digest);
     if (!taken) throw new Error("The checkpoint of this plan isn't on record.");
-    return { folder: taken.folder, manifest: manifestOf(taken) };
+    const manifest = manifestOf(taken);
+    const at = { ledger: join(taken.folder, LEDGER), files: join(taken.folder, "files") };
+    const settings = Object.fromEntries(this.body.settings.map((name) => [name, manifest.files[name]?.sha256 ?? null]));
+    return { ...at, manifest, settings, has: { [at.ledger]: manifest.ledger.sha256 } };
   }
+  /** Where a file that is put in place comes from. */
+  private origin = (name: string) => (this.body.settings.includes(name) ? join(this.source().files, name) : join(this.work, name));
   private staged(): Staged {
     const staged = JSON.parse(readFileSync(join(this.work, STAGED), "utf8")) as Staged;
     if (digestOf(staged) !== this.steps("stage", "done")?.detail) throw new Error("What was prepared isn't what is on record.");
@@ -424,23 +446,27 @@ class Run {
    */
   private async stage(): Promise<Staged> {
     const { c, work } = this;
-    const { folder } = this.source();
+    const source = this.source();
     c.say("Preparing the ledger to go back to.");
     const present = this.present();
     const ledger = join(work, LEDGER);
     mkdirSync(work, { recursive: true });
     const kept = join(work, KEPT);
-    const made = await restoredLedger(join(folder, LEDGER), present.ledger, work, present.files);
-    const { check, upgrade } = await this.tried(ledger, kept);
-    const scope = { ...made.scope, ...upgradeScope(upgrade) };
-    await this.askAgain({ ...made, scope, upgrade, checks: withTry(this.body.checks, check), replaces: this.replaced() });
-    const settings = await digestsOf(join(folder, "files"), this.body.settings);
+    const made = await this.from({ ...source.has, ...present.has }, () => restoredLedger(source.ledger, present.ledger, work, present.files));
     for (const file of [ledger, kept]) if (existsSync(file)) sync(file);
-    const staged: Staged = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, rows: inspect(ledger).rows, settings };
+    const parts = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, settings: source.settings };
+    const { check, upgrade } = await this.from({ [ledger]: parts.ledger, [kept]: parts.kept }, () => this.tried(ledger, kept));
+    const staged: Staged = { ...parts, rows: inspect(ledger).rows };
     writeFileSync(join(work, STAGED), JSON.stringify(staged));
     sync(join(work, STAGED));
+    const scope = { ...made.scope, ...upgradeScope(upgrade) };
+    await this.askAgain({ ...made, scope, upgrade, checks: withTry(this.body.checks, check), replaces: this.replaced() });
+    await this.exactly(this.origins(staged));
     return staged;
   }
+  /** What is to be put in place, where it comes from. */
+  private origins = (staged: Staged) =>
+    Object.fromEntries(Object.entries({ ...placed(staged), [KEPT]: staged.kept }).map(([name, sha]) => [this.origin(name), sha]));
 
   /** The settings files that go, as they were after the stop. */
   private replaced(): Record<string, string | null> {
@@ -473,7 +499,7 @@ class Run {
     const { c, body } = this;
     c.say("Trying the upgrade on a copy of the ledger as it is now.");
     const present = this.present();
-    const { check, upgrade, emptied } = await this.tried(present.ledger, join(present.files, KEPT));
+    const { check, upgrade, emptied } = await this.from(present.has, () => this.tried(present.ledger, join(present.files, KEPT)));
     await this.askAgain({ upgrade, scope: upgradeScope(upgrade), checks: withTry(body.checks, check) });
     return emptied;
   }
@@ -489,7 +515,9 @@ class Run {
     // All of them first, while nothing is replaced yet. Then each once more before its turn.
     const foreign = await this.foreign();
     if (foreign) throw new Error(foreign);
-    for (const [name, sha] of Object.entries(placed(staged))) {
+    const [should, now] = [placed(staged), await this.now(Object.keys(placed(staged)))];
+    await this.exactly(Object.fromEntries(Object.keys(should).flatMap((name) => (now[name] === should[name] ? [] : [[this.origin(name), should[name]!]]))));
+    for (const [name, sha] of Object.entries(should)) {
       const to = join(dataDir, name);
       const there = (await this.now([name]))[name]!;
       if (there !== sha) {
@@ -501,7 +529,7 @@ class Run {
           mkdirSync(dirname(aside), { recursive: true });
           await (sha === null ? renamed(to, aside) : copyFileSync(to, aside));
         }
-        if (sha !== null) await put(setting ? join(this.source().folder, "files", name) : join(this.work, name), to, sha);
+        if (sha !== null) await put(this.origin(name), to, sha);
       }
       this.c.at?.(`data: ${name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting"} is replaced`);
     }
@@ -676,7 +704,7 @@ async function put(from: string, to: string, sha: string): Promise<void> {
   const next = `${to}.next`;
   copyFileSync(from, next);
   sync(next);
-  if ((await shaOf(next)) !== sha) throw new Error("A file wasn't copied whole.");
+  if ((await shaOf(next)) !== sha) throw new Error(`${from} isn't what was put aside there, or wasn't copied whole.`);
   await renamed(next, to);
 }
 async function renamed(from: string, to: string): Promise<void> {

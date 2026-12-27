@@ -58,6 +58,8 @@ server.listen(0, "127.0.0.1", () => {
   writeFileSync(join(data, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port, pid: process.pid, instance, folder }));
 });
 void db;
+// Whoever started it may have been killed, and then nobody ends it.
+setTimeout(() => process.exit(), 15 * 60_000).unref();
 `;
 /** The files of a version. */
 export const version = (schema: number, more: Files = {}): Files => ({

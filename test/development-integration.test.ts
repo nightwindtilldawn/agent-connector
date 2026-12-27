@@ -339,26 +339,45 @@ test("a look by anybody while a check runs, or after it, takes the result back b
   assert.equal(development.summaries()[0]!.integration, null);
 });
 
-test("a result for the former target is out of date as soon as Settings name another one, also after a restart", async (t) => {
+test("once Settings say something else of the target, no result counts before a look has found it, also after a restart", async (t) => {
   const w = await world(t);
   await w.finished("one", { "one.txt": "1\n" });
   w.repo.branch("release", null);
-  const { id, state } = await w.integrate();
-  assert.equal(state, "passed");
-  const name = (target: string | null) => {
+  const choose = (target: string | null) => {
     const { project: _, revision, ...settings } = w.projects.of(w.repo.path);
     w.projects.save(w.repo.path, { ...settings, target }, revision);
   };
-  name("release");
-  const next = w.restart();
-  for (const { integrations } of [w, next]) assert.equal(integrations.view(id)!.stale, "main isn't the target any more", "before any look");
-  await next.look();
-  assert.deepEqual([next.integrations.view(id)!.stale, next.branches.view(w.repo.path).target?.ref], ["main isn't the target any more", "release"]);
+  const first = await w.integrate();
+  assert.deepEqual([first.target.ref, first.state, first.stale], ["main", "passed", null]);
+  /** Nothing counts, in this engine and in one that starts now, and nothing is settled either. Then one looks. */
+  const then = async (id: string, stale: string | null) => {
+    const next = w.restart();
+    next.integrations.refresh(w.repo.path);
+    for (const { integrations, development } of [w, next]) {
+      assert.match(integrations.view(id)!.stale!, /^another target was chosen/);
+      assert.equal(development.summaries()[0]!.integration, null);
+    }
+    await next.look();
+    assert.equal(w.integrations.view(id)!.stale, stale);
+  };
+  // Named, and it is the same branch as before.
+  choose("main");
+  await then(first.id, null);
   // The other one is at the same commit. A result is for the branch it is to go into, and not for its commit alone.
+  choose("release");
+  await then(first.id, "the target is release now");
+  choose("main");
+  await w.look();
   const again = await w.integrate();
-  assert.deepEqual([again.target.ref, again.state, again.stale], ["release", "passed", null]);
-  name(null);
-  assert.equal(w.integrations.view(again.id)!.stale, "release isn't the target any more");
+  assert.deepEqual([again.target.ref, again.state, again.stale], ["main", "passed", null]);
+  // Nothing is named, and what is found by itself is another branch than it was: the repository has a remote one by now.
+  w.repo.git(["update-ref", "refs/remotes/origin/main", w.repo.head("main")]);
+  w.repo.commit({ "ahead.txt": "x\n" }, "Main is ahead");
+  await w.look();
+  const ahead = await w.integrate();
+  assert.deepEqual([ahead.state, ahead.stale], ["passed", null]);
+  choose(null);
+  await then(ahead.id, "the target is origin/main now");
 });
 
 test("a check that passed on a tree isn't run on that tree again", async (t) => {

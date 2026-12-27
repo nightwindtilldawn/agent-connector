@@ -325,7 +325,7 @@ export class IntegrationManager {
     inputs: ReadonlyArray<Pick<IntegrationInput, "ref" | "commit" | "complete">>,
     key: string,
   ): string | null {
-    if (!this.deps.branches.aims(project, target.ref)) return `${target.ref} isn't the target any more`;
+    if (this.deps.branches.retargeted(project)) return "another target was chosen, and the branches haven't been compared with it yet";
     const seen = this.deps.branches.lastTarget(project);
     if (seen && seen.ref !== target.ref) return `the target is ${seen.ref} now`;
     if (seen && seen.commit !== target.commit) return `${target.ref} moved on`;
@@ -583,6 +583,8 @@ export class IntegrationManager {
 
   /** After a look: what no longer matches it is stale, and one that is running on it is stopped. */
   refresh(project: string): void {
+    // Which branch the target is now, only a look can say. Until then nothing counts (outdated), and nothing is settled.
+    if (this.deps.branches.retargeted(project)) return;
     const open = this.db.prepare("SELECT * FROM development_integrations WHERE project = ? AND stale IS NULL ORDER BY at").all(project) as unknown as Row[];
     const waiting = this.resolutions(project).filter((r) => r.state === "proposed" || r.state === "approved");
     if (!open.length && !waiting.length) return;

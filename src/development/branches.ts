@@ -37,8 +37,9 @@ const MOST_CHECKOUTS = 40;
 /** A session's folder says where it works for this long after its last record. */
 const AT_WORK_MS = DAY;
 const PATHS_SHOWN = 20;
+/** The branch everything is compared with. `chosen`: what Settings said when it was looked for. Null: nothing. */
+type Target = Head & { chosen: string | null };
 const TARGETS = ["refs/remotes/origin/main", "refs/heads/main", "refs/heads/master"];
-const short = (name: string) => name.replace(/^refs\/(heads|remotes)\//, "");
 /** Merges nobody asked about for this long are forgotten: they can be made again. */
 const MERGES_KEPT_MS = 14 * DAY;
 
@@ -143,25 +144,24 @@ export class Branches {
   }
 
   /** The branch everything is compared with, as it is now. */
-  async target(project: string): Promise<Head> {
+  async target(project: string): Promise<Target> {
     const { target } = this.deps.projects.of(project);
     for (const name of target ? [`refs/heads/${target}`, `refs/remotes/${target}`] : TARGETS) {
       const found = await this.deps.source(project).commit(name);
-      if (found) return { ...found, ref: short(name) };
+      if (found) return { ...found, chosen: target, ref: name.replace(/^refs\/(heads|remotes)\//, "") };
     }
     throw new DevelopmentError("unknown", target ? `The project has no branch ${target}.` : "The project has no origin/main, main or master.");
-  }
-
-  /** Whether the project's settings, as they are now, still let this be its target. The next look says which it is. */
-  aims(project: string, ref: string): boolean {
-    const { target } = this.deps.projects.of(project);
-    return target ? ref === target : TARGETS.some((name) => short(name) === ref);
   }
 
   /** What the last look compared with, whichever engine it was. Null: there was none. */
   lastTarget(project: string): Pick<Head, "ref" | "commit"> | null {
     const row = this.db.prepare("SELECT ref, commit_id FROM development_targets WHERE project = ?").get(project);
     return row ? { ref: String(row.ref), commit: String(row.commit_id) } : null;
+  }
+  /** Whether Settings say something else of the target than when it was last looked for. Which branch it is, the next look says. */
+  retargeted(project: string): boolean {
+    const row = this.db.prepare("SELECT chosen FROM development_targets WHERE project = ?").get(project);
+    return row !== undefined && row.chosen !== this.deps.projects.of(project).target;
   }
 
   /** One look at a project. A call while one is running gets that one's answer. */
@@ -413,7 +413,7 @@ export class Branches {
 
   private record(
     project: string,
-    target: Head,
+    target: Target,
     known: ReadonlyMap<string, BranchRow>,
     seen: readonly Seen[],
     merged: ReadonlySet<string>,
@@ -423,10 +423,10 @@ export class Branches {
   ) {
     return writeTransaction(this.db, () => {
       const last = this.lastTarget(project);
-      let changed = last?.ref !== target.ref || last.commit !== target.commit;
+      let changed = last?.ref !== target.ref || last.commit !== target.commit || this.retargeted(project);
       this.db
-        .prepare("INSERT OR REPLACE INTO development_targets (project, ref, commit_id, seen_at) VALUES (?, ?, ?, ?)")
-        .run(project, target.ref, target.commit, now);
+        .prepare("INSERT OR REPLACE INTO development_targets (project, chosen, ref, commit_id, seen_at) VALUES (?, ?, ?, ?, ?)")
+        .run(project, target.chosen, target.ref, target.commit, now);
       const before = new Map(this.rows(project).map((r) => [r.ref, r]));
       const put = this.db.prepare(
         `INSERT INTO development_branches (id, project, ref, checkout, session, source, task, pull, needs, state, completed, commit_id, tree, base, files, work, committed_at, changed_at, seen_at)
