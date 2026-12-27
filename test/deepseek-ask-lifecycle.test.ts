@@ -45,7 +45,7 @@ function setup(t: TestContext) {
   function scan() {
     const requests = new Requests();
     const reader = new DeepSeekAsks(dir, requests, now);
-    const tick = () => reader.tick(now());
+    const tick = (passStarted = now()) => reader.tick(passStarted);
     tick();
     return { requests, tick };
   }
@@ -66,6 +66,47 @@ function readonlyCard(requests: Requests, state: string) {
   assert.match(requests.decide(cards[0].id, decision)!, /no longer waiting/);
   assert.ok(!("input" in cards[0]));
 }
+
+test("a fresh host check-in during a scan keeps the original approval and cannot authorize a future request", async (t) => {
+  const f = setup(t);
+  const { host, ask } = f.start();
+  const { result } = ask("approval");
+  const { tick, requests } = f.scan();
+  const card = requests.list()[0].id;
+  const start = f.time.now;
+  f.time.now++;
+  host.tick();
+  tick(start);
+  assert.equal(requests.list()[0]?.id, card);
+  const current = readFileSync(f.check, "utf8");
+  writeFileSync(f.check, JSON.stringify({ ...JSON.parse(current), at: f.time.now + 1 }));
+  assert.ok(requests.decide(card, { kind: "allow" }));
+  assert.equal(f.answered(), false);
+  writeFileSync(f.check, current);
+  assert.equal(requests.decide(card, { kind: "allow" }), undefined);
+  host.tick();
+  assert.equal(await result, "allowed-once");
+});
+
+test("an interrupted plugin check-in preserves the card only while its last proof is fresh and never authorizes an answer", (t) => {
+  const f = setup(t);
+  const { host, ask } = f.start();
+  ask();
+  const { tick, requests } = f.scan();
+  const card = requests.list()[0].id;
+  writeFileSync(f.check, "{");
+  tick();
+  assert.equal(requests.list()[0]?.id, card);
+  assert.ok(requests.decide(card, decision));
+  assert.equal(f.answered(), false);
+  host.tick();
+  tick();
+  assert.equal(requests.list()[0]?.id, card);
+  writeFileSync(f.check, "{");
+  f.time.now += CHECK_IN_LIFETIME_MS;
+  tick();
+  readonlyCard(requests, "uncertain");
+});
 
 test("a silent host cannot take a stale decision. A genuine long wait recovers even after scanner restart", async (t) => {
   const f = setup(t);

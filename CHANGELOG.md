@@ -999,7 +999,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - A failed acceptance check now holds automatic Team completion even after reviewer approval. Workers can submit a corrected proposal for fresh review. Owners see the checks and reviewer summary before deciding.
 - **Stop in Claude Code** checks that the same outer turn and session are still running after the plugin takes
   the request. It leaves a replacement turn alone, including when its start and the click share a timestamp.
-  Reload the Claude Code plugin to pick up the fix.
+  Reload the Claude Code plugin to pick up the fix and report long-running submissions. An older plugin cannot confirm which prompt is still active after the delivery deadline.
 - **Message delivery** no longer stays queued indefinitely on a receipt alone. An unconfirmed handoff becomes
   uncertain after an hour, with ten extra minutes for plugin channels. Confirmed active waits can continue.
   Connector checks for late evidence for up to 24 hours from that transition and never resends automatically.
