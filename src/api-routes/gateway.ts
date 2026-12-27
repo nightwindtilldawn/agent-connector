@@ -147,6 +147,7 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
   };
   return {
     forward,
+    current: check,
     meter,
     stop,
     snapshot: () => ({ id, reserved, stopAt, estimate, at, held, pending, requests: attempts.size, stopped, unreliable }),

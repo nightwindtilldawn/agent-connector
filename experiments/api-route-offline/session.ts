@@ -70,6 +70,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
       ...route,
       workbench: { desktopOnly: true },
       billing: {
+        requestMetered: true,
         meter,
         verify(key, id) {
           if (key !== session || prompt || !eligible()) return { source: "unknown" };
@@ -118,7 +119,7 @@ export function offlineSession(db: Db, version: string, account: string, owner: 
     });
   async function request(attempt: string) {
     if (!prompt) return false;
-    return loopbackRequest(prompt, attempt, transport);
+    return loopbackRequest(billing.requests, prompt, attempt, transport);
   }
   function expire() {
     if (approval && (Date.now() >= approval.expires || !eligible() || prompt?.snapshot().stopped)) {

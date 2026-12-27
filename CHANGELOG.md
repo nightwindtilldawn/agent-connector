@@ -36,6 +36,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.
+  Concurrent requests share synchronized commits. Restarting preserves outstanding amounts, and repeated
+  attempts and usage reports do not count twice. Live API billing remains disabled.
+
 - **The Team conversation is easier to read, and a run's turns are easier to follow.** Three parts of the room:
   - **Agent turns.** Run status says "1 / 30 used" and "29 left". An info button explains what counts: your messages use no turn, and a wake-up that waits has used none yet. **Edit limit** opens a dialog with steps, +10, +30, +50 and +100, and what would be left. It follows the run while it is open, and a save that fails keeps your number. For the last three turns, and at the limit, the page says that agent messages and wake-ups are held. Who may change the limit and how turns are counted are as before.
   - **Background tasks.** When something Claude Code ran in the background ends, the conversation shows one closed line, such as "Background task completed · Wait for main's tests", instead of the client's markup as somebody's message. It opens to the exit code and the raw notification. Only the client's own marker makes such a line, so the same text pasted into a message stays in that message. What can't be read is an "update", and never a success.

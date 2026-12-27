@@ -221,6 +221,10 @@ test("Billing.guard holds one parent reservation, records the evidence and never
   assert.equal(await s.decide(approval!, true), true);
   assert.equal(await s.decide(approval!, true), false);
   assert.equal(f.calls(), 2);
+  const requests = new Billing(f.db).requests.snapshot(start.id);
+  assert.equal(requests.requests, 2);
+  assert.equal(requests.reported, 4);
+  assert.equal(requests.pending, 0);
   t.mock.timers.tick(1000);
   await setImmediate();
   assert.equal(f.db.prepare("SELECT estimate FROM billing_tasks").get()!.estimate, 4);
