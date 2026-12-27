@@ -15,8 +15,13 @@ import { tempDir } from "./temp-dir.ts";
 
 const migrations = (n: number) => `export const MIGRATIONS = [
 ${[
-  "CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT NOT NULL); CREATE TABLE sessions (key TEXT PRIMARY KEY, title TEXT) WITHOUT ROWID",
-  "ALTER TABLE agent_messages ADD COLUMN state TEXT NOT NULL DEFAULT 'sent'; CREATE TABLE work_tasks (id TEXT PRIMARY KEY, title TEXT)",
+  `CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued');
+   CREATE TABLE sessions (key TEXT PRIMARY KEY, title TEXT) WITHOUT ROWID;
+   CREATE TABLE workstreams (id TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+   CREATE TABLE agent_pair_approvals (session_a TEXT, session_b TEXT, PRIMARY KEY (session_a, session_b));
+   CREATE TRIGGER approvals_kept BEFORE DELETE ON agent_pair_approvals BEGIN SELECT RAISE(ABORT, 'Not like this.'); END;
+   CREATE TABLE operation_steps (operation TEXT, use TEXT, step TEXT, request TEXT, UNIQUE (operation, use, step))`,
+  "ALTER TABLE agent_messages ADD COLUMN receipt TEXT; CREATE TABLE work_tasks (id TEXT PRIMARY KEY, title TEXT)",
   "CREATE TABLE team_runs (id TEXT PRIMARY KEY)",
 ]
   .slice(0, n)
@@ -134,6 +139,7 @@ export function installed(t: { after(fn: () => void): void }) {
   mkdirSync(join(folder, "node_modules"), { recursive: true });
   writeFileSync(join(folder, "node_modules", "which.txt"), "one");
   writeFileSync(join(dataDir, "messaging-policy.json"), '{ "enabled": false }\n');
+  writeFileSync(join(dataDir, "session-limits.json"), '{ "minutes": 30 }\n');
   writeFileSync(join(dataDir, "agent-key"), "k".repeat(48));
   mkdirSync(join(dataDir, "claude-channel"));
   writeFileSync(join(dataDir, "claude-channel", "app.json"), "{}\n");
@@ -158,7 +164,7 @@ export function installed(t: { after(fn: () => void): void }) {
   const said: string[] = [];
   let request = 0;
   const carry: Carry = {
-    ...{ dataDir, history, host, say: (text) => void said.push(text) },
+    ...{ dataDir, history, host, say: (text) => void said.push(text), settle: "node run.ts recover" },
     approve: async (plan: Plan) => ({ kind: "approved", request: `r${process.pid}-${++request}`, digest: plan.digest, at: Date.now() }),
     install: async (into) => {
       mkdirSync(join(into, "node_modules"), { recursive: true });
@@ -169,6 +175,12 @@ export function installed(t: { after(fn: () => void): void }) {
     ...{ scope, repo, folder, dataDir, versions, host, history, ledger, carry, said },
     ask: { dataDir, folder, by: { kind: "session", session: "claude:deployer" }, start: "engine" } as const,
     write: (text: string) => ledger((db) => db.prepare("INSERT INTO agent_messages (text) VALUES (?)").run(text)),
+    /** What is in a workstream's name: content, which a restoration brings back. */
+    named: (name?: string) =>
+      ledger((db) => {
+        if (name) db.prepare("INSERT INTO workstreams VALUES ('w', ?) ON CONFLICT DO UPDATE SET name = excluded.name").run(name);
+        return db.prepare("SELECT name FROM workstreams").get()?.name ?? null;
+      }),
     messages: () => ledger((db) => (db.prepare("SELECT text FROM agent_messages ORDER BY id").all() as Array<{ text: string }>).map((r) => r.text)),
     schema: () => ledger((db) => Number(db.prepare("PRAGMA user_version").get()!.user_version)),
     packages: () => (existsSync(join(folder, "node_modules", "which.txt")) ? readFileSync(join(folder, "node_modules", "which.txt"), "utf8") : null),

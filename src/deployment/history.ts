@@ -120,7 +120,7 @@ const SCHEMA = `
     n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('first', 'deployment', 'restoration', 'outside')),
     state TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed', 'undone', 'seen')), folder TEXT NOT NULL,
     was TEXT NOT NULL, becomes TEXT NOT NULL, by TEXT NOT NULL, authorization TEXT NOT NULL, pulls TEXT NOT NULL DEFAULT '[]',
-    checkpoint TEXT REFERENCES checkpoints(id), restores TEXT, plan TEXT REFERENCES plans(id), request TEXT UNIQUE,
+    checkpoint TEXT REFERENCES checkpoints(id), restores TEXT, plan TEXT REFERENCES plans(id), request TEXT,
     checks_before TEXT NOT NULL DEFAULT '[]', checks_after TEXT NOT NULL DEFAULT '[]',
     started_at INTEGER NOT NULL, down_from INTEGER, down_to INTEGER, ended_at INTEGER, detail TEXT,
     CHECK ((state = 'running') = (ended_at IS NULL)),
@@ -135,6 +135,11 @@ const SCHEMA = `
   ) WITHOUT ROWID;
   CREATE TRIGGER steps_fixed BEFORE UPDATE ON steps BEGIN SELECT RAISE(ABORT, 'A recorded step never changes.'); END;
   CREATE TRIGGER steps_kept BEFORE DELETE ON steps BEGIN SELECT RAISE(ABORT, 'A recorded step is kept.'); END;
+  CREATE TABLE approvals ( -- each is used once, also where the ledger it was given in is replaced by an earlier one
+    request TEXT PRIMARY KEY, deployment TEXT NOT NULL REFERENCES deployments(id), plan TEXT NOT NULL REFERENCES plans(id), at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TRIGGER approvals_fixed BEFORE UPDATE ON approvals BEGIN SELECT RAISE(ABORT, 'A used approval never changes.'); END;
+  CREATE TRIGGER approvals_kept BEFORE DELETE ON approvals BEGIN SELECT RAISE(ABORT, 'A used approval is kept.'); END;
   CREATE TABLE statements ( -- what the owner said afterwards of one nobody recorded
     deployment TEXT NOT NULL REFERENCES deployments(id), at INTEGER NOT NULL, by TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (deployment, at)
   ) WITHOUT ROWID;
@@ -269,10 +274,26 @@ export class DeploymentHistory {
   ): Deployment {
     return this.write(() => {
       if (this.running()) throw new Error("Another deployment isn't finished. Settle that one first.");
-      if (this.db.prepare("SELECT 1 FROM deployments WHERE request = ?").get(authorization.request)) throw new Error("This approval was used already.");
-      if (authorization.digest !== plan.digest) throw new Error("The approval is of another plan.");
-      return this.insert({ ...about, kind: plan.kind, state: "running", by: plan.by, authorization, plan: plan.id, startedAt: this.clock(), endedAt: null });
+      const begun = this.insert({
+        ...{ ...about, kind: plan.kind, state: "running", by: plan.by, authorization, plan: plan.id, startedAt: this.clock(), endedAt: null },
+      });
+      this.use(begun.id, plan, authorization);
+      return begun;
     });
+  }
+  /** The owner was asked a second time, because more had changed: from here on it is that plan that is carried out. */
+  approved(deployment: string, plan: Plan, authorization: Extract<Authorization, { kind: "approved" }>): void {
+    this.write(() => {
+      this.use(deployment, plan, authorization);
+      this.db
+        .prepare("UPDATE deployments SET plan = ?, request = ?, authorization = ? WHERE id = ? AND state = 'running'")
+        .run(plan.id, authorization.request, json(authorization), deployment);
+    });
+  }
+  private use(deployment: string, plan: Plan, { request, digest }: Extract<Authorization, { kind: "approved" }>): void {
+    if (digest !== plan.digest) throw new Error("The approval is of another plan.");
+    if (this.db.prepare("SELECT 1 FROM approvals WHERE request = ?").get(request)) throw new Error("This approval was used already.");
+    this.db.prepare("INSERT INTO approvals (request, deployment, plan, at) VALUES (?, ?, ?, ?)").run(request, deployment, plan.id, this.clock());
   }
   step(deployment: string, step: string, state: "begun" | "done" | "failed", detail: string | null = null): void {
     this.write(() => {

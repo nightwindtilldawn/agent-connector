@@ -11,9 +11,9 @@ import type { Checkpoint, Version } from "./history.ts";
 
 export const LEDGER = "ledger.db";
 const MANIFEST = "manifest.json";
+export const isKey = (name: string) => ["agent-key", "workbench-key", "browser-session-generation"].includes(name);
 /** Settings an engine reads, by their form, and its keys. `server.json` only describes the engine that runs. */
-export const isSetting = (name: string) =>
-  (/\.json$/.test(name) && name !== "server.json") || ["agent-key", "workbench-key", "browser-session-generation"].includes(name);
+export const isSetting = (name: string) => (/\.json$/.test(name) && name !== "server.json") || isKey(name);
 /** Folders kept with them: the clients' helpers, and the app's own window settings without its caches. */
 const FOLDERS = ["antigravity-channel", "claude-channel", "deepseek-channel", "deepseek-plugin", "app"];
 const CACHE = /Cache$|^lockfile$|^Singleton|^Crashpad$|^(Local|Session) Storage$.*LOCK$/i;
@@ -105,11 +105,11 @@ export function kept(dataDir: string): string[] {
   return out.map((f) => f.replaceAll("\\", "/")).sort();
 }
 
-/** Room for what a run writes: a checkpoint, and a second copy of the ledger. Null when there is enough, else what is missing. */
+/** Room for what a run writes: a checkpoint, the ledger that is prepared, and the copy that takes its place. Null when there is enough, else what is missing. */
 export function room(dataDir: string): string | null {
   const size = (f: string) => (existsSync(join(dataDir, f)) ? statSync(join(dataDir, f)).size : 0);
   const files = kept(dataDir).reduce((n, f) => n + size(f), 0);
-  const need = 3 * (size(LEDGER) + size(`${LEDGER}-wal`)) + 2 * files + 200 * 1024 * 1024;
+  const need = 4 * (size(LEDGER) + size(`${LEDGER}-wal`)) + 2 * files + 200 * 1024 * 1024;
   const { bavail, bsize } = statfsSync(dataDir);
   const free = bavail * bsize;
   return free >= need ? null : `${Math.ceil((need - free) / 1024 / 1024)} MB more free space is needed on the data folder's drive.`;

@@ -4,6 +4,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCK_FILE } from "./gate.ts";
 import type { Deployment, Version } from "./history.ts";
 
 const GIT_MS = 120_000;
@@ -65,6 +66,8 @@ export class Installation {
     const all = [...(text ?? "").matchAll(/^\s+version: (\d+),/gm)].map((m) => Number(m[1]));
     return all.length ? Math.max(...all) : null;
   }
+  /** Whether a version takes the lock of its data folder before it opens the ledger (src/deployment/gate.ts). */
+  locks = async (commit: string) => ((await this.ask(["show", `${commit}:src/main.ts`])) ?? "").includes(LOCK_FILE);
   contains = (commit: string, other: string) =>
     this.git(["merge-base", "--is-ancestor", other, commit]).then(
       () => true,
@@ -135,9 +138,10 @@ export class Installation {
   }
   /** Undoes that, from whatever point it reached. */
   restorePackages(prepared: string, aside: string): void {
-    const [here, was] = [join(this.folder, MODULES), join(aside, MODULES)];
+    const [here, was, next] = [join(this.folder, MODULES), join(aside, MODULES), join(prepared, MODULES)];
     if (!existsSync(was)) return;
-    if (existsSync(here)) renameSync(here, join(prepared, MODULES));
+    // Both there: somebody installed packages into the gap. Theirs are put aside, not removed.
+    if (existsSync(here)) renameSync(here, existsSync(next) ? join(aside, `${MODULES}.found-${Date.now()}`) : next);
     renameSync(was, here);
   }
   runtime(): { node: string; electron: string | null; packages: string | null } {

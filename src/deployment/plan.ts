@@ -7,21 +7,11 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { DatabaseSync } from "node:sqlite";
-import { copyLedger, inspect, isSetting, LEDGER, LEFT_OUT, manifestOf, quote, room, schemaOf, shaOf, tablesOf, verifyCheckpoint } from "./checkpoint.ts";
+import { copyLedger, inspect, isKey, isSetting, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, shaOf, verifyCheckpoint } from "./checkpoint.ts";
 import type { By, Check, Checkpoint, Deployment, DeploymentHistory, Plan, Version } from "./history.ts";
 import { Installation } from "./installation.ts";
+import { fingerprint, kindOf, type Lost, lostBetween, reconcile } from "./reconcile.ts";
 
-/** What the ledger has now that the checkpoint's doesn't, for one kind of record. */
-export interface Lost {
-  what: string;
-  /** Rows made since, rows changed since (which would be as they were), and rows deleted since (which would be back). */
-  added: number;
-  changed: number;
-  removed: number;
-  /** Whether the engine reads it again by itself, from the agents' own files or from Git. */
-  again: boolean;
-}
 export interface PlanBody extends Record<string, unknown> {
   folder: string;
   from: Version;
@@ -37,7 +27,11 @@ export interface PlanBody extends Record<string, unknown> {
   schema: { now: number | null; after: number | null };
   packages: boolean;
   lost: Lost[];
-  /** Settings files that would be as they were at the checkpoint. */
+  /** Records that don't go back, by kind, and how many of the checkpoint's are made what they are now. */
+  stays: Record<string, number>;
+  /** A digest by kind of everything that could be lost. What is approved is losing exactly this. */
+  scope: Record<string, string>;
+  /** Settings files that go back too, because that was asked for. The others stay as they are. */
   settings: string[];
   checks: Check[];
   blockers: string[];
@@ -45,63 +39,17 @@ export interface PlanBody extends Record<string, unknown> {
   start: "app" | "engine";
 }
 
-/** The owner's words for the ledger's tables, by how they begin. The first that fits counts. */
-const KINDS: ReadonlyArray<readonly [RegExp, string, boolean]> = [
-  [/^(files|sessions|events|turn_|session_tool|plan_reports|run_plans)/, "Sessions, turns and usage", true],
-  [/^development_/, "Branches and checks", true],
-  [/^(agent_messages|message_|exchange|messaging_|contact|reply_|relay_)/, "Messages between agents", false],
-  [/^(work_|task_)/, "Tasks, claims and reviews", false],
-  [/^team_/, "Team runs", false],
-  [/^knowledge_/, "Shared Memory", false],
-  [/^(workstream|session_workstream|session_organ|session_place)/, "Workstreams", false],
-  [/^billing_/, "Billing records", false],
-  [/^operation_/, "Approvals of operations", false],
-  [/^audit_log/, "Audit record", false],
-];
-const kindOf = (table: string) => KINDS.find(([begins]) => begins.test(table)) ?? ([/./, "Settings, permissions and other records", false] as const);
-
-/** What a ledger has that an earlier copy of it doesn't, counted by primary key. Both are only read. */
-export function lostBetween(now: string, earlier: string): Lost[] {
-  const db = new DatabaseSync(now, { readOnly: true });
-  try {
-    db.prepare("ATTACH DATABASE ? AS was").run(earlier);
-    // One moment of it, though the engine may go on writing.
-    db.exec("BEGIN");
-    const before = new Set(tablesOf(db, "was"));
-    const after = tablesOf(db);
-    const count = (sql: string) => Number(db.prepare(sql).get()?.n);
-    const by = new Map<string, Lost>();
-    for (const table of new Set([...after, ...before])) {
-      const t = quote(table);
-      const [, what, again] = kindOf(table);
-      const l = by.get(what) ?? { what, added: 0, changed: 0, removed: 0, again };
-      by.set(what, l);
-      if (!before.has(table)) l.added += count(`SELECT count(*) AS n FROM main.${t}`);
-      else if (!after.includes(table)) l.removed += count(`SELECT count(*) AS n FROM was.${t}`);
-      else {
-        const columns = (schema: string) =>
-          db.prepare(`SELECT name, pk FROM pragma_table_info(?, ?) ORDER BY pk`).all(table, schema) as Array<{ name: string; pk: number }>;
-        const [mine, theirs] = [columns("main"), columns("was")];
-        const keys = mine.filter((c) => Number(c.pk)).map((c) => quote(c.name));
-        const key = keys.length ? keys : ["rowid"];
-        const same = key.map((k) => `a.${k} = b.${k}`).join(" AND ");
-        const shared = mine.filter((c) => !Number(c.pk) && theirs.some((x) => x.name === c.name)).map((c) => quote(c.name));
-        const missing = (one: string, other: string) =>
-          count(`SELECT count(*) AS n FROM ${one}.${t} a WHERE NOT EXISTS (SELECT 1 FROM ${other}.${t} b WHERE ${same})`);
-        l.added += missing("main", "was");
-        l.removed += missing("was", "main");
-        if (shared.length)
-          l.changed += count(
-            `SELECT count(*) AS n FROM main.${t} a JOIN was.${t} b ON ${same} WHERE ${shared.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ")}`,
-          );
-      }
-    }
-    return [...by.values()]
-      .filter((l) => l.added || l.changed || l.removed)
-      .sort((a, b) => Number(a.again) - Number(b.again) || b.added + b.changed - a.added - a.changed);
-  } finally {
-    db.close();
-  }
+/**
+ * The ledger a restoration puts in place, made in `to` from the checkpoint's and the present one: the earlier records,
+ * with permissions, approvals and deliveries as they are now. With it, what the present one has and this hasn't. Both
+ * are files nobody writes.
+ */
+export async function restoredLedger(then: string, now: string, to: string): Promise<Pick<PlanBody, "lost" | "stays" | "scope">> {
+  rmSync(to, { force: true });
+  await copyLedger(then, to);
+  const stays: Record<string, number> = {};
+  for (const [table, rows] of Object.entries(reconcile(to, now))) stays[kindOf(table).what] = (stays[kindOf(table).what] ?? 0) + rows;
+  return { stays, lost: lostBetween(now, to), scope: fingerprint(now) };
 }
 
 const OPENS = `const { openDb } = await import(process.argv[2]); openDb(process.argv[3]).close();`;
@@ -163,6 +111,10 @@ async function common(ask: Ask, installation: Installation, from: Awaited<Return
   else if (from.commit === to.commit && from.schema === to.schema) blockers.push(`${short(to)} is installed already.`);
   if (from.changed) blockers.push("The installation has changes that aren't committed. They would be in the way, and nobody else has them.");
   else checks.push(passed("The installation has no changes of its own", short(from)));
+  // What keeps an engine out while a run isn't finished is the lock that each version takes.
+  for (const v of [from, to])
+    if (v.commit && !(await installation.locks(v.commit)))
+      blockers.push(`${short(v)} doesn't take the data folder's lock, so it couldn't be kept from starting halfway.`);
   const missing = room(ask.dataDir);
   if (missing) blockers.push(missing);
   for (const c of ask.checks ?? []) if (!c.ok) warnings.push(`${c.name}: ${c.detail}`);
@@ -193,13 +145,31 @@ export async function planDeployment(history: DeploymentHistory, ask: Ask, versi
   }
   const body: PlanBody = {
     ...{ folder: ask.folder, from: bare(from), to, mode: "code", checkpoint: null, restores: null, pulls: c.pulls, without: c.without, schema: { now, after } },
-    ...{ packages: c.packages, lost: [], settings: [], checks: c.checks, blockers: c.blockers, warnings: c.warnings, start: ask.start ?? "app" },
+    ...{
+      packages: c.packages,
+      lost: [],
+      stays: {},
+      scope: {},
+      settings: [],
+      checks: c.checks,
+      blockers: c.blockers,
+      warnings: c.warnings,
+      start: ask.start ?? "app",
+    },
   };
   return history.plan("deployment", ask.by, body);
 }
 
-/** Back to the version before a deployment. Its data goes back only where that version can't read the ledger as it is, or on request. */
-export async function planRestoration(history: DeploymentHistory, ask: Ask, deployment: string, data = false): Promise<Plan> {
+/**
+ * Back to the version before a deployment. The ledger goes back only where that version can't read it as it is, or on
+ * request (`data`). Settings files stay as they are, but for those that are named.
+ */
+export async function planRestoration(
+  history: DeploymentHistory,
+  ask: Ask,
+  deployment: string,
+  { data = false, settings = [] }: { data?: boolean; settings?: string[] } = {},
+): Promise<Plan> {
   const installation = new Installation(ask.folder);
   const undone = history.of(deployment);
   if (!undone || undone.state === "undone" || undone.state === "running") throw new Error("There is no finished deployment of that name to take back.");
@@ -212,17 +182,16 @@ export async function planRestoration(history: DeploymentHistory, ask: Ask, depl
   const taken = history.checkpoints().find((x) => x.id === undone.checkpoint) ?? null;
   const reads = now === null || (to.schema !== null && to.schema >= now);
   const mode = reads && !data ? "code" : "code-and-data";
-  let [lost, settings, after]: [Lost[], string[], number | null] = [[], [], now];
+  let after = now;
+  let restored: Pick<PlanBody, "lost" | "stays" | "scope"> = { lost: [], stays: {}, scope: {} };
+  const rehearsed = async (file: string, which: string) => {
+    const tried = await rehearse(installation, to.commit!, file);
+    c.checks.push(tried.check);
+    if (!tried.check.ok) c.blockers.push(`${short(to)} can't open ${which}: ${tried.check.detail}`);
+    return tried.schema;
+  };
   if (mode === "code") {
-    if (now !== null) {
-      const tried = await rehearse(installation, to.commit!, ledger);
-      c.checks.push(tried.check);
-      if (!tried.check.ok) c.blockers.push(`${short(to)} can't open a copy of the ledger as it is: ${tried.check.detail}`);
-    }
-    if (taken) settings = await changedSettings(ask.dataDir, taken);
-    if (settings.length)
-      c.warnings.push(`Settings written since then stay as they are: ${settings.join(", ")}. ${short(to)} may not know all that is in them.`);
-    settings = [];
+    if (now !== null) await rehearsed(ledger, "a copy of the ledger as it is");
   } else if (!taken)
     c.blockers.push(`${short(to)} can't read the ledger as it is now (schema ${now}), and there is no checkpoint from before this deployment.`);
   else {
@@ -231,38 +200,34 @@ export async function planRestoration(history: DeploymentHistory, ask: Ask, depl
     if (problem) c.blockers.push(`The checkpoint can't be used: ${problem}`);
     else {
       c.checks.push(passed("The checkpoint is whole", `${taken.files + 1} files read again.`));
-      const tried = await rehearse(installation, to.commit!, join(taken.folder, LEDGER));
-      c.checks.push(tried.check);
-      after = tried.schema;
-      if (!tried.check.ok) c.blockers.push(`${short(to)} can't open the checkpoint's ledger: ${tried.check.detail}`);
-      lost = lostBetween(ledger, join(taken.folder, LEDGER));
-      settings = await changedSettings(ask.dataDir, taken);
+      const at = mkdtempSync(join(tmpdir(), "ac-restores-"));
+      try {
+        await copyLedger(ledger, join(at, "now.db"));
+        restored = await restoredLedger(join(taken.folder, LEDGER), join(at, "now.db"), join(at, "then.db"));
+        after = await rehearsed(join(at, "then.db"), "the ledger as it would be");
+      } catch (error) {
+        c.blockers.push(`The ledger to go back to can't be made: ${(error as Error).message}`);
+      } finally {
+        rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+      c.warnings.push(
+        "What agents may do, what was approved, spent or paid, and whether a message was sent stays as it is now. Team is paused until you go on.",
+      );
       c.warnings.push("What was sent, merged or written outside Agent Connector stays: messages agents have read, commits and files.");
-      const kept = Object.keys(LEFT_OUT).filter((f) => existsSync(join(ask.dataDir, f)));
-      if (kept.includes("snapshots")) c.warnings.push(`Not in the checkpoint: snapshots. ${LEFT_OUT.snapshots}`);
+      if (existsSync(join(ask.dataDir, "snapshots"))) c.warnings.push(`Not in the checkpoint: snapshots. ${LEFT_OUT.snapshots}`);
     }
   }
+  const changed = taken ? await changedSettings(ask.dataDir, taken) : [];
+  if (settings.length && mode === "code") c.blockers.push("Settings files go back together with the ledger. Ask for the data too.");
+  for (const name of settings)
+    if (isKey(name)) c.blockers.push(`${name} is a key. An earlier one would let in who was shut out since.`);
+    else if (!changed.includes(name)) c.blockers.push(`${name} is as it was at the checkpoint, or no settings file.`);
+  const staying = changed.filter((f) => !settings.includes(f) && !isKey(f));
+  if (staying.length) c.warnings.push(`Settings written since then stay as they are: ${staying.join(", ")}. ${short(to)} may not know all that is in them.`);
   const body: PlanBody = {
-    ...{
-      folder: ask.folder,
-      from: bare(from),
-      to,
-      mode,
-      checkpoint: mode === "code" ? null : taken && { id: taken.id, digest: taken.digest, at: taken.at },
-      restores: undone.id,
-    },
-    ...{
-      pulls: c.pulls,
-      without: c.without,
-      schema: { now, after },
-      packages: c.packages,
-      lost,
-      settings,
-      checks: c.checks,
-      blockers: c.blockers,
-      warnings: c.warnings,
-    },
-    start: ask.start ?? "app",
+    ...{ folder: ask.folder, from: bare(from), to, mode, checkpoint: mode === "code" || !taken ? null : { id: taken.id, digest: taken.digest, at: taken.at } },
+    ...{ restores: undone.id, pulls: c.pulls, without: c.without, schema: { now, after }, packages: c.packages, ...restored, settings },
+    ...{ checks: c.checks, blockers: c.blockers, warnings: c.warnings, start: ask.start ?? "app" },
   };
   return history.plan("restoration", ask.by, body);
 }

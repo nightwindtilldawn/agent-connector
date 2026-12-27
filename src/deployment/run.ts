@@ -1,9 +1,10 @@
 // The command for deployments and restorations (docs/development-coordination.md):
 //
 //   node src/deployment/run.ts plan --to <commit>            what moving to that version would do
-//   node src/deployment/run.ts plan --back <deployment>      what going back from it would do and lose  [--data]
+//   node src/deployment/run.ts plan --back <deployment>      what going back from it would do and lose
+//        [--data]  with the ledger as it was, also where that version could read the present one  [--settings a.json,b.json]
 //   node src/deployment/run.ts carry <plan>                  asks the owner, then does it
-//   node src/deployment/run.ts recover                       settles one that was cut short
+//   node src/deployment/run.ts recover                       settles one that was cut short  [--as-it-is]
 //   node src/deployment/run.ts history                       what is on record
 //
 // `carry` and `recover` run from a copy beside the checkpoints: they replace the very files they were started from, and
@@ -12,9 +13,9 @@ import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dataDirOf } from "../../app/engine.mjs";
-import { type Carry, carryOut, recover, Refused } from "./carry.ts";
+import { type Carry, carryOut, recover, Refused, settleAsItIs } from "./carry.ts";
 import { type By, type Deployment, DeploymentHistory, type Plan } from "./history.ts";
-import { approveInDialog, approveThroughEngine, clean, LocalHost } from "./host.ts";
+import { approveInDialog, approveThroughEngine, askInDialog, clean, LocalHost } from "./host.ts";
 import { type Ask, planDeployment, planRestoration, type PlanBody } from "./plan.ts";
 
 const COPIED = "AGENT_CONNECTOR_DEPLOY_FROM";
@@ -33,10 +34,10 @@ export function words(plan: Plan): string {
     ...(b.without.length ? [`No longer there: ${b.without.map((p) => (p.number ? `#${p.number}` : p.commit.slice(0, 8))).join(", ")}.`] : []),
   ];
   if (b.mode === "code-and-data") {
-    lines.push(`The ledger and the settings go back to ${new Date(b.checkpoint?.at ?? 0).toLocaleString()}. What was recorded since then goes with them:`);
+    lines.push(`The ledger goes back to ${new Date(b.checkpoint?.at ?? 0).toLocaleString()}. What was recorded since then is no longer in it:`);
     for (const l of b.lost) lines.push(`  ${l.what}: ${l.added} new, ${l.changed} changed, ${l.removed} deleted${l.again ? " (read again by itself)" : ""}`);
     if (!b.lost.length) lines.push("  Nothing.");
-    if (b.settings.length) lines.push(`Settings files: ${b.settings.join(", ")}.`);
+    if (b.settings.length) lines.push(`Settings files that go back too: ${b.settings.join(", ")}.`);
     lines.push("All of it is kept in a checkpoint that is made first.");
   } else if (plan.kind === "restoration") lines.push("No data is lost: that version can read the ledger as it is.");
   for (const c of b.checks) lines.push(`${c.ok ? "OK" : "NOT OK"}  ${c.name}: ${c.detail}`);
@@ -49,12 +50,14 @@ export function outcome(d: Deployment): string {
   const said = {
     done: "Done.",
     failed: "It is installed, and something is wrong.",
-    undone: "Nothing was changed: what was there is back.",
+    undone: "It wasn't carried out: what was there is back.",
     running: "Not finished.",
     seen: "Seen.",
   }[d.state];
   return `${d.id}: ${said}${down}${d.detail ? ` ${d.detail}` : ""}`;
 }
+
+const settling = (file: string, at: string) => `node "${file}" recover --folder "${at}"`;
 
 /** Copies this folder to where nothing replaces it, and goes on there. */
 function fromCopy(args: string[]): Promise<number> {
@@ -63,7 +66,7 @@ function fromCopy(args: string[]): Promise<number> {
   cpSync(import.meta.dirname, join(tool, "src", "deployment"), { recursive: true });
   cpSync(resolve(import.meta.dirname, "../../app/engine.mjs"), join(tool, "app", "engine.mjs"));
   writeFileSync(join(tool, "package.json"), '{ "type": "module" }\n');
-  console.log(`If this is cut short, settle it with:\n  node "${join(tool, "src", "deployment", "run.ts")}" recover --folder "${folder}"`);
+  console.log(`If this is cut short, settle it with:\n  ${settling(join(tool, "src", "deployment", "run.ts"), folder)}`);
   const child = spawn(process.execPath, ["--no-warnings", join(tool, "src", "deployment", "run.ts"), ...args], {
     // Outside the installation: a folder that is a program's own can't be replaced.
     ...{ cwd: tool, env: { ...process.env, [COPIED]: folder }, stdio: "inherit", windowsHide: true },
@@ -103,13 +106,19 @@ async function main(argv: string[]): Promise<number> {
       };
       const [to, back] = [option("--to"), option("--back")];
       if (!to === !back) throw new Refused("Name a version with --to, or a deployment to take back with --back.");
-      const plan = to ? await planDeployment(history, ask, to) : await planRestoration(history, ask, back!, rest.includes("--data"));
+      const plan = to
+        ? await planDeployment(history, ask, to)
+        : await planRestoration(history, ask, back!, { data: rest.includes("--data"), settings: option("--settings")?.split(",") ?? [] });
       show(plan, `Plan ${plan.id}\n${words(plan)}`);
       return 0;
     }
     const carry: Carry = {
-      ...{ dataDir, history, host, say: (text) => console.log(text) },
-      approve: async (plan) => ((await host.running()) ? approveThroughEngine(dataDir, plan, (t) => console.log(t)) : approveInDialog(plan, words(plan))),
+      ...{ dataDir, history, host, say: (text) => console.log(text), settle: settling(import.meta.filename, at) },
+      approve: async (plan, since) => {
+        if (await host.running()) return approveThroughEngine(dataDir, plan, (t) => console.log(t));
+        // Asked again while everything stands still: not for long.
+        return approveInDialog(plan, since ? `${since} Go on with this?\n\n${words(plan)}` : words(plan), since ? 10 * 60_000 : undefined);
+      },
       install: (into) =>
         new Promise((done, fail) =>
           execFile(
@@ -125,7 +134,8 @@ async function main(argv: string[]): Promise<number> {
       return d.state === "done" ? 0 : 1;
     }
     if (command === "recover") {
-      const d = await recover(carry);
+      const agreed = (found: string) => askInDialog(`${found}\n\nLeave everything as it is now, and let Agent Connector start again on it?`);
+      const d = rest.includes("--as-it-is") ? await settleAsItIs(carry, agreed) : await recover(carry);
       show(d, d ? outcome(d) : "Nothing was cut short.");
       return d?.state === "failed" ? 1 : 0;
     }

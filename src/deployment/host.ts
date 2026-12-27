@@ -112,14 +112,17 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
 }
 
 /** Where no engine runs to ask through, the question is a dialog on the owner's screen. An answer needs a click. */
-export async function approveInDialog(plan: Plan, text: string): Promise<Approved | null> {
-  if (process.platform !== "win32") return null;
+export async function approveInDialog(plan: Plan, text: string, forMs = 30 * 60_000): Promise<Approved | null> {
+  return (await askInDialog(text, forMs)) ? { kind: "approved", request: `dialog-${plan.id}`, digest: plan.digest, at: Date.now() } : null;
+}
+export async function askInDialog(text: string, forMs = 30 * 60_000): Promise<boolean> {
+  if (process.platform !== "win32") return false;
   const code =
     "Add-Type -AssemblyName System.Windows.Forms; [string][System.Windows.Forms.MessageBox]::Show($env:AC_QUESTION, 'Agent Connector', 'OKCancel', 'Warning', 'Button2')";
   const answer = await new Promise<string>((done) =>
-    execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", code], { env: { ...process.env, AC_QUESTION: text }, timeout: 30 * 60_000 }, (_, out) =>
+    execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", code], { env: { ...process.env, AC_QUESTION: text }, timeout: forMs }, (_, out) =>
       done(String(out).trim()),
     ),
   );
-  return answer === "OK" ? { kind: "approved", request: `dialog-${plan.id}`, digest: plan.digest, at: Date.now() } : null;
+  return answer === "OK";
 }
