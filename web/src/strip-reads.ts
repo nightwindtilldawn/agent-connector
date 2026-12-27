@@ -1,4 +1,5 @@
 import { api, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
+import { watchQuery } from "./watchQuery.ts";
 
 interface StripData {
   sessions: Session[];
@@ -6,25 +7,32 @@ interface StripData {
   quotas: QuotaReading[] | null;
 }
 
-/** A newer strip refresh supersedes all three parts of the previous read.
- * Even a response already on its way when aborted can't change the list or
- * become evidence of a finished turn. Null clears the list on a current error. */
+/** Read immediately, then at most one request at a time. watchQuery keeps
+ * one pending read through a burst and ignores late completions after close.
+ * A current failure clears the strip without marking any turn finished. */
 export function stripReads(show: (data: StripData | null) => void) {
-  let current: AbortController | undefined;
+  const changes = new EventTarget();
+  const close = watchQuery(
+    changes,
+    async (signal) => {
+      const [sessions, requests, quotas] = await Promise.all([api.sessions(signal), api.requests(signal), api.quotas(signal).catch(() => null)]);
+      return { sessions, requests, quotas };
+    },
+    show,
+    () => show(null),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return {
-    async load() {
-      current?.abort();
-      current = new AbortController();
-      const { signal } = current;
-      try {
-        const [sessions, requests, quotas] = await Promise.all([api.sessions(signal), api.requests(signal), api.quotas(signal).catch(() => null)]);
-        if (!signal.aborted) show({ sessions, requests, quotas });
-      } catch {
-        if (!signal.aborted) show(null);
-      }
+    load() {
+      // A burst shares the first change's deadline, even if changes never stop.
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        changes.dispatchEvent(new Event("change"));
+      }, 250);
     },
     close() {
-      current?.abort();
+      clearTimeout(timer);
+      close();
     },
   };
 }

@@ -6,7 +6,8 @@ import type { Session } from "../web/src/api.ts";
 import { FINISHED_KEEP_MS, finishedRows, noteFinished, readFinished } from "../web/src/finished.ts";
 import { stripReads } from "../web/src/strip-reads.ts";
 
-test("only the latest strip read can publish, clear rows, or mark a turn finished", async () => {
+test("strip reads make progress under continuous changes, coalesce bursts and ignore late results after cleanup", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const real = globalThis.fetch;
   const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "0".repeat(64) } });
@@ -22,34 +23,42 @@ test("only the latest strip read can publish, clear rows, or mark a turn finishe
       waiting.push(reply);
       return reply.promise; // even a read that ignores abort must not publish
     };
-    const shown: unknown[] = [];
-    const reads = stripReads((value) => shown.push(value));
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
     for (const reject of [false, true]) {
-      const a = reads.load();
-      const b = reads.load();
-      const [older, newer] = waiting.splice(0);
-      assert.deepEqual(
-        signals.splice(0).map((s) => s.aborted),
-        [true, true, true, false, false, false],
-      );
-      const sessions = [{ key: "test:one", state: "running" }];
-      newer.resolve(Response.json(sessions));
-      await b;
-      if (reject) older.reject(new TypeError("late failure"));
-      else older.resolve(Response.json([{ key: "test:one", state: "idle" }]));
-      await a;
-      assert.deepEqual(shown.splice(0), [{ sessions, requests: [], quotas: null }]);
+      const shown: unknown[] = [];
+      const reads = stripReads((value) => shown.push(value));
+      for (const state of ["running", "idle"]) {
+        // A one-second read, with a new change every 50 ms. Only one follow-up is needed.
+        for (let i = 0; i < 20; ++i) {
+          reads.load();
+          t.mock.timers.tick(50);
+        }
+        assert.equal(waiting.length, 1, "only one read in flight");
+        assert.ok(
+          signals.every((s) => !s.aborted),
+          "changes cannot starve the active read",
+        );
+        const sessions = [{ key: "test:one", state }];
+        waiting.shift()!.resolve(Response.json(sessions));
+        await tick();
+        assert.deepEqual(shown.splice(0), [{ sessions, requests: [], quotas: null }]);
+        assert.equal(waiting.length, 1, "one queued read starts as soon as the previous one finishes");
+      }
+      waiting.shift()!.reject(new TypeError("current failure"));
+      await tick();
+      assert.deepEqual(shown.splice(0), [null]);
+      assert.equal(waiting.length, 0);
+      reads.load();
+      t.mock.timers.tick(250);
+      reads.load();
+      reads.close();
+      assert.ok(signals.splice(0).every((s) => s.aborted));
+      if (reject) waiting.shift()!.reject(new TypeError("failure after disposal"));
+      else waiting.shift()!.resolve(Response.json([]));
+      t.mock.timers.tick(1000);
+      await tick();
+      assert.deepEqual([shown, waiting], [[], []]);
     }
-    const current = reads.load();
-    waiting.shift()!.reject(new TypeError("current failure"));
-    await current;
-    assert.deepEqual(shown.splice(0), [null]);
-    const last = [reads.load(), reads.load()];
-    reads.close();
-    waiting[0].resolve(Response.json([]));
-    waiting[1].reject(new TypeError("failure after disposal"));
-    await Promise.all(last);
-    assert.deepEqual(shown, []);
   } finally {
     globalThis.fetch = real;
     if (kept) Object.defineProperty(globalThis, "localStorage", kept);
