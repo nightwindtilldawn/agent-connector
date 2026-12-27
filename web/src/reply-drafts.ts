@@ -3,7 +3,7 @@
 import { api, ApiWriteError } from "./api.ts";
 
 const RELOAD_DRAFTS = "agent-connector.reload-drafts";
-type Draft = Readonly<{ text: string; busy: boolean }>;
+type Draft = Readonly<{ text: string; busy: boolean; error?: string }>;
 const EMPTY: Draft = { text: "", busy: false };
 
 export function replyDrafts(storage: () => Pick<Storage, "getItem" | "removeItem" | "setItem"> = () => sessionStorage) {
@@ -11,7 +11,7 @@ export function replyDrafts(storage: () => Pick<Storage, "getItem" | "removeItem
   const listeners = new Set<() => void>();
   const get = (key: string) => drafts.get(key) ?? EMPTY;
   const put = (key: string, draft: Draft) => {
-    if (draft.text || draft.busy) drafts.set(key, draft);
+    if (draft.text || draft.busy || draft.error) drafts.set(key, draft);
     else drafts.delete(key);
     for (const changed of listeners) changed();
   };
@@ -28,27 +28,28 @@ export function replyDrafts(storage: () => Pick<Storage, "getItem" | "removeItem
       return () => void listeners.delete(changed);
     },
     edit(key: string, text: string) {
-      put(key, { text, busy: get(key).busy });
+      put(key, { ...get(key), text });
     },
     async send(key: string, draft: Draft): Promise<string | null> {
       if (draft !== get(key) || draft.busy || !draft.text.trim()) return null;
       // Every edit replaces this object, even editing back to the very same words.
       const submitted = { text: draft.text, busy: true };
       put(key, submitted);
-      let accepted = false;
+      let id: string;
       try {
-        const id = (await api.reply(key, draft.text))?.id;
+        id = (await api.reply(key, draft.text))?.id;
         // The reply status route accepts only these ids.
         if (typeof id !== "string" || !/^[\w-]+$/.test(id)) throw new Error();
-        accepted = true;
-        return id;
       } catch (error) {
-        if (error instanceof ApiWriteError) throw error;
-        throw new Error("This reply may have gone through. Check the conversation before sending it again.");
-      } finally {
-        const now = get(key);
-        put(key, { text: accepted && now === submitted ? "" : now.text, busy: false });
+        // Keep the warning with this session, even if its composer has unmounted.
+        const message =
+          error instanceof ApiWriteError ? error.message : "The last reply may have gone through. Check the conversation before sending it again.";
+        put(key, { text: get(key).text, busy: false, error: message });
+        return null;
       }
+      const now = get(key);
+      put(key, { text: now === submitted ? "" : now.text, busy: false });
+      return id;
     },
     // Only the update button requests this. Keep the original string-only format.
     keepForReload(): boolean {
