@@ -10,7 +10,7 @@ const tokens = read("web/src/ui/tokens.css");
 const ui = read("web/src/ui/ui.css");
 const styles = read("web/src/styles.css");
 const guide = read("docs/ui-components.md");
-const web = readdirSync(new URL("../web/src", import.meta.url), { recursive: true })
+const web = readdirSync(new URL("../web/src", import.meta.url), { encoding: "utf8", recursive: true })
   .map((file) => file.replaceAll("\\", "/"))
   .filter((file) => file.endsWith(".tsx") && !file.startsWith("ui/"));
 const source = Object.fromEntries(web.map((f) => [f, read(`web/src/${f}`)]));
