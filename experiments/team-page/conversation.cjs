@@ -167,6 +167,22 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
       for (const act of ["Pause", "Stop run…", "Stop run", "Stop"]) if (await run(`Boolean(${button(act, ".team-run")})`)) return;
       check(false, `${name}: neither Pause nor Stop is there at the limit`);
     });
+    await verify(async () => {
+      // The run ends while its limit is being changed: that is said in the dialog, and the keyboard isn't lost.
+      await room();
+      await side();
+      await focus(edit);
+      await tap("Enter", "\r");
+      await wait(number, "the turn limit's field");
+      await ask({ step: "conversation-end" });
+      await wait(says("This run has ended", dialog), "the end of the run, in the dialog");
+      check(!(await run(`Boolean(${number} || ${save})`)), "The limit of a run that ended can still be typed or saved");
+      check(await run(`Boolean(document.activeElement?.closest("${dialog}"))`), "The run's end takes the keyboard out of the dialog");
+      await shot("limit-dialog-run-ended");
+      await tap("Escape");
+      await closed();
+      check(await active(`document.querySelector(".team-turns h3")`), "With the button gone, closing doesn't return to the heading of the turns");
+    });
   }
 
   if (parts.includes("background")) {
@@ -335,6 +351,11 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
       await click(`[...${bubble()}.querySelectorAll("button")].find((b) => b.textContent.trim() === "Copy message")`, "Copy message");
       await wait("window.copied !== undefined", "the copy");
       check((await run("window.copied")) === long, "What is copied isn't what was written, character for character");
+      // A browser that refuses is said to have, on the same button.
+      await run(`navigator.clipboard.writeText = async () => { throw new Error("refused"); }; void 0`);
+      await click(`[...${bubble()}.querySelectorAll("button")].find((b) => ["Copied", "Copy message"].includes(b.textContent.trim()))`, "Copy message, once more");
+      await wait(`[...${bubble()}.querySelectorAll("button")].some((b) => b.textContent.trim() === "Couldn't copy")`, "that nothing was copied");
+      await wait(`[...${bubble()}.querySelectorAll("button")].some((b) => b.textContent.trim() === "Copy message")`, "the copy button, as it was");
       await run(`${bubble()}.scrollIntoView({ block: "end" })`);
       await shot("message-details");
       await watch();

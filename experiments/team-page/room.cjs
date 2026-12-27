@@ -109,7 +109,7 @@ app
     };
     /** From here on the page has the focus, as a window that is worked in does. A hidden one hasn't, and hears of no focus that comes or goes. */
     const focused = async () => {
-      w.webContents.debugger.attach();
+      if (!w.webContents.debugger.isAttached()) w.webContents.debugger.attach();
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
     };
     const zoom = async (factor) => {

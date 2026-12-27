@@ -222,6 +222,10 @@ const steps = {
     world.useTurns(1);
   },
   "conversation-turns": ({ used }) => world.useTurns(used),
+  "conversation-end": () => {
+    world.runs.stop(world.runs.list(world.project)[0].id);
+    world.changed();
+  },
   "conversation-run": () => {
     const { id, state, turnLimit, turnsUsed } = world.runs.list(world.project)[0];
     return { id, state, turnLimit, turnsUsed, runs: world.runs.list(world.project).length, plans: world.plans.waitingFor(id)?.state ?? null };

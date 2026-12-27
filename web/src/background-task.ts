@@ -19,16 +19,33 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 /** Ids that say what they are of ("toolu_01Ab…", "Task ids: x9, y4"), and long runs of hexadecimal digits. */
 const IDS =
   /\b(?:toolu|task|agent|call|msg|run)_[A-Za-z0-9]{6,}\b|\b(?:task|tool|tool-use|agent|session)[ -]?ids?: *[\w-]+(?:, *[\w-]+)*|\b(?=[0-9a-f]*\d)[0-9a-f]{12,}\b/gi;
-/** A full path. Of one in a temporary folder nothing is worth reading; of any other, its last name is. "/api/v1" is an address, not a path. */
-const PATHS = /(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])(?:~|\/(?:tmp|var|home|Users|private|mnt|root|opt|[a-z]))\/)[^\s"'<>|]*/g;
-const TEMPORARY = /[\\/](?:te?mp|scratchpad)(?:[\\/]|$)/i;
+/**
+ * A full path. Of one in a temporary folder nothing is worth reading; of any other, its last name is. "/api/v1" is an
+ * address, not a path. A folder's name can hold spaces: the user's own always, any other where a backslash follows it,
+ * unless a file's name or another path ends before that ("C:\a\b.txt and D:\c").
+ */
+const PATHS = new RegExp(
+  [
+    String.raw`(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])(?:~|\/(?:tmp|var|home|Users|private|mnt|root|opt|[a-z]))\/)`,
+    String.raw`(?:(?<=[\\/](?:Users|home)[\\/])[^\\/"'<>|\n]{1,64}[\\/]`,
+    String.raw`|[^\\/\s"'<>|]*[\\/]`,
+    String.raw`|(?:(?!\.\w{1,8}\s|\s(?:[A-Za-z]:|[\\/~%$.]))[^\\/"'<>|:\n])+\\)*`,
+    String.raw`[^\\/\s"'<>|]*`,
+  ].join(""),
+  "g",
+);
+/** A temporary folder by its name, or by the variable that holds it ("%TEMP%", "$env:TEMP", "$TMPDIR"). */
+const TEMPORARY = /(?:[\\/%$]|\$\{|env:)(?:te?mp(?:dir)?|scratchpad)(?:[\\/%}]|$)|^(?:te?mp|scratchpad)[\\/]/i;
+const HIDDEN = "a temporary file";
 
 /** A name as it can stand in a line of the page. */
 export function readable(name: string): string | null {
   const text = name
     .slice(0, 1000)
     .replace(/<[^<>]*>/g, " ")
-    .replace(PATHS, (path) => (TEMPORARY.test(path) ? "a temporary file" : (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "")))
+    .replace(PATHS, (path) => (TEMPORARY.test(path) ? HIDDEN : (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "")))
+    // One that is written from here ("../Temp/x"), from a variable, or that a space cut short.
+    .replace(/[^\s"'<>|]+/g, (word) => (TEMPORARY.test(word) ? HIDDEN : word))
     .replace(UUID, "")
     .replace(IDS, "")
     .replace(/\(\s*\)|\[\s*\]/g, "")

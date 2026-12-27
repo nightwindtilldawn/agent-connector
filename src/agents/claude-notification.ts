@@ -15,12 +15,13 @@ const LABEL_CHARS = 300;
 const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&amp;": "&" };
 const plain = (text: string) => text.replace(/&(?:lt|gt|quot|#39|apos|amp);/g, (e) => ENTITIES[e]);
 
-/** What stands in the one element of this name. Nothing where there is none, or more than one, or it isn't closed. */
-function only(head: string, name: string): string | undefined {
-  const parts = head.split(`<${name}>`);
-  if (parts.length !== 2) return undefined;
-  const end = parts[1].indexOf(`</${name}>`);
-  return end < 0 ? undefined : plain(parts[1].slice(0, end)).trim() || undefined;
+const once = (text: string, tag: string) => text.split(tag).length === 2;
+
+/** What stands in the one element of this name. Nothing where either of its tags is missing or stands there twice. */
+function only(part: string, name: string): string | undefined {
+  const [open, close] = [`<${name}>`, `</${name}>`];
+  if (!once(part, open) || !once(part, close)) return undefined;
+  return plain(part.slice(part.indexOf(open) + open.length).split(close, 1)[0]).trim() || undefined;
 }
 
 /**
@@ -33,17 +34,18 @@ const EXIT = /\(?\b(?:with )?exit code (-?\d{1,10})\)?\.?$/;
 export function backgroundEvent(text: string): BackgroundEvent {
   const unknown: BackgroundEvent = { outcome: "unknown" };
   const block = text.trim();
-  if (!block.startsWith(OPEN) || !block.includes(CLOSE)) return unknown;
-  const body = block.slice(OPEN.length, block.lastIndexOf(CLOSE));
+  // A second block in one record, or its tags in the task's own words: which of them a fact belongs to isn't known.
+  if (!block.startsWith(OPEN) || !once(block, OPEN) || !once(block, CLOSE)) return unknown;
+  const body = block.slice(OPEN.length, block.indexOf(CLOSE));
   const [head] = body.split(ITS_OWN_WORDS, 1);
-  // A second block in one record: which of them the rest belongs to isn't known.
-  if (head.includes(OPEN) || head.includes(CLOSE)) return unknown;
-
-  const summary = only(head, "summary");
-  const status = only(head.split("<summary>", 1)[0], "status");
+  // The task's name stands in the summary and can hold any markup, the summary's own end and the start of the task's
+  // words among it. So the summary counts where the whole block has one, and the rest is read from before it.
+  const [before] = head.split("<summary>", 1);
+  const summary = once(body, "<summary>") && once(body, "</summary>") ? only(head, "summary") : undefined;
+  const status = only(before, "status");
   const [, named, went = ""] = (summary && NAMED.exec(summary)) || [];
   // The ids of this very task are for the machine, also where its name repeats them.
-  const name = [only(head, "task-id"), only(head, "tool-use-id")].reduce((text, id) => (id && id.length > 5 ? text?.replaceAll(id, "") : text), named);
+  const name = [only(before, "task-id"), only(before, "tool-use-id")].reduce((text, id) => (id && id.length > 5 ? text?.replaceAll(id, "") : text), named);
   const code = EXIT.exec(went);
   const exitCode = code ? Number(code[1]) : undefined;
   const facts = {

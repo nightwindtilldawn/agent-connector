@@ -96,8 +96,12 @@ export function LimitDialog({
   }, [tried, busy]);
   if (!run)
     return (
-      <Dialog open title="Edit turn limit" onClose={close} returnFocus={opener}>
-        <FieldMessage tone="info">This run has ended, so its limit can't be changed any more. Nothing was saved.</FieldMessage>
+      // Another dialog than the one with the number: the keyboard, which was in it, has somewhere to be.
+      <Dialog key="ended" open title="Edit turn limit" onClose={close} returnFocus={opener}>
+        <FieldMessage tone="info" urgent>
+          This run has ended, so its limit can't be changed any more.
+        </FieldMessage>
+        {tried && outcome("limit")}
       </Dialog>
     );
   const { wanted, says } = limitDraft(typed.value, run.turnsUsed);
@@ -117,7 +121,8 @@ export function LimitDialog({
       returnFocus={opener}
       footer={
         <>
-          <PressButton subject="cancel" onPress={close}>
+          {/* A save that was sent can't be taken back. The dialog can still be closed: the page then says how it went. */}
+          <PressButton subject="cancel" disabled={busy} onPress={close}>
             Cancel
           </PressButton>
           <PressButton variant="primary" busy={busy} disabled={!busy && !saves} subject={save.subject} onPress={press}>

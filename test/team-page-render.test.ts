@@ -341,12 +341,18 @@ test("while what the owner wrote is being saved, its fields take nothing: nothin
     ["Turn limit", true],
   ]);
   // The turn limit has a dialog of its own. Its number keeps the keyboard while it is saved, and takes nothing.
-  const limit = (busy: string | null) =>
-    text(renderToStaticMarkup(createElement(LimitDialog, { ...given(data, busy), run: data.run!, close() {}, opener: { current: null } }))).match(
-      /<input[^>]*type="number"[^>]*>/,
-    )?.[0] ?? "";
+  const dialog = (busy: string | null, run = data.run) =>
+    text(renderToStaticMarkup(createElement(LimitDialog, { ...given(data, busy), run, close() {}, opener: { current: null } })));
+  const limit = (busy: string | null) => dialog(busy).match(/<input[^>]*type="number"[^>]*>/)?.[0] ?? "";
   assert.ok(limit(null) && !/readonly/i.test(limit(null)));
   assert.match(limit("limit"), /readonly=""/i);
+  // What was sent can't be taken back: "Cancel" isn't offered for it.
+  const cancel = (busy: string | null) => dialog(busy).match(/<button[^>]*>Cancel/)?.[0] ?? "";
+  assert.ok(cancel(null) && !cancel(null).includes("disabled"));
+  assert.match(cancel("limit"), / disabled=""/);
+  // Once the run has ended, that is said aloud in place of the number.
+  assert.match(dialog(null, null), /role="alert"[\s\S]*This run has ended/);
+  assert.doesNotMatch(dialog(null, null), /type="number"|Save limit/);
 });
 
 test("a select never shows one thing and saves another: a choice that is gone is said to be, and can't be saved", async () => {

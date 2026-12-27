@@ -22,12 +22,12 @@ const Since = ({ at }: { at: number }) => <> Sent {elapsed(useNow() - at)} ago.<
 
 /** Copies a message's own characters, and says so where it was pressed. */
 function CopyText({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
   useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
+    if (!said) return;
+    const timer = setTimeout(() => setSaid(null), 2000);
     return () => clearTimeout(timer);
-  }, [copied]);
+  }, [said]);
   return (
     <PressButton
       size="sm"
@@ -36,11 +36,13 @@ function CopyText({ text }: { text: string }) {
       onPress={async () => {
         try {
           await navigator.clipboard.writeText(text);
-          setCopied(true);
-        } catch {} // The clipboard isn't open to the page: nothing is said to be copied.
+          setSaid("Copied");
+        } catch {
+          setSaid("Couldn't copy"); // The clipboard isn't open to the page.
+        }
       }}
     >
-      <span role="status">{copied ? "Copied" : "Copy message"}</span>
+      <span role="status">{said ?? "Copy message"}</span>
     </PressButton>
   );
 }
