@@ -4,6 +4,7 @@
 import type { Agent } from "./agents/types.ts";
 import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
+import { recoverBillingRequests } from "./billing-requests.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
 import { Registry } from "./registry/registry.ts";
@@ -72,6 +73,8 @@ export type EngineParts = ReturnType<typeof composeEngine>;
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
 export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits }: ComposeOptions) {
   const db = openDb(ledger);
+  // Under the directory lock, before any integration can dispatch or poll a recovered task.
+  recoverBillingRequests(db);
   const engine = new Engine(db, agents);
   const integrations = register(db);
   if (!integrations.checksBilling) throw new Error("The engine requires billing enforcement.");

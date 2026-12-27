@@ -3,10 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
-import { sendSample, type SampleRequest, type SampleTransport } from "../../src/api-routes/claude-agent.ts";
+import { quoteSample, sendSample, type SampleRequest, type SampleTransport } from "../../src/api-routes/claude-agent.ts";
+import type { BillingRequests, ReportResult } from "../../src/billing-requests.ts";
 import type { PromptGateway } from "../../src/api-routes/gateway.ts";
 
-export async function loopbackRequest(gateway: PromptGateway, attempt: string, transport: SampleTransport) {
+export async function loopbackRequest(ledger: BillingRequests, gateway: PromptGateway, attempt: string, transport: SampleTransport) {
   const host = "127.0.0.1";
   const token = "Bearer " + randomUUID();
   const sample: SampleRequest = { model: "sample", input: 100, maxOutput: 100 };
@@ -31,17 +32,35 @@ export async function loopbackRequest(gateway: PromptGateway, attempt: string, t
     req.on("data", (chunk) => {
       received += chunk;
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       if (consumed || received !== body) {
         refuse();
         return;
       }
       consumed = true;
-      const sent = sendSample(gateway, attempt, sample, transport);
-      const state = gateway.snapshot();
-      if (state.pending) gateway.stop("Usage not confirmed.");
-      const ok = sent === "sent" && !state.pending && !state.stopped;
-      res.writeHead(ok ? 204 : 409, { Connection: "close" }).end();
+      const task = gateway.snapshot().id;
+      try {
+        const { identity, ceiling } = quoteSample(attempt, sample)!;
+        const writes: Promise<ReportResult>[] = [];
+        const sent = await ledger.forward({ task, attempt, identity, ceiling }, gateway.current, (report) => {
+          // The scripted exchange has exactly one usage record per attempt. No provider receipt is synthesized.
+          const result = sendSample(gateway, attempt, sample, transport, (cents, evidence) => {
+            writes.push(report({ receipt: JSON.stringify([task, attempt]), cents, evidence }));
+          });
+          if (result !== "sent") throw Error("Sample dispatch refused.");
+        });
+        const results = await Promise.all(writes);
+        const state = gateway.snapshot();
+        const ok = sent === "sent" && !state.pending && !state.stopped && results.includes("counted") && results.every((r) => r === "counted" || r === "replay");
+        if (!ok) {
+          gateway.stop("Usage not confirmed.");
+          ledger.stop(task);
+        }
+        res.writeHead(ok ? 204 : 409, { Connection: "close" }).end();
+      } catch {
+        gateway.stop("The ledger could not verify the request.");
+        res.destroy();
+      }
     });
   });
   try {

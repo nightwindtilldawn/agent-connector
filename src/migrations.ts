@@ -3377,6 +3377,36 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 50,
+    description: "Request holds inside monitored API prompt reservations",
+    up(db) {
+      db.exec(`
+        ALTER TABLE billing_tasks ADD COLUMN request_metered INTEGER NOT NULL DEFAULT 0
+          CHECK(request_metered=0 OR (request_metered=1 AND source='api' AND mode='monitored'));
+        CREATE TABLE billing_request_holds (
+          task TEXT NOT NULL REFERENCES billing_tasks(id),
+          attempt TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          ceiling INTEGER NOT NULL CHECK(ceiling BETWEEN 1 AND 999999999999),
+          opened INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('held','unresolved','reported')),
+          receipt TEXT UNIQUE,
+          evidence TEXT,
+          cents INTEGER CHECK(cents BETWEEN 0 AND 999999999999),
+          CHECK((state='reported' AND receipt IS NOT NULL AND evidence IS NOT NULL AND cents IS NOT NULL)
+             OR (state<>'reported' AND receipt IS NULL AND evidence IS NULL AND cents IS NULL)),
+          PRIMARY KEY(task,attempt)
+        ) STRICT;
+        CREATE INDEX billing_outstanding ON billing_request_holds(task,opened) WHERE state<>'reported';
+        -- Every stop path, including a policy edit, preserves the remaining exposure.
+        CREATE TRIGGER billing_request_stop AFTER UPDATE OF stopping ON billing_tasks
+        WHEN NEW.request_metered=1 AND NEW.stopping=1 AND OLD.stopping=0 BEGIN
+          UPDATE billing_request_holds SET state='unresolved' WHERE task=NEW.id AND state='held';
+        END;
+      `);
+    },
+  },
 ];
 
 /**
