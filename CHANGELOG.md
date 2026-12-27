@@ -891,6 +891,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
+- Team runs now read recorded role actions directly from the role registry, removing a circular dependency on task claims.
+
 - **CI runs the tests in eight parts at once**, where it ran them in four. A run takes as long as its slowest part, and with four the slowest took 13 to 17 minutes. Node gives each test file to exactly one part by its place in the list of files, so every test still runs once. The job `check` is green only when every part passed, as before, and `npm run check` is unchanged. A part still takes as long as its slowest file, and two files set that: `test/team-baselines.test.ts` took about 14 minutes by itself and `test/team-work.test.ts` about 6. They are now seven files and three, cut between tests by how long each took, with what the parts share in `test/team-baselines-setup.ts` and `test/team-work-setup.ts`. No test was changed, added or removed.
 - A project's page in the workbench no longer has the "Project view" switch with Team inside it. Where Team is on, it has an "Open Team" button that opens the Team room on that project.
 - **A message that was uncertain fails when its client then definitely refuses it.** The journal watched an `uncertain` message for a day and recognized only that it had arrived after all. It now also takes in the client's definite refusal: the message is `failed`, with the client's reason, and is never sent again. This holds for every message, with Team on or off. Limits that were reserved for the message stay counted. A Claude Code receipt that is there and can't be read for a moment, because the client is writing it, no longer makes its message uncertain: it is asked about again. One the channel has read and found not whole, with the same contents at its own looks for five minutes, is removed, and its message is then uncertain as before, so it can be sent again and its text is cleared on time. A prompt file that can't be read at all, because another program holds it, is never removed for that. See [docs/stage-7-design.md](docs/stage-7-design.md).
@@ -1006,6 +1009,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Session replies keep edits made while a previous reply is sending. The update prompt explains which drafts survive a reload. A running session that allows Stop keeps that control when it stops accepting replies.
 - Team progress includes cancelled and moved tasks and counts completed work at the approved revision. A missing write receipt triggers a fresh read. Unknown task states leave the last view marked stale.
 - Older strip refreshes can no longer replace or clear newer results. Streamed diagrams wait for a matching closing fence. Messages builds the expanded reader only when opened.
+- Desktop startup recovers when the engine disconnects during a readiness check. If the web build fails, `start.cmd` explains when to refresh dependencies with `npm ci`.
+- Opening a newer ledger leaves its schema and journal mode alone and releases the file. Migration, billing and Team wake-up failures now preserve the original SQLite error.
+- A Claude process name can no longer appear on another agent's session with the same ID.
 
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
 
