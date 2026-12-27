@@ -423,9 +423,7 @@ app
             const wide = await run(`(() => {
               const panel = document.querySelector('#settings-panel');
               const edge = panel.getBoundingClientRect().right + 1;
-              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed' &&
-              // The narrow integration rail scrolls horizontally. Its own edge still has to fit.
-              !(el.closest('.agent-nav') && !el.matches('.agent-nav') && getComputedStyle(el.closest('.agent-nav')).overflowX === 'auto'))
+              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
                 .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
             })()`);
             if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
@@ -458,8 +456,13 @@ app
           const overflow = await run(`(() => {
             const panel = document.querySelector('#settings-panel');
             const edge = panel.getBoundingClientRect().right + 1;
-            return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
-              .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
+            return [...panel.querySelectorAll('*')].filter((el) => {
+              if (!el.getClientRects().length || el.getBoundingClientRect().right <= edge || getComputedStyle(el).position === 'fixed') return false;
+              // A tab may scroll out of view. The rail and each individual tab must fit.
+              const tab = el.closest('.agent-nav > button');
+              if (tab && getComputedStyle(tab.parentElement).overflowX === 'auto' && tab.offsetWidth <= tab.parentElement.clientWidth) return false;
+              return true;
+            }).slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.') + " " + el.innerText?.slice(0,40));
           })()`);
           if (overflow.length) failures.push(`${theme} ${size} ${page}: wider than the panel: ${overflow.join(", ")}`);
         }
