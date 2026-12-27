@@ -69,7 +69,11 @@ export function ProjectSettings({
             value={team}
             options={policyOptions([...new Set([...TEAM_CHOICES, team])], TEAM_SETTING)}
             checking={check}
-            preview={(next) => ({ effects: paragraphs(teamEffects(next, mode, run)), blocked: next === "off" && run === "unread", expected: [mode, run] })}
+            preview={(next) => ({
+              effects: paragraphs(teamEffects(next, mode, run, settings?.organize)),
+              blocked: next === "off" && run === "unread",
+              expected: [mode, run, settings?.organize],
+            })}
             save={(next) => api.setProjectTeam(id, next, team, next === "off" ? expectedRuns(run) : undefined)}
           />
         )}
@@ -80,7 +84,7 @@ export function ProjectSettings({
           options={policyOptions(AGENT_WRITE_MODES, MODES)}
           checking={check}
           preview={(next) => ({
-            expected: modePreview(board, id, next, run),
+            expected: [modePreview(board, id, next, run), settings?.organize],
             blocked: next === "off" && team !== "off" && run === "unread",
             effects: paragraphs([...(team !== "off" && next === "ask" ? [CLAIMS_IN_A_RUN] : []), ...modeEffects(board, id, next, team !== "off" ? run : null)]),
           })}

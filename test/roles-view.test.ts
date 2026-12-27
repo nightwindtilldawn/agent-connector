@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { afterGrant, changeRole, roleSession, ROLES_NEED_RESTART, rolesFor, rolesSupported } from "../web/src/roles-view.ts";
+import { roleEndEffects, afterGrant, changeRole, roleSession, ROLES_NEED_RESTART, rolesFor, rolesSupported } from "../web/src/roles-view.ts";
 
 // The board as the engine before designations answered it: board/1 with tasks, counts and projects, and nothing else.
 const BEFORE = {
@@ -101,4 +101,13 @@ test("an applied role or exclusive replacement clears only its submitted draft a
   for (const draft of [typed, picked]) assert.deepEqual(afterGrant(draft, draft, result), { ...draft, typed: "", picked: "" });
   for (const edit of newer) assert.equal(afterGrant(edit, typed, result), edit);
   assert.deepEqual(await changeRole("ended", async () => ({ ok: true, result: { state: "ended" } })), { applied: true });
+});
+
+test("a role ending explains lost work by action and distinguishes replacement from removal", () => {
+  const lead = [{ actions: [{ action: "offer" }, { action: "oversee" }, { action: "propose" }] }];
+  assert.match(roleEndEffects(lead, false), /Open offers.*cancelled.*claims stay.*loses its leader/);
+  assert.match(roleEndEffects(lead, true), /Open offers.*transfers to the new assignment/);
+  const review = roleEndEffects([{ actions: [{ action: "review" }] }], false);
+  assert.match(review, /Reviews in progress.*end.*verdicts stand/);
+  assert.doesNotMatch(review, /leader|offers/);
 });

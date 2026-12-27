@@ -44,12 +44,17 @@ export function PolicyRow<T extends string>({
   preview?: (next: T) => { effects: ReactNode; blocked?: boolean; expected?: unknown };
   save: (next: T) => Promise<unknown>;
 }) {
-  const [draft, set] = useState<{ from: T; next: T }>();
+  const [draft, set] = useState<{ from: T; next: T; stale?: boolean }>();
   const [feedback, report] = useState<string | null>();
   const writing = useRef(false);
   const [busy, wait] = useState(false);
   const current = options.find((o) => o.value === value)!;
-  const next = draft?.from === value ? draft.next : value;
+  // Discard the old choice permanently, even if another refresh returns to the old value.
+  if (draft && (draft.from !== value || (disabled && draft.next !== value))) {
+    set({ from: value, next: value, stale: true });
+    report(undefined);
+  }
+  const next = draft?.next ?? value;
   const changed = next !== value;
   const review = changed ? preview?.(next) : undefined;
   const close = () => {
@@ -117,7 +122,7 @@ export function PolicyRow<T extends string>({
         <span className="decision-context">{project}</span>
         <strong>Current · {current.label}</strong>
         {disabled && <Notice tone="warning">Set Agent claims to Ask or Allow before changing this policy.</Notice>}
-        {draft && draft.from !== value && <Notice tone="warning">This setting changed. Review the current value and choose again.</Notice>}
+        {draft?.stale && <Notice tone="warning">This setting changed. Review the current value and choose again.</Notice>}
         <RadioChoices
           stacked
           label={label}

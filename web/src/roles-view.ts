@@ -77,3 +77,16 @@ export const CHECKED_WHEN_NAMED =
 
 /** What the owner is told when the running engine is older than this page. */
 export const ROLES_NEED_RESTART = "Roles aren't available yet: this page is newer than the running Agent Connector. Restart Agent Connector to give roles.";
+
+/** Removal and exclusive replacement end the same grants. Only replacement hands a run over. */
+export function roleEndEffects(ending: readonly { actions: readonly { action: string }[] }[], replacing: boolean) {
+  const actions = new Set(ending.flatMap((d) => d.actions.map((a) => a.action)));
+  return [
+    actions.has("offer") && "Open offers made under the ending role are cancelled. Existing claims stay in effect.",
+    actions.has("review") && "Reviews in progress under this role end. Submitted verdicts stand.",
+    (actions.has("oversee") || actions.has("propose")) &&
+      (replacing ? "Any run led under this role transfers to the new assignment." : "Any run led under this role loses its leader until you assign another."),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}

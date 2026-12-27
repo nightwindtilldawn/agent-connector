@@ -24,7 +24,7 @@ const server = startServer({
   externalShutdown: true,
   requests: new Requests(),
   webDir: resolve("dist/web"),
-  port: 47378,
+  port: 47379,
   workbenchKey: key,
   instance,
 });

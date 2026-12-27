@@ -89,9 +89,15 @@ app
       await run(() => document.querySelectorAll("dialog.decision-sheet,dialog.wb-dialog,aside.inspection").forEach((e) => e.style.removeProperty("width")));
       console.log("PASS", stage);
     }
-    await w.loadURL(LAB + "/?view=workspace");
+    await w.loadURL("data:text/html,<title>Preparing local fixture</title>");
     web.debugger.attach("1.3");
     await web.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Drive synthetic board refreshes through the same subscription as a second window.
+    await web.debugger.sendCommand("Page.enable");
+    await web.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+      source: "window.EventSource=class extends EventSource {constructor(...a){super(...a);window.feed=this}}",
+    });
+    await w.loadURL(LAB + "/?view=workspace");
     await until(() => !!document.querySelector(".stream-links"));
     await run(() => {
       window.testCalls = [];
@@ -115,6 +121,7 @@ app
           const live = board.designations.filter((d) => d.state === "live");
           if (window.mutate === "replace") live[0].id += "replaced";
           if (window.mutate === "missing") live[0].session = "claude:missing";
+          if (window.mutate === "ask") for (const project of board.projects) project.mode = "ask";
           board.designations.reverse();
           return Response.json(board);
         }
@@ -143,6 +150,18 @@ app
     await click(".ui-choices label", "Off");
     await until(() => !!document.querySelector(".policy-effects"));
     await layout("claims");
+    const refreshPolicy = (mode) =>
+      run((next) => {
+        window.mutate = next;
+        window.feed.dispatchEvent(new Event("change"));
+      }, mode);
+    assert.ok(await run(()=>!!window.feed));
+    await refreshPolicy("ask");
+    await until(() => document.querySelector(".decision-sheet input[value=ask]")?.checked);
+    await refreshPolicy(null);
+    await until(() => document.querySelector(".decision-sheet input[value=allow]")?.checked);
+    assert.ok(await run(() => document.querySelector(".decision-sheet .ui-button--primary").disabled));
+    assert.ok(await run(() => document.querySelector(".decision-sheet").innerText.includes("choose again")));
     assert.equal(await run(() => window.testCalls.length), 0);
     await escapeTop();
     await click(".project-row", "Project roles");
@@ -153,6 +172,19 @@ app
       return a.length > 100 && a === b;
     });
     await layout("assigned");
+    // Zoom across the breakpoint while a role dialog is open. The new drawer must stay behind it.
+    await focus(".assignment-more");
+    web.setZoomFactor(2);
+    await web.capturePage();
+    await until(() => !!document.querySelector(".ui-dialog--side:modal"));
+    assert.ok(await run(() => {
+      const trigger = document.querySelector(".assignment-more");
+      const b = trigger.getBoundingClientRect();
+      return trigger.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+    }));
+    web.setZoomFactor(1);
+    await web.capturePage();
+    await until(() => !document.querySelector(".ui-dialog--side:modal"));
     for (const i of [0, 1]) {
       const trigger = ".project-assignment:nth-child(" + (i + 1) + ") .assignment-more";
       await focus(trigger);
@@ -170,6 +202,7 @@ app
       await key("Up");
       await key("Enter");
       assert.ok(await focused(".decision-sheet .decision-sheet .ui-dialog-foot button:first-child"));
+      assert.match(await run(() => document.querySelector(".decision-sheet .decision-sheet").innerText), i ? /verdicts stand/ : /loses its leader/);
       await layout("remove " + i);
       await escapeTop();
       assert.ok(await focused(trigger));

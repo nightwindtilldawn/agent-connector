@@ -159,6 +159,16 @@ function OpenDialog({
     const current = document.activeElement;
     const wasInside = el.contains(current);
     const retained = current instanceof HTMLElement && host?.contains(current) ? current : null;
+    // A drawer becoming modal must sit *behind* any decision already open in its pane.
+    // Preserve the native opener chain and the mounted controls across the top-layer reorder.
+    const nested: { dialog: HTMLDialogElement; trigger: HTMLElement | null }[] = [];
+    if (host && !docked && !suspended && !el.open) {
+      for (const dialog of [...host.querySelectorAll<HTMLDialogElement>("dialog:modal")].reverse()) {
+        dialog.close();
+        const trigger = document.activeElement;
+        nested.unshift({ dialog, trigger: trigger instanceof HTMLElement && host.contains(trigger) ? trigger : null });
+      }
+    }
     const destination = docked ? dock.current : panel ? el : body.current;
     if (host && destination && host.parentNode !== destination) {
       if (host.isConnected && destination.moveBefore) destination.moveBefore(host, null);
@@ -180,6 +190,10 @@ function OpenDialog({
         else invoker.current = current instanceof HTMLElement ? current : null;
       }
       el.showModal();
+      for (const { dialog, trigger } of nested) {
+        trigger?.focus({ preventScroll: true });
+        dialog.showModal();
+      }
       (retained ?? resume.current ?? initialFocus?.current)?.focus();
       resume.current = null;
     }

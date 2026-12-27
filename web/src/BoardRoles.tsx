@@ -11,7 +11,17 @@ import { ProjectAssignment } from "./ProjectAssignment.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
-import { afterGrant, changeRole, CHECKED_WHEN_NAMED, otherSessions, roleSession, rolesFor, type RoleDraft, type RoleResult } from "./roles-view.ts";
+import {
+  roleEndEffects,
+  afterGrant,
+  changeRole,
+  CHECKED_WHEN_NAMED,
+  otherSessions,
+  roleSession,
+  rolesFor,
+  type RoleDraft,
+  type RoleResult,
+} from "./roles-view.ts";
 import { providerName } from "./settingsParts.tsx";
 import { shortIds } from "./short-ids.ts";
 import { watchQuery } from "./watchQuery.ts";
@@ -298,6 +308,7 @@ export function BoardRoles({
               This session loses the actions granted by its {removing.label} role across this project ({removing.actions.map((a) => a.action).join(", ")}).
               Other grants are unchanged.
             </p>
+            <p>{roleEndEffects([removing], false)}</p>
             {!exact && <Notice tone="warning">This assignment changed or ended. Close this dialog and check the current roles.</Notice>}
             {notice}
           </Dialog>
@@ -399,6 +410,7 @@ export function BoardRoles({
               )}
             </>
           )}
+          {replaced.length > 0 && (!review || canGive) && <Notice tone="warning">{roleEndEffects(replaced, true)}</Notice>}
           {assign && notice}
         </Dialog>
       </Dialog>
