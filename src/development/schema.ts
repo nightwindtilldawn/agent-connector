@@ -1,0 +1,108 @@
+// Migration 52: what development coordination keeps in the ledger (ADR 0010). The deployment history isn't here: it has
+// a file of its own (src/development/deployments.ts), because a restoration replaces the ledger.
+import type { Db } from "../db.ts";
+
+export function developmentSchema(db: Db): void {
+  db.exec(`
+    CREATE TABLE development_projects (
+      project TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('off', 'observe', 'coordinate')),
+      settings TEXT NOT NULL CHECK (json_type(settings) = 'object'), revision INTEGER NOT NULL CHECK (revision >= 1), at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+
+    CREATE TABLE development_branches (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, ref TEXT NOT NULL, checkout TEXT,
+      session TEXT, source TEXT NOT NULL CHECK (source IN ('registered', 'folder', 'several', 'unknown')),
+      task TEXT, pull INTEGER, needs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(needs) = 'array'),
+      state TEXT NOT NULL CHECK (state IN ('active', 'complete', 'merged', 'gone')),
+      completed TEXT, -- the commit it was reported complete at
+      commit_id TEXT NOT NULL, tree TEXT NOT NULL, base TEXT, files INTEGER NOT NULL,
+      work TEXT CHECK (work IS NULL OR json_type(work) = 'object'), -- its uncommitted work: how many paths, and their commit in the engine's store
+      committed_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
+      UNIQUE (project, ref),
+      CHECK ((session IS NOT NULL) = (source IN ('registered', 'folder'))),
+      CHECK (state <> 'complete' OR completed IS commit_id)
+    ) WITHOUT ROWID;
+
+    -- The answer Git gave for two commits under one set of merge rules. It never changes, so it is never asked twice.
+    CREATE TABLE development_merges (
+      one TEXT NOT NULL, other TEXT NOT NULL, rules TEXT NOT NULL, result TEXT NOT NULL CHECK (json_type(result) = 'object'), used_at INTEGER NOT NULL,
+      PRIMARY KEY (one, other, rules)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE development_overlaps (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, one TEXT NOT NULL REFERENCES development_branches(id),
+      other TEXT REFERENCES development_branches(id), -- NULL: the target
+      kind TEXT NOT NULL CHECK (kind IN ('overlap', 'conflict')),
+      one_commit TEXT NOT NULL, other_commit TEXT NOT NULL, working INTEGER NOT NULL CHECK (working IN (0, 1)),
+      paths TEXT NOT NULL CHECK (json_type(paths) = 'array'), count INTEGER NOT NULL,
+      told TEXT NOT NULL DEFAULT '[]', -- the paths its sessions were told of
+      first TEXT, why TEXT NOT NULL, opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER
+    ) WITHOUT ROWID;
+    CREATE UNIQUE INDEX development_overlaps_one ON development_overlaps(project, one, coalesce(other, '')) WHERE closed_at IS NULL;
+
+    -- What a session or the owner is told. One key is told to one session once.
+    CREATE TABLE development_notices (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, key TEXT NOT NULL,
+      facts TEXT NOT NULL CHECK (json_type(facts) = 'object'),
+      state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'void')), -- void: it no longer held before anyone read it
+      message TEXT, at INTEGER NOT NULL, sent_at INTEGER, settled_at INTEGER,
+      UNIQUE (session, key), CHECK ((state IN ('waiting', 'sent')) = (settled_at IS NULL))
+    ) WITHOUT ROWID;
+    CREATE INDEX development_notices_open ON development_notices(session, state) WHERE settled_at IS NULL;
+    CREATE TRIGGER development_notices_final BEFORE UPDATE ON development_notices WHEN OLD.settled_at IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'A settled notice stays settled.'); END;
+
+    -- One check of one exact commit, from any source. A later attempt is another row, so what an earlier one said stays.
+    CREATE TABLE development_runs (
+      project TEXT NOT NULL, source TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL CHECK (attempt >= 1), name TEXT NOT NULL,
+      commit_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'passed', 'failed', 'skipped')),
+      conclusion TEXT, step TEXT, evidence TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'), url TEXT,
+      started_at INTEGER, ended_at INTEGER, at INTEGER NOT NULL,
+      PRIMARY KEY (project, source, run, attempt, name)
+    ) WITHOUT ROWID;
+    CREATE INDEX development_runs_commit ON development_runs(project, commit_id, name);
+    CREATE TRIGGER development_runs_final BEFORE UPDATE ON development_runs WHEN OLD.state <> 'pending' AND NEW.state IS NOT OLD.state
+      BEGIN SELECT RAISE(ABORT, 'What a finished run said stays.'); END;
+
+    -- One failure of one branch, by what failed, through its corrections.
+    CREATE TABLE development_failures (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, branch TEXT NOT NULL REFERENCES development_branches(id), name TEXT NOT NULL,
+      first_commit TEXT NOT NULL, commit_id TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL,
+      class TEXT NOT NULL CHECK (class IN ('infrastructure', 'flaky', 'pre-existing', 'regression', 'unknown')), why TEXT NOT NULL,
+      step TEXT, evidence TEXT NOT NULL DEFAULT '[]', url TEXT,
+      corrections INTEGER NOT NULL DEFAULT 0 CHECK (corrections >= 0), reruns INTEGER NOT NULL DEFAULT 0 CHECK (reruns >= 0),
+      state TEXT NOT NULL CHECK (state IN ('open', 'correcting', 'verified', 'escalated', 'superseded', 'excused')),
+      opened_at INTEGER NOT NULL, at INTEGER NOT NULL, closed_at INTEGER,
+      CHECK ((state IN ('open', 'correcting', 'escalated')) = (closed_at IS NULL))
+    ) WITHOUT ROWID;
+    CREATE UNIQUE INDEX development_failures_one ON development_failures(branch, name) WHERE closed_at IS NULL;
+
+    CREATE TABLE development_integrations (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, key TEXT NOT NULL, -- the digest of what it was made from
+      state TEXT NOT NULL CHECK (state IN ('merging', 'conflict', 'checking', 'passed', 'failed', 'stale', 'interrupted')),
+      target TEXT NOT NULL, target_commit TEXT NOT NULL, inputs TEXT NOT NULL CHECK (json_type(inputs) = 'array'),
+      commit_id TEXT, tree TEXT, checkout TEXT, stale TEXT, verdict TEXT, engine TEXT NOT NULL, -- the engine run that works on it
+      at INTEGER NOT NULL, ended_at INTEGER
+    ) WITHOUT ROWID;
+    CREATE INDEX development_integrations_project ON development_integrations(project, at);
+    -- A command's result on a tree. The same tree and command say the same, so a result can serve a later integration.
+    CREATE TABLE development_checks (
+      integration TEXT NOT NULL REFERENCES development_integrations(id), seq INTEGER NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL, command TEXT NOT NULL,
+      tree TEXT NOT NULL, parts TEXT NOT NULL CHECK (json_type(parts) = 'array'), passed INTEGER CHECK (passed IN (0, 1)), code INTEGER,
+      ms INTEGER, tail TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY (integration, seq)
+    ) WITHOUT ROWID;
+    -- A commit that brings branches together which conflict. It counts only with the owner's approval, for these commits.
+    CREATE TABLE development_resolutions (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, integration TEXT NOT NULL REFERENCES development_integrations(id),
+      parts TEXT NOT NULL CHECK (json_type(parts) = 'object'), -- ref to the commit it was made for
+      commit_id TEXT NOT NULL, tree TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]', by_session TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'declined', 'stale')), at INTEGER NOT NULL, decided_at INTEGER,
+      UNIQUE (integration, commit_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER development_resolutions_fixed BEFORE UPDATE ON development_resolutions
+      WHEN NEW.parts IS NOT OLD.parts OR NEW.commit_id IS NOT OLD.commit_id OR NEW.tree IS NOT OLD.tree
+        OR (OLD.state IN ('declined', 'stale') AND NEW.state IS NOT OLD.state)
+        OR (OLD.state = 'approved' AND NEW.state NOT IN ('approved', 'stale'))
+      BEGIN SELECT RAISE(ABORT, 'An approval is for the exact commit the owner was shown.'); END;
+  `);
+}
