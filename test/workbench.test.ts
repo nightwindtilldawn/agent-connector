@@ -380,6 +380,32 @@ function card(overrides: Partial<RequestView> = {}) {
   return renderToStaticMarkup(createElement(RequestCard, { request: { ...request, ...overrides } }));
 }
 
+test("plugin receipts show the request and its actual status, never a second decision or an assumed thread answer", () => {
+  for (const kind of ["permission", "question"] as const)
+    for (const state of ["queued", "delivered", "uncertain"] as const) {
+      const reason = "Plugin status " + state;
+      const html = card({
+        agent: "deepseek",
+        kind,
+        summary: "Review the export",
+        questions: [{ question: "Which format?", options: [], multiSelect: false }],
+        delivery: { state, reason, answers: {} },
+      });
+      assert.doesNotMatch(html, /<button|<input|<textarea|Your answers|Recorded in this thread|Waiting for the thread/);
+      assert.match(html, />Review the export</);
+      assert.ok(html.includes(reason));
+      assert.match(html, /role="status"/);
+    }
+  const html = card({
+    kind: "question",
+    questions: [{ question: "Which format?", options: [], multiSelect: false }],
+    delivery: { state: "queued", answers: { "Which format?": { selected: ["CSV"] } } },
+  });
+  assert.match(html, /Waiting for the thread/);
+  assert.match(html, />CSV</);
+  assert.doesNotMatch(html, /<button|<input/);
+});
+
 test("a permission card identifies the agent and offers persistent approval only with a rule", () => {
   const html = card();
   assert.match(html, /aria-label="Codex waits for you: Bash, Run tests"/);
