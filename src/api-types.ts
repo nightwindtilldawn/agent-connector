@@ -320,7 +320,7 @@ export interface RequestView {
   answerBlocked?: string;
   /** A provider can require an answer and have no native skip action. */
   canSkip?: boolean;
-  /** A submitted question stays visible while the native queue owns delivery. Only a definite failure permits a new decision. */
+  /** A provider may show a read-only status without answers, even for a permission. Only a definite retryable failure permits a new decision. */
   delivery?: {
     state: "submitting" | "queued" | "delivered" | "uncertain" | "failed";
     retryable?: boolean;
