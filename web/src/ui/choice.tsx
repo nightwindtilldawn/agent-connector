@@ -2,10 +2,12 @@
 // segmented control picks one of two to four short options; choice cards pick one of a few options that each
 // need a line of explanation. Arrow keys move between options, as in any radio group.
 import type { KeyboardEvent, ReactNode, Ref } from "react";
+import { usePress } from "./Button.tsx";
 
 /** An on/off switch that acts at once. `state` shows the state in words beside it (On, Off, Update, …). */
 export function Switch({
   ref,
+  subject,
   checked,
   onChange,
   labelledBy,
@@ -15,6 +17,8 @@ export function Switch({
   title,
 }: {
   ref?: Ref<HTMLButtonElement>;
+  /** Bind a press to the decision that was visible when it began. */
+  subject?: string;
   checked: boolean;
   onChange: (on: boolean) => void;
   labelledBy: string;
@@ -24,6 +28,8 @@ export function Switch({
   state?: ReactNode | true;
   title?: string;
 }) {
+  const onClick = () => onChange(!checked);
+  const pressed = usePress(subject, !!disabled, { onClick });
   const button = (
     <button
       type="button"
@@ -35,7 +41,8 @@ export function Switch({
       className="ui-switch"
       disabled={disabled}
       title={title}
-      onClick={() => onChange(!checked)}
+      onClick={onClick}
+      {...pressed}
     >
       <span className="ui-switch-knob" />
     </button>

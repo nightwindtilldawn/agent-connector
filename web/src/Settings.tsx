@@ -1148,6 +1148,7 @@ function NativeReleasePicker({
     );
   if (startup) {
     const id = startup.integration + "-startup";
+    const subject = JSON.stringify([revision, consent, startup.binding, enabled, unknownStartup, duration?.sessionMs]);
     const canEnable =
       activeTeam &&
       !!duration &&
@@ -1191,17 +1192,18 @@ function NativeReleasePicker({
         setting={
           <Confirm
             label="Start with Agent Connector"
-            subject={JSON.stringify([revision, consent, startup.binding, enabled, unknownStartup, duration?.sessionMs])}
+            subject={subject}
             disabled={busy || !canEnable || enabled || unknownStartup}
             trigger={(ask, ref) => (
               <SettingRow id={id} label="Start with Agent Connector" help={help}>
                 {unknownStartup ? (
-                  <Button variant="secondary" disabled={busy} onClick={() => setStartup(false)}>
+                  <Button subject={subject} variant="secondary" disabled={busy} onClick={() => setStartup(false)}>
                     Turn off automatic startup
                   </Button>
                 ) : (
                   <Switch
                     ref={ref}
+                    subject={subject}
                     checked={enabled}
                     state
                     labelledBy={id}

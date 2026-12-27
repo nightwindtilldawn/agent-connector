@@ -174,14 +174,19 @@ app
             const integration = picker + ".querySelector('details')";
             if (await run(countGrok) !== 1) failures.push(theme+" "+size+" expected one Grok card");
             await wait(auto, "Grok startup switch");
-            if (!(await run(`(() => {
+            // Chromium can report layout boxes for children of closed details. Check the
+            // disclosure and the controls actually outside its hidden body separately.
+            const compact = await run(`(() => {
               const card = ${picker};
-              const visible = selector => [...card.querySelectorAll(selector)].filter(el=>el.getClientRects().length);
-              return visible('.ui-status').length===1 && visible('.ui-row').length===1 && visible('[role=switch]').length===1 &&
-                visible('.ui-card-meta').length===1 && visible('select,input,details[open]').length===0 &&
-                visible('summary').length===1 && visible('summary')[0].textContent.trim()==='Integration details' &&
-                card.scrollWidth <= card.clientWidth+1 && document.getElementById(${auto}.getAttribute('aria-describedby'))?.textContent.length>0;
-            })()`))) failures.push(theme+" "+size+" Grok setup leaked into compact card");
+              const outside = selector => [...card.querySelectorAll(selector)].filter(el=>!el.closest('details')).length;
+              const details = card.querySelector('details');
+              return {status:outside('.ui-status'), rows:outside('.ui-row'), switches:outside('[role=switch]'),
+                meta:outside('.ui-card-meta'), fields:outside('select,input'), open:details.open,
+                disclosure:details.querySelector('summary span').textContent.trim(),
+                overflow:card.scrollWidth>card.clientWidth+1, help:!!document.getElementById(${auto}.getAttribute('aria-describedby'))?.textContent};
+            })()`);
+            if (compact.status!==1 || compact.rows!==1 || compact.switches!==1 || compact.meta!==1 || compact.fields || compact.open ||
+                compact.disclosure!=="Integration details" || compact.overflow || !compact.help) failures.push(theme+" "+size+" Grok card: "+JSON.stringify(compact));
             await run(picker+".scrollIntoView({block:'center'});void 0");
             await shot(`${LABEL}-${theme}-${size}-grok-card`);
             await run(integration+".querySelector('summary').focus();void 0");
@@ -292,9 +297,21 @@ app
                 await run(auto+".click();void 0");
                 await wait(button("Allow future starts"));
                 await run(button("Allow future starts")+".click();void 0");
-                await wait(auto+"?.getAttribute('aria-checked')==='true'","startup enabled");
+                await wait(auto+"?.getAttribute('aria-checked')==='true' && "+auto+"===document.activeElement","startup enabled and focus restored");
+                // A held Enter follows focus from Confirm. Its repeated clicks must do nothing.
+                await run(`(() => {
+                  const el=${auto};
+                  el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true,bubbles:true}));
+                  el.click();
+                  el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',bubbles:true}));
+                })()`);
+                if (await run(auto+".disabled || "+auto+".getAttribute('aria-checked')!=='true'")) failures.push("Repeated Enter undid startup");
+                // Begin a pointer press, then change the decision by a separate assistive click.
+                await run(auto+".dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));void 0");
                 await run(auto+".click();void 0");
-                await wait(auto+"?.getAttribute('aria-checked')==='false'","startup off");
+                await wait(auto+"?.getAttribute('aria-checked')==='false' && !"+auto+".disabled","startup off");
+                await run(auto+".dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));void 0");
+                if (!(await run("!!"+auto))) failures.push("A press begun on On changed the new Off decision");
                 await run(integration+".open=true;void 0");
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");

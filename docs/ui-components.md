@@ -179,7 +179,7 @@ adds information the name lacks; it then becomes the trigger's description.
 
 | Component | Use |
 | --- | --- |
-| `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. |
+| `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. When the decision can change during a press, pass the same `subject` as the confirmation. |
 | `Checkbox` | An option inside a form that is saved with the form, or a consent. `consent` for a sentence or two the person confirms; `help` for a line under the label. Other attributes (`aria-label`, `value`) reach the native input. |
 | `Segmented` | One of two to four short options, applied at once. Arrow keys move the selection. `size="sm"` inside panels. |
 | `ChoiceList` | One of a few options, each needing a line of explanation. Labels may include a measured quantity or status. Keep the label free of nested controls. |
