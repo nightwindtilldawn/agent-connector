@@ -1,30 +1,24 @@
 // Development coordination and deployments as the engine serves them (src/development/api.ts), put together by
 // src/compose.ts: what a browser may do and what only the desktop app may, and that an approval is for one plan the
 // engine finds on record. The repository, the installation and both databases are the test's own.
+import "./team/homes.ts"; // every agent's own folder is an empty one, never this machine's
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
+import { composeEngine } from "../src/compose.ts";
 import { planDeployment } from "../src/deployment/plan.ts";
 import { scopeOf } from "../src/deployment/host.ts";
 import { DeploymentsPage } from "../src/deployment/page.ts";
 import { recordRun } from "../src/deployment/engine.ts";
 import { DeploymentHistory } from "../src/deployment/history.ts";
+import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
+import { readServerFile } from "../src/server-file.ts";
 import { installed } from "./deployment-app.ts";
 import { ending, lines, Repo } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
 import { APP_BEARER, serveWorkbench } from "./workbench-client.ts";
-
-// The integrations look for agents' own folders: give them empty ones, never this machine's.
-const home = mkdtempSync(join(tmpdir(), "ac-development-home-"));
-for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "GROK_BOT_DIR", "DSH_HOME", "AGENT_CONNECTOR_DATA"]) process.env[name] = join(home, name);
-process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1"; // never start the real Codex
-after(() => rmSync(home, { recursive: true, force: true }));
-const { composeEngine } = await import("../src/compose.ts");
-const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { readServerFile } = await import("../src/server-file.ts");
 
 const hex = (n: number) => randomBytes(n).toString("hex");
 

@@ -88,7 +88,10 @@ export class LocalHost implements Host {
     for (const end = Date.now() + STOP_MS; alive(named.pid); await wait(50)) if (Date.now() > end) throw new Error("Agent Connector didn't stop.");
   }
   async start(how: PlanBody["start"]): Promise<void> {
-    const [command, args] = how === "app" ? [process.env.ComSpec ?? "cmd.exe", ["/c", "start.cmd"]] : [process.execPath, [join(this.folder, "src", "main.ts")]];
+    const [command, args] =
+      how === "app"
+        ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", "start.cmd"]]
+        : [process.execPath, [join(this.folder, "src", "main.ts")]];
     const child = spawn(command, args, { cwd: this.folder, env: clean(), detached: true, stdio: "ignore", windowsHide: true });
     let ended: number | null | undefined;
     child.on("exit", (code) => (ended = code));

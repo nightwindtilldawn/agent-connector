@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { Deployment, DeploymentsView, PlanView } from "../../src/deployment/types.ts";
 import { api, timeAgo } from "./api.ts";
 import { type Acting, Outcome } from "./Development.tsx";
-import { deployedBy, deploymentSays, downtime, lossLines, type NameOf, planSays, short, upgradeLines } from "./development-view.ts";
+import { canGoBack, deployedBy, deploymentSays, downtime, lossLines, type NameOf, planSays, short, upgradeLines } from "./development-view.ts";
 import {
   Actions,
   Badge,
@@ -126,7 +126,6 @@ function Entry({
   const down = downtime(d);
   const checks = [...d.checksBefore.map((c) => ({ ...c, when: "before" })), ...d.checksAfter.map((c) => ({ ...c, when: "after" }))];
   const wrong = checks.filter((c) => !c.ok);
-  const latest = view.deployments.find((x) => x.kind !== "first" && x.state !== "undone")?.id === d.id;
   return (
     <Card title={title} status={<Badge tone={tone}>{label}</Badge>}>
       <CardHelp>
@@ -144,7 +143,7 @@ function Entry({
         </Notice>
       ))}
       <Outcome of={`back:${d.id}`} said={said} />
-      {d.kind === "deployment" && latest && (d.state === "done" || d.state === "failed") && view.canChange && (
+      {canGoBack(view.deployments) === d.id && view.canChange && (
         <Actions>
           <Button size="sm" busy={busy === `back:${d.id}`} disabled={busy !== null && busy !== `back:${d.id}`} subject={d.id} onClick={() => plan(false)}>
             See what going back would do
@@ -283,11 +282,15 @@ export function PlanDetails({ plan }: { plan: PlanView }) {
           .
         </p>
       )}
-      {body.warnings.map((w) => (
-        <Notice key={w} tone="warning" live={false}>
-          {w}
+      {body.warnings.length > 0 && (
+        <Notice tone="info" live={false} title="Also to know">
+          <ul className="dev-paths">
+            {body.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
         </Notice>
-      ))}
+      )}
       <StatusList wrap>
         {body.checks.map((c) => (
           <StatusItem key={c.name} tone={c.ok ? "success" : "danger"} label={c.name} value={c.ok ? "Passed" : "Failed"} note={c.detail} />
@@ -302,7 +305,7 @@ export function PlanDetails({ plan }: { plan: PlanView }) {
 function PlanCard({ plan, close }: { plan: PlanView; close: () => void }) {
   const blocked = plan.body.blockers.length > 0;
   return (
-    <Card title={plan.kind === "deployment" ? "What this deployment would do" : "What going back would do"} status={<Badge>Nothing changed yet</Badge>}>
+    <Card title={plan.kind === "deployment" ? "This deployment" : "Going back"} status={<Badge>Nothing changed yet</Badge>}>
       <PlanDetails plan={plan} />
       <CardSection>
         {!blocked && (

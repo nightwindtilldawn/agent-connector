@@ -452,7 +452,7 @@ test("an upgrade that removes records says so before it is approved, and is trie
     const plan = await planDeployment(a.history, a.ask, commit);
     return { plan, upgrade: body(plan).upgrade, tried: body(plan).checks.find((c) => /Tried/.test(c.name))!.detail };
   };
-  assert.match((await says(a.versions.two)).tried, /Every record is still there as it was/);
+  assert.match((await says(a.versions.two)).tried, /Its start removes and rewrites nothing in it/);
   const one = await says(loses("id = 1"));
   assert.deepEqual(one.upgrade, [{ what: "Messages between agents", gone: 1, changed: 0 }]);
   assert.match(one.tried, /removes or rewrites records: Messages between agents: 1 gone/);

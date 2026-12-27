@@ -167,6 +167,35 @@ export function causeSays({ cause, refs }: CheckFailure, target: string): string
   return cause === "flaky" ? "The same tree also passed." : "Which branch it is wasn't found within the runs allowed.";
 }
 
+/** What each check came to on the whole combination, once. One that fails there runs a second time. */
+export function wholeChecks(
+  i: Pick<IntegrationView, "results" | "tree">,
+): Array<{ check: string; label: string; tone: Tone; says: string; tail: string | null }> {
+  const runs = new Map<string, IntegrationView["results"]>();
+  if (i.tree !== null) for (const r of i.results) if (r.tree === i.tree) runs.set(r.check, [...(runs.get(r.check) ?? []), r]);
+  return [...runs.values()].map((of) => {
+    const last = of.at(-1)!;
+    const failed = of.filter((r) => r.passed === false);
+    const took = last.ms === null ? "" : ` in ${lasted(last.ms)}`;
+    const says =
+      last.passed === null
+        ? failed.length
+          ? "Failed, running again"
+          : "Running"
+        : last.passed
+          ? failed.length
+            ? "Failed, then passed"
+            : last.reused
+              ? "Passed, from before"
+              : `Passed${took}`
+          : failed.length > 1
+            ? "Failed twice"
+            : `Failed${took}`;
+    const tone = last.passed === null ? "info" : last.passed ? (failed.length ? "warning" : "success") : "danger";
+    return { ...{ check: last.check, label: last.label, tone, says }, tail: failed.at(-1)?.tail || null };
+  });
+}
+
 /** How long, in the largest two units. */
 export function lasted(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -206,6 +235,21 @@ const byName = (by: By, nameOf: NameOf) => (by.kind === "session" ? nameOf(by.se
 export function downtime(d: Pick<Deployment, "downFrom" | "downTo" | "kind">): string | null {
   if (d.downFrom === null || d.downTo === null) return null;
   return `${d.kind === "outside" ? "at most " : ""}${lasted(d.downTo - d.downFrom)}`;
+}
+
+/**
+ * The deployment that can be taken back now: the one that brought the installed version. One that was undone changed nothing,
+ * and one that was taken back isn't there any more. After anything else, such as a version nobody recorded, there is none.
+ * `deployments`: the newest first.
+ */
+export function canGoBack(deployments: readonly Deployment[]): string | null {
+  const back = new Set<string>();
+  for (const d of deployments) {
+    if (d.state === "undone" || back.has(d.id)) continue;
+    if (d.kind === "restoration" && d.state === "done" && d.restores) back.add(d.restores);
+    else return d.kind === "deployment" && (d.state === "done" || d.state === "failed") ? d.id : null;
+  }
+  return null;
 }
 
 /** What going back loses, one line for each kind, what comes back by itself last. */

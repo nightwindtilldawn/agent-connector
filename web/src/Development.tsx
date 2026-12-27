@@ -2,6 +2,7 @@
 // details, and a dialog with what they come from. The engine finds and decides everything. This shows it, with the
 // commits each finding is about, and asks for the few things that are the owner's.
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { DevelopmentSettings, DevelopmentView, FailureView, IntegrationView, OverlapView, ResolutionView } from "../../src/development/types.ts";
 import { api, timeAgo } from "./api.ts";
 import { Deployments } from "./Deployments.tsx";
@@ -26,6 +27,7 @@ import {
   running,
   settingsProblem,
   short,
+  wholeChecks,
   whose,
 } from "./development-view.ts";
 import { refused } from "./organization.ts";
@@ -148,17 +150,21 @@ export function Development({ heading: Heading = "h2", ...place }: Place & { hea
           {view?.settings.mode === "off" ? "Set up development…" : "Open development…"}
         </Button>
       </Actions>
-      <Dialog open={open} wide title={`Development · ${place.name}`} onClose={() => setOpen(false)}>
-        {view && (
-          <DevelopmentPanel
-            key={place.project}
-            view={view}
-            stale={problem === "unread"}
-            {...place}
-            openSession={leaving(place.openSession, () => setOpen(false))}
-          />
-        )}
-      </Dialog>
+      {/* In the page itself: the Workbench's own rules for what is in its panels aren't for this. */}
+      {createPortal(
+        <Dialog open={open} wide title={`Development · ${place.name}`} onClose={() => setOpen(false)}>
+          {view && (
+            <DevelopmentPanel
+              key={place.project}
+              view={view}
+              stale={problem === "unread"}
+              {...place}
+              openSession={leaving(place.openSession, () => setOpen(false))}
+            />
+          )}
+        </Dialog>,
+        document.body,
+      )}
     </section>
   );
 }
@@ -415,7 +421,7 @@ function Integrations({ view, project, nameOf, busy, said, act }: Part) {
 function Integration({ i, nameOf }: { i: IntegrationView; nameOf: NameOf }) {
   const state = integrationState(i);
   const names = new Map(i.results.map((r) => [r.check, r.label]));
-  const whole = i.results.filter((r) => r.tree === i.tree && i.tree !== null);
+  const whole = wholeChecks(i);
   return (
     <Card
       title={`${i.inputs.length === 1 ? "1 branch" : `${i.inputs.length} branches`} on ${i.target.ref}`}
@@ -443,23 +449,17 @@ function Integration({ i, nameOf }: { i: IntegrationView; nameOf: NameOf }) {
         <CardSection>
           <StatusList wrap>
             {whole.map((r) => (
-              <StatusItem
-                key={r.check}
-                tone={r.passed === null ? "info" : r.passed ? "success" : "danger"}
-                label={r.label}
-                value={
-                  r.passed === null ? "Running" : `${r.passed ? "Passed" : "Failed"}${r.reused ? ", from before" : r.ms !== null ? ` in ${lasted(r.ms)}` : ""}`
-                }
-              />
+              <StatusItem key={r.check} tone={r.tone} label={r.label} value={r.says} />
             ))}
           </StatusList>
-          {whole
-            .filter((r) => r.passed === false && r.tail)
-            .map((r) => (
-              <Disclosure key={r.check} summary={`The end of ${r.label}’s output`}>
-                <pre className="dev-output">{r.tail}</pre>
-              </Disclosure>
-            ))}
+          {whole.map(
+            (r) =>
+              r.tail && (
+                <Disclosure key={r.check} summary={`The end of ${r.label}’s output`}>
+                  <pre className="dev-output">{r.tail}</pre>
+                </Disclosure>
+              ),
+          )}
         </CardSection>
       )}
       {i.commit && (
@@ -527,64 +527,66 @@ function SettingsForm({ view, project, busy, said, act }: Part) {
     checks = (
       <fieldset className="ui-fieldset" disabled={off}>
         <legend className="ui-legend">Checks of a combination</legend>
-        <p className="ui-group-help">Commands that run on the combined branches, with your rights. Agents can’t change them.</p>
-        {s.setup ? (
-          <div className="ui-form-row">
-            <TextField
-              label="Prepare the checkout"
-              className="dev-command"
-              value={s.setup.command}
-              placeholder="npm ci"
-              onChange={(e) => set({ setup: { ...s.setup!, command: e.target.value } })}
-            />
-            <NumberField
-              label="At most"
-              unit="min"
-              min={1}
-              max={120}
-              value={s.setup.minutes}
-              onChange={(e) => set({ setup: { ...s.setup!, minutes: Number(e.target.value) } })}
-            />
-            <Button size="sm" variant="danger-quiet" onClick={() => set({ setup: null })}>
-              Remove
-            </Button>
-          </div>
-        ) : null}
-        {s.checks.map((c, at) => (
-          <div className="ui-form-row" key={c.id}>
-            <TextField label="Name" value={c.label} placeholder="Tests" onChange={(e) => check(at, { label: e.target.value })} />
-            <TextField
-              label="Command"
-              className="dev-command"
-              value={c.command}
-              placeholder="npm test"
-              onChange={(e) => check(at, { command: e.target.value })}
-            />
-            <NumberField label="At most" unit="min" min={1} max={120} value={c.minutes} onChange={(e) => check(at, { minutes: Number(e.target.value) })} />
+        <div className="ui-stack dev-checks">
+          <p className="ui-group-help">Commands that run on the combined branches, with your rights. Agents can’t change them.</p>
+          {s.setup ? (
+            <div className="ui-form-row">
+              <TextField
+                label="Prepare the checkout"
+                className="dev-command"
+                value={s.setup.command}
+                placeholder="npm ci"
+                onChange={(e) => set({ setup: { ...s.setup!, command: e.target.value } })}
+              />
+              <NumberField
+                label="At most"
+                unit="min"
+                min={1}
+                max={120}
+                value={s.setup.minutes}
+                onChange={(e) => set({ setup: { ...s.setup!, minutes: Number(e.target.value) } })}
+              />
+              <Button size="sm" variant="danger-quiet" onClick={() => set({ setup: null })}>
+                Remove
+              </Button>
+            </div>
+          ) : null}
+          {s.checks.map((c, at) => (
+            <div className="ui-form-row" key={c.id}>
+              <TextField label="Name" value={c.label} placeholder="Tests" onChange={(e) => check(at, { label: e.target.value })} />
+              <TextField
+                label="Command"
+                className="dev-command"
+                value={c.command}
+                placeholder="npm test"
+                onChange={(e) => check(at, { command: e.target.value })}
+              />
+              <NumberField label="At most" unit="min" min={1} max={120} value={c.minutes} onChange={(e) => check(at, { minutes: Number(e.target.value) })} />
+              <Button
+                size="sm"
+                variant="danger-quiet"
+                aria-label={`Remove ${c.label || "this check"}`}
+                onClick={() => set({ checks: s.checks.filter((_, n) => n !== at) })}
+              >
+                Remove
+              </Button>
+            </div>
+          ))}
+          <Actions>
             <Button
               size="sm"
-              variant="danger-quiet"
-              aria-label={`Remove ${c.label || "this check"}`}
-              onClick={() => set({ checks: s.checks.filter((_, n) => n !== at) })}
+              disabled={s.checks.length >= 10}
+              onClick={() => set({ checks: [...s.checks, { id: freshId("check", new Set(s.checks.map((c) => c.id))), label: "", command: "", minutes: 20 }] })}
             >
-              Remove
+              Add a check
             </Button>
-          </div>
-        ))}
-        <Actions>
-          <Button
-            size="sm"
-            disabled={s.checks.length >= 10}
-            onClick={() => set({ checks: [...s.checks, { id: freshId("check", new Set(s.checks.map((c) => c.id))), label: "", command: "", minutes: 20 }] })}
-          >
-            Add a check
-          </Button>
-          {!s.setup && (
-            <Button size="sm" onClick={() => set({ setup: { id: "setup", label: "Prepare", command: "", minutes: 10 } })}>
-              Add a preparation
-            </Button>
-          )}
-        </Actions>
+            {!s.setup && (
+              <Button size="sm" onClick={() => set({ setup: { id: "setup", label: "Prepare", command: "", minutes: 10 } })}>
+                Add a preparation
+              </Button>
+            )}
+          </Actions>
+        </div>
       </fieldset>
     );
   return (

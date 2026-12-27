@@ -80,6 +80,8 @@ export interface Rehearsal {
   sessions: { alpha: string; beta: string; gamma: string; lead: string };
   deploy: { page: DeploymentsPage; starts: () => Promise<void> };
   github: FakeGithub;
+  /** Called when the owner is asked to approve something, before they decide. */
+  asked: () => Promise<void>;
   view(): Promise<DevelopmentView>;
   /** One pass of the engine, late enough for it to read the checks too, and whatever turns that starts. */
   pass(): Promise<void>;
@@ -114,7 +116,7 @@ export async function openRehearsal(t: { after(fn: () => void): void }, options:
   const told: Rehearsal["told"] = new Map();
   const project = repo.path;
   const r: Rehearsal = {
-    ...{ h, repo, project, app, told, github, deploy: { page, starts } },
+    ...{ h, repo, project, app, told, github, asked: async () => {}, deploy: { page, starts } },
     sessions: { alpha: `${STEADY.id}:alpha`, beta: `${ROUTED.id}:beta`, gamma: `${STEADY.id}:gamma`, lead: `${ROUTED.id}:lead` },
     view: () => h.owner.read(`/api/v1/development?project=${encodeURIComponent(project)}`),
     pass: async () => {
@@ -438,6 +440,7 @@ export async function rehearse(r: Rehearsal, at: (step: Step) => Promise<void>):
         await new Promise((done) => setTimeout(done, 50));
         continue;
       }
+      await r.asked();
       const shown = (await owner.read(`/api/v1/deployments/plans?plan=${request.binds.find((b) => b.name === "plan")!.value}`)) as PlanView;
       await owner.act("decide", "POST", "/api/v1/operations/decisions", {
         ...{ action: approve ? "approve" : "decline", request: request.id, operation: request.operation, digest: request.digest },

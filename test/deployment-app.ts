@@ -30,8 +30,8 @@ ${[
   .join("\n")}
 ];
 `;
-const DB = `import { DatabaseSync } from "node:sqlite";
-import { MIGRATIONS } from "./migrations.ts";
+// Not at the start of a line: a test that reads what a file imports would take it for this one's.
+const DB = `import { DatabaseSync } from "node:sqlite"; import { MIGRATIONS } from "./migrations.ts";
 export function openDb(file: string) {
   const db = new DatabaseSync(file);
   const has = Number(db.prepare("PRAGMA user_version").get()!.user_version);
@@ -44,8 +44,7 @@ export function openDb(file: string) {
 const MAIN = `import { createServer } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { openDb } from "./db.ts";
+import { DatabaseSync } from "node:sqlite"; import { openDb } from "./db.ts";
 const data = process.env.AGENT_CONNECTOR_DATA!;
 const lock = new DatabaseSync(join(data, "engine-lock.sqlite"));
 lock.exec("BEGIN EXCLUSIVE");

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { Deployment, PlanBody, Version } from "../src/deployment/types.ts";
 import type { BranchView, DevelopmentView, FailureView, IntegrationView, OverlapView } from "../src/development/types.ts";
 import {
+  canGoBack,
   causeSays,
   correction,
   deployedBy,
@@ -20,6 +21,7 @@ import {
   planSays,
   settingsProblem,
   upgradeLines,
+  wholeChecks,
   whose,
 } from "../web/src/development-view.ts";
 
@@ -73,6 +75,28 @@ test("the overview tells what is known from what isn't, and an old result from a
   assert.deepEqual([integrationState(integration("passed")).tone, integrationState(integration("interrupted")).label], ["success", "Interrupted"]);
 });
 
+test("a check of the whole combination is told once, with what came of trying it again", () => {
+  const ran = (check: string, passed: boolean | null, more = {}) => ({
+    ...{ check, label: check, tree: "whole", of: [], passed, exit: null, ms: 3000, tail: passed === false ? `${check} fails` : "", reused: false },
+    ...more,
+  });
+  const results = [
+    ...[ran("types", true), ran("tests", false), ran("tests", false), ran("ui", false), ran("ui", true), ran("lint", true, { reused: true })],
+    ...[ran("build", false), ran("build", null, { ms: null }), ran("types", false, { tree: "a part" })],
+  ];
+  assert.deepEqual(
+    wholeChecks({ results, tree: "whole" }).map((c) => [c.check, c.tone, c.says, c.tail]),
+    [
+      ["types", "success", "Passed in 3 s", null],
+      ["tests", "danger", "Failed twice", "tests fails"],
+      ["ui", "warning", "Failed, then passed", "ui fails"],
+      ["lint", "success", "Passed, from before", null],
+      ["build", "info", "Failed, running again", "build fails"],
+    ],
+  );
+  assert.deepEqual(wholeChecks({ results, tree: null }), []);
+});
+
 test("where two branches meet, whose they are and what to do is said, and an unknown one isn't guessed", () => {
   const v = view();
   assert.deepEqual(meeting(v, overlap({ count: 2, uncommitted: true })), {
@@ -121,6 +145,22 @@ test("a deployment says who had it done only where that is on record", () => {
     [null, "7 s", "at most 1 h 1 min"],
   );
   assert.deepEqual([lasted(300), lasted(61_000)], ["under a second", "1 min 1 s"]);
+});
+
+test("the way back is offered for the deployment that brought the installed version, also after another was taken back", () => {
+  const of = (...all: Array<Partial<Deployment>>) => canGoBack([...all.map((d) => deployment(d)), deployment({ id: "first", kind: "first", state: "seen" })]);
+  const [one, two] = [{ id: "one" }, { id: "two" }];
+  const back = (of: string, more: Partial<Deployment> = {}) => ({ id: `back-${of}`, kind: "restoration", restores: of, ...more }) as const;
+  assert.equal(of(), null);
+  assert.equal(of(two, one), "two");
+  assert.equal(of({ ...two, state: "failed" }, one), "two", "a version whose checks failed is installed");
+  assert.equal(of({ ...two, state: "undone" }, one), "one", "nothing came of the second");
+  assert.equal(of(back("two"), two, one), "one");
+  assert.equal(of(back("one"), back("two"), two, one), null);
+  assert.equal(of(back("two", { state: "undone" }), two, one), "two");
+  assert.equal(of(back("two", { state: "failed" }), two, one), null, "what is installed is looked at first");
+  assert.equal(of({ ...two, state: "running" }, one), null);
+  assert.equal(of({ id: "hand", kind: "outside" }, two, one), null);
 });
 
 test("what a plan loses, rewrites or keeps aside is said, and that a ledger stays isn't said to lose nothing", () => {

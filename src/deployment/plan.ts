@@ -84,7 +84,9 @@ export async function rehearse(installation: Installation, commit: string, ledge
     const upgrade = rewritten(join(at, "before.db"), copy);
     const emptied = Object.keys(before.rows).filter((t) => before.rows[t] && !after.rows[t]);
     const detail = `${before.schema === after.schema ? `Schema ${after.schema}, unchanged` : `Schema ${before.schema} to ${after.schema}`}, in ${Math.round((Date.now() - began) / 100) / 10} s.`;
-    const says = upgrade.length ? ` The upgrade removes or rewrites records: ${upgrade.map(upgraded).join("; ")}.` : " Every record is still there as it was.";
+    const says = upgrade.length
+      ? ` The upgrade removes or rewrites records: ${upgrade.map(upgraded).join("; ")}.`
+      : " Its start removes and rewrites nothing in it.";
     return { check: { name, ok: true, detail: detail + says }, schema: after.schema, upgrade, emptied };
   } catch (error) {
     return { check: { name, ok: false, detail: (error as Error).message }, schema: null, upgrade: [], emptied: [] };
