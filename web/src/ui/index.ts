@@ -8,6 +8,11 @@ export { Confirm } from "./Confirm.tsx";
 export { CopyField } from "./CopyField.tsx";
 export { Checkbox, Field, FieldMessage, FolderField, NumberField, Select, TextArea, TextField } from "./fields.tsx";
 export {
+  PinIcon,
+  BranchIcon,
+  GearIcon,
+  ArchiveIcon,
+  MoveIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,

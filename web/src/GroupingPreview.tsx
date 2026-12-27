@@ -1,5 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
+import { GroupingCard, GroupingSession, Placement } from "./GroupingCards.tsx";
+import { Actions, Badge, Button, Checkbox, CopyField, Disclosure, Notice, RefreshIcon, TextField } from "./ui/index.ts";
+import { sessionTails } from "./session-labels.ts";
+import "./grouping.css";
 import { previewSummary } from "./groupingMetrics.ts";
 import { archiveChoicesCurrent } from "./Sidebar.tsx";
 import type { Organization } from "./organization.ts";
@@ -14,7 +18,9 @@ export function GroupingPreview({
   snapshot,
   busy,
   bind,
+  close,
 }: {
+  close: () => void;
   bind: (root: string, to: string) => void;
   project: string;
   view: ReturnType<typeof workspace>;
@@ -24,12 +30,21 @@ export function GroupingPreview({
 }) {
   const [draft, setDraft] = useState<GroupDraft>();
   const [error, fail] = useState("");
+  const [loading, load] = useState(false);
+  const [refreshError, readFailed] = useState("");
+  const explanation = useRef<HTMLDivElement>(null);
+  const previewBody = useRef<HTMLDivElement>(null);
+  const priorScroll = useRef(0);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const top = useRef<HTMLHeadingElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+
   const [revision, readAt] = useState(-1);
   const [archived, include] = useState(false);
   const [names, rename] = useState<Record<string, string>>({});
   const [selected, select] = useState<string[]>([]);
   const [choices, choose] = useState<Record<string, string>>({});
-  const sequence = useRef(0);
+  const started = useRef(false);
   const visible = view.sessions
     .filter((s) => archived || !view.archiveOwner.has(s.key))
     .map((s) => s.key)
@@ -43,6 +58,7 @@ export function GroupingPreview({
     view.reviews.map((r) => [r.id, r.state]),
   ]);
   const [scope, record] = useState("");
+  const tails = sessionTails(visible, view.titleOf);
   const stale = revision !== snapshot.revision || visibility !== scope;
   const hidden = (s: string) => view.archiveOwner.has(s);
   const available = (s: string) => !!view.personFor(s) && !view.tree.parentOf.has(s) && (archived || !hidden(s));
@@ -50,9 +66,9 @@ export function GroupingPreview({
   const streams = snapshot.workstreams.filter((w) => w.project === project && w.state === "active");
   const options = [
     ...streams.map((w) => ({ id: w.id, name: w.name })),
-    ...(draft?.groups ?? []).filter((g) => selected.includes(g.ref)).map((g) => ({ id: g.ref, name: names[g.ref] })),
+    ...(draft?.groups ?? []).filter((g) => selected.includes(g.ref)).map((g) => ({ id: g.ref, name: (names[g.ref].trim() || "Unnamed") + " · New" })),
   ];
-  const name = (key: string) => options.find((w) => w.id === key)?.name ?? names[key] ?? "Unavailable";
+  const name = (key: string) => options.find((w) => w.id === key)?.name ?? (key in names ? (names[key].trim() || "Unnamed") + " · New" : "Unavailable");
   const creates = selected.map((ref) => ({ ref, name: names[ref].trim() }));
   const pins = rows.flatMap((r) => (options.some((w) => w.id === choices[r.session]) ? [{ session: r.session, target: choices[r.session] }] : []));
   const conflict = creates.some(
@@ -75,31 +91,34 @@ export function GroupingPreview({
   function checkoutList(tips: NonNullable<GroupDraft["checkouts"]>, after = false) {
     const current = tips.filter((t) => t.sessions.every(available) && snapshot.suggestions.some((s) => s.project === project && s.root === t.root));
     if (!current.length) return null;
+    const pending = !after && !!(creates.length + pins.length);
     return (
-      <details>
-        <summary>Git worktree suggestions ({current.length})</summary>
-        <p>Separate confirmation required. Binding can place future sessions. Unbinding keeps verified matches. Pinned sessions stay pinned.</p>
+      <Disclosure section summary="Git worktree suggestions" meta={<Badge>{current.length}</Badge>}>
+        Binding can place future sessions and needs separate confirmation. Unbinding keeps verified matches. Pinned sessions stay pinned.
+        {pending && <div>Apply or clear your selections before reviewing a binding.</div>}
         {current.map((t) => {
           const chosen = streams.find((w) => w.id === t.target);
           return (
-            <div key={t.root} className="suggestRow">
+            <div key={t.root} className="grouping-card ui-stack">
               <strong>{t.root}</strong>
-              <p>{t.target ? (chosen?.name ?? (after ? "Target unavailable" : name(t.target) + " · create first")) : "No clear destination"}</p>
-              <p>Evidence · {t.sessions.map(view.titleOf).join(", ")}</p>
+              <div>{t.target ? (chosen?.name ?? (after ? "Target unavailable" : name(t.target) + " · create first")) : "No clear destination"}</div>
+              <div>Evidence · {t.sessions.map(view.label).join(", ")}</div>
               {chosen && (
-                <button
-                  type="button"
-                  className="wb-btn outline"
-                  disabled={busy || (!after && (stale || !!(creates.length + pins.length)))}
-                  onClick={() => bind(t.root, chosen.id)}
-                >
-                  Review binding
-                </button>
+                <Actions>
+                  <Button
+                    wrap
+                    disabled={busy || pending || (!after && stale)}
+                    subject={JSON.stringify([snapshot.revision, t.root, chosen.id])}
+                    onClick={() => bind(t.root, chosen.id)}
+                  >
+                    Review binding
+                  </Button>
+                </Actions>
               )}
             </div>
           );
         })}
-      </details>
+      </Disclosure>
     );
   }
   const [stats, measure] = useState("");
@@ -118,11 +137,14 @@ export function GroupingPreview({
   function verifyArchive() {
     if (!archiveChoicesCurrent(view.sessions)) throw Error("Archive settings changed or could not be verified. Reload this window before grouping.");
   }
-  async function preview() {
-    if (!draft || stale || busy) return;
-    const plan: GroupDecision = reverse
+  const plan: GroupDecision | undefined = !draft
+    ? undefined
+    : reverse
       ? { action: "undo-grouping", receipt: reverse.id, project, visible, unpin, archive }
       : { action: "organize", draft: draft.id, project, visible, creates, pins };
+  async function preview() {
+    if (!plan || stale || busy) return;
+    priorScroll.current = previewBody.current?.parentElement?.scrollTop ?? 0;
     fail("");
     try {
       verifyArchive();
@@ -134,8 +156,9 @@ export function GroupingPreview({
       fail(String(e));
     }
   }
+  const confirmation = review && { ...review.plan, fingerprint: review.fingerprint };
   async function commit() {
-    if (!review || busy || review.visibility !== visibility || (!uncertain && stale)) return;
+    if (!confirmation || !review || busy || review.visibility !== visibility || (!uncertain && stale)) return;
     try {
       verifyArchive();
     } catch (e) {
@@ -144,7 +167,7 @@ export function GroupingPreview({
     }
     fail("");
     try {
-      const r = await org.change({ ...review.plan, fingerprint: review.fingerprint }, review.revision);
+      const r = await org.change(confirmation, review.revision);
       if (r.groupReceipt?.id !== review.fingerprint) throw Error("Missing receipt. Check the recorded changes.");
       measure(review.plan.action === "organize" ? summary : "");
       const result = r.groupReceipt;
@@ -158,6 +181,7 @@ export function GroupingPreview({
           }),
       );
       report(result);
+      readFailed("");
       reset();
       setDraft(undefined);
       clear();
@@ -166,193 +190,256 @@ export function GroupingPreview({
       fail(String(e) + " Refresh to reconcile or check the exact same request again.");
     }
   }
-  if (review && review.visibility === visibility) {
-    const p = review.plan;
-    return (
-      <div className="orgForm">
-        <h3>{p.action === "organize" ? "Review selected changes" : "Review undo"}</h3>
-        {error && <p role="alert">{error}</p>}
-        {stale && <p role="alert">The organization or visible sessions changed. Refresh suggestions.</p>}
-        {review.effects.creates.map((key) => (
-          <p key={key}>Create “{key}”</p>
-        ))}
-        {review.effects.placements.map((x) => (
-          <div key={x.session}>
-            <strong>
-              {view.titleOf(x.session)}
-              {hidden(x.session) && " · Archived"}
-            </strong>
-            <p>
-              {x.before === "Automatic" ? (view.displayProject(view.personFor(x.session)!) ? "General" : "Unassigned") : x.before} → {x.after}
-            </p>
-            {x.children.map((id) => (
-              <p key={id}>Follows · {view.titleOf(id)}</p>
-            ))}
-          </div>
-        ))}
-        {review.effects.archive.map((key) => (
-          <p key={key}>Archive “{key}”</p>
-        ))}
-        {p.action === "organize" ? (
-          <p>Shared across devices. Pins override future automatic placement. Tasks, reviews, visibility and permissions stay unchanged.</p>
-        ) : (
-          <p>Only selected changes will be reversed. Unselected changes remain available in recent batches.</p>
-        )}
-        <button
-          type="button"
-          className="wb-btn outline"
-          disabled={busy}
-          onClick={() => {
-            lost(false);
-            setReview(undefined);
-            fail("");
-          }}
-        >
-          Back
-        </button>
-        <button
-          type="button"
-          className="wb-btn primary"
-          disabled={busy || review.visibility !== visibility || (!uncertain && stale)}
-          onClick={() => void commit()}
-        >
-          {uncertain ? "Retry exact request" : p.action === "organize" ? "Apply selected changes" : "Confirm undo"}
-        </button>
-      </div>
-    );
-  }
+
   async function refresh() {
-    reset();
-    report(undefined);
-    const request = ++sequence.current;
-    clear();
-    setDraft(undefined);
+    if (busy || loading) return;
+    started.current = true;
+    load(true);
+    readFailed("");
     try {
       verifyArchive();
-      const { draft } = await org.change({ action: "suggest", project, visible, preview: true }, snapshot.revision);
-      if (request !== sequence.current) return;
-      record(visibility);
+      const result = await org.change({ action: "suggest", project, visible, preview: true }, snapshot.revision);
+      const { draft } = result;
       if (!draft || draft.project !== project) throw Error("This engine does not support grouping suggestions.");
+      if (!result.preview || result.changed || result.snapshot.revision !== snapshot.revision) throw Error("Preview changed. Refresh suggestions.");
+      // Keep edits and the last receipt until a replacement has actually arrived.
+      reset();
+      clear();
+      report(undefined);
+      record(visibility);
       rename(Object.fromEntries(draft.groups.map((g) => [g.ref, g.name])));
       readAt(snapshot.revision);
       setDraft(draft);
     } catch (e) {
-      if (request === sequence.current) fail(String(e));
+      readFailed(String(e));
+    } finally {
+      load(false);
     }
   }
+  useEffect(() => {
+    if (!started.current && !busy) void refresh();
+  });
+  useLayoutEffect(() => {
+    if (scope && scope !== visibility) {
+      record("");
+      setReview(undefined);
+    }
+  }, [scope, visibility]);
+  const step = review ? "review" : reverse ? "undo" : last ? "receipt" : "choices";
+  const previous = useRef(step);
+  useLayoutEffect(() => {
+    if (step === previous.current) return;
+    const prior = previous.current;
+    previous.current = step;
+    if (prior === "review" && !stale && !last) {
+      const scroller = previewBody.current?.parentElement;
+      if (scroller) scroller.scrollTop = priorScroll.current;
+      reviewButton.current?.focus();
+    } else {
+      const heading = step === "review" ? reviewHeading.current : top.current;
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
+    }
+  }, [step, stale, last]);
+  useLayoutEffect(() => {
+    if (error) explanation.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
+  function place(session: string, value: string) {
+    choose({ ...choices, [session]: value === "automatic" ? "" : value });
+    setReviewed(value ? [...new Set([...reviewed, session])] : reviewed.filter((k) => k !== session));
+  }
+  const source = (id: string) => {
+    const person = view.personFor(id);
+    if (!person) return "Automatic";
+    const stream = view.displayStream(person);
+    return stream ? (view.streams.find((w) => w.id === stream)?.name ?? "Automatic") : view.displayProject(person) !== undefined ? "General" : "Unassigned";
+  };
+  const errorNotice = error && (
+    <div ref={explanation}>
+      <Notice tone="danger">{error}</Notice>
+    </div>
+  );
+  const staleNotice = <Notice tone="warning">The organization or visible sessions changed. Refresh suggestions before continuing.</Notice>;
+  const effects = [creates.length && counted(creates.length, "new workstream"), pins.length && counted(pins.length, "pin")].filter(Boolean).join(" · ");
+
+  const projectTitle = view.projects.find((p) => p.id === project)?.name ?? project;
+  function renderReview() {
+    if (!review || review.visibility !== visibility || scope !== visibility) return null;
+    const grouping = review.plan.action === "organize";
+    return (
+      <div className="grouping-preview">
+        <div className="grouping-body ui-stack">
+          <h3 ref={reviewHeading} tabIndex={-1}>
+            {grouping ? "Review grouping" : "Review undo"}
+          </h3>
+          <div className="grouping-project">
+            <strong>Project · {projectTitle}</strong>
+            <CopyField label="Project path" value={project} />
+          </div>
+          {stale && staleNotice}
+          {review.effects.creates.map((key) => (
+            <div key={key}>Create workstream “{key}”</div>
+          ))}
+          {review.effects.placements.map((x) => (
+            <article key={x.session} className="grouping-card ui-stack">
+              <GroupingSession view={view} session={x.session} tail={tails.get(x.session)} />
+              <Placement from={grouping ? source(x.session) : x.before} to={x.after} />
+              {x.children.map((id) => (
+                <div key={id}>
+                  Follows · {view.label(id)}
+                  {hidden(id) && " · Archived"}
+                </div>
+              ))}
+            </article>
+          ))}
+          {review.effects.archive.map((key) => (
+            <div key={key}>Archive “{key}”</div>
+          ))}
+          <div>
+            {grouping
+              ? "Changes are shared across devices. Pins override automatic placement from new work and checkout matches until cleared. Child sessions follow. Independent reviews stay with their proposals."
+              : "Only the selected changes will be reversed across devices. The rest stay available in recent batches. Child sessions follow their parent."}{" "}
+            Tasks, visibility and permissions stay unchanged.
+          </div>
+          {errorNotice}
+        </div>
+        <div className="grouping-footer">
+          <Actions align="end" block>
+            <Button
+              wrap
+              variant="quiet"
+              disabled={busy}
+              onClick={() => {
+                lost(false);
+                setReview(undefined);
+                fail("");
+              }}
+            >
+              Back
+            </Button>
+            <Button
+              wrap
+              variant="primary"
+              subject={JSON.stringify([review.revision, confirmation])}
+              disabled={busy || (!uncertain && stale)}
+              onClick={() => void commit()}
+            >
+              {uncertain ? "Retry exact request" : grouping ? (creates.length && pins.length ? "Apply selected changes" : "Apply " + effects) : "Confirm undo"}
+            </Button>
+          </Actions>
+        </div>
+      </div>
+    );
+  }
+  const reviewPanel = renderReview();
+  const current = draft && !stale ? draft : undefined;
+  const count = rows.filter((r) => r.target).length;
+  const omitted = current ? current.rows.length - rows.length : 0;
+  const exceptions =
+    current &&
+    [
+      current.protected && current.protected + " protected or unverifiable",
+      omitted && omitted + " hidden or unavailable",
+      current.overflow && current.overflow + " beyond the preview limit",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const ready = !busy && !loading && !!current && !reviewPanel;
+  // Native disclosures retain their state while the confirmation is open.
   return (
-    <div className="orgForm">
-      {last && (
-        <p role="status">
-          Recorded · batch {last.revision} · {counted(last.pins.length, "placement")} · {counted(last.streams.length, "workstream")}. {stats} Refresh to review
-          undo.
-        </p>
-      )}
-      {last && last.revision === snapshot.revision && scope === visibility && checkoutList(tips, true)}
-      <p>Uses task relationships in this project on this device. No conversations or provider calls. Placements are shared. Tasks stay put.</p>
-      <label>
-        <input
-          type="checkbox"
-          checked={archived}
-          disabled={busy}
-          onChange={(e) => {
-            include(e.target.checked);
-            setTips([]);
-            reset();
-            clear();
-            setDraft(undefined);
-          }}
-        />{" "}
-        Include archived branches in this preview · archive settings stay unchanged
-      </label>
-      {error && <p role="alert">{error}</p>}
-      <button type="button" className="wb-btn outline" disabled={busy} onClick={() => void refresh()}>
-        {draft ? "Refresh suggestions" : "Find suggestions"}
-      </button>
-      {draft && (
-        <>
-          {stale && <p role="alert">The organization changed. Refresh before continuing.</p>}
-          <fieldset disabled={busy || stale} className="suggestions">
-            <p>
-              {counted(rows.length, "top-level session")} shown · {draft.protected} protected or unverifiable · {draft.rows.length - rows.length} hidden or
-              unavailable
-            </p>
-            {!stale && !reverse && rows.length > 0 && (
-              <p className="reviewMetrics" aria-live="polite">
-                {summary}. Preview only. Close without applying to discard all choices.
-              </p>
-            )}
-            {!!draft.overflow && <p>{draft.overflow} more sessions exceed the preview limit.</p>}
-            {checkoutList(draft.checkouts ?? [])}
-            {draft.recent?.length ? (
-              <details>
-                <summary>Undo previous grouping · last 20 batches</summary>
-                {draft.recent.map((item) => (
-                  <p key={item.id}>
-                    <button
-                      className="wb-btn outline"
-                      type="button"
-                      onClick={() => {
-                        reset();
-                        clear();
-                        undo(item);
-                      }}
-                    >
-                      Review batch {item.revision} · {item.pins.length} pins · {item.streams.length} created
-                    </button>
-                  </p>
-                ))}
-              </details>
-            ) : null}
-            {reverse ? (
-              <>
-                <h3>Undo batch {reverse.revision}</h3>
+    <>
+      {reviewPanel}
+      <div ref={previewBody} className="grouping-preview" hidden={!!reviewPanel}>
+        <div className="grouping-body ui-stack">
+          <div className="grouping-line">
+            <div>
+              <h3 ref={top} tabIndex={-1} aria-live="polite">
+                {loading ? "Finding suggestions…" : current ? counted(count, "suggested placement") : last ? "Grouping recorded" : "Grouping preview"}
+              </h3>
+              <Disclosure summary={"Project · " + projectTitle}>
+                <CopyField label="Project path" value={project} />
+              </Disclosure>
+            </div>
+            <Button
+              wrap
+              busy={loading}
+              icon={<RefreshIcon />}
+              disabled={busy && !loading}
+              subject={JSON.stringify([project, snapshot.revision, visibility])}
+              onClick={() => void refresh()}
+            >
+              Refresh
+            </Button>
+          </div>
+          {refreshError && <Notice tone="danger">{refreshError}</Notice>}
+          {last && (
+            <Notice tone="success">
+              Recorded · batch {last.revision} · {counted(last.pins.length, "placement")} · {counted(last.streams.length, "workstream")}. {stats} Refresh to
+              review undo.
+            </Notice>
+          )}
+          {last && last.revision === snapshot.revision && scope === visibility && checkoutList(tips, true)}
+          {draft && stale && staleNotice}
+          {exceptions && (
+            <Notice tone="warning" live={false}>
+              Excluded from this preview · {exceptions}
+            </Notice>
+          )}
+          {current && reverse && (
+            <fieldset className="ui-fieldset grouping-undo" disabled={!ready}>
+              <legend className="ui-legend">Undo batch {reverse.revision}</legend>
+              <div className="ui-stack">
                 {reverse.pins.map((p) => (
-                  <label key={p.session}>
-                    <input
-                      type="checkbox"
-                      checked={unpin.includes(p.session)}
-                      disabled={!available(p.session)}
-                      onChange={() => remove(toggle(unpin, p.session))}
-                    />{" "}
-                    {available(p.session) ? view.titleOf(p.session) + " · " + actualName(p.target) + " → Automatic" : "Hidden or unavailable"}
-                  </label>
+                  <Checkbox
+                    key={p.session}
+                    multiline
+                    checked={unpin.includes(p.session)}
+                    disabled={!available(p.session)}
+                    onChange={() => remove(toggle(unpin, p.session))}
+                    label={
+                      available(p.session)
+                        ? view.label(p.session) + (hidden(p.session) ? " · Archived" : "") + " · " + actualName(p.target) + " → Automatic"
+                        : "Hidden or unavailable"
+                    }
+                  />
                 ))}
                 {reverse.streams.map((id) => (
-                  <label key={id}>
-                    <input type="checkbox" checked={archive.includes(id)} onChange={() => retire(toggle(archive, id))} /> Archive {actualName(id)} if unused
-                  </label>
+                  <Checkbox
+                    key={id}
+                    multiline
+                    checked={archive.includes(id)}
+                    onChange={() => retire(toggle(archive, id))}
+                    label={"Archive " + actualName(id) + " if unused"}
+                  />
                 ))}
-                <button type="button" className="wb-btn outline" onClick={() => reset()}>
-                  Cancel undo
-                </button>
-                <button type="button" className="wb-btn primary" disabled={!(unpin.length + archive.length)} onClick={() => void preview()}>
-                  Preview undo
-                </button>
-              </>
-            ) : (
-              <>
-                {draft.groups.length > 0 && (
-                  <>
-                    <h3>Proposed workstreams</h3>
-                    {draft.groups.map((g) => (
-                      <div key={g.ref}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={selected.includes(g.ref)}
-                            onChange={(e) => {
-                              const on = e.target.checked;
-                              select(on ? [...selected, g.ref] : selected.filter((k) => k !== g.ref));
-                              if (!on) {
-                                setReviewed(reviewed.filter((session) => choices[session] !== g.ref));
-                                choose(Object.fromEntries(Object.entries(choices).filter(([, v]) => v !== g.ref)));
-                              }
-                            }}
-                          />{" "}
-                          Create for {g.tasks.join(", ")}
-                        </label>
-                        <input
+              </div>
+            </fieldset>
+          )}
+
+          {current && !reverse && (
+            <>
+              {current.groups.length > 0 && (
+                <fieldset className="ui-fieldset grouping-proposals" disabled={!ready}>
+                  <legend className="ui-legend">Proposed workstreams</legend>
+                  <div className="ui-stack">
+                    <div className="grouping-note">Select a creation to pin sessions to it below. A new workstream can start empty.</div>
+                    {current.groups.map((g) => (
+                      <div key={g.ref} className="grouping-card ui-stack">
+                        <Checkbox
+                          multiline
+                          label={"Create for " + g.tasks.join(", ")}
+                          checked={selected.includes(g.ref)}
+                          onChange={(e) => {
+                            select(toggle(selected, g.ref));
+                            if (!e.target.checked) {
+                              setReviewed(reviewed.filter((session) => choices[session] !== g.ref));
+                              choose(Object.fromEntries(Object.entries(choices).filter(([, v]) => v !== g.ref)));
+                            }
+                          }}
+                        />
+                        <TextField
+                          label="Workstream name"
                           aria-label={"Name for " + g.tasks.join(", ")}
                           maxLength={80}
                           value={names[g.ref]}
@@ -360,78 +447,131 @@ export function GroupingPreview({
                         />
                       </div>
                     ))}
-                    {conflict && <p role="alert">Use distinct names, including archived workstreams, or keep the existing stream.</p>}
-                    <p>New workstreams can be empty. Select a creation to use it below.</p>
-                  </>
-                )}
-                <h3>Historical sessions</h3>
-                <p>
-                  A pin overrides future automatic placement, including new work and checkout matches, until cleared. Native children follow. Independent
-                  reviews stay with their proposals.
-                </p>
-                {!rows.length && <p>No eligible historical sessions in this view.</p>}
-                {!stale &&
-                  rows.map((r) => {
-                    const title = view.titleOf(r.session),
-                      source = view.displayProject(view.personFor(r.session)!) ? "General" : "Unassigned";
-                    return (
-                      <div key={r.session} className="suggestRow">
-                        <strong title={r.session}>{title}</strong> {hidden(r.session) && " · Archived"}
-                        <div>
-                          {source} → {r.target ? name(r.target) : r.reason === "ambiguous" ? "Needs review" : "Insufficient evidence"}{" "}
-                          {r.children.length > 0 && " · " + r.children.length + " following"}
-                        </div>
-                        <details>
-                          <summary>Evidence · {r.evidence.length}</summary>
-                          {r.evidence.map((f) => (
-                            <div key={f.review ?? f.claim}>
-                              {f.task} · {f.kind === "claim" ? "Held" : "Reviewed"} · revision {f.revision} · claim {f.claim}
-                              {f.proposal && " · proposal " + f.proposal + " at revision " + f.proposalRevision}
-                              {f.review && " · review " + f.review}
-                              {f.accepted && " · accepted at revision " + f.accepted}
-                            </div>
-                          ))}
-                          {r.children.map((id) => (
-                            <div key={id}>Follows · {view.titleOf(id)}</div>
-                          ))}
-                          {r.alternatives.length > 1 && <div>Alternatives · {r.alternatives.map(name).join(", ")}</div>}
-                        </details>
-                        {r.evidence.some((f) => f.kind === "claim") && (
-                          <select
-                            aria-label={"Placement for " + title}
-                            value={choices[r.session] || (reviewed.includes(r.session) ? "automatic" : "")}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              choose({ ...choices, [r.session]: value === "automatic" ? "" : value });
-                              setReviewed(value ? [...new Set([...reviewed, r.session])] : reviewed.filter((k) => k !== r.session));
-                            }}
-                          >
-                            <option value="">Unreviewed · Automatic</option>
-                            <option value="automatic">Keep automatic</option>
-                            {options.map((o) => (
-                              <option key={o.id} value={o.id}>
-                                Pin to {o.name}
-                                {o.id === r.target ? " (suggested)" : ""}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                    );
-                  })}
-                <div className="actions">
-                  <p>
-                    {counted(creates.length, "new workstream")} · {counted(pins.length, "pin")} selected
-                  </p>
-                  <button className="wb-btn primary" type="button" disabled={conflict || !(creates.length + pins.length)} onClick={() => void preview()}>
-                    Review selected changes
-                  </button>
+                    {conflict && <Notice tone="danger">Use distinct, nonempty names, including archived workstreams, or keep the existing workstream.</Notice>}
+                  </div>
+                </fieldset>
+              )}
+              {!rows.length && <div>No eligible historical sessions in this view.</div>}
+              {rows.length > 0 && (
+                <fieldset className="ui-fieldset" disabled={!ready}>
+                  <legend className="ui-visually-hidden">Historical sessions</legend>
+                  <div className="ui-stack">
+                    {rows.map((r) => (
+                      <GroupingCard
+                        key={r.session}
+                        row={r}
+                        view={view}
+                        tail={tails.get(r.session)}
+                        source={source(r.session)}
+                        name={name}
+                        options={options}
+                        choice={choices[r.session] || (reviewed.includes(r.session) ? "automatic" : "")}
+                        choose={(value) => place(r.session, value)}
+                        pin={(target) => {
+                          place(r.session, target);
+                          if (!conflict) requestAnimationFrame(() => reviewButton.current?.focus());
+                        }}
+                      />
+                    ))}
+                  </div>
+                </fieldset>
+              )}
+              {checkoutList(current.checkouts ?? [])}
+            </>
+          )}
+          {!!current?.recent?.length && !reverse && (
+            <Disclosure section summary="Undo previous grouping" meta="Last 20 batches">
+              <div className="grouping-note">Starting an undo clears uncommitted grouping choices.</div>
+              {current.recent.map((item) => (
+                <Actions key={item.id}>
+                  <Button
+                    wrap
+                    disabled={!ready}
+                    subject={item.id}
+                    onClick={() => {
+                      reset();
+                      clear();
+                      undo(item);
+                    }}
+                  >
+                    Review batch {item.revision} · {item.pins.length} pins · {item.streams.length} created
+                  </Button>
+                </Actions>
+              ))}
+            </Disclosure>
+          )}
+          <Disclosure section className="grouping-settings" summary="Preview settings and counts">
+            <Checkbox
+              checked={archived}
+              disabled={busy || loading}
+              label="Include archived branches in this preview"
+              help="Changing this option clears the preview. Refresh to update it. Archive settings stay unchanged."
+              onChange={(e) => {
+                include(e.target.checked);
+                setTips([]);
+                reset();
+                clear();
+                setDraft(undefined);
+                readFailed("");
+              }}
+            />
+            {current && (
+              <>
+                <div>
+                  {counted(rows.length, "top-level session")} shown · {current.protected} protected or unverifiable · {omitted} hidden or unavailable
                 </div>
+                {!reverse && (
+                  <div aria-live="polite">
+                    {summary} · {counted(creates.length, "new workstream")}
+                  </div>
+                )}
               </>
             )}
-          </fieldset>
-        </>
-      )}
-    </div>
+          </Disclosure>
+          <div className="grouping-note">
+            Uses local task history only. No conversations or provider calls. Placements are shared. Tasks stay put. Closing discards uncommitted choices.
+          </div>
+          {!reviewPanel && errorNotice}
+        </div>
+        <div className="grouping-footer">
+          {current && !reverse && (
+            <span className="grouping-note" aria-live="polite">
+              {effects ? effects + " selected" : "No changes selected"}
+            </span>
+          )}
+          <Actions align="end">
+            {current && reverse ? (
+              <Button
+                wrap
+                variant="quiet"
+                disabled={busy}
+                onClick={() => {
+                  reset();
+                  clear();
+                }}
+              >
+                Cancel undo
+              </Button>
+            ) : (
+              <Button wrap variant="quiet" onClick={close}>
+                Close
+              </Button>
+            )}
+            {current && (
+              <Button
+                wrap
+                ref={reviewButton}
+                variant="primary"
+                disabled={!ready || (reverse ? !(unpin.length + archive.length) : conflict || !effects)}
+                subject={JSON.stringify([revision, plan])}
+                onClick={() => void preview()}
+              >
+                {reverse ? "Preview undo" : "Review changes"}
+              </Button>
+            )}
+          </Actions>
+        </div>
+      </div>
+    </>
   );
 }

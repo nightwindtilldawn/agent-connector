@@ -6,6 +6,8 @@ const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
 const scratch = resolve(process.argv[2]);
 app.setPath("userData", mkdtempSync(join(tmpdir(), "ac-wb-ui-")));
+// Keep 759 and 1019 CSS pixels below their breakpoints even on scaled desktops.
+app.commandLine.appendSwitch('force-device-scale-factor','1');
 app.disableHardwareAcceleration();
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 app
@@ -88,20 +90,23 @@ app
         const input = document.querySelector(".search input");
         const pen = document.createElement("canvas").getContext("2d");
         pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
+        const tally = modes[1].querySelector(".tally");
+        const forced = matchMedia("(forced-colors: active)").matches;
+        const active = modes.findIndex(b => b.getAttribute("aria-pressed") === "true");
         return {
           aligned: modes[1].getAttribute("aria-pressed") === "true" || Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
             document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
-          equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
-          sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
-          colours: matchMedia("(forced-colors: active)").matches || (look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor),
-          selected: modes.filter((b) => b.getAttribute("aria-pressed") === "true").length === 1 &&
-            modes.every((b) => {
-              const mark = getComputedStyle(b, "::after");
-              return (b.getAttribute("aria-pressed") === "true") ===
-                (mark.content !== "none" && mark.borderBottomStyle === "solid" && parseFloat(mark.borderBottomWidth) >= 1);
-            }),
-          fits: modes.every((b) => b.scrollWidth <= b.clientWidth),
-          label: modes[1].innerText.replace(/\s+/g, " ").trim(),
+          alignedSegments: box[0].width > 0 && box[1].width === box[0].width && box[0].height === box[1].height &&
+            box[0].top === box[1].top && box[0].right < box[1].left,
+          sameType: ["fontSize", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
+          colours: forced || (look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor),
+          selected: active !== -1 && modes[1-active].getAttribute("aria-pressed") === "false" &&
+            Number(look[active].fontWeight) > Number(look[1-active].fontWeight) &&
+            (forced ? look[active].borderColor !== "transparent" : look[active].boxShadow !== "none" && look[1-active].boxShadow === "none"),
+          fits: modes.every((b) => b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight) &&
+            tally.scrollWidth <= tally.clientWidth && tally.getBoundingClientRect().right <= box[1].right,
+          fullName: modes[1].getAttribute("aria-label") === "Active sessions, " + tally.innerText,
+          label: modes[1].firstElementChild.innerText.trim() + " " + tally.innerText,
           keys: getComputedStyle(document.querySelector(".search .keys")).display !== "none",
           caps: [...document.querySelectorAll(".search .keys kbd")].map((k) => k.textContent).join("+"),
           room: input.clientWidth - Math.ceil(pen.measureText(input.placeholder).width),
@@ -110,10 +115,10 @@ app
       };
       const resize = (key) =>
         c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
-      const balanced = (v) => v.aligned && v.equal && v.sameType && v.colours && v.selected && v.fits && v.room >= 0;
+      const balanced = (v) => v.aligned && v.alignedSegments && v.sameType && v.colours && v.selected && v.fits && v.fullName && v.room >= 0;
       let seen = await c(sidebar);
       if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
-      console.log("PASS", "equal navigation segments with the selected one underlined and search shortcut as keycaps");
+      console.log("PASS", "equal-width navigation segments with one selected surface and search shortcut as keycaps");
       await byText("Active", ".navModes button");
       seen = await c(sidebar);
       if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
@@ -126,7 +131,7 @@ app
         if (!balanced(seen) || seen.keys === narrow || !(narrow ? /^Active \d+$/ : /^Active sessions \d+$/).test(seen.label))
           throw Error("sidebar at " + seen.rail + " " + JSON.stringify(seen));
       }
-      console.log("PASS", "a narrow sidebar drops the shortcut hint and keeps equal segments");
+      console.log("PASS", "a narrow sidebar drops the shortcut hint and keeps the full accessible name and visible count");
       await c(() => document.querySelector(".rail [role=separator]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
       await pause(160);
       seen = await c(sidebar);
@@ -348,13 +353,20 @@ app
       await click(".crumb button");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Project roles"), "project roles and settings");
       await click(".listing");
-      await click(".responsibilities > summary");
       await wait(() => {
-        const text = document.querySelector(".responsibilities")?.innerText;
+        const roles = document.querySelector(".stream-inspector .wb-project-roles")?.innerText;
+        return roles?.includes("Project roles") && roles.includes("project tasks only") && !roles.includes("Give role");
+      }, "project roles are read-only in the workstream overview");
+      await byText("Responsibilities", ".stream-inspector .stream-links button");
+      await wait(() => {
+        const text = document.querySelector(".stream-responsibilities")?.innerText;
         return text?.includes("Claim holders") && text.includes("Synthetic author") && text.includes("In review") &&
-          text.includes("Project-wide roles") && !text.includes("Give role");
+          !text.includes("Project roles") && !text.includes("Give role");
       }, "actual task and review work is separate from project roles");
       await capture("responsibilities");
+      await click(".stream-back");
+      await wait(() => document.activeElement.matches(".stream-inspector .stream-links button") &&
+        document.activeElement.innerText.includes("Responsibilities"), "Overview restores focus to Responsibilities");
       await click("#ds-glossary .selectTask");
       await byText("Offer details", ".inspection summary");
       await wait(() => {
@@ -441,7 +453,7 @@ app
       // A session that holds two claims here and also gave an earlier verdict here: one working row that counts its
       // tasks and names none, and its verdict still listed in the reviews' history.
       await wait(() => {
-        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.querySelector('.sessionOpen[aria-label^="Synthetic author ·"]'));
         return (
           rows.length === 1 &&
           rows[0].innerText.includes("Claim holder") &&
@@ -453,7 +465,7 @@ app
       await byText("Review history", ".content summary");
       await byText("Add a troubleshooting page", ".content .historyTask summary");
       await wait(() => {
-        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.querySelector('.sessionOpen[aria-label^="Synthetic author ·"]'));
         return rows.length === 2 && rows.filter((e) => e.querySelector(".sessionTask")?.innerText.includes("Approved")).length === 1;
       }, "its earlier verdict stays listed with the reviews");
       await byText("Plan", ".viewBar button");

@@ -1,11 +1,13 @@
-import { useContext, createContext, useId, useState } from "react";
-import { paidLabels } from "../../src/billing-types.ts";
+import { useContext, createContext, useId, useState, type RefObject } from "react";
+import { AccountSummary, costsFor, costText } from "./UsageAccount.tsx";
+import { UsageChart, type Metric } from "./UsageChart.tsx";
+import "./usage-report.css";
 import type { AgentUsage as Usage, ModelUsage } from "../../src/api-types.ts";
 import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
-import { aggregate, amount } from "./agent-usage.ts";
-import { Button, ChevronRightIcon, Dialog, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
+import { aggregate, amount, series } from "./agent-usage.ts";
+import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
   days: number;
@@ -14,8 +16,12 @@ export const UsageContext = createContext<{
   usage?: Usage;
   quotas?: QuotaReading[];
   failed?: boolean;
-}>({ days: 7, setDays: () => {}, edges: [] });
-const money = (n?: number | null) => (n == null ? "—" : (n / 100).toLocaleString("en-US", { style: "currency", currency: "USD" }));
+  quotaFailed?: boolean;
+  refreshing?: boolean;
+  report?: string;
+  showReport: (agent?: string) => void;
+}>({ days: 7, setDays: () => {}, edges: [], showReport: () => {} });
+
 const ranges = [
   ["1", "Today"],
   ["7", "Last 7 days"],
@@ -39,26 +45,16 @@ export function Period() {
     </Menu>
   );
 }
-function Trend({ rows, decorative = false }: { rows: ModelUsage[]; decorative?: boolean }) {
+function Trend({ rows }: { rows: ModelUsage[] }) {
   const { edges } = useContext(UsageContext),
     id = useId();
   if (!rows.length) return null;
-  const points = edges.slice(1).map((_, i) => aggregate(rows.filter((r) => r.period === i))?.tokens);
+  const points = series(rows, edges).map((p) => p?.tokens);
   const max = Math.max(1, ...points.map((n) => n ?? 0));
   const x = (i: number) => 4 + (92 * i) / Math.max(1, points.length - 1);
   const y = (n: number) => 31 - (27 * n) / max;
   return (
-    <svg
-      className="agent-trend"
-      role={decorative ? undefined : "img"}
-      aria-hidden={decorative || undefined}
-      aria-label={
-        decorative
-          ? undefined
-          : "Recorded tokens, " + (edges.length > 8 && edges.length < 30 ? "hourly" : "daily") + ". " + points.map((p) => p ?? "unknown").join(", ")
-      }
-      viewBox="0 0 100 36"
-    >
+    <svg className="agent-trend" aria-hidden="true" viewBox="0 0 100 36">
       <defs>
         <linearGradient id={id} x2="0" y2="1">
           <stop stopColor="currentColor" stopOpacity=".28" />
@@ -89,125 +85,192 @@ function Trend({ rows, decorative = false }: { rows: ModelUsage[]; decorative?: 
   );
 }
 
-export function UsageCard({ agent, title, filter }: { agent: string; title: string; filter?: string }) {
-  const { usage, quotas, failed } = useContext(UsageContext);
-  const [opened, open] = useState(false),
-    [group, setGroup] = useState("model");
-  const rows = usage?.models.filter((m) => m.agent === agent) ?? [];
-  const profile = profileFor(agent);
-  const displayed = filter ? rows.filter((r) => r.model === filter) : rows;
-  const summary = aggregate(displayed);
+type Filter = { filter: string; setFilter: (model: string) => void };
+export function usageModels(usage: Usage | undefined, agent: string, filter: string) {
+  const models = new Set(usage?.models.filter((r) => r.agent === agent).map((r) => r.model));
+  if (filter) models.add(filter);
+  return [...models];
+}
+function label(id: string, models: string[]) {
+  const name = modelName(id);
+  return models.some((other) => other !== id && modelName(other) === name) ? id : name;
+}
+export function UsageModel({ models, filter, setFilter }: { models: string[] } & Filter) {
+  return (
+    <Picker
+      label="Model usage"
+      name="usage-model"
+      value={filter}
+      onChange={setFilter}
+      options={[{ id: "", label: "All models" }, ...models.map((id) => ({ id, label: label(id, models) }))]}
+    />
+  );
+}
+
+function useReport(agent: string, filter: string) {
+  const context = useContext(UsageContext);
+  const { usage, failed, refreshing } = context;
+  const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
-  const quota = quotas?.find((q) => q.agent === agent);
-  const charges = usage?.charges.filter((c) => c.integration === agent || profile.billingIds?.includes(c.integration)) ?? [];
-  const confirmed = charges.filter((c) => c.cents !== null);
-  const pending = charges.some((c) => c.pending > 0);
-  const sum = confirmed.length ? confirmed.reduce((n, c) => n + Number(c.cents), 0) : null;
-  const models = [...new Set(rows.map((r) => r.model))];
+  const charges = costsFor(usage, agent);
+  const missing = usage ? "Unreported" : failed ? "Unavailable" : "Reading…";
+  const status = failed
+    ? usage
+      ? "Refresh failed. Showing the previous reading."
+      : "Usage unavailable. Refresh agent status to retry."
+    : refreshing || !usage
+      ? "Reading usage…"
+      : !total
+        ? filter
+          ? "No recorded tokens for this model in this period."
+          : "No recorded tokens in this period."
+        : null;
+  return { ...context, rows, total, missing, status, charges };
+}
+
+export function UsageCard({
+  agent,
+  filter,
+  trigger,
+  onOpen,
+}: {
+  agent: string;
+  filter: string;
+  trigger: RefObject<HTMLButtonElement | null>;
+  onOpen: () => void;
+}) {
+  const { rows, total, missing, charges, status, usage, failed } = useReport(agent, filter);
   return (
     <>
-      <Button className="agent-usage" onClick={() => open(true)} aria-haspopup="dialog">
+      <Button className="agent-usage" ref={trigger} onClick={onOpen}>
         <span>
           <strong>API usage</strong>
-          <small>{filter ? modelName(filter) : "All models"}</small>
+          <small>{filter ? label(filter, usageModels(usage, agent, filter)) : "All models"}</small>
         </span>
-        <Trend rows={displayed} decorative />
+        <Trend rows={rows} />
         <span>
           <small>Requests</small>
-          <strong>{amount(summary?.requests)}</strong>
+          <strong>{total?.requests == null ? missing : amount(total.requests)}</strong>
         </span>
         <span>
           <small>Tokens</small>
-          <strong>{amount(summary?.tokens)}</strong>
+          <strong>{total ? amount(total.tokens) : missing}</strong>
         </span>
         <span>
-          <small>Extra cost</small>
-          <strong>{filter ? "—" : pending ? "Pending" : money(sum)}</strong>
+          <small>Extra cost{filter ? " · All models" : ""}</small>
+          <strong>{usage ? costText(charges) : missing}</strong>
         </span>
         <ChevronRightIcon />
       </Button>
-      {(filter || summary?.requests == null || sum === null) && (
-        <small className="agent-missing">
-          {failed ? "Usage unavailable. Refresh to retry." : !usage ? "Reading usage…" : !total ? "No recorded tokens in this period. " : ""}
-          {usage && (filter ? "Charges are only available across models. " : "")}
-          {usage && "— means unreported."}
+      {status && (
+        <small className="agent-missing" role={failed ? "alert" : "status"}>
+          {status}
         </small>
       )}
-      <Dialog open={opened} title={title + " · All models"} onClose={() => open(false)}>
-        <div className="agent-report">
+    </>
+  );
+}
+
+export function UsageReport({ agent, filter, setFilter }: { agent: string } & Filter) {
+  const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed } = useReport(agent, filter);
+  const [metric, pick] = useState<Metric>("tokens");
+  const [exact, toggle] = useState(false);
+  const [group, setGroup] = useState("model");
+  const models = usageModels(usage, agent, filter);
+  const profile = profileFor(agent);
+  const byType = group === "type";
+  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => row.model))];
+  return (
+    <>
+      <AccountSummary quotas={quotas?.filter((q) => q.agent === agent)} failed={quotaFailed} charges={charges} missing={usage ? undefined : missing} />
+      <div className="usage-content">
+        {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
+        <div className="usage-heading">
+          <h4>Token usage</h4>
+          {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
           <Period />
-          <Trend rows={rows} />
-          <p>
-            {total ? total.input.toLocaleString() + " input (including cache) · " + total.output.toLocaleString() + " output" : "No token counts available."}
-          </p>
-          <Segmented
-            label="Breakdown"
-            value={group}
-            options={[
-              ["model", "By model"],
-              ["type", "By session type"],
-            ]}
-            onChange={setGroup}
-          />
-          {group === "type" && <CardHelp>Session types aren’t recorded with these tokens. Current settings can’t identify past sessions.</CardHelp>}
-          {(group === "model" ? models : total ? ["Unclassified"] : []).map((m) => {
-            const t = aggregate(group === "model" ? rows.filter((r) => r.model === m) : rows);
-            return (
-              <div className="agent-usage-line" key={m}>
-                <strong>{modelName(m)}</strong>
-                {group === "model" && profile.source && <span>{profile.source(m)}</span>}
-                <span>
-                  {t?.input.toLocaleString()} in · {t?.output.toLocaleString()} out · {amount(t?.requests)} requests
-                </span>
-              </div>
-            );
-          })}
-          <CardHelp>
-            Requests count recorded responses with stable IDs. A dash means there’s no reliable count. Gaps in the graph have no measurements.
-          </CardHelp>
-          <strong>Additional charges</strong>
-          {charges.length ? (
-            charges.map((c) => (
-              <div key={c.integration + c.source}>
-                {paidLabels[c.source]} · {c.cents === null ? "No settlement" : money(c.cents) + " confirmed"}
-                {c.pending ? " · " + c.pending + " pending" : ""}
-              </div>
-            ))
-          ) : (
-            <CardHelp>No confirmed charges available here. Provider-managed charges may appear only on your bill.</CardHelp>
-          )}
-          <CardHelp>
-            Recorded costs for tasks opened in this period, across accounts. Estimates and reservations are excluded. Costs aren’t linked to individual models
-            or session types.
-          </CardHelp>
-          <strong>Account allowance</strong>
-          {quota?.error && (
-            <Notice tone="warning" title="Account refresh failed">
-              Any allowance or balance below is from an earlier reading. {quota.error}
-            </Notice>
-          )}
-          {quota?.windows.length ? (
-            quota.windows.map((w) => (
-              <div key={w.id}>
-                {w.name} · {w.usedPercent}% used{quota.error ? " at last reading" : ""}
-              </div>
-            ))
-          ) : (
-            <CardHelp>Allowance unavailable.</CardHelp>
-          )}
-          {quota?.balances?.map((b) => (
-            <div key={b.id}>
-              {b.label} · {b.amount} {b.currency} {quota.error ? "at last reading" : "remaining"}
-            </div>
-          ))}
-          {quota && (
-            <CardHelp>
-              {quota.source} · {quota.observedAt ? new Date(quota.observedAt).toLocaleString() : "Time unknown"}. Independent of the usage period.{" "}
-              {quota.notice}
-            </CardHelp>
-          )}
         </div>
-      </Dialog>
+        {total && (
+          <>
+            <UsageChart metric={metric} pick={pick} rows={rows} total={total} edges={edges} hourly={days === 1} exact={exact} />
+            <div className="usage-options">
+              <Segmented
+                size="sm"
+                label="Breakdown"
+                value={group}
+                options={[
+                  ["model", "By model"],
+                  ["type", "By session type"],
+                ]}
+                onChange={setGroup}
+              />
+              <Button variant="quiet" size="sm" aria-pressed={exact} onClick={() => toggle(!exact)}>
+                {exact ? "Compact values" : "Exact values"}
+              </Button>
+            </div>
+            {byType && <CardHelp>Session types aren’t recorded with these tokens. Current settings can’t identify past sessions.</CardHelp>}
+            <div className="usage-breakdown">
+              <div className="usage-row usage-labels">
+                <span>{byType ? "Session type" : "Model"}</span>
+                <span>Input incl. cache</span>
+                <span>Output</span>
+                <span>Token share</span>
+              </div>
+              {groups.map((id) => {
+                const counts = byType ? total : aggregate(rows.filter((r) => r.model === id))!;
+                const share = total.tokens ? (100 * counts.tokens) / total.tokens : null;
+                const source = !byType && profile.source?.(id);
+                return (
+                  <div className="usage-row" key={id}>
+                    <div>
+                      <strong>{byType ? id : label(id, models)}</strong>
+                      <small>
+                        {source && source + " · "}
+                        {counts.requests === null ? "Requests unavailable" : amount(counts.requests, exact) + " requests"}
+                      </small>
+                    </div>
+                    <span>
+                      <small>Input incl. cache</small>
+                      {amount(counts.input, exact)}
+                    </span>
+                    <span>
+                      <small>Output</small>
+                      {amount(counts.output, exact)}
+                    </span>
+                    <span>
+                      <small>Token share</small>
+                      {share === null ? (
+                        "No tokens"
+                      ) : (
+                        <span className="usage-share">
+                          <span aria-hidden="true">
+                            <span style={{ width: share + "%" }} />
+                          </span>
+                          {share > 0 && share < 0.1 ? "<0.1" : share < 100 && share > 99.9 ? ">99.9" : Number(share.toFixed(1))}%
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+        <Disclosure summary="How usage is counted">
+          <CardHelp>
+            Recorded input includes cache reads and writes. Output includes reasoning. Token share divides each row’s input plus output by all tokens in the
+            selected period and model.
+          </CardHelp>
+          <CardHelp>
+            Requests count responses with stable IDs. One unidentified response makes the count unavailable for that group. Missing measurements leave gaps.
+            Today is still in progress.
+          </CardHelp>
+          <CardHelp>
+            Account readings use the provider’s own reset schedule. Charges are recorded for tasks opened in the selected period across all accounts and models.
+            Estimates and reservations are excluded. Your provider may bill other amounts.
+          </CardHelp>
+        </Disclosure>
+      </div>
     </>
   );
 }
