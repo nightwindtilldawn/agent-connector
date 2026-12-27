@@ -151,6 +151,13 @@
 .team .team-progress-tasks { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1) 0 var(--space-1) var(--space-3); }
 .team-progress-tasks > li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--font-size-sm); }
 .team-progress-tasks .team-task-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Long task states can crowd out the entire title in the resizable overview. */
+.team-progress { container-type: inline-size; }
+@container (max-width: 380px) {
+  .team-progress .team-progress-tasks > li { flex-wrap: wrap; row-gap: var(--space-0-5); }
+  .team-progress .team-task-title { flex: 1 1 100%; white-space: normal; }
+  .team-progress .team-progress-tasks .ui-button { margin-inline-start: auto; }
+}
 
 /* ---- columns by the room's width ---- */
 .team-scrim.ui-button { position: absolute; inset: 0; z-index: 3; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: var(--color-overlay); }
