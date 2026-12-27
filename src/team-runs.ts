@@ -46,7 +46,8 @@ import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";
 import { lastTurn, unfinishedTurns } from "./turn-records.ts";
-import { type DesignationRow, grantedActions } from "./working-claims.ts";
+import type { DesignationRow } from "./working-claims.ts";
+import { grantedActions } from "./working-roles.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */

@@ -96,7 +96,7 @@ import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type OfferRow, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
-import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
+import { actionTrust, exclusivityConflict, grantedActions, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
 import {
   agentText,
   completionReport,
@@ -109,7 +109,7 @@ import {
 } from "./working-reports.ts";
 import { evidenceWith, TASK_LIMITS, TaskError, taskInput, type WorkingState } from "./working-state.ts";
 
-export { OVERSEE_LIMITS };
+export { grantedActions, OVERSEE_LIMITS };
 
 /** A text cut to at most `max` characters, one per code point as a report's text is counted, so no character is split. */
 function cutTo(text: string, max: number): { text: string; cut: boolean } {
@@ -596,20 +596,6 @@ function writtenActions(d: DesignationRow): string[] {
   }
 }
 
-/**
- * The actions a stored designation grants, or null when this engine can't read it as a grant: it was written under a
- * schema other than this engine's, or its actions aren't a list of non-empty strings. Such a designation is never
- * usable; nothing is guessed from it. Team runs ask it too (src/team-runs.ts).
- */
-export function grantedActions(d: Pick<DesignationRow, "schema" | "actions">): string[] | null {
-  if (d.schema !== ROLE_SCHEMA) return null;
-  try {
-    const actions: unknown = JSON.parse(d.actions);
-    return Array.isArray(actions) && actions.every((a) => typeof a === "string" && a !== "") ? (actions as string[]) : null;
-  } catch {
-    return null;
-  }
-}
 /** How many times one attempt to complete by the project's rule starts over because a log changed while it read. */
 const COMPLETION_TRIES = 3;
 /** How often the folders of a task that no attempt could complete as it stands are looked at again, to show its owner what else changed. */

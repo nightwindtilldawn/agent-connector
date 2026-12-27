@@ -16,7 +16,7 @@ import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/princip
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
-import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
+import { actionTrust, exclusivityConflict, grantedActions, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
@@ -158,6 +158,15 @@ const refused = (run: Promise<unknown>): Promise<Refusal | null> => run.then(() 
 const codeOf = (r: Refusal | null) => r?.code ?? null;
 
 // ---- the registries ----
+
+test("a role grant decodes the stored action list only under its known schema", () => {
+  const recorded = { schema: ROLE_SCHEMA, actions: '["offer","propose"]' };
+  assert.deepEqual(grantedActions(recorded), ["offer", "propose"]);
+  assert.equal(grantedActions({ ...recorded, schema: "role/future" }), null);
+  for (const actions of ['["offer"', '"offer"', "[1]", '["offer",""]', "null"]) {
+    assert.equal(grantedActions({ ...recorded, actions }), null, actions);
+  }
+});
 
 test("the registries: role templates are role/1 data, an action names the trust it needs, and callers get copies", () => {
   const roles = roleTemplates();
