@@ -1,6 +1,9 @@
 /* Development coordination and deployments (Development.tsx, Deployments.tsx). Controls and states are the shared
    components'. Here is only how a list of paths, a run's output and the parts of the dialog are set. */
 .dev-overview { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+/* Below a project's details it reads as one more of their sections (project-details.css). */
+.wb .projectDetails + .dev-overview { margin-block-start: var(--space-4); padding-block-start: var(--space-4); }
+.wb .projectDetails + .dev-overview > h3 { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .dev-panel { min-width: 0; }
 .dev-panel > .ui-segmented { align-self: flex-start; max-width: 100%; }
 .dev-panel section > h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }

@@ -140,7 +140,7 @@ test("a title an agent wrote is quoted wherever the page names a task in a line 
   assert.ok(page.includes(`“${title}”, a task outside this run`));
 });
 
-test("Project details offers Team where the engine has it, says it only where it is on, and is otherwise as before", async () => {
+test("Project details opens Team directly and shows its saved policy only when supported", async () => {
   const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
   const project = "C:\\synthetic\\alpha";
   const settings = { project, mode: "allow", offers: "designated", acceptance: "owner", reviewSeparation: "session", reviewTrust: "corroborated" };
@@ -161,14 +161,9 @@ test("Project details offers Team where the engine has it, says it only where it
   const [older, off, on] = [render(settings), render({ ...settings, team: "off" }), render({ ...settings, team: "ask" })];
   // An engine without the setting is offered nothing of it.
   assert.doesNotMatch(older, /Team/);
-  // Off: the one difference is the control that turns it on, in the closed Edit policies.
-  const [before, inside] = [off.slice(0, off.indexOf("policyEditor")), off.slice(off.indexOf("policyEditor"))];
-  assert.doesNotMatch(before, /Team/);
-  assert.match(inside, /<option value="off" selected="">Off<\/option><option value="ask">Ask<\/option>/);
-  assert.doesNotMatch(inside.slice(0, inside.indexOf(">")), /open/);
-  assert.doesNotMatch(off, /automatic/i, "a plan that starts without an approval isn't offered");
-  // On: the saved policies say so.
-  assert.match(on.slice(0, on.indexOf("policyEditor")), /Team/);
+  assert.match(off, /Team.*Off/);
+  assert.doesNotMatch(off, /Edit policies|<select|automatic/i);
+  assert.match(on, /Team.*Ask/);
 });
 
 test("where claims are on Ask, both the setting and the Approve button say that a run's accepted offer claims its task without asking again", async () => {

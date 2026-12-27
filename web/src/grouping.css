@@ -43,7 +43,7 @@
   border-radius: var(--radius-pill);
   background: currentColor;
 }
-.grouping-path > div:last-child, .grouping-pin.ui-button:not(:disabled), .grouping-reason.ui-disclosure > summary {
+.grouping-path > div:last-child, .grouping-reason.ui-disclosure > summary {
   color: var(--color-accent-fg);
   font-weight: var(--font-weight-semibold);
 }
@@ -91,3 +91,20 @@
 .grouping-preview .ui-copy-field { flex-wrap: wrap; }
 .grouping-preview .ui-copy-field-label { width: auto; }
 .grouping-preview .ui-copy-field code { flex: 1 1 10rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.grouping-proposal{padding-block-start:var(--space-3);border-top:1px solid var(--color-border-subtle)}
+.grouping-proposal .grouping-line{justify-content:space-between}
+.grouping-proposal .grouping-note{color:var(--color-fg-secondary);font-weight:var(--font-weight-regular)}
+.grouping-proposal strong{display:block;margin-block:var(--space-1);font-size:var(--font-size-lg)}
+.grouping-card .placement-options{container-type:inline-size;display:grid;gap:var(--space-2);grid-template-columns:minmax(0,1fr)}
+.grouping-preview .grouping-footer .ui-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;width:min(100%,310px);gap:var(--gap-controls)}
+.grouping-footer .ui-button {width:100%;white-space:normal;min-width:0;height:auto}
+.grouping-card .grouping-path{gap:var(--space-1);margin:0;padding:0;border:0}
+.grouping-card .grouping-path>div::before{display:none}
+.grouping-card .grouping-path>div:last-child {color:var(--color-fg-primary)}
+.grouping-preview summary:has(>.ui-disclosure-icon--end) {display:flex;align-items:center}
+.grouping-preview summary > .ui-disclosure-meta{margin-inline-start:auto}
+.grouping-preview summary > .ui-disclosure-icon--end,.project-history summary>.ui-disclosure-icon--end,.assignment-meta summary>.ui-disclosure-icon--end,.checkout-parent summary>.ui-disclosure-icon--end{transform:none}
+.grouping-preview details[open]>summary>.ui-disclosure-icon--end,.project-history[open] summary>.ui-disclosure-icon--end,.assignment-meta[open] summary>.ui-disclosure-icon--end,.checkout-parent details[open] summary>.ui-disclosure-icon--end{transform:rotate(90deg)}
+@container(max-width:410px){.placement-options .ui-choices{grid-template-columns:minmax(0,1fr);grid-auto-rows:1fr}.placement-options .ui-choices label{justify-content:flex-start}}
+@container(max-width:310px){.grouping-preview .grouping-footer .ui-actions{grid-template-columns:1fr}}

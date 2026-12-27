@@ -1613,12 +1613,9 @@
 .projectDetails .projectPath > summary { padding-block: 3px; color: var(--quiet); }
 .projectPath > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .projectPath input { width: 100%; box-sizing: border-box; user-select: text; }
-.savedPolicies { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 5px 8px; margin: 9px 0; }
-.savedPolicies dd { margin: 0; color: var(--ink); text-align: right; font-weight: 500; }
 .projectDetails .board-guidelines-list { margin: 0; }
 .projectDetails .board-guidelines { border: 0; padding: 0; }
-.projectDetails .policyEditor { margin-top: 6px; }
-.projectDetails :is(.policyEditor, .board-roles, .board-guidelines) > summary,
+.projectDetails .board-guidelines > summary,
 .projectOrganization details > summary { color: var(--ink); font-weight: 500; }
 .projectOrganization .outline { margin-top: 6px; }
 .detailScroll .contextNote ul{margin:5px 0;padding-left:18px}

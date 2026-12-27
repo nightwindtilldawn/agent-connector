@@ -35,7 +35,7 @@ import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
-import { Actions, Button, Dialog, TeamIcon } from "./ui/index.ts";
+import { Actions, Button, Dialog, InfoHelp, TeamIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -2484,17 +2484,19 @@ export function Workspace({
             changes={changes}
             guidelines={guidelines}
             act={act}
-          />
+            openSession={chat}
+          >
+            {loc.project && shared && arranged.saves === "engine" && (
+              <>
+                {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
+                <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
+                  Review suggestions
+                </Button>
+              </>
+            )}
+          </ProjectSettings>
           {loc.project && (
             <Development heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
-          )}
-          {loc.project && shared && arranged.saves === "engine" && (
-            <section className="projectOrganization">
-              <h3>Organization</h3>
-              <small>Workstream placement changes no permissions.</small>
-              {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
-              <Button onClick={() => present(SUGGEST, { project: loc.project })}>{SUGGEST}</Button>
-            </section>
           )}
         </>
       );
@@ -2626,6 +2628,7 @@ export function Workspace({
           snapshot={snapshot}
           view={data}
           ask={checkout}
+          close={() => popup("")}
           locked={locked}
           run={regroup}
           move={(sessions, to) => present(MOVE, { matched: sessions, start: to })}
@@ -2927,7 +2930,12 @@ export function Workspace({
         </Dialog>
       </>
     );
-  const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
+  const dialogTitle =
+    modal === CHECKOUT.bind && subject.checkout?.action === "bind" && !subject.checkout.path
+      ? "Add checkout"
+      : modal === TASK_FORM && form
+        ? FORM_TITLES[form.kind]
+        : modal;
   // The topmost modal makes its siblings inert. Keep live updates and their
   // actions in the active pane, with a persistent status region for archive.
   const drawer = tiny && nav ? "navigation" : small && inspect ? "inspector" : null;
@@ -3104,7 +3112,14 @@ export function Workspace({
       </div>
       <Dialog open={!!modal} suspended={settingsOpen} panel className="wb-dialog" title={dialogTitle} onClose={() => popup("")}>
         <div className="navHead">
-          <strong>{dialogTitle}</strong>
+          <strong className={modal === SUGGEST ? "ui-topic" : undefined}>
+            {dialogTitle}
+            {modal === SUGGEST && (
+              <InfoHelp label="About grouping">
+                Uses local task history only. No conversations or provider calls. Workstream placement changes no permissions.
+              </InfoHelp>
+            )}
+          </strong>
           <Tool name="close" hint="Close" action={() => popup("")} />
         </div>
         <div className="reading" key={modal}>

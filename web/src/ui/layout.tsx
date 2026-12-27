@@ -95,6 +95,7 @@ const toneClass: Record<Tone, string> = { neutral: "", info: "", success: "ok", 
  * is for a line that begins with something of its own (an icon, a time) and reads as a line first.
  */
 export function Disclosure({
+  name,
   summary,
   meta,
   section,
@@ -103,6 +104,7 @@ export function Disclosure({
   className,
   children,
 }: {
+  name?: string;
   summary: ReactNode;
   meta?: ReactNode;
   section?: boolean;
@@ -112,7 +114,7 @@ export function Disclosure({
   children: ReactNode;
 }) {
   return (
-    <details className={cls("ui-disclosure", section && "ui-disclosure--section", className)} open={open}>
+    <details name={name} className={cls("ui-disclosure", section && "ui-disclosure--section", className)} open={open}>
       <summary>
         {chevron === "start" && <ChevronRightIcon className="ui-disclosure-icon" />}
         <span>{summary}</span>

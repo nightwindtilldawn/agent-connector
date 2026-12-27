@@ -1,3 +1,4 @@
+import { ChevronRightIcon } from "./ui/index.ts";
 // Project guidelines (docs/working-state-teams.md §8): the owner's advice to the agents working in a
 // project, which they read with get_guidelines. Agent Connector enforces none of it. What it enforces is the project's
 // Off, Ask or Allow setting, which the Workbench shows apart from this.
@@ -115,9 +116,10 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
   const served = summary && summary.version === current?.version ? summary : current;
   return (
     <details className="board-guidelines" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        Guidelines{version ? " · v" + version : " · none saved"}
-        {editor.changed && <span className="muted">unsaved changes</span>}
+      <summary className="project-row">
+        <span>Guidelines</span>
+        <strong>{editor.changed ? "Unsaved changes" : version ? "v" + version : "None saved"}</strong>
+        <ChevronRightIcon />
       </summary>
       <p className="board-meta">
         Your advice to the agents working in this project, in your own words. They read it with <code>get_guidelines</code>. Agent Connector does not enforce

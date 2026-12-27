@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
 import { GroupingCard, GroupingSession, Placement } from "./GroupingCards.tsx";
 import { Actions, Badge, Button, Checkbox, CopyField, Disclosure, Notice, RefreshIcon, TextField } from "./ui/index.ts";
@@ -75,7 +75,9 @@ export function GroupingPreview({
     (c) =>
       !c.name || snapshot.workstreams.some((w) => w.project === project && w.name === c.name) || creates.filter((other) => c.name === other.name).length !== 1,
   );
+  const [redirecting, redirect] = useState<string[]>([]);
   const clear = () => {
+    redirect([]);
     choose({});
     select([]);
     fail("");
@@ -91,9 +93,9 @@ export function GroupingPreview({
   function checkoutList(tips: NonNullable<GroupDraft["checkouts"]>, after = false) {
     const current = tips.filter((t) => t.sessions.every(available) && snapshot.suggestions.some((s) => s.project === project && s.root === t.root));
     if (!current.length) return null;
-    const pending = !after && !!(creates.length + pins.length);
+    const pending = !after && !!(creates.length + pins.length + redirecting.length);
     return (
-      <Disclosure section summary="Git worktree suggestions" meta={<Badge>{current.length}</Badge>}>
+      <Disclosure section chevron="end" summary="Git worktree suggestions" meta={<Badge>{current.length}</Badge>}>
         Binding can place future sessions and needs separate confirmation. Unbinding keeps verified matches. Pinned sessions stay pinned.
         {pending && <div>Apply or clear your selections before reviewing a binding.</div>}
         {current.map((t) => {
@@ -143,7 +145,7 @@ export function GroupingPreview({
       ? { action: "undo-grouping", receipt: reverse.id, project, visible, unpin, archive }
       : { action: "organize", draft: draft.id, project, visible, creates, pins };
   async function preview() {
-    if (!plan || stale || busy) return;
+    if (!plan || stale || busy || (!reverse && redirecting.length)) return;
     priorScroll.current = previewBody.current?.parentElement?.scrollTop ?? 0;
     fail("");
     try {
@@ -245,7 +247,27 @@ export function GroupingPreview({
     if (error) explanation.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
 
-  function place(session: string, value: string) {
+  const back = useCallback(() => {
+    if (busy) return;
+    lost(false);
+    setReview(undefined);
+    fail("");
+  }, [busy]);
+  useEffect(() => {
+    const dialog = previewBody.current?.closest("dialog");
+    if (!dialog || !review) return;
+    const exitReview = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && (e.target as Element).closest("dialog") === dialog) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) back();
+      }
+    };
+    dialog.addEventListener("keydown", exitReview);
+    return () => dialog.removeEventListener("keydown", exitReview);
+  }, [review, back]);
+  function place(session: string, value: string, incomplete = false) {
+    redirect((old) => (incomplete ? [...new Set([...old, session])] : old.filter((k) => k !== session)));
     choose({ ...choices, [session]: value === "automatic" ? "" : value });
     setReviewed(value ? [...new Set([...reviewed, session])] : reviewed.filter((k) => k !== session));
   }
@@ -306,16 +328,7 @@ export function GroupingPreview({
         </div>
         <div className="grouping-footer">
           <Actions align="end" block>
-            <Button
-              wrap
-              variant="quiet"
-              disabled={busy}
-              onClick={() => {
-                lost(false);
-                setReview(undefined);
-                fail("");
-              }}
-            >
+            <Button wrap variant="quiet" disabled={busy} onClick={back}>
               Back
             </Button>
             <Button
@@ -466,11 +479,9 @@ export function GroupingPreview({
                         name={name}
                         options={options}
                         choice={choices[r.session] || (reviewed.includes(r.session) ? "automatic" : "")}
-                        choose={(value) => place(r.session, value)}
-                        pin={(target) => {
-                          place(r.session, target);
-                          if (!conflict) requestAnimationFrame(() => reviewButton.current?.focus());
-                        }}
+                        sourceId={view.displayStream(view.personFor(r.session)!) ?? undefined}
+                        redirecting={redirecting.includes(r.session)}
+                        choose={(value, incomplete) => place(r.session, value, incomplete)}
                       />
                     ))}
                   </div>
@@ -500,7 +511,7 @@ export function GroupingPreview({
               ))}
             </Disclosure>
           )}
-          <Disclosure section className="grouping-settings" summary="Preview settings and counts">
+          <Disclosure section className="grouping-settings" chevron="end" summary="Preview settings and counts">
             <Checkbox
               checked={archived}
               disabled={busy || loading}
@@ -528,15 +539,13 @@ export function GroupingPreview({
               </>
             )}
           </Disclosure>
-          <div className="grouping-note">
-            Uses local task history only. No conversations or provider calls. Placements are shared. Tasks stay put. Closing discards uncommitted choices.
-          </div>
+          <div className="grouping-note">Placements are shared. Closing discards uncommitted choices.</div>
           {!reviewPanel && errorNotice}
         </div>
         <div className="grouping-footer">
           {current && !reverse && (
             <span className="grouping-note" aria-live="polite">
-              {effects ? effects + " selected" : "No changes selected"}
+              {redirecting.length ? "Choose a destination" : effects ? effects + " selected" : "No changes selected"}
             </span>
           )}
           <Actions align="end">
@@ -562,7 +571,7 @@ export function GroupingPreview({
                 wrap
                 ref={reviewButton}
                 variant="primary"
-                disabled={!ready || (reverse ? !(unpin.length + archive.length) : conflict || !effects)}
+                disabled={!ready || (reverse ? !(unpin.length + archive.length) : conflict || !!redirecting.length || !effects)}
                 subject={JSON.stringify([revision, plan])}
                 onClick={() => void preview()}
               >

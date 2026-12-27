@@ -1,7 +1,8 @@
 // What a change of a project's settings would do to the work under way, said before the owner makes it. The engine
 // decides what ends (src/working-claims.ts, setSettings); this counts what the board shows now, and changes nothing.
 // A board from an engine older than this page can leave out offers, roles and reviews: what is missing counts as none.
-import type { AgentWriteMode, Board, TeamMode, TeamRun } from "../../src/api-types.ts";
+import type { AgentWriteMode, Board, OrganizeMode, TeamMode, TeamRun } from "../../src/api-types.ts";
+import { organizeEffects } from "./session-places.ts";
 import { counted } from "./taskForms.ts";
 import type { TeamRunsAnswer } from "./team-contract.ts";
 import { goalOf } from "./team-view.ts";
@@ -61,6 +62,10 @@ export function modePreview(board: Board, project: string, next: AgentWriteMode,
   return { expectedMode, expectedTeam, expectedClaims, expectedRuns: expectedTeam && expectedTeam !== "off" ? expectedRuns(run) : undefined };
 }
 
+function placementEnds(organize: OrganizeMode | undefined, mode: AgentWriteMode) {
+  return organize && organize !== "off" ? ["Session placement turns off.", ...organizeEffects("off", mode)] : [];
+}
+
 /** That a change ends the open run, or null where none is open. One that isn't known may be there, and that is said. */
 function runEnds(run: OpenRun): string | null {
   if (run === null) return null;
@@ -78,7 +83,8 @@ function runEnds(run: OpenRun): string | null {
  * open team run, which Off ends with whatever else it does; null with Team off.
  */
 export function modeEffects(board: Board, project: string, next: AgentWriteMode, run: OpenRun = null): string[] {
-  const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
+  const settings = board.projects.find((p) => p.project === project);
+  const mode = settings?.mode ?? "off";
   if (next === mode) return [];
   const tasks = board.tasks.filter((t) => t.project === project);
   const claimed = tasks.filter((t) => t.claim);
@@ -97,6 +103,7 @@ export function modeEffects(board: Board, project: string, next: AgentWriteMode,
     const offers = tasks.reduce((n, t) => n + (t.offers?.length ?? 0), 0);
     const ends = runEnds(run);
     if (ends) lines.push(ends);
+    lines.push(...placementEnds(settings?.organize, mode));
     claims(claimed, "");
     const unsure = madeBeforeEdit(tasks);
     const elsewhere = madeBeforeEdit(board.tasks.filter((t) => t.project !== project));
@@ -127,7 +134,7 @@ export function modeEffects(board: Board, project: string, next: AgentWriteMode,
 export function offersEffect(board: Board, project: string): string | null {
   const settings = board.projects.find((p) => p.project === project);
   if (settings?.offers !== "designated" || settings.mode === "off") return null;
-  const open = board.tasks.filter((t) => t.project === project).flatMap((t) => (t.offers ?? []).filter((o) => o.from !== "owner")).length;
+  const open = board.tasks.filter((t) => t.project === project).flatMap((t) => (t.offers ?? []).filter((o) => typeof o.from === "object")).length;
   const ending = open ? `the ${counted(open, "open offer")} such a session made.` : "the offers such a session has open. It has none now.";
   return "Returning offers to you alone ends " + ending;
 }
@@ -142,9 +149,13 @@ export const TEAM_SETTING: Record<TeamMode, { label: string; says: string }> = {
 export const TEAM_CHOICES = ["off", "ask"] as const;
 
 /** What changing the Team setting to `next` does, one line each. The engine decides it. */
-export function teamEffects(next: TeamMode, mode: AgentWriteMode, run: OpenRun = "unread"): string[] {
+export function teamEffects(next: TeamMode, mode: AgentWriteMode, run: OpenRun = "unread", organize?: OrganizeMode): string[] {
   if (next === "off")
-    return [runEnds(run) ?? "No team run is open here, so none ends.", "The Team page is no longer shown for this project. What it recorded is kept."];
+    return [
+      runEnds(run) ?? "No team run is open here, so none ends.",
+      "The Team page is no longer shown for this project. What it recorded is kept.",
+      ...placementEnds(organize, mode),
+    ];
   return [
     "Team opens for this project: you choose a leader there, and start a run when you want one.",
     "It starts nothing by itself, and gives no session a role.",

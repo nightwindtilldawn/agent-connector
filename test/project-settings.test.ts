@@ -213,10 +213,21 @@ test("an engine from before offers and roles is read without them", () => {
   assert.equal(offersEffect(older, P), null);
 });
 
+test("Team and claims Off both disclose automatic placement shutdown and waiting suggestions", () => {
+  for (const organize of ["suggest", "auto"] as const) {
+    const current = board("ask", [], { projects: [{ project: P, mode: "ask", team: "ask", organize }] });
+    for (const effects of [modeEffects(current, P, "off"), teamEffects("off", "ask", null, organize)]) {
+      assert.match(effects.join(" "), /Session placement turns off.*Suggestions that wait are dropped.*Sessions stay/);
+      assert.doesNotMatch(effects.join(" "), /nothing ends/);
+    }
+    assert.doesNotMatch(modeEffects(current, P, "allow").join(" "), /turns off/);
+  }
+});
+
 test("returning offers to the owner says which offers end, only while a designated session may offer", () => {
   const led = { id: "led", from: { session: "claude:lead", designation: "d" } };
   const set = (offers: string, mode = "allow") => ({ projects: [{ project: P, mode, offers }] });
-  const tasks = [task("a", { offers: [led, { id: "own", from: "owner" }] }), task("b", { offers: [led] }, OTHER)];
+  const tasks = [task("a", { offers: [led, { id: "own", from: "owner" }, { id: "plan", from: "plan" }] }), task("b", { offers: [led] }, OTHER)];
   assert.equal(offersEffect(board("allow", tasks, set("designated")), P), "Returning offers to you alone ends the 1 open offer such a session made.");
   assert.match(offersEffect(board("allow", [], set("designated")), P) ?? "", /It has none now\./);
   assert.equal(offersEffect(board("allow", tasks, set("owner")), P), null);
