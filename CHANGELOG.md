@@ -1012,6 +1012,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   user's quoted interruption notice as a prompt.
 - **Plugin updates** verify the new DeepSeek module before switching the configuration and pruning old copies.
   Relay setup checks both clients first and reports a partial update if the second configuration fails to publish.
+  Both installers refuse symbolic links and hard-linked settings so an update cannot silently separate shared files.
 - **DeepSeek questions and approvals** require a fresh plugin check-in. The updated plugin identifies its own
   open requests and confirms when it receives a response. Older plugins can confirm only the host process.
   Update the Harness plugin with `npm run dsh-plugin:install` to get the new receipts.

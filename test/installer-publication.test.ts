@@ -122,7 +122,7 @@ function relay(t: TestContext) {
   const codex = join(config.codexHome, "config.toml");
   const original = join(PLUGIN_DIR, ".mcp.json");
   const redirect = (value: unknown) => (typeof value === "string" && value.startsWith(original) ? claude + value.slice(original.length) : value);
-  for (const method of ["readFileSync", "writeFileSync", "existsSync", "rmSync", "renameSync", "copyFileSync"]) {
+  for (const method of ["lstatSync", "readFileSync", "writeFileSync", "existsSync", "rmSync", "renameSync", "copyFileSync"]) {
     intercept(
       t,
       method,
@@ -170,6 +170,46 @@ test("the relay leaves invalid Codex TOML and unrelated Claude servers untouched
     assert.equal(fs.readFileSync(claude, "utf8"), unrelated);
     assert.equal(fs.readFileSync(codex, "utf8"), codexBlock());
   }
+});
+
+test("relay preflight leaves hard-linked settings intact on install and removal", (t) => {
+  const { claude, codex } = relay(t);
+  const shared = join(config.codexHome, "shared.toml");
+  fs.writeFileSync(shared, codexBlock());
+  fs.linkSync(shared, codex);
+  for (const update of [installRelay, removeRelay]) {
+    assert.throws(() => update(), /linked file/);
+    assert.equal(fs.statSync(shared).nlink, 2);
+    assert.equal(fs.readFileSync(codex, "utf8"), codexBlock());
+    assert.ok(!fs.existsSync(claude));
+    assert.ok(!fs.existsSync(codex + ".agent-connector-backup"));
+  }
+});
+
+test("a dangling symbolic link is never treated as an absent relay file", (t) => {
+  const { codex, claude } = relay(t);
+  // Creating file symlinks requires a Windows privilege. Model the directory entry, with no readable target.
+  intercept(t, "lstatSync", (stat) => (path, ...args) => {
+    if (path === codex) return { isSymbolicLink: () => true, isFile: () => false, nlink: 1 };
+    return stat(path, ...args);
+  });
+  assert.throws(() => installRelay(), /linked file/);
+  assert.ok(!fs.existsSync(claude));
+  assert.ok(!fs.existsSync(codex));
+});
+
+test("a hard link added while staging stops patch publication and pruning", (t) => {
+  const { patch, previous, original } = installed(t);
+  const shared = join(config.dshHome, "shared.yml");
+  intercept(t, "writeFileSync", (write) => (path, ...args) => {
+    write(path, ...args);
+    if (path.startsWith(patch + ".")) fs.linkSync(patch, shared);
+  });
+  assert.throws(() => installDshPlugin(), /linked file/);
+  assert.equal(fs.statSync(shared).nlink, 2);
+  assert.equal(fs.readFileSync(patch, "utf8"), original);
+  assert.equal(fs.readFileSync(previous, "utf8"), "version A");
+  assert.deepEqual(fs.readdirSync(config.dshHome).sort(), ["cordis.patch.yml", "shared.yml"]);
 });
 
 test("relay reports partial publication and retries without replacing the original backup", (t) => {
