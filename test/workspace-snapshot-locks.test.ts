@@ -328,6 +328,9 @@ test("the list of the git programs that run counts only when all of it can be re
   assert.equal(gitProgramsIn("INFO: No tasks are running which match the specified criteria.\r\n", 4321), null);
   assert.equal(gitProgramsIn(rows.join("\r\n"), 5), null);
   assert.equal(gitProgramsIn(`${rows.join("\r\n")}\r\n"git.exe","70`, 4321), null);
+  // A row is all of its five fields, and nothing after them.
+  assert.equal(gitProgramsIn('"node.exe","4321",', 4321), null);
+  assert.equal(gitProgramsIn('"node.exe","4321","Console","1","80,000 K" and more', 4321), null);
   assert.equal(gitProgramsIn(`ERROR: something\r\n${rows.join("\r\n")}`, 4321), null);
 });
 

@@ -252,7 +252,8 @@ export function gitProgramsIn(out: string, self: number): Set<number> | null {
   let found = false;
   for (const line of out.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const row = /^"([^"]+)","(\d+)",/.exec(line.trim());
+    // A row is all five fields, each in quotes: the name, the process id, the session's name and number, the memory.
+    const row = /^"([^"]+)","(\d+)","[^"]*","\d+","[^"]*"$/.exec(line.trim());
     if (!row) return null;
     if (Number(row[2]) === self) found = true;
     if (row[1].toLowerCase() === "git.exe") ids.add(Number(row[2]));
@@ -272,7 +273,9 @@ export function gitProgramsIn(out: string, self: number): Set<number> | null {
  * its lock in the index's place at that moment does so, and the file then isn't the one expected (`changed`).
  *
  * Node has no way to delete by a handle, so Windows PowerShell does it with the system's own calls. Anything it
- * doesn't answer in one of its four words, or in time, is `unknown`, and nothing was deleted.
+ * doesn't answer in one of its four words, or in time, is `unknown`: what became of the lock isn't known then, and
+ * nothing more is done. The next look finds what is there. `removed` says the file is marked: the system takes it
+ * away once no handle is open on it, and until then no new lock can be written in its place.
  */
 function deleteIfSame(path: string, id: FileId): Promise<"removed" | "held" | "gone" | "changed" | "unknown"> {
   const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
