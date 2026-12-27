@@ -138,7 +138,8 @@ export const streamName = (data: TeamPageData, id: string | null): string => dat
 const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** Whether the shown run is one that hasn't ended. */
-export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !== null && data.run.state !== "ended";
+type RunState = { run: Pick<NonNullable<TeamPageData["run"]>, "state"> | null };
+export const runOpen = (data: RunState): boolean => data.run !== null && data.run.state !== "ended";
 
 /**
  * What a control that writes is a press on (`subject`, web/src/ui/press-state.ts): the project, the run that is open
@@ -564,7 +565,7 @@ const MARK_ALONE: Partial<Record<string, string>> = {
  * The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found
  * late and a disagreement are left to settle. Once the task is finished, only the late change.
  */
-export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner" | "column">): NeedsOwnerReason[] =>
+export const marksOf = (data: RunState, task: Pick<TeamTask, "needsOwner" | "column">): NeedsOwnerReason[] =>
   task.needsOwner.filter((r) => r === "late-change" || (task.column !== "done" && task.column !== "cancelled" && (r === "disagreement" || runOpen(data))));
 /** The marks that keep a task's completion for the owner, each as the reason they confirm it. */
 const KEEPS: Partial<Record<string, string>> = {
@@ -849,6 +850,19 @@ const SAID_ELSEWHERE = new Set([
  */
 const NOT_BY_OFFERING = new Set(["session-unread", "folder-unread", "waits-in-circle", "dependency-cancelled"]);
 /** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
+/** Short version of the same engine listing for the Workbench task row. */
+export function teamListingLabel({ reason, last }: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last">) {
+  if (reason === "stalled") {
+    if (last === "task-edited") return "Changed after Team approval";
+    const turn = STALLED[last ?? ""];
+    return turn ? "Stalled · " + turn.label : "Nobody is acting on it";
+  }
+  if (reason === "task-cancelled") return "Cancelled · Team still needs this task";
+  if (reason === "task-edited") return "Changed after Team approval";
+  if (reason === "late-change") return "Late change in Team";
+  return ASIDE[reason]?.label ?? listedAs(reason).label;
+}
+
 function listedAs(reason: string): { label: string; says: string } {
   if (LISTED[reason]) return LISTED[reason];
   if (reason.startsWith("offer-"))

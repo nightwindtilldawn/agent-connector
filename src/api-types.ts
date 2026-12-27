@@ -1341,7 +1341,31 @@ export type RoleScopes = {
   tasks: { task: string; scope: string; suspended: boolean; verified: boolean; version: number }[];
 };
 
+/** Owner's Workbench only. A run can still have obligations when its planning list is empty.
+ * Ended runs supply current marks for surviving claims and decisions. No plan text, reports or action tokens. */
+export interface PlanRun {
+  id: string;
+  project: string;
+  stream: string | null;
+  state: TeamRunState;
+  proposed: boolean;
+  stalled: boolean;
+  work: Array<{
+    task: string;
+    reserved: boolean;
+    queued: boolean;
+    /** Latest verdict counting for Team while open, or for the owner after a stop. */
+    verdict?: string;
+    /** The owner cleared the precise verdict behind the board's disagreement. */
+    disagreementCleared?: true;
+    evidenceFull?: true;
+    listed: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last"> | null;
+    needsOwner: NeedsOwnerReason[];
+  }>;
+}
+
 export interface Board {
+  planRuns?: PlanRun[];
   roleScopes?: RoleScopes;
   schema: "board/1";
   /** When the projection was made. */

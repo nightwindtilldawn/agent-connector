@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Board, BoardTask, SessionView, ReviewView, RequestView } from "../src/api-types.ts";
+import type { Board, BoardTask, SessionView, ReviewView, RequestView, PlanRun, WorkstreamsSnapshot } from "../src/api-types.ts";
+import { planStatus, planBlocked, planOpen } from "../web/src/workspace.ts";
 import { workspace, viewAt, boardRedirect, sessionUrl, placementKey, latestReview, activityOf, needsOwner, workSummary } from "../web/src/workspace.ts";
 import { criteriaAt, findingCriterion, matchesProposal, readableNotes, reportTarget, verdictBody } from "../web/src/report-view.ts";
 import { openDb } from "../src/db.ts";
@@ -28,6 +29,131 @@ const task = (change: Partial<BoardTask> = {}) =>
     ...change,
   }) as BoardTask;
 const board = (...tasks: BoardTask[]) => ({ tasks, projects: [], designations: [] }) as unknown as Board;
+const project = "/one/same";
+function planning(cards: BoardTask[], planRuns?: PlanRun[]) {
+  const snapshot = {
+    schema: "workstreams/1",
+    revision: 1,
+    matches: [],
+    bindings: [],
+    sessions: [],
+    suggestions: [],
+    workstreams: ["closed", "empty", "mixed", "cancelled", "finished"].map((id, position) => ({
+      id,
+      name: id,
+      state: "active",
+      project,
+      position,
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+    })),
+    tasks: cards.map((t) => ({ project, task: t.id, createdAt: t.createdAt, at: 1, applies: true, workstream: t.id.split("-")[0], milestone: "Release" })),
+  } satisfies WorkstreamsSnapshot;
+  return workspace({ ...board(...cards), planRuns }, [], [], snapshot);
+}
+const row = (id: string, column: BoardTask["column"]) => task({ id, column });
+test("planning counts preserve history, distinguish closure from completion and reopen for selection, sorting and folding", () => {
+  const rows = [
+    row("closed-1", "done"),
+    row("closed-2", "cancelled"),
+    row("cancelled", "cancelled"),
+    row("finished", "done"),
+    row("mixed-1", "done"),
+    row("mixed-2", "done"),
+    row("mixed-3", "done"),
+    row("mixed-4", "cancelled"),
+    row("mixed-5", "cancelled"),
+    row("mixed-6", "ready"),
+    task({ id: "mixed-7", claim: { holder: "other:h" } as BoardTask["claim"] }),
+  ];
+  const v = planning(rows);
+  assert.deepEqual(
+    v.streams.map((s) => s.id),
+    ["empty", "mixed", "closed", "cancelled", "finished"],
+  );
+  assert.equal(v.firstStream.id, "mixed");
+  assert.equal(v.plan("mixed").label, "3 of 5 done · 2 cancelled");
+  assert.equal(v.scope("mixed").filter(planOpen).length, 2);
+  assert.equal(v.plan("empty").state, "empty");
+  assert.equal(v.plan("empty").settled, false);
+  assert.equal(v.plan("cancelled").state, "cancelled");
+  assert.equal(v.plan("cancelled").total, 0);
+  assert.equal(v.plan("finished").state, "completed");
+  assert.equal(v.plan("closed").state, "closed");
+  assert.equal(v.plan("closed").milestones.get("Release")?.settled, true);
+  assert.equal(v.plan("mixed").milestones.get("Release")?.label, v.plan("mixed").label);
+  const finished = planning([...rows.slice(0, -2), row("mixed-6", "done"), row("mixed-7", "done")]);
+  assert.equal(finished.plan("mixed").label, "Closed · 5 of 5 done · 2 cancelled");
+  assert.equal(finished.settled("mixed"), true);
+  assert.equal(finished.scope("mixed").length, 7);
+  const reopened = planning([row("closed-1", "done"), row("closed-2", "ready")]);
+  assert.equal(reopened.firstStream.id, "closed");
+  assert.equal(reopened.plan("closed").milestones.get("Release")?.settled, false);
+});
+test("paused, proposed and active Team work stay visible independently of planned totals, including an empty scope", () => {
+  const run: PlanRun = { id: "r", project, stream: "closed", state: "paused", stalled: false, proposed: false, work: [] };
+  const cards = [row("closed", "done"), row("cancelled", "cancelled"), row("finished", "done")];
+  const v = planning(cards, [run, { ...run, id: "p", stream: "empty", state: "running", proposed: true }, { ...run, id: "u", stream: null, stalled: true }]);
+  assert.equal(v.firstStream.id, "closed");
+  assert.equal(v.plan("closed").label, "1 of 1 done · Team paused");
+  assert.equal(v.settled("closed"), false);
+  assert.match(v.plan("empty").label, /Plan awaiting approval/);
+  assert.equal(v.settled("finished"), true);
+  assert.equal(v.settled("cancelled"), true);
+  assert.equal(v.projectRuns(project).length, 3);
+  assert.equal(planning(cards, [{ ...run, state: "ended" }]).settled("closed"), true);
+  assert.equal(planning(cards, [{ ...run, project: "different" }]).settled("closed"), true);
+});
+test("owner decisions and pending proposals survive full meters, while closed review history does not hold work open", () => {
+  const held = task({ id: "mixed", column: "done", requests: [{}] as BoardTask["requests"] });
+  assert.equal(planning([held]).settled("mixed"), false);
+  const reviewing = { ...proposed([review({ task: "mixed" })]), id: "mixed" };
+  const v = planning([reviewing]);
+  assert.equal(planStatus(v.tasks[0]), "In review");
+  assert.equal(v.settled("mixed"), false);
+  const run: PlanRun = {
+    id: "r",
+    project,
+    stream: "mixed",
+    state: "running",
+    stalled: false,
+    proposed: false,
+    work: [{ task: "mixed", reserved: true, queued: false, listed: null, needsOwner: [] }],
+  };
+  const confirmable = { ...reviewing, proposal: { ...reviewing.proposal!, confirmationNeeds: null } };
+  assert.equal(planning([confirmable]).decisions.length, 1, "ordinary owner acceptance");
+  assert.equal(planning([confirmable], [run]).decisions.length, 0, "Team reviewer is working");
+  assert.equal(planning([confirmable], [{ ...run, state: "ended" }]).decisions.length, 1, "an ended run leaves ordinary confirmation to the owner");
+  assert.equal(planStatus(planning([{ ...proposed([]), id: "mixed" }]).tasks[0]), "Awaiting review");
+  assert.equal(planning([task({ id: "mixed", column: "done", earlierReviews: [review({ state: "ended" })] })]).settled("mixed"), true);
+});
+test("waiting, blocked, unassigned and claimed tasks stay open. Only the engine can report a stall", () => {
+  const cards = [
+    row("mixed-a", "cancelled"),
+    task({ id: "mixed-b", column: "waiting", waitingOn: ["mixed-a"] }),
+    row("mixed-c", "blocked"),
+    row("mixed-d", "ready"),
+    task({ id: "mixed-e", claim: { holder: "other:h" } as BoardTask["claim"] }),
+  ];
+  const v = planning(cards);
+  assert.deepEqual(
+    v.tasks.map((t) => planStatus(t)),
+    ["Cancelled", "Waiting on a cancelled task", "Blocked by owner", "Unassigned", "Claimed"],
+  );
+  assert.equal(planStatus(v.taskById("mixed-e"), false), "Claimed · No active turn reported");
+  assert.equal(v.tasks.filter(planBlocked).length, 2);
+  for (const item of cards.slice(1)) assert.equal(planning([item]).settled("mixed"), false);
+  const work = { task: "mixed-e", reserved: true, queued: false, needsOwner: [], listed: { reason: "stalled", last: "work-open" } };
+  const r: PlanRun = { id: "r", project, stream: "mixed", state: "running", proposed: false, stalled: false, work: [work] };
+  const stalled = planning(cards, [r]);
+  assert.match(planStatus(stalled.taskById("mixed-e")), /^Stalled/);
+  assert.equal(stalled.plan("mixed").decisions, 1);
+  const cleared = planning(cards, [{ ...r, work: [{ ...work, listed: null }] }]);
+  assert.equal(planStatus(cleared.taskById("mixed-e")), "Claimed");
+  assert.equal(cleared.plan("mixed").decisions, 0);
+});
 const proposed = (reviews: ReviewView[]) =>
   task({
     claim: { id: "c", holder: "other:h", acquiredAt: 1 } as BoardTask["claim"],

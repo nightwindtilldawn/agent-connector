@@ -69,6 +69,7 @@ import {
   TEAM_MODES,
   type OrganizeMode,
   type TeamMode,
+  type PlanRun,
   type TeamTaskView,
   type TeamUpdates,
   type WaitingLoop,
@@ -2808,6 +2809,7 @@ export class WorkClaims {
     const cutLoops = waiting.filter((w) => w.more).map((w) => w.project);
     return {
       ...board,
+      ...(withContext && { planRuns: this.planRuns(tasks) }),
       tasks,
       counts,
       projects,
@@ -3415,6 +3417,62 @@ export class WorkClaims {
   /** Each task of a run as the owner's page shows it. */
   runTasks(run: string): TeamTaskView[] {
     return this.team.tasks(run);
+  }
+
+  /** Join open runs, outstanding decisions and surviving claims to the owner's board.
+   * An active claim remembers both verdicts even after Team cleared a disagreement
+   * and the owner declined the proposal. Keep Team's current marks for that claim.
+   * Keep the approved location even when the last task moves away. Never guess from a name.
+   * Use Team's current listings (including withdrawn stalls), not another inactivity clock. */
+  private planRuns(tasks: readonly BoardTask[]): PlanRun[] {
+    const disputed = new Set(tasks.filter((t) => t.reviewDisagreement).map((t) => t.id));
+    const runs = this.rows<Pick<PlanRun, "project" | "stream" | "state"> & { id: string; proposal: string | null }>(
+      `SELECT r.id, r.project, r.state, p.state AS proposal,
+         coalesce(nullif(r.leader_scope,''), p.workstream, json_extract(p.proposal,'$.workstream.existing')) AS stream
+       FROM team_runs r LEFT JOIN team_plans p ON p.run = r.id AND p.state IN ('approved','proposed')
+       WHERE r.state <> 'ended' OR EXISTS (
+         SELECT 1 FROM team_run_tasks t WHERE t.run = r.id AND (
+           EXISTS (SELECT 1 FROM json_each(t.needs_owner) n WHERE n.value IN ('late-change','disagreement'))
+           OR EXISTS (SELECT 1 FROM work_claims c WHERE c.task=t.task AND c.state='active')
+           OR EXISTS (SELECT 1 FROM work_proposals w WHERE w.task=t.task AND w.state='pending')))`,
+    );
+    return runs.map(({ id, project, stream, state, proposal }) => {
+      const open = state !== "ended";
+      return {
+        id,
+        project,
+        stream,
+        state,
+        proposed: open && proposal === "proposed",
+        stalled: open && !!this.planStalled(id),
+        work: this.runTasks(id).flatMap((t) => {
+          const pending = t.proposal?.state === "pending";
+          if (!open && !t.needsOwner.length && !pending && t.claim?.state !== "active") return [];
+          // Team shows the current edit ahead of any earlier listing. Use its current
+          // available actions here too, without exposing a button or token.
+          const edit = t.can.includes("stop-run") ? (t.applies ? "task-" + t.status : "task-moved") : t.can.includes("approve-task") ? "task-edited" : null;
+          const listed = !open ? null : edit ? { reason: edit, last: null } : t.listed ? { reason: t.listed.reason, last: t.listed.last } : null;
+          // An ended run cannot complete a proposal. A subsequent review can still
+          // count for the owner's confirmation, independently of the former run rule.
+          const verdict = pending && t.reviews.findLast((r) => (open ? r.counts : r.countsForOwner))?.verdict;
+          return [
+            {
+              task: t.task,
+              reserved: open && !!t.reservedFor,
+              queued: open && t.queued,
+              listed,
+              needsOwner: t.needsOwner,
+              ...(!open &&
+                disputed.has(t.task) &&
+                t.claim?.state === "active" &&
+                this.team.clearedDisagreement({ run: id, task: t.task }, t.claim.id) && { disagreementCleared: true as const }),
+              ...(verdict && { verdict }),
+              ...(pending && t.proposal?.confirmNeeds === "evidence-full" && { evidenceFull: true as const }),
+            },
+          ];
+        }),
+      };
+    });
   }
 
   /** What a project's independent sessions sent, about the tasks no run has or had: like `runUpdates`. */
