@@ -163,7 +163,7 @@ export async function reviewSitting(sitting) {
     for (const [op, result] of Object.entries(results)) console.log("    " + op + ": " + result.evidence);
     const answer = await askUntil("Type pass to record these for this session type, or skip:", (a) => ["pass", "skip"].includes(a.toLowerCase()), "Type pass or skip.");
     if (answer.toLowerCase() !== "pass") continue;
-    if (kind === "collaboration" && (await ask("Approved agents will be able to start turns that can be charged, without you sending anything. Type peers to accept that:")).toLowerCase() !== "peers") {
+    if ((kind === "collaboration" || kind === "team") && (await ask("Approved agents will be able to start turns that can be charged, without you sending anything. Type peers to accept that:")).toLowerCase() !== "peers") {
       console.log("  Not accepted. Collaboration is skipped.");
       continue;
     }

@@ -6,6 +6,7 @@ import type {
   ProjectWorkSettings,
   ProposalView,
   TeamFinding,
+  TeamFolderBlocker,
   TeamPlan,
   TeamPlanState,
   TeamTaskView,
@@ -137,7 +138,8 @@ export const streamName = (data: TeamPageData, id: string | null): string => dat
 const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** Whether the shown run is one that hasn't ended. */
-export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !== null && data.run.state !== "ended";
+type RunState = { run: Pick<NonNullable<TeamPageData["run"]>, "state"> | null };
+export const runOpen = (data: RunState): boolean => data.run !== null && data.run.state !== "ended";
 
 /**
  * What a control that writes is a press on (`subject`, web/src/ui/press-state.ts): the project, the run that is open
@@ -146,8 +148,8 @@ export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !=
  * and the run they pressed it in: a run that ended, began or was replaced meanwhile sends nothing. `shown`: what else
  * they were shown with it and answer for (the work a confirmation is about, the leader that stood).
  */
-export const pressOn = (data: Pick<TeamPageData, "project" | "run">, request: unknown, shown: unknown = null): string =>
-  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown]);
+export const pressOn = (data: Pick<TeamPageData, "project" | "run" | "target">, request: unknown, shown: unknown = null): string =>
+  JSON.stringify([data.project, runOpen(data) ? (data.run?.id ?? null) : null, request, shown, ...(data.target ? [data.target] : [])]);
 
 // ---- the leader ----
 
@@ -256,7 +258,8 @@ export const partName = (data: Pick<TeamPageData, "workstreams">, workstream: st
  */
 export function leaderChange(data: TeamPageData, session: string): { label: string; action: TeamAction } | { label: null; why: string } | null {
   const run = runOpen(data) ? data.run : null;
-  const scope = data.runScope?.workstream ?? null;
+  const scope = data.target?.scope ?? data.runScope?.workstream ?? null;
+  if (data.streams && !data.target) return { label: null, why: "Choose a workstream with a current leader record." };
   const able = data.leaders.filter((l) => l.session === session && !l.lacks.length);
   const unable = planless(data, session) && planAhead(data) ? { label: null, why: `${planlessAs(data, session)} Choose another session.` } : null;
   if (run) {
@@ -268,15 +271,24 @@ export function leaderChange(data: TeamPageData, session: string): { label: stri
         why: "This engine doesn't say which part of the project this run is led for, so nobody can be appointed to lead it here. Restart Agent Connector to update it, or stop the run.",
       };
     const existing = able.find((l) => l.scope === scope && l.designation !== data.leader?.designation);
-    if (existing) return { label: "Let it lead this run", action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation } } };
-    if (scope !== null)
+    if (existing)
+      return {
+        label: "Let it lead this run",
+        action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation, ...(data.target && { epoch: data.target.epoch }) } },
+      };
+    if (scope !== null && !data.target)
       return {
         label: null,
         why: `This run is led for ${partName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
       };
-  } else if (able.some((l) => l.scope === null)) return null;
+  } else if (able.some((l) => l.scope === scope)) return null;
   if (unable) return unable;
   if (!data.roles.lead) return { label: null, why: "This engine offers no role that leads a team run here." };
+  if (data.target && scope)
+    return {
+      label: "Review leader change",
+      action: { to: "preview-leader", request: { kind: "grant", project: data.project, scope, session, role: data.roles.lead.id, epoch: data.target.epoch } },
+    };
   return {
     label: data.leader?.session === session ? `Appoint again as ${data.roles.lead.label}` : "Make leader",
     action: { to: "designate", project: data.project, session, role: data.roles.lead.id, run: run?.id ?? null },
@@ -407,6 +419,8 @@ export function runMeter(data: TeamPageData): RunMeter | null {
 /** What the count is of, as the engine counts it, and what its limit does. */
 export function turnsCounted(data: TeamPageData): string {
   if (!runOpen(data)) return "The run has ended.";
+  if (data.target)
+    return `Each native delivery to a participant in this run, including a wake-up, costs one turn. Owner messages and replies read by polling are free. The limit is ${data.run?.turnLimit} turns for this run only.`;
   const wakes = data.wakes === null ? "" : ", and so does each wake-up";
   return `Each message an agent sends to a session in this project counts as one turn${wakes}. Yours aren't counted, nor is a reply that waits to be read. At ${data.run?.turnLimit}, no more are delivered.`;
 }
@@ -551,7 +565,7 @@ const MARK_ALONE: Partial<Record<string, string>> = {
  * The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found
  * late and a disagreement are left to settle. Once the task is finished, only the late change.
  */
-export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner" | "column">): NeedsOwnerReason[] =>
+export const marksOf = (data: RunState, task: Pick<TeamTask, "needsOwner" | "column">): NeedsOwnerReason[] =>
   task.needsOwner.filter((r) => r === "late-change" || (task.column !== "done" && task.column !== "cancelled" && (r === "disagreement" || runOpen(data))));
 /** The marks that keep a task's completion for the owner, each as the reason they confirm it. */
 const KEEPS: Partial<Record<string, string>> = {
@@ -642,6 +656,8 @@ const ASIDE: Record<string, { label: string; says: string }> = {
 };
 /** Why a review that approved the work doesn't complete it, and never will as things stand, by the engine's code for it. */
 const RULE_CANNOT: Record<string, string> = {
+  "verification-failed":
+    "The reviewer approved this proposal, but the worker reported a failed check. Confirm it, or decline it and ask for a corrected proposal.",
   "needs-report": "A review approved it, but its worker proposed it without a completion report, so the review doesn't complete it. Confirm it, or decline it.",
   "criterion-not-met":
     "A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.",
@@ -672,11 +688,66 @@ const STARTS: Record<string, string> = {
   "folder-unread": "It is offered once its session's folders have been looked at.",
 };
 
+/**
+ * What stopped the look at a session's folder that an offer waits for, by the engine's code for it (`folder`, a
+ * TeamFolderBlocker): the state in short, what was found, and what the owner can do. The folder is named, since a
+ * session can be at work in more than one.
+ */
+export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: string; recovery: string } {
+  const seconds = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
+  const elsewhere = "open a session for this task in a checkout of its own, such as a new Git worktree, and name that session here";
+  if (b.code === "too-many-entries")
+    return {
+      label: "Its folder holds too much to look through",
+      found: `${b.folder} holds more than ${b.limit.toLocaleString("en-US")} files and folders, not counting dependency folders, build output and other checkouts inside it.${b.most ? ` Of what was read, most is under ${b.most.path} (${b.most.entries.toLocaleString("en-US")}).` : ""}`,
+      recovery: `Move what fills the folder out of it, or ${elsewhere}.`,
+    };
+  if (b.code === "too-slow") {
+    const step = { files: "Reading", git: "Git's list of the files in", snapshot: "The snapshot of", wait: "" }[b.step];
+    return {
+      label: "Its folder takes too long to look at",
+      found:
+        b.step === "wait"
+          ? `The last offer waited ${seconds(b.ms)} for a look at ${b.folder}, and the look wasn't over. Nothing failed.`
+          : `${step} ${b.folder} took longer than ${seconds(b.ms)}.`,
+      recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+    };
+  }
+  if (b.code === "unreadable")
+    return {
+      label: "A folder of its session can't be read",
+      found: `${b.path ? `${b.path} in ${b.folder}` : b.folder} couldn't be read (${b.error}).`,
+      recovery: "Check that it is there and that Agent Connector may read it. Team tries again by itself.",
+    };
+  if (b.code === "unplaced")
+    return {
+      label: "Its folder isn't in a project",
+      found: `Which project ${b.folder} is in couldn't be read.`,
+      recovery: "Check that the folder is in one of your projects, or name another session.",
+    };
+  if (b.code === "failed")
+    return {
+      label: "The look at its folder failed",
+      found: `The look at ${b.folder} failed: ${b.error}`,
+      recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+    };
+  return {
+    label: "Its folder's snapshot failed",
+    found: `Git couldn't take a snapshot of ${b.folder}: ${b.error}`,
+    recovery: `Team tries again by itself. If it stays so, ${elsewhere}.`,
+  };
+}
+
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */
 export function waitsAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.waits || work.listed || !runOpen(data)) return null;
   if (work.waits === "completion") return "It completes by itself in a moment.";
+  // Said with what was found: the owner needn't wait ten minutes to learn that the folder is the wrong one.
+  if (work.waits === "folder-unread" && work.folder) {
+    const block = folderBlockAs(work.folder);
+    return `${STARTS["folder-unread"]} The last look couldn't be made: ${block.found} ${block.recovery}`;
+  }
   const [starts, completes] = [STARTS[work.waits], COMPLETES[work.waits]];
   // Some codes can be said of both. One that is held has begun.
   if (starts && !(completes && work.claim?.state === "active")) return starts;
@@ -781,6 +852,19 @@ const SAID_ELSEWHERE = new Set([
  */
 const NOT_BY_OFFERING = new Set(["session-unread", "folder-unread", "waits-in-circle", "dependency-cancelled"]);
 /** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
+/** Short version of the same engine listing for the Workbench task row. */
+export function teamListingLabel({ reason, last }: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last">) {
+  if (reason === "stalled") {
+    if (last === "task-edited") return "Changed after Team approval";
+    const turn = STALLED[last ?? ""];
+    return turn ? "Stalled · " + turn.label : "Nobody is acting on it";
+  }
+  if (reason === "task-cancelled") return "Cancelled · Team still needs this task";
+  if (reason === "task-edited") return "Changed after Team approval";
+  if (reason === "late-change") return "Late change in Team";
+  return ASIDE[reason]?.label ?? listedAs(reason).label;
+}
+
 function listedAs(reason: string): { label: string; says: string } {
   if (LISTED[reason]) return LISTED[reason];
   if (reason.startsWith("offer-"))
@@ -841,6 +925,16 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
     return { label: "Can't hand in its work", says: cannotReport(sessionName(data, task.holder), listed.last), settles: ["end-claim"], talk: null };
   if (listed.reason === "worker-cannot-claim")
     return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
+  const block = listed.reason === "folder-unread" ? workOf(data, task)?.folder : null;
+  if (block) {
+    const { label, found, recovery } = folderBlockAs(block);
+    return {
+      label,
+      says: `Team looks at a session's folder before it offers a task there, so that what changed earlier isn't taken for the task's work. It couldn't: ${found} ${recovery} The task is offered by itself once the folder can be looked at.`,
+      settles: [],
+      talk: null,
+    };
+  }
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) {
@@ -1461,7 +1555,7 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
       out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   for (const w of data.earlierWakes) if (w.state === "uncertain") out.push({ kind: "wake", id: `wake:${w.id}`, workstream: null, wake: w.id });
   for (const e of data.earlier) for (const kinds of [FIRST, ...THEN]) add(ofEarlier(data, e), kinds, e.run.id);
-  return filter === null ? out : out.filter((n) => n.workstream === filter);
+  return filter === null || filter === data.target?.scope ? out : out.filter((n) => n.workstream === filter);
 }
 
 /** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
@@ -1473,11 +1567,37 @@ export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
 
 // ---- workstreams ----
 
+/** Cancelled or moved, or put on hold by its owner (no session holds it).
+ * These are still members of the run, even though nobody is working on them. */
+export function setAsideLabel(t: TeamTask): string | null {
+  if (t.moved) return ASIDE["task-moved"].label;
+  if (t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"))) return ASIDE[`task-${t.column}`].label;
+  return null;
+}
+
+/** TeamRuns.endIfComplete requires the approved revision for an open run.
+ * A later Plan edit cannot undo the completion of a run that has ended. */
+export function runProgress(run: TeamPageData["run"], tasks: readonly TeamTask[]) {
+  const total = tasks.length;
+  const active = tasks.filter((t) => !setAsideLabel(t));
+  const aside = total - active.length;
+  const open = active.filter((t) => t.column !== "done");
+  const changed = runOpen({ run }) ? active.filter(changedAfterApproval) : [];
+  const changedDone = changed.filter((t) => t.column === "done").length;
+  const done = active.length - open.length - changedDone;
+  const blocked = open.filter((t) => t.column === "blocked").length;
+  const review = open.filter((t) => t.proposal).length;
+  const exceptions = [aside ? `${aside} set aside` : "", changed.length ? `${changed.length} changed after approval` : ""].filter(Boolean).join(", ");
+  const note = [`${done} of ${total} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : "", exceptions].filter(Boolean).join(", ");
+  return { done, total, blocked, review, aside, changedDone, open, exceptions, note };
+}
+
 export interface StreamRow {
   id: Filter;
   name: string;
   /** "3 of 5 done", with what stands out after it. */
   note: string;
+  exceptions: string;
   done: number;
   total: number;
   needs: number;
@@ -1488,16 +1608,9 @@ export function streamRows(data: TeamPageData): StreamRow[] {
   const waiting = data.card ? planStream(data.card.plan) : null;
   const planned = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   const row = (id: Filter, name: string): StreamRow => {
-    const tasks = data.tasks.filter((t) => !t.moved && t.column !== "cancelled" && (id === null || t.workstream === id));
-    const done = tasks.filter((t) => t.column === "done").length;
-    const blocked = tasks.filter((t) => t.column === "blocked").length;
-    const review = tasks.filter((t) => t.proposal && t.column !== "done").length;
-    const note = !tasks.length
-      ? id !== null && !planned.has(id)
-        ? "No tasks in this run"
-        : "No tasks yet"
-      : [`${done} of ${tasks.length} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : ""].filter(Boolean).join(", ");
-    return { id, name, note, done, total: tasks.length, needs: needs(data, id).length };
+    const progress = runProgress(data.run, tasksIn(data, id));
+    const note = !progress.total ? (id !== null && !planned.has(id) ? "No tasks in this run" : "No tasks yet") : progress.note;
+    return { id, name, note, done: progress.done, total: progress.total, exceptions: progress.exceptions, needs: needs(data, id).length };
   };
   const used = new Set<Filter>([...planned, ...needs(data, null).map((n) => n.workstream)]);
   return [row(null, "All workstreams"), ...data.workstreams.filter((w) => used.has(w.id)).map((w) => row(w.id, w.name))];
@@ -1535,11 +1648,12 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
   const aside = runOpen(data) ? asideAs(data, task) : null;
   if (aside) return { label: aside.label, tone: "warning" };
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
-  if (task.column === "done" && toApprove(data, task)) return { label: "Done, changed after approval", tone: "warning" };
+  const changed = runOpen(data) && changedAfterApproval(task);
+  if (task.column === "done" && changed) return { label: "Done, changed after approval", tone: "warning" };
   const work = workOf(data, task);
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
-    if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
+    if (changed) return { label: "Changed after approval", tone: "warning" };
     if (marksOf(data, task).includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
     if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
     // Until its part is there again nothing that is said of its work can be acted on.
@@ -1842,7 +1956,8 @@ export const PLAN_STATE: Record<TeamPlanState, string> = {
   approved: "Approved",
   declined: "Declined",
   superseded: "Replaced by a later revision",
-  stale: "Its leader changed",
+  // Stopping a run also makes its pending plan stale. The state alone does not say which happened.
+  stale: "No longer current",
 };
 
 /** Its role to review in the plan's part of the project, by the check a review makes. Holding one isn't being able to use it. */

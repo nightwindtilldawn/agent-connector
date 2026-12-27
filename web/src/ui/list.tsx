@@ -56,11 +56,25 @@ export function Avatar({ agent, size = "md", tone, presence }: { agent: string; 
 }
 
 /** How much of something is done, as a bar. `label` names it; the words beside it say the numbers. */
-export function ProgressBar({ value, max, label, tone = "info" }: { value: number; max: number; label: string; tone?: Tone }) {
+export function ProgressBar({
+  value,
+  max,
+  label,
+  tone = "info",
+  segments,
+}: {
+  value: number;
+  max: number;
+  label: string;
+  tone?: Tone;
+  /** Drawn in this many equal parts, for a total that is counted one by one. */
+  segments?: number;
+}) {
   const share = max > 0 ? Math.min(1, Math.max(0, value / max)) : 0;
   return (
     <span
-      className={cls("ui-progress", tone !== "info" && `ui-progress--${tone}`)}
+      className={cls("ui-progress", tone !== "info" && `ui-progress--${tone}`, !!segments && "ui-progress--segments")}
+      style={segments ? { maskSize: `${100 / segments}% 100%` } : undefined}
       role="progressbar"
       aria-label={label}
       aria-valuemin={0}

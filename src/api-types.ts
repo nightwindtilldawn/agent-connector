@@ -1,5 +1,6 @@
 // Public session and request types for clients of the local API.
 import type { GroupingProblem } from "./browser-grouping.ts";
+export type { BackgroundEvent } from "./agents/types.ts";
 
 export type LiveState = "running" | "waiting" | "idle" | "closed";
 
@@ -120,9 +121,11 @@ export interface LauncherInfo {
   help: string;
 }
 
-export type NativeConversationMode = "owner" | "collaboration" | "coding";
+export type NativeConversationMode = "owner" | "collaboration" | "coding" | "team";
 export interface NativeReleaseView {
   provider: string;
+  /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
+  startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };
   /** The reviewed release list in the data folder. */
   catalog?: string;
   revision: string;
@@ -166,6 +169,15 @@ export type ReplyFooter =
   | { kind: "composer"; queuesWhileWorking?: boolean; takenNote?: string }
   | { kind: "ended"; title: string; resumeCli: string }
   | { kind: "offline" | "readonly"; title: string; help?: Array<string | { code: string }> };
+
+/** The integration's answer to a request to stop one turn. */
+export interface StopStatus {
+  state: "waiting" | "stopped" | "refused";
+  reason?: string;
+  /** The agent now refuses messages from Agent Connector until the user acts in it. The note says how. */
+  holdsInput?: boolean;
+  note?: string;
+}
 
 export interface TokenTotals {
   input: number;
@@ -320,7 +332,7 @@ export interface RequestView {
   answerBlocked?: string;
   /** A provider can require an answer and have no native skip action. */
   canSkip?: boolean;
-  /** A submitted question stays visible while the native queue owns delivery. Only a definite failure permits a new decision. */
+  /** A provider may show a read-only status without answers, even for a permission. Only a definite retryable failure permits a new decision. */
   delivery?: {
     state: "submitting" | "queued" | "delivered" | "uncertain" | "failed";
     retryable?: boolean;
@@ -1158,8 +1170,8 @@ export interface OfferView {
 
 /**
  * A structured report (docs/working-state-teams.md §6, src/working-reports.ts): what an agent may attach to a progress
- * note or a completion proposal. It is the agent's own account. Nothing in it is verified, and nothing reads it to
- * make a decision. It names the task revision it was written against, and a criterion by its position, counted from
+ * note or a completion proposal. It is the agent's own account. A failed check can hold automatic completion. The report remains unverified.
+ * It names the task revision it was written against, and a criterion by its position, counted from
  * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
  */
 export const REPORT_SCHEMA = "report/1";
@@ -1187,8 +1199,8 @@ export interface CompletionReport {
   schema: typeof REPORT_SCHEMA;
   revision: number;
   criteria: CompletionCriterion[];
-  /** What the agent says it ran. Agent Connector ran none of it. */
-  verification?: Array<{ what: string; result: (typeof VERIFICATION_RESULTS)[number] }>;
+  /** A worker's check. Older reports have no criterion. Only explicit exploratory checks are outside acceptance. */
+  verification?: Array<{ what: string; result: (typeof VERIFICATION_RESULTS)[number]; criterion?: number; exploratory?: true }>;
   limitations?: string;
   summary?: string;
 }
@@ -1306,6 +1318,8 @@ export interface DesignationView {
 }
 
 export type ScopeRequest = {
+  /** Expected target of a workstream leader change made from Team. */
+  epoch?: number;
   kind: "delegate" | "grant" | "remove" | "suspend";
   project: string;
   scope: string;
@@ -1338,7 +1352,31 @@ export type RoleScopes = {
   tasks: { task: string; scope: string; suspended: boolean; verified: boolean; version: number }[];
 };
 
+/** Owner's Workbench only. A run can still have obligations when its planning list is empty.
+ * Ended runs supply current marks for surviving claims and decisions. No plan text, reports or action tokens. */
+export interface PlanRun {
+  id: string;
+  project: string;
+  stream: string | null;
+  state: TeamRunState;
+  proposed: boolean;
+  stalled: boolean;
+  work: Array<{
+    task: string;
+    reserved: boolean;
+    queued: boolean;
+    /** Latest verdict counting for Team while open, or for the owner after a stop. */
+    verdict?: string;
+    /** The owner cleared the precise verdict behind the board's disagreement. */
+    disagreementCleared?: true;
+    evidenceFull?: true;
+    listed: Pick<NonNullable<TeamTaskView["listed"]>, "reason" | "last"> | null;
+    needsOwner: NeedsOwnerReason[];
+  }>;
+}
+
 export interface Board {
+  planRuns?: PlanRun[];
   roleScopes?: RoleScopes;
   schema: "board/1";
   /** When the projection was made. */
@@ -1813,6 +1851,11 @@ export interface TeamTaskView {
    */
   waits: string | null;
   /**
+   * While it waits for a look at its session's folders, or is listed for that (`folder-unread`): what stopped the last
+   * look at one of them, with the folder. Null while that isn't so, or no look there has failed yet.
+   */
+  folder: TeamFolderBlocker | null;
+  /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
@@ -1855,6 +1898,8 @@ export interface TeamTaskView {
     revision: number;
     at: number;
     confirmNeeds: string | null;
+    /** Present for matching proposal revisions on engines that show the worker's verification separately. */
+    verification?: CompletionReport["verification"] | null;
     openTurn?: { session: string; ended: boolean };
     shown: string;
   } | null;
@@ -1876,7 +1921,16 @@ export interface TeamTaskView {
    * project's reviews counted from then. The owner has let such verdicts count since, and it is still advice for the
    * rule: only a verdict given after that counts for it.
    */
-  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; beforeSetting: boolean; at: number }>;
+  reviews: Array<{
+    id: string;
+    reviewer: string;
+    verdict: string;
+    counts: boolean;
+    countsForOwner: boolean;
+    beforeSetting: boolean;
+    at: number;
+    summary?: string | null;
+  }>;
   /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
@@ -2292,3 +2346,27 @@ export interface OrganizationResult {
   /** What the owner should know of what was done. */
   notes: string[];
 }
+
+/**
+ * Why a folder a session works in couldn't be looked at before a task is offered to it or completed there, with the
+ * folder that was looked at (its checkout's root):
+ * - `too-many-entries`: it holds more files and folders than a look may read (`limit`), outside what a look passes by:
+ *   dependency folders, build output, caches, and checkouts of their own inside it. `most`: of what it had read when
+ *   it stopped, the folder right inside it that held the most, with how many (null when none held any). `nested`: the
+ *   checkouts inside it that it had passed by until then.
+ * - `too-slow`: a step took longer than it may (`ms`): reading the folder (`files`), the snapshot's own git command
+ *   (`snapshot`), or git's list of tracked files (`git`). `wait`: nothing failed, but the last offer waited `ms` for a
+ *   look at the folder that wasn't over then, and no offer has been made on a look there since.
+ * - `unreadable`: a folder inside it couldn't be read (`path`, from the folder; `error`: the system's code).
+ * - `snapshot-failed`: git couldn't take the snapshot, for another reason than time (`error`: what git said).
+ * - `failed`: the look failed for another reason (`error`: its first line, or what git said).
+ * - `unplaced`: which project the folder is in couldn't be read.
+ */
+export type TeamFolderBlocker = { folder: string } & (
+  | { code: "too-many-entries"; limit: number; nested: number; most: { path: string; entries: number } | null }
+  | { code: "too-slow"; step: "files" | "snapshot" | "git" | "wait"; ms: number }
+  | { code: "unreadable"; path: string; error: string }
+  | { code: "snapshot-failed"; error: string }
+  | { code: "failed"; error: string }
+  | { code: "unplaced" }
+);

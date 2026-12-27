@@ -1,3 +1,5 @@
+import { sessionTails } from "./session-labels.ts";
+
 // Sessions as a forest: each subordinate session (a harness's sub-agent) under
 // the session that owns it, to any depth. Built from the engine's parentKey
 // alone, so it holds for every agent. Plain data, no React, tested from Node.
@@ -133,7 +135,7 @@ export interface LabelSource {
 export interface RowLabel {
   primary: string;
   secondary?: string;
-  /** Set where rows side by side would read the same: the end of the session id, never cut short. */
+  /** A distinguishing word or id, kept visible even when the title truncates. */
   tag?: string;
 }
 
@@ -152,23 +154,20 @@ export function rowLabel(s: LabelSource, userName?: string): RowLabel {
 }
 
 /**
- * Labels for sessions shown side by side (a bar's rows, or one owner's sub-agents). Where two read the same, each
- * gets the end of its session id, as long as it takes to tell them apart.
+ * Give rows with matching or easily truncated titles a distinguishing tag.
  */
 export function distinctLabels<T extends LabelSource>(list: readonly T[], labelOf: (s: T) => RowLabel): Map<string, RowLabel> {
   const out = new Map(list.map((s) => [s.key, labelOf(s)]));
-  const text = (l: RowLabel) => `${l.primary}\u0000${l.secondary ?? ""}`;
-  const groups = new Map<string, T[]>();
-  for (const s of list) groups.set(text(out.get(s.key)!), [...(groups.get(text(out.get(s.key)!)) ?? []), s]);
-  for (const same of groups.values()) {
-    if (same.length < 2) continue;
-    const ids = same.map((s) => s.sessionId);
-    let n = 4;
-    while (n < Math.max(...ids.map((id) => id.length)) && new Set(ids.map((id) => id.slice(-n))).size < ids.length) n += 2;
-    for (const s of same) {
-      out.set(s.key, { ...out.get(s.key)!, tag: `#${s.sessionId.slice(-n)}` });
-    }
-  }
+  const ids = new Map(list.map((s) => [s.key, s.sessionId]));
+  const tags = sessionTails(
+    out.keys(),
+    (key) => {
+      const row = out.get(key)!;
+      return [row.primary, row.secondary].filter(Boolean).join(" · ");
+    },
+    (key) => ids.get(key)!,
+  );
+  for (const [key, tag] of tags) out.set(key, { ...out.get(key)!, tag });
   return out;
 }
 

@@ -280,6 +280,7 @@ export async function singleAcpExchange(
 interface Waiting {
   id: string;
   text: string;
+  beforePrompt?: () => string | undefined;
 }
 
 export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions): Promise<{ integration: AgentIntegration; close: () => void }> {
@@ -659,7 +660,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       const message = waiting.shift()!;
       let reason: string | undefined;
       try {
-        reason = withdrawn(message);
+        reason = withdrawn(message) ?? message.beforePrompt?.();
       } catch {
         reason = "The message could not be checked before sending.";
       }
@@ -693,30 +694,41 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   const SERVER = relay?.server.name ?? "agent_connector";
   const FULL = NAME + " already has " + MAX_WAITING + " messages waiting.";
 
+  const pendingActive = (id: string, messageId: string) =>
+    id === info.sessionId && pipe.open && (active?.messageId === messageId || waiting.some((m) => m.id === messageId));
   const delivery: Delivery = {
     maxChars: LONGEST_TEXT,
     availability: (id) =>
       !matches(id) ? { ok: false, reason: CLOSED } : waiting.length >= MAX_WAITING ? { ok: false, reason: FULL } : { ok: true, needsWake: false },
-    async dispatch(id, message) {
+    async dispatch(id, message, { beforePrompt }) {
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       const { text } = message;
       // A leading slash is a client command, some of which change settings.
       if (!text.trim() || text.length > LONGEST_TEXT || /^\s*[/@!]/.test(text) || text.includes("\0"))
         return { state: "refused", reason: "Unsupported native input." };
-      if (!active && !waiting.length) begin({ id: message.id, text });
-      else if (waiting.length >= MAX_WAITING) return { state: "refused", reason: FULL };
+      if (!active && !waiting.length) {
+        let reason: string | undefined;
+        try {
+          reason = beforePrompt?.();
+        } catch {
+          reason = "The message could not be checked before sending.";
+        }
+        if (reason) return { state: "refused", reason };
+        begin({ id: message.id, text });
+      } else if (waiting.length >= MAX_WAITING) return { state: "refused", reason: FULL };
       else {
-        waiting.push({ id: message.id, text });
+        waiting.push({ id: message.id, text, beforePrompt });
         changed();
       }
       return { state: "queued", receipt: message.id };
     },
+    pendingActive,
     observe(id, { id: messageId, receipt }) {
       if (id !== info.sessionId || receipt !== messageId) return "unknown";
       if (received.has(messageId)) return "observed";
       const reason = unsent.get(messageId);
       if (reason) return { failed: reason };
-      return pipe.open && (active?.messageId === messageId || waiting.some((m) => m.id === messageId)) ? "pending" : "unknown";
+      return pendingActive(id, messageId) ? "pending" : "unknown";
     },
     turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
   };
@@ -764,9 +776,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       footer: (s) => (s.reachable && live() ? { kind: "composer", queuesWhileWorking: true } : { kind: "offline", title: closedReason }),
     },
     replies: {
-      async send(id, text) {
+      async send(id, text, _billingId, _ownerCurrent, beforePrompt?: () => string | undefined) {
         const messageId = randomUUID();
-        const result = await delivery.dispatch(id, { id: messageId, text }, { mayWake: false });
+        const result = await delivery.dispatch(id, { id: messageId, text }, { mayWake: false, beforePrompt });
         return result.state === "queued" ? { id: messageId } : { error: result.reason };
       },
       status(id, messageId) {

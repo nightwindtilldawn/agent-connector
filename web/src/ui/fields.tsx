@@ -1,8 +1,9 @@
 // Text, folder, number and choice fields. Each has a visible label (or one named by the row it sits in), its
 // help below, and an error that is linked to it and announced. A field never changes what was typed into it on
 // its own: a refresh of the data around it keeps the draft (the page owns the draft's state).
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { FolderIcon, InfoIcon, WarningIcon, ErrorIcon } from "./icons.tsx";
+import { useId, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { IconButton } from "./Button.tsx";
+import { FolderIcon, InfoIcon, MinusIcon, PlusIcon, WarningIcon, ErrorIcon } from "./icons.tsx";
 
 export type MessageTone = "danger" | "warning" | "info";
 
@@ -96,7 +97,10 @@ export function FolderField({ label, help, error, className, ...input }: FieldFr
   );
 }
 
-/** A whole number with its unit and the range it allows. */
+/**
+ * A whole number with its unit and the range it allows. `onStep` puts a button on each side that takes one off or adds
+ * one: the page changes the number it holds. At an end of the range that button does nothing, and keeps the focus.
+ */
 export function NumberField({
   label,
   help,
@@ -104,13 +108,19 @@ export function NumberField({
   unit,
   min,
   max,
+  onStep,
   className,
   ...input
-}: FieldFrame & Omit<InputProps, "type" | "min" | "max"> & { unit?: string; min: number; max: number }) {
+}: FieldFrame &
+  Omit<InputProps, "type" | "min" | "max"> & { unit?: string; min: number; max: number; onStep?: (by: 1 | -1) => void; ref?: Ref<HTMLInputElement> }) {
+  const typed = input.value === "" ? Number.NaN : Number(input.value);
+  const step = (by: 1 | -1, name: string, icon: ReactNode, ends: boolean) =>
+    onStep && <IconButton label={name} icon={icon} disabled={input.disabled} aria-disabled={ends || undefined} onClick={() => !ends && onStep(by)} />;
   return (
     <Field label={label} help={help} error={error} className={className}>
       {({ id, describedBy, invalid }) => (
-        <span className="ui-number">
+        <span className={onStep ? "ui-number ui-number--steps" : "ui-number"}>
+          {step(-1, "Decrease", <MinusIcon />, typed <= min)}
           <input
             id={id}
             className="ui-input"
@@ -122,6 +132,7 @@ export function NumberField({
             aria-invalid={invalid || undefined}
             {...input}
           />
+          {step(1, "Increase", <PlusIcon />, typed >= max)}
           {unit && (
             <span className="ui-number-unit" id={`${id}-unit`}>
               {unit}
@@ -158,7 +169,7 @@ export function TextArea({ label, help, error, className, ...area }: FieldFrame 
 }
 
 /**
- * A checkbox and its label. `help` adds a line under the label. `consent` is for a sentence or two the person
+ * A checkbox and its label. `multiline` aligns the control with the first line of a wrapping label. `help` adds a line under the label. `consent` is for a sentence or two the person
  * confirms: smaller text, with the box beside its first line. Every other attribute (`checked`, `aria-label`,
  * `value`, `disabled`) goes to the native input.
  */
@@ -166,10 +177,11 @@ export function Checkbox({
   label,
   help,
   consent,
+  multiline,
   ...input
-}: { label: ReactNode; help?: ReactNode; consent?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+}: { label: ReactNode; help?: ReactNode; consent?: boolean; multiline?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
   return (
-    <label className={consent || help ? "ui-checkbox ui-checkbox--long" : "ui-checkbox"}>
+    <label className={consent || help || multiline ? "ui-checkbox ui-checkbox--long" : "ui-checkbox"}>
       <input type="checkbox" {...input} />
       <span className={consent ? "ui-checkbox-consent" : undefined}>
         {label}

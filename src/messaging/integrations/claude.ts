@@ -16,7 +16,7 @@
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
 import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
-import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
+import { WORKBENCH_TOOLS } from "../agent-tools.ts";
 import { claudeFolderNow, claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import type { TurnEvidence } from "../../turn-records.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
@@ -265,24 +265,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     note: "Provider Managed covers plugin messages and replies. Stop affects the active session turn. Memory tasks remain blocked.",
   },
   teamOverview: true,
-  tools: [
-    "whoami",
-    "list_sessions",
-    "send_message",
-    "get_replies",
-    "publish_plan",
-    "list_tasks",
-    "claim_task",
-    "report_progress",
-    "release_task",
-    "assign_task",
-    "review_task",
-    "propose_plan",
-    "team_overview",
-    "organize_sessions",
-    "get_guidelines",
-    ...PROJECT_MEMORY_TOOLS,
-  ],
+  tools: WORKBENCH_TOOLS,
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   workbench: {

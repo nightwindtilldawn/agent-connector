@@ -1,7 +1,7 @@
 // A project in the Workbench's inspector: whether agents may claim its tasks, who offers them, what their completion
 // needs, the owner's guidelines and the sessions' roles. The Workbench lists affected claims, offers and roles
 // before the owner confirms a write-mode change (project-settings.ts).
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { AGENT_WRITE_MODES, type AgentWriteMode, type Board } from "../../src/api-types.ts";
 import { api, type Session } from "./api.ts";
 import { ProjectGuidelines } from "./BoardGuidelines.tsx";
@@ -9,12 +9,13 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, modePreview, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OrganizeSetting } from "./SessionOrganization.tsx";
 import { ORGANIZE_SETTING } from "./session-places.ts";
 import { TeamSetting, teamSupported, useOpenRun } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
+import { Notice } from "./ui/index.ts";
 
 type Act = (run: () => Promise<unknown>) => void;
 
@@ -27,6 +28,7 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
   const next = draft as AgentWriteMode;
   // Off ends the project's team run too, and the board has no runs. With Team off there is none, and nothing is read.
   const run = useOpenRun(project, team && next === "off" && mode !== "off", changes);
+  const preview = next === mode ? undefined : modePreview(board, project, next, run);
   const select = useRef<HTMLSelectElement>(null);
   return (
     <>
@@ -40,7 +42,7 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
           ))}
         </select>
       </label>
-      {next === mode ? (
+      {!preview ? (
         <>
           <small>{MODES[mode].says}</small>
           {team && mode === "ask" && <small>{CLAIMS_IN_A_RUN}</small>}
@@ -61,9 +63,11 @@ function ModeSetting({ project, board, changes, act }: { project: string; board:
             {/* Either button leaves with this note, so the keyboard goes back to the setting. A refused change keeps the note. */}
             <Action
               primary
+              subject={JSON.stringify([project, next, preview])}
+              off={next === "off" && team && run === "unread"}
               act={() => {
                 select.current?.focus();
-                act(() => api.setProjectMode(project, next));
+                act(() => api.setProjectMode(project, next, preview));
               }}
             >
               Change to {MODES[next].label}
@@ -99,8 +103,23 @@ export function ProjectSettings({
   changes: EventTarget;
   /** The last list of guidelines read: it says whether the running engine keeps any. */
   guidelines: GuidelinesListState;
-  act: Act;
+  act: (run: () => Promise<unknown>, local: (reason: string | null) => void) => void;
 }) {
+  // This editor is keyed by project. Keep a reply with its setting and ignore older replies if the owner
+  // changed the same setting again while a save was in flight.
+  type Policy = "claims" | "offers" | "reviews" | "team" | "organization";
+  const [outcomes, publish] = useState<Partial<Record<Policy, { reason?: string | null }>>>({});
+  const save =
+    (policy: Policy): Act =>
+    (run) => {
+      const attempt = {};
+      publish((old) => ({ ...old, [policy]: attempt }));
+      act(run, (reason) => publish((old) => (old[policy] === attempt ? { ...old, [policy]: { reason } } : old)));
+    };
+  const feedback = (policy: Policy) => {
+    const reason = outcomes[policy]?.reason;
+    return reason === undefined ? null : <Notice tone={reason ? "danger" : "success"}>{reason || "Changes saved."}</Notice>;
+  };
   const settings = board.projects.find((p) => p.project === id);
   const mode = settings?.mode ?? "off";
   if (!id) return <p>Tasks without a project have no project roles or guidelines.</p>;
@@ -159,21 +178,26 @@ export function ProjectSettings({
           <small>{`Reviews advise you. ${onlyYou}.`}</small>
         ) : null}
         {reviews && mode !== "off" && (settings?.team ?? "off") !== "off" && (
-          <small>In a team run, the review its plan names completes a task by itself, unless something about it needs you.</small>
+          <small> In a team run, approval by the reviewer named in the plan completes a task unless something still needs your decision.</small>
         )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
-          <ModeSetting project={id} board={board} changes={changes} act={act} />
-          {offers && <OffersSetting project={id} settings={settings} act={act} />}
+          <ModeSetting project={id} board={board} changes={changes} act={save("claims")} />
+          {feedback("claims")}
+          {offers && <OffersSetting project={id} settings={settings} act={save("offers")} />}
+          {feedback("offers")}
           {offers && returning && <small>{returning}</small>}
-          {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
-          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
-          <OrganizeSetting project={id} settings={settings} save={(organize) => act(() => api.setProjectOrganize(id, organize))} />
+          {reviews && <ReviewSettings project={id} settings={settings} act={save("reviews")} />}
+          {feedback("reviews")}
+          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={save("team")} />}
+          {feedback("team")}
+          <OrganizeSetting project={id} settings={settings} save={(organize) => save("organization")(() => api.setProjectOrganize(id, organize))} />
+          {feedback("organization")}
         </details>
       </section>
       <section>
         {rolesSupported(board) ? (
-          <BoardRoles project={id} board={board} sessions={input} mode={mode} changes={changes} act={act} />
+          <BoardRoles key={id} project={id} board={board} sessions={input} mode={mode} changes={changes} />
         ) : (
           <p>{ROLES_NEED_RESTART}</p>
         )}

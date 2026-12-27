@@ -38,6 +38,7 @@ async function fixture(t: TestContext) {
   const status: LauncherView["native"] = { ...identity, billingReady: true, current: true };
   const nativeReleases = {
     legacy: true,
+    revision: () => state.revision,
     view: () => state,
     active: () => (state.selected ? installed : undefined),
     status: () => (state.selected ? status : undefined),

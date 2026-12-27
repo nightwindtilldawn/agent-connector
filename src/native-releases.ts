@@ -1,5 +1,4 @@
-// Desktop selection never writes qualification, trust or billing. An engine
-// restart clears it. A stale selection cannot become current again.
+// Selection never grants trust. Only a separate desktop decision can start a new Team session on restart.
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -7,16 +6,23 @@ import { z } from "zod";
 import type { LauncherView, NativeReleaseView } from "./api-types.ts";
 import { Billing } from "./billing.ts";
 import type { Db } from "./db.ts";
+import { writeTransaction } from "./transaction.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
 import { grokPolicy } from "./grok-policy.ts";
-import { qualified, selectionFor, type NativePolicy, type NativeRelease } from "./native-policy.ts";
+import { fingerprint, reviewStamp, qualified, selectionFor, type NativePolicy, type NativeRelease } from "./native-policy.ts";
 import type { Registry } from "./registry/registry.ts";
 import { trialUnused, type NativeConversation } from "./native-session.ts";
 
 export interface NativeReleases {
   /** Also supply the single catalog understood by the previous desktop page. */
   legacy?: boolean;
+  startupDecision?(raw: unknown): void;
+  forgetStartup?(): void;
+  startOnDesktop?(): Promise<void>;
+  stopStarting?(): void;
+  /** Routing a stop must never require a read of the catalog, startup table or profile. */
+  revision(): string;
   view(): NativeReleaseView;
   change(raw: unknown): Promise<void>;
   active(): SessionLauncher | undefined;
@@ -77,8 +83,116 @@ export function nativeReleases(
       return false;
     }
   };
-  return {
+  const team = policy.conversations.includes("team") && modes.includes("team");
+  let warning: string | undefined;
+  let stopping = false;
+  let attempted = false;
+  const stored = () =>
+    team
+      ? (db.prepare("SELECT selection,binding FROM native_startup WHERE provider=?").get(policy.provider) as { selection: string; binding: string } | undefined)
+      : undefined;
+  const forgetStartup = () => {
+    if (!team) return;
+    let removed;
+    try {
+      removed = db.prepare("DELETE FROM native_startup WHERE provider=?").run(policy.provider).changes;
+    } catch {
+      warning = "Could not clear automatic startup. Turn it off and verify the setting before restarting.";
+      throw Error(warning);
+    }
+    if (removed) {
+      revision = randomUUID();
+      warning = undefined;
+      try {
+        audit.record({ kind: "system", component: "launcher" }, "native-startup", policy.provider, "cleared");
+      } catch {
+        warning = "Automatic startup is off, but its audit entry could not be saved.";
+        throw Error(warning);
+      }
+    }
+  };
+  function binding() {
+    if (!active || active.mode !== "team" || !active.current()) return;
+    const { launcher, release, id } = active;
+    const duration = launcher.view(true).duration?.values;
+    const policyRevision = billing.providerRevision(policy.provider, launcher.billing);
+    const review = reviewStamp(policy, registry, release, "team");
+    if (!review || !duration || policyRevision === undefined) return;
+    return fingerprint(["team-start/1", id, review, policyRevision, duration.sessionMs, duration.windowMs]);
+  }
+  const controller: NativeReleases = {
+    revision: () => revision,
     legacy: policy === grokPolicy,
+    ...(team && {
+      forgetStartup,
+      stopStarting() {
+        stopping = true;
+      },
+      startupDecision(raw: unknown) {
+        const decision = z
+          .discriminatedUnion("enable", [
+            z.strictObject({ revision: z.string(), enable: z.literal(false) }),
+            z.strictObject({ revision: z.string(), enable: z.literal(true), binding: z.string(), consent: z.string(), acceptCharges: z.literal(true) }),
+          ])
+          .parse(raw);
+        if (stopping || busy || decision.revision !== revision) throw Error("Refresh the release list.");
+        if (!decision.enable) {
+          forgetStartup();
+          warning = undefined;
+          return;
+        }
+        const profile = active?.launcher.profile?.view(true);
+        if (
+          !active ||
+          !profile?.consented ||
+          profile.revision !== decision.consent ||
+          !profile.capabilities.collaboration.enabled ||
+          !profile.capabilities.billing.enabled ||
+          decision.binding !== binding() ||
+          stored()
+        )
+          throw Error("Review Team startup again.");
+        const selection = active.id;
+        writeTransaction(db, () => {
+          db.prepare("INSERT INTO native_startup(provider,selection,binding) VALUES (?,?,?)").run(policy.provider, selection, decision.binding);
+          audit.record({ kind: "user" }, "native-startup", selection, "enabled", decision.binding);
+        });
+        warning = undefined;
+        revision = randomUUID();
+      },
+      async startOnDesktop() {
+        if (attempted || stopping) return;
+        attempted = true;
+        const grant = stored();
+        if (!grant) return;
+        try {
+          const choice = choices.get(grant.selection);
+          if (choice?.mode !== "team") throw Error();
+          await select({ revision, id: grant.selection }, "startup");
+          const selected = active;
+          if (
+            stopping ||
+            !selected ||
+            selected.id !== grant.selection ||
+            !selected.launcher.profile ||
+            stored()?.binding !== grant.binding ||
+            binding() !== grant.binding
+          )
+            throw Error();
+          const consent = selected.launcher.profile.startFromOwnerDecision();
+          try {
+            await selected.launcher.open(selected.release.workspace, consent);
+          } catch (error) {
+            selected.launcher.profile.endSupervised(consent);
+            throw error;
+          }
+        } catch {
+          if (stopping) return;
+          forgetStartup();
+          warning = "Automatic start stopped. Check the release, account, billing and session limits before enabling it again.";
+        }
+      },
+    }),
     active: () => active?.launcher,
     status() {
       if (!active) return;
@@ -96,7 +210,21 @@ export function nativeReleases(
     },
     view() {
       const same = snapshot();
+      let startup: NativeReleaseView["startup"];
+      if (team) {
+        try {
+          const target = stored()?.selection;
+          startup = { integration: policy.integration, enabled: !!target, target, binding: binding(), warning };
+        } catch {
+          startup = {
+            integration: policy.integration,
+            enabled: null,
+            warning: "Automatic startup could not be verified. Turn it off and verify before restarting.",
+          };
+        }
+      }
       return {
+        ...(startup && { startup }),
         provider: policy.name,
         catalog: policy.catalog,
         revision,
@@ -120,57 +248,73 @@ export function nativeReleases(
         }),
       };
     },
-    async change(raw) {
-      const input = change.safeParse(raw);
-      if (!input.success || input.data.revision !== revision || busy) throw Error("Refresh the release list before selecting.");
-      const { id } = input.data;
-      busy = true;
-      try {
-        if (id === null) {
-          if (!active) return;
-          active.revoke();
-          try {
-            const profile = active.launcher.profile;
-            const consent = profile?.view(true).revision;
-            if (consent) profile?.endSupervised(consent);
-            await active.launcher.shutdown();
-          } catch {
-            throw Error("Cleanup unconfirmed. Retry removal.");
-          }
-          const previous = active.id;
-          active = undefined;
-          audit.record({ kind: "user" }, "native-release", previous, "removed");
-          return;
-        }
-        const choice = choices.get(id);
-        if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !reviewed(choice.release, choice.mode))
-          throw Error("Choose a qualified release after removing any current selection.");
-        const { release, mode } = choice;
-        let valid = true,
-          prepared: Prepared | undefined;
-        const current = () => (valid &&= snapshot() && reviewed(release, mode) && (!prepared || prepared.valid()));
-        try {
-          prepared = await prepare(release, current, mode);
-          if (!current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
-          audit.record({ kind: "user" }, "native-release", id, "selected");
-          active = {
-            ...prepared,
-            id,
-            release,
-            mode,
-            current: () => current() && (!!mode || trialUnused(db, id) || !!prepared?.launcher.view(true).session),
-            revoke() {
-              valid = false;
-            },
-          };
-        } catch {
-          valid = false;
-          throw Error("The installation, sign-in or evidence could not be verified. Requalify this release.");
-        }
-      } finally {
-        revision = randomUUID();
-        busy = false;
-      }
-    },
+    change: (raw) => select(raw, "user"),
   };
+  async function select(raw: unknown, origin: "user" | "startup") {
+    const input = change.safeParse(raw);
+    if (!input.success || input.data.revision !== revision || busy) throw Error("Refresh the release list before selecting.");
+    const { id } = input.data;
+    busy = true;
+    try {
+      if (id === null) {
+        if (!active) return;
+        active.revoke();
+        // Neither a persisted grant nor a failed audit may keep the live lease or child alive.
+        let failure: unknown;
+        try {
+          const profile = active.launcher.profile;
+          const consent = profile?.view(true).revision;
+          if (consent) profile?.endSupervised(consent);
+        } catch {
+          failure = Error("Could not confirm trust withdrawal. Retry removal.");
+        }
+        try {
+          forgetStartup();
+        } catch (error) {
+          failure = error;
+        }
+        try {
+          await active.launcher.shutdown();
+        } catch {
+          throw Error("Cleanup unconfirmed. Retry removal.");
+        }
+        if (failure) throw failure;
+        const previous = active.id;
+        active = undefined;
+        audit.record({ kind: "user" }, "native-release", previous, "removed");
+        return;
+      }
+      const target = stored()?.selection;
+      if (target && id !== target) throw Error("Turn off automatic startup before selecting another release.");
+      const choice = choices.get(id);
+      if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !reviewed(choice.release, choice.mode))
+        throw Error("Choose a qualified release after removing any current selection.");
+      const { release, mode } = choice;
+      let valid = true,
+        prepared: Prepared | undefined;
+      const current = () => (valid &&= snapshot() && reviewed(release, mode) && (!prepared || prepared.valid()));
+      try {
+        prepared = await prepare(release, current, mode);
+        if (stopping || !current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
+        audit.record(origin === "startup" ? { kind: "system", component: "launcher" } : { kind: "user" }, "native-release", id, "selected");
+        active = {
+          ...prepared,
+          id,
+          release,
+          mode,
+          current: () => current() && (!!mode || trialUnused(db, id) || !!prepared?.launcher.view(true).session),
+          revoke() {
+            valid = false;
+          },
+        };
+      } catch {
+        valid = false;
+        throw Error("The installation, sign-in or evidence could not be verified. Requalify this release.");
+      }
+    } finally {
+      revision = randomUUID();
+      busy = false;
+    }
+  }
+  return controller;
 }

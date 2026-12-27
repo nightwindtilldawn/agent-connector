@@ -16,6 +16,11 @@ npm start          # builds the page, starts the engine, serves http://127.0.0.1
 npm run open       # opens the workbench in your browser with a one-time sign-in link
 ```
 
+After updating a checkout, if `package-lock.json` changed, quit Agent Connector from the tray before running
+`npm ci`. This replaces `node_modules` with the locked dependencies. On the next launch, `start.cmd` uses
+Electron's own installer to fetch a missing executable. It leaves an existing installation in place.
+If the build fails, check the error above the launcher's recovery message.
+
 **As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
 by the clock; Windows may tuck the icon into the overflow (^). Closing the window hides it to the tray; **Quit** is
 in the tray icon's menu. Opening it again brings the window forward. The app uses the engine if one is running
@@ -55,6 +60,12 @@ Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.
 ([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
 `npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
+
+`node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
+experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.
+It reads source without running those scripts. CI checks that the file selections agree and every shard runs once.
+Classify new tests outside discovery in [the inventory](test/inventory.ts) after reviewing their side effects.
+Tests needing installed clients, accounts or other authorization stay separate. A listing grants no permission to run them.
 
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
 sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than
@@ -193,11 +204,11 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ### Your own Grok Build sessions
 
-On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Agents**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Each session needs fresh trust, and an engine restart clears the selection. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Agents**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. The single **Grok Build** card also offers **Team** after a separate review. A Team session can lead, work or review under the project's permissions. A messaging approval never grants those tools. Sessions need fresh trust by default. Only Team offers an additional opt-in for one fresh session when the desktop app starts its engine. No roles or conversations carry over. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
-On Windows x64, the desktop app offers **Settings → Agents → Grok Build · Trusted Local**. This is a separate, optional test with the pinned unified 2.0.15 client. The process runs as your account and can read outside the selected folder without asking. A temporary home does not enforce filesystem or network isolation. Review the disclosure, installation and build before deciding. This consent applies only to the offline configuration until withdrawal or engine restart. No other provider's trust applies.
+On Windows x64, the desktop app offers **Settings → Agents → Grok Build → Offline sessions → Grok Build · Trusted Local**. This is a separate, optional test with the pinned unified 2.0.15 client. The process runs as your account and can read outside the selected folder without asking. A temporary home does not enforce filesystem or network isolation. Review the disclosure, installation and build before deciding. This consent applies only to the offline configuration until withdrawal or engine restart. No other provider's trust applies.
 
 On a new installation, **Run offline check** requests permission for a single disposable test. It sends two synthetic messages under a temporary zero-budget policy, interrupts one and confirms cleanup. It leaves trust off. A second acknowledgement and **Allow offline use** are required before opening your own session. A matching filename and version alone do not qualify this computer.
 

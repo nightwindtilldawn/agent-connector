@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,7 +71,14 @@ const until = async (file) => {
 const count = (results, fn) => results.filter(fn).length;
 /** One task of 100 with 70 already charged: three requests of 15 can fit only two. */
 async function seventy(l) {
-  const id = await l.task();
+  // Open through the real guard, then let its process exit before the three-way race. A meter
+  // poll in the middle of the deferred reads would invalidate all three snapshots at once.
+  const [opener] = await l.fleet(1, 5000, provider);
+  assert.deepEqual(await opener.ask({ mode: "task" }), { result: { state: "queued" } });
+  const exited = once(opener.child, "exit");
+  opener.child.disconnect();
+  assert.deepEqual(await exited, [0, null]);
+  const { id } = l.db.prepare("SELECT id FROM billing_tasks").get();
   assert.ok(admit(l.db, { task: id, attempt: "first", fingerprint: "f", ceiling: 70 }).ok);
   assert.ok(settle(l.db, { task: id, attempt: "first", receipt: "r-first", cents: 70 }).ok);
   return id;
@@ -94,9 +102,9 @@ test("control: a deferred transaction cannot overshoot but fails the losers at o
   const id = await seventy(l);
   const results = await l.race(await l.fleet(3), (i) => ({ mode: "unsafe", check: "holds", isolation: "deferred", task: id, attempt: "a" + i, ceiling: 15, gap: 300 }));
   assert.equal(count(results, (r) => r.result?.ok), 1);
-  // A stale read snapshot cannot be upgraded. SQLite fails it at once despite the 5 s busy timeout (Node reports
-  // the primary code 5), so this form would need its own retry loop: a second concurrency mechanism.
-  assert.equal(count(results, (r) => r.error?.errcode === 5), 2);
+  // The winner either still holds the lock (SQLITE_BUSY) or has committed since the read
+  // (SQLITE_BUSY_SNAPSHOT). Neither loser can upgrade its snapshot, even with a 5 s timeout.
+  assert.equal(count(results, (r) => r.error?.errcode === 5 || r.error?.errcode === 517), 2);
   assert.equal(exposure(l.db, id).exposure, 85);
 });
 

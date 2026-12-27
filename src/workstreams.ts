@@ -2149,6 +2149,7 @@ export class Workstreams {
     try {
       this.run(SQL.archive, at, revision, at, id);
     } catch (error) {
+      if (error instanceof Error && error.message === "Stop this workstream run before archiving it.") throw invalid(error.message);
       if (error instanceof Error && error.message.includes("Suspend workstream responsibilities first."))
         throw invalid("Suspend the workstream's roles and delegations before archiving.");
       throw error;

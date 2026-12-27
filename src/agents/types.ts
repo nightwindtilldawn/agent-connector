@@ -96,6 +96,18 @@ export interface Line {
   state: Record<string, any>;
 }
 
+/** Something a session ran in the background, as its client reported it back to the session. */
+export interface BackgroundEvent {
+  /** How it ended, by the client's own record. `unknown`: that can't be told, which is never shown as success. */
+  outcome: "completed" | "failed" | "stopped" | "unknown";
+  /** What the session called it. */
+  label?: string;
+  /** The client's one line about it. */
+  summary?: string;
+  /** A command's own exit code. It says that the command ended, and nothing of what it was run for. */
+  exitCode?: number;
+}
+
 /** One message or tool step in a conversation view. */
 export interface ConversationItem {
   id: string;
@@ -104,6 +116,8 @@ export interface ConversationItem {
   at?: number;
   text?: string;
   tool?: { name: string; input?: string };
+  /** The client wrote this row itself, by the record's own marker and never by its text. `text` is the record's, whole. */
+  background?: BackgroundEvent;
 }
 
 export interface Agent {

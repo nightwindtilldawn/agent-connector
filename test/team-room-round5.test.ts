@@ -246,12 +246,13 @@ test("B1, the rule: a message is sent as what the press began with or not at all
     page,
     /const go = againAs\(drawn, sendAgain\(data, m, room\.fresh\(\)\), m\);\s+if \(!go\) return;\s+mail\.dismiss\(m\.id\);\s+mail\.send\(go\);/,
   );
+  const message = source("TeamOwnerMessage.tsx");
   assert.match(
-    page,
-    /pressOn\(data, \["again", i\.sent\.id, \{ session: resend\.session, text: i\.sent\.text, stream: i\.sent\.stream, leading: resend\.leading \}\]\)/,
+    message,
+    /pressOn\(data, \["again", sent\.id, \{ session: resend\.session, text: sent\.text, stream: sent\.stream, leading: resend\.leading \}\]\)/,
   );
-  assert.equal(page.match(/subject=\{resendOn\}/g)?.length, 2, "the button, and the question it asks first");
-  assert.equal(page.match(/again\(i\.sent, resend\)/g)?.length, 2);
+  assert.equal(message.match(/subject=\{resendOn\}/g)?.length, 2, "the button, and the question it asks first");
+  assert.equal(message.match(/again\(sent, resend\)/g)?.length, 2);
 });
 
 test("B1, the sweep: every control of the room that writes is a press on the project, the open run and the request it sends, whole", async () => {
@@ -299,9 +300,15 @@ test("B1, the sweep: every control of the room that writes is a press on the pro
     assert.deepEqual(own, file === "TeamPage.tsx" ? ["subject={JSON.stringify([project.id, name])}", "subject={`need:$".concat("{e.task}`}")] : [], file);
   }
   // What the browser keeps of a sent message is changed by buttons that say which message, in which project and run.
-  const page = source("TeamPage.tsx");
-  assert.match(page, /subject=\{pressOn\(data, \["dismiss", i\.sent\.id\]\)\}/);
-  assert.match(page, /subject=\{pressOn\(data, \["back", i\.sent\.id, i\.sent\.text\]\)\}/);
+  const message = source("TeamOwnerMessage.tsx");
+  assert.match(message, /subject=\{pressOn\(data, \["dismiss", sent\.id\]\)\}/);
+  assert.match(message, /subject=\{pressOn\(data, \["back", sent\.id, sent\.text\]\)\}/);
+  assert.match(message, /subject=\{pressOn\(data, \["goal", i\.text\]\)\}/);
+  // The turn limit: the button of its dialog is a press on the request `pressSends` made, and does what that says.
+  const turns = source("TeamTurns.tsx");
+  assert.doesNotMatch(turns, /(?<![.\w])send\(/, "it sends by pressSends alone");
+  assert.match(turns, /const save = pressSends\(shared, "limit", \{ to: "runs", change: \{ action: "limit", run: run\.id, /);
+  assert.match(turns, /subject=\{save\.subject\} onPress=\{press\}/);
   assert.match(source("TeamPlan.tsx"), /subject=\{pressOn\(data, \["discard", edit\.run, edit\.plan, edit\.revision\], saving\)\}/);
 });
 
@@ -373,8 +380,8 @@ test("B2, the sweep: whatever leaves the room from inside one of its dialogs clo
     return page.slice(from, page.indexOf("\n}\n", from));
   };
   for (const name of ["StartRun", "Leader", "WhatLeadersRead", "StreamNote", "NewStream"]) assert.doesNotMatch(form(name), /useState[<(]/, name);
-  assert.match(form("Leader"), /`leader:\$\{data\.project\}`,\s+\);/);
-  assert.match(form("Leader"), /useUnsaved<string>\(`leader-key:\$\{data\.project\}`\)/);
+  assert.match(form("Leader"), /`leader:\$\{scopeKey\(data\)\}`,\s+\);/);
+  assert.match(form("Leader"), /useUnsaved<string>\(`leader-key:\$\{scopeKey\(data\)\}`\)/);
   assert.match(dialogs[0][0], /openMessaging=\{leaving\(openMessaging\)\}/);
   assert.match(dialogs[1][0], /openSession=\{sample \? undefined : leaving\(openSession\)\}/);
   // Session organization: a placed session is opened from its dialog, and the setting chosen in it but not saved is kept.

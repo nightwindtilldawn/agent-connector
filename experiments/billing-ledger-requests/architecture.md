@@ -18,7 +18,7 @@ What this evidence does not do:
 - **It does not establish production capacity.** The Engine here is a stand-in that carries none of the real Engine's work. The figures compare three designs on one machine; they are not a capacity plan.
 - **It does not rule a worker thread out.** In these runs the worker was never ahead of the main thread with shared commits and it did not free the event loop, because the Engine's own writes wait for the worker's lock. A worker that owned every write to the ledger was not built or measured.
 
-**Since then:** on 26 December 2026 the owner said the budget is to be followed closely, not to the cent. [close-budget.md](close-budget.md) keeps this recommendation's writer, replaces the shared-commit queue with something simpler, and drops three pauses. This page is written for a budget that is never exceeded by the ledger's own count.
+On 26 December 2026 the owner allowed some budget overshoot. The [follow-up study](close-budget.md) proposes dropping three provider pauses while keeping one writer and the queue for shared, synced commits. Switching to unsynced commits would require separate owner approval because a power cut could lose holds and receipts. The experiments below use the original budget rules.
 
 ## The three configurations
 
@@ -30,7 +30,7 @@ What this evidence does not do:
 
 All three ran the same request-hold code and the same agents. An agent is a separate Node process in every configuration. Each cycle reserves, waits for a simulated provider call outside any transaction, then settles.
 
-The Engine stand-in does what the real one does meanwhile: serves an API call every 25 ms, a Stop every 250 ms, a 20 ms stream tick, and a batch of non-billing rows every 50 ms on its own connection. Agents share four funding accounts.
+The Engine stand-in schedules a stream tick every 20 ms and a batch of non-billing writes every 50 ms. The runner sends a ping, tries a Stop on the first ping and every tenth ping thereafter, then waits 25 ms before the next ping. Slow responses reduce the number of probes. Agents share four funding accounts.
 
 | Workload | Each agent |
 |---|---|
@@ -40,7 +40,8 @@ The Engine stand-in does what the real one does meanwhile: serves an API call ev
 
 How the load is counted. These rules are tested on a virtual clock in [architectures.test.mjs](architectures.test.mjs):
 
-- **Target** is what the schedule asks for. **Started** is requests begun inside the four-second window. **Accepted** and **refused** are answers that arrived inside it. A request begun inside and answered after the cutoff is **late** and in neither. **Missed** is scheduled and never begun.
+- **Rates.** The target is the scheduled load. Started requests begin inside the four-second window. Accepted and refused rates count only answers received before the cutoff. Answers at or after the cutoff count separately as late. Missed requests were scheduled but never started.
+- **Latency percentiles** include late answers for requests started inside the window, grouped by whether the request succeeded or was refused. For example, in the direct-writer burst with 20 ms added per commit, 57 successes counted toward the rate and 8 arrived late. All 65 contributed to the 4,404 ms P99. The raw refusal reasons also include late refusals.
 - The cutoff is checked before every request, so nothing starts at or after it. A slot that is already a whole period late is skipped and counted as missed, never run late. In the 88 runs this was checked before waiting for a slot and not again after waking, so a wait that overslept a whole period would have run its slot late. An agent does nothing else while it waits, so that takes a stall of its whole process for 200 ms, or for a second in a burst. Whether one happened in those runs is not recorded. The runner now checks after waking too. It also now waits until the clock shows a deadline: a timer on this machine can wake a moment early, the reviewer saw one a millisecond early, so in the recorded runs a request could start that much before its slot.
 - Latency runs from the slot's scheduled instant to the answer, so waiting behind earlier requests of the same burst is included. On this machine a timer alone is up to 16 ms late, which is the floor of every scheduled figure. Overload has no schedule; there latency runs from the call.
 - Every hold is settled whatever the time. Settlements begun after the cutoff are drain: they are in no settlement latency, and their time is recorded apart as drain.

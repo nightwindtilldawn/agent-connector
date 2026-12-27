@@ -11,6 +11,7 @@ import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
 import { RECENT_MS, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
+import { claude as claudeAgent } from "./agents/claude.ts";
 import { antigravityIntegration } from "./messaging/integrations/antigravity.ts";
 import { grokBotConversation } from "./agents/grok-bot.ts";
 
@@ -102,7 +103,7 @@ export function listSessions(
         key: r.key,
         agent: r.agent,
         sessionId: r.session_id,
-        title: r.title ?? claude.get(r.session_id)?.name ?? null,
+        title: r.title ?? (r.agent === claudeAgent.id ? claude.get(r.session_id)?.name : null) ?? null,
         cwd: r.cwd,
         client: r.client,
         startedAt: r.started_at,

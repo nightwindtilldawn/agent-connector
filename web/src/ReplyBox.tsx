@@ -5,10 +5,12 @@
 // - read-only: one line naming the agent (DeepSeek Harness, Grok CLI, Grok Bot; Codex when its
 //   program can't be found).
 // Which state applies is decided exactly as before; only how it looks changed.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./api.ts";
 import { CopyButton } from "./markdown.tsx";
 import { OpenInApp } from "./OpenInApp.tsx";
+import { replyDrafts } from "./reply-drafts.ts";
+import { FieldMessage, IconButton } from "./ui/index.ts";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
   waiting: "Sent. Waiting for the session to pick it up…",
@@ -46,27 +48,8 @@ function ArrowUp() {
   );
 }
 
-/** Unsent words per session, so switching away and back keeps them (for as long as the page is open). */
-const drafts = new Map<string, string>();
-
-/** Where drafts wait across a reload for a new version: this window's sessionStorage, read once and removed. */
-const RELOAD_DRAFTS = "agent-connector.reload-drafts";
-try {
-  const kept = JSON.parse(sessionStorage.getItem(RELOAD_DRAFTS) ?? "null");
-  sessionStorage.removeItem(RELOAD_DRAFTS);
-  if (kept && typeof kept === "object") for (const [key, text] of Object.entries(kept)) if (typeof text === "string" && text) drafts.set(key, text);
-} catch {} // no storage, or not ours: start with none
-
-/** Before reloading for a new version: keeps every unsent draft for the reloaded page. False if they couldn't be kept. */
-export function keepDraftsForReload(): boolean {
-  if (!drafts.size) return true;
-  try {
-    sessionStorage.setItem(RELOAD_DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
-    return true;
-  } catch {
-    return false; // storage full or turned off
-  }
-}
+const drafts = replyDrafts();
+export const keepDraftsForReload = drafts.keepForReload;
 
 /** The field's tallest, before it scrolls inside (also capped at 40% of the window). */
 const MAX_FIELD = 240;
@@ -103,14 +86,10 @@ function fitField(el: HTMLTextAreaElement) {
  * "Open in …" action. That line keeps its height, so nothing jumps.
  */
 export function ReplyBox({ session, working }: { session: Session; working?: boolean }) {
-  const [text, setTextState] = useState(() => drafts.get(session.key) ?? "");
-  const setText = (t: string) => {
-    setTextState(t);
-    if (t) drafts.set(session.key, t);
-    else drafts.delete(session.key);
-  };
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const composing = session.reply?.kind === "composer" || (!session.reply && session.reachable);
+  const current = () => drafts.get(session.key);
+  const draft = useSyncExternalStore(drafts.subscribe, current, current);
+  const { text, busy, error } = draft;
   const [sent, setSent] = useState<ReplyStatus | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   // The field grows with its text, then scrolls inside: measured again when the
@@ -118,11 +97,11 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   // sidebar, column width), the window's height (the cap) and the font.
   // biome-ignore lint/correctness/useExhaustiveDependencies: text isn't read here; a new draft is the cue to measure the field again
   useLayoutEffect(() => {
-    if (field.current) fitField(field.current);
-  }, [text]);
+    if (composing && field.current) fitField(field.current);
+  }, [text, composing]);
   useEffect(() => {
     const el = field.current;
-    if (!el) return;
+    if (!composing || !el) return;
     // The surface's width, not the field's: the field's own scrollbar (past the cap)
     // changes the field's width and would set this off again.
     const surface = el.parentElement ?? el;
@@ -143,7 +122,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
       observer.disconnect();
       window.removeEventListener("resize", refit);
     };
-  }, []);
+  }, [composing]);
 
   // "Delivered" says so briefly, then the line goes back to the session's state.
   useEffect(() => {
@@ -223,20 +202,12 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
 
   const send = async () => {
     if (!text.trim() || busy || held) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const { id } = await api.reply(session.key, text);
-      misses.current = 0;
-      setLost(false);
-      setSent({ id, state: "waiting" });
-      setText("");
-      field.current?.focus();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const id = await drafts.send(session.key, draft);
+    if (!id) return;
+    misses.current = 0;
+    setLost(false);
+    setSent({ id, state: "waiting" });
+    if (!current().text) field.current?.focus();
   };
 
   const agent = AGENTS[session.agent];
@@ -254,12 +225,23 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
       {stop.state === "stopped" ? "Stopped." : stop.state === "refused" ? `Couldn't stop${stop.reason ? `: ${stop.reason}` : "."}` : "Stopping…"}
     </span>
   ) : null;
+  // Interrupt and reply are independent engine decisions. Keep tracking the
+  // same Stop request across a change to or from a read-only footer.
+  const stopButton = canStop && (
+    <IconButton
+      className={composing ? "send stop" : undefined}
+      label={`Stop ${short}'s turn`}
+      subject={session.key}
+      busy={stop?.state === "asking" || stop?.state === "waiting"}
+      icon={<StopMark />}
+      onClick={askStop}
+    />
+  );
+  if (!composing) return <Unavailable session={session} stopButton={stopButton} stopNote={stopNote} />;
   const status =
     stopNote ??
     (error ? (
-      <span className="composer-note error" role="alert">
-        {error}
-      </span>
+      <FieldMessage urgent>{error}</FieldMessage>
     ) : sent && lost ? (
       <span className="composer-note error" role="status">
         Can't check on this reply: the engine isn't answering.
@@ -295,7 +277,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
           aria-label={`Reply to ${agent?.name ?? session.agent}`}
           aria-describedby={`reply-hint-${session.key}`}
           placeholder={queues ? "Queue a follow-up…" : `Reply to ${short}…`}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => drafts.edit(session.key, e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -303,18 +285,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
             }
           }}
         />
-        {canStop && (
-          <button
-            type="button"
-            className="send stop"
-            disabled={stop?.state === "asking" || stop?.state === "waiting"}
-            onClick={askStop}
-            aria-label={`Stop ${short}'s turn`}
-            title={`Stop ${short}`}
-          >
-            {stop?.state === "asking" || stop?.state === "waiting" ? <span className="send-spinner" aria-hidden="true" /> : <StopMark />}
-          </button>
-        )}
+        {stopButton}
         <button
           type="button"
           className={`send ${canStop && !text.trim() ? "hidden-send" : ""}`}
@@ -344,12 +315,14 @@ const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 function StateBar({
   tone,
   title,
+  status,
   children,
   detail,
   detailLabel,
 }: {
   tone: "ended" | "offline" | "readonly";
   title: string;
+  status?: ReactNode;
   children?: ReactNode;
   detail?: ReactNode;
   detailLabel?: string;
@@ -369,6 +342,7 @@ function StateBar({
           )}
         </span>
       </div>
+      {status && <div className="state-detail">{status}</div>}
       {open && detail && <div className="state-detail">{detail}</div>}
     </div>
   );
@@ -376,12 +350,15 @@ function StateBar({
 
 /** Under every conversation: the composer when the session takes words now, else one line saying why not and what to do. */
 export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
-  const reply = session.reply;
-  if (reply?.kind === "composer" || (!reply && session.reachable)) return <ReplyBox key={session.key} session={session} working={working} />;
+  return <ReplyBox key={session.key} session={session} working={working} />;
+}
+
+function Unavailable({ session, stopButton, stopNote }: { session: Session; stopButton: ReactNode; stopNote: ReactNode }) {
+  const reply = session.reply?.kind === "composer" ? undefined : session.reply;
   if (reply?.kind === "ended") {
     const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${reply.resumeCli} --resume ${session.sessionId}`;
     return (
-      <StateBar tone="ended" title={reply.title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
+      <StateBar tone="ended" title={reply.title} status={stopNote} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
         <CopyButton text={resume} label="Copy resume command" className="bar-action" />
       </StateBar>
     );
@@ -395,9 +372,11 @@ export function SessionFooter({ session, working }: { session: Session; working?
     <StateBar
       tone={reply?.kind ?? "readonly"}
       title={reply?.title ?? `Read-only session · ${AGENTS[session.agent]?.name ?? session.agent}`}
+      status={stopNote}
       detailLabel="How to connect"
       detail={help}
     >
+      {stopButton}
       {!help && session.openIn && <OpenInApp session={session} />}
     </StateBar>
   );

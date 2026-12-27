@@ -6,6 +6,7 @@ import type {
   AutomaticPlace,
   Board,
   BoardTask,
+  PlanRun,
   ReviewView,
   SessionTarget,
   SessionView,
@@ -20,9 +21,13 @@ import { projectName } from "./api.ts";
 import { workingRows } from "./activity.ts";
 import { waitingRows } from "./waiting.ts";
 import { sessionName, sessionTree, ancestorsOf } from "./sessionTree.ts";
+import { marksOf, teamListingLabel } from "./team-view.ts";
 
 export type Review = ReviewView;
 export type Task = BoardTask & {
+  planWork?: { run: PlanRun; work: PlanRun["work"][number]; decision: boolean };
+  movedFrom?: PlanRun;
+  cancelledDependency?: boolean;
   stream: string;
   milestone: string;
   participants: string[];
@@ -56,8 +61,79 @@ export const reviewClass = (r: Review) => (r.counts === null ? "No verdict" : r.
 export const reviewLabel = (r: Review) =>
   ({ approved: "Approved", active: "In review", "changes-requested": "Changes requested", lapsed: "Lapsed", stale: "Stale", ended: "Ended" })[r.state];
 export const needsOwner = (t: Task) =>
-  !!t.requests.length || t.offers.some((o) => o.state === "held") || t.reviewDisagreement || t.proposal?.confirmationNeeds === null;
-export const done = (tasks: Task[]) => tasks.filter((t) => t.column === "done").length;
+  !!t.requests.length ||
+  t.offers.some((o) => o.state === "held") ||
+  t.reviewDisagreement ||
+  (t.planWork ? t.planWork.decision : t.proposal?.confirmationNeeds === null);
+
+/** Planning counts, never a verdict on whether Team can end its run. */
+export const planOpen = (t: Task) => !!t.proposal || !!t.claim || (t.column !== "done" && t.column !== "cancelled");
+export const planBlocked = (t: Task) => t.column === "blocked" || !!t.blocker || !!t.cancelledDependency;
+export const runLabel = (run: PlanRun) =>
+  [run.state === "paused" ? "Team paused" : "Team run open", run.proposed ? "Plan awaiting approval" : run.stalled ? "Planning stalled" : ""]
+    .filter(Boolean)
+    .join(" · ");
+
+export function planProgress(tasks: readonly Task[], runs: readonly PlanRun[] = [], moved: readonly Task[] = []) {
+  const cancelled = tasks.filter((t) => t.column === "cancelled").length;
+  const total = tasks.length - cancelled;
+  const done = tasks.filter((t) => t.column === "done" && !planOpen(t)).length;
+  const decisions = tasks.filter(needsOwner).length + moved.length;
+  const open = tasks.some(planOpen);
+  const state = !tasks.length ? "empty" : open ? "open" : !total ? "cancelled" : cancelled ? "closed" : "completed";
+  // Navigation and folding keep obligations visible, even beside a full planning meter.
+  const settled = !open && !!tasks.length && !decisions && !runs.length;
+  const count = total ? `${done} of ${total} done` : "";
+  const label = [
+    state === "empty"
+      ? "No tasks"
+      : state === "cancelled"
+        ? `Fully cancelled (${cancelled})`
+        : settled && state === "closed"
+          ? "Closed"
+          : settled
+            ? "Completed"
+            : "",
+    count,
+    cancelled && total ? `${cancelled} cancelled` : "",
+    moved.length ? "Moved work needs you" : decisions ? "Needs you" : "",
+    ...runs.map(runLabel),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { state, settled, total, done, cancelled, decisions, label };
+}
+
+/** Describe recorded state only. Session activity is separate and never establishes a stall. */
+export function planStatus(t: Task, moving?: boolean): string {
+  const work = t.planWork?.work;
+  if (t.movedFrom) return "Moved · Original Team run still open";
+  if (work?.listed) return teamListingLabel(work.listed);
+  if (work?.needsOwner.includes("late-change")) return "Late change in Team";
+  if (t.column === "cancelled") return "Cancelled";
+  if (t.cancelledDependency) return "Waiting on a cancelled task";
+  if (t.column === "blocked") return t.claim ? "Blocked" : "Blocked by owner";
+  if (t.reviewDisagreement) return "Review disagreement";
+  if (t.proposal) {
+    const review = latestReview(t);
+    if (review?.state === "active") return "In review";
+    if ((work ? work.verdict : review?.state) === "changes-requested") return "Changes requested";
+    if (work && !needsOwner(t) && t.planWork?.run.state !== "ended")
+      return work.verdict === "approved" ? "Review approved · Completion pending" : "Awaiting review";
+    if (t.proposal.confirmationNeeds === "needs-approving-review") return "Awaiting review";
+    if (t.proposal.confirmationNeeds === "changes-unread") return "Checking changes";
+    return t.proposal.confirmationNeeds ? "Confirmation pending" : "Awaiting confirmation";
+  }
+  if (t.column === "done") return "";
+  if (t.column === "waiting") return "Waiting on dependencies";
+  if (t.claim) return moving === false ? "Claimed · No active turn reported" : "Claimed";
+  if (t.requests.length) return "Claim requested";
+  if (t.offers.some((o) => o.state === "held")) return "First contact pending";
+  if (t.reservedFor) return "Offered";
+  if (work?.queued) return "Queued by Team";
+  if (work?.reserved) return "Reserved by Team";
+  return t.assignee ? "Assigned · no claim" : "Unassigned";
+}
 export const ownerOf = (t: Task) => t.claim?.holder ?? t.confirmed?.reportedBy;
 export function latestReview(t: Task) {
   const rows = (t.proposal ?? t.confirmed)?.reviews.filter((r) => current(t, r)) ?? [];
@@ -118,6 +194,8 @@ export function workspace(
     return { id: defaultStream(project), project, name: doubled ? DEFAULT_GROUP + " · Not placed" : DEFAULT_GROUP, archived: false };
   };
   const homes = new Map((shared?.tasks ?? []).filter((p) => p.applies).map((p) => [JSON.stringify([p.project || null, p.task, p.createdAt]), p]));
+  const runs = board.planRuns ?? [];
+  const runTasks = new Map(runs.flatMap((run) => run.work.map((work) => [work.task, { run, work }] as const)));
   const tasks = board.tasks.map((t): Task => {
     const project = t.project ?? "";
     const home = homes.get(placementKey(t));
@@ -127,8 +205,26 @@ export function workspace(
     if (!streams.some((s) => s.id === stream)) streams.push(named);
     const confirmed = t.context?.confirmed ?? null;
     const owner = t.claim?.holder ?? confirmed?.reportedBy;
+    const member = runTasks.get(t.id);
+    const team = member?.run.project === project ? member : undefined;
+    const marks = team ? marksOf({ run: team.run }, { column: t.column, needsOwner: team.work.needsOwner }) : [];
+    // As on Team, permission to confirm does not make a pending review the owner's job.
+    // After a stop the proposal returns to the board, except work sent back to the worker.
+    const confirm =
+      !!t.proposal &&
+      !!team &&
+      team.work.verdict !== "changes-requested" &&
+      (team.run.state === "ended" ? t.proposal.confirmationNeeds === null || !!team.work.evidenceFull || team.work.needsOwner.length > 0 : marks.length > 0);
+    const decision = !!team?.work.listed || confirm || marks.some((r) => r === "late-change" || r === "unassignable" || r === "disagreement");
     return {
       ...t,
+      // After a stop Team no longer raises marks. Keep new board disagreements
+      // and suppress only the exact one the owner cleared.
+      ...(team && {
+        planWork: { ...team, decision },
+        reviewDisagreement: marks.includes("disagreement") || (team.run.state === "ended" && t.reviewDisagreement && !team.work.disagreementCleared),
+      }),
+      ...(!team && member?.run.state !== "ended" && member?.work.listed?.reason === "task-moved" && { movedFrom: member.run }),
       stream,
       milestone: link?.milestone || "Tasks",
       blocker: t.claim?.blocker ?? t.blocker,
@@ -141,10 +237,41 @@ export function workspace(
   for (const p of projects) if (!streams.some((s) => s.project === p.id && !s.archived)) streams.push(fallback(p.id));
   const index = new Map(tasks.map((t) => [t.id, t]));
   const taskById = (id: string) => index.get(id)!;
-  const scope = (id: string) => tasks.filter((t) => t.stream === id);
-  const complete = (id: string) => scope(id).length > 0 && scope(id).every((t) => t.column === "done");
-  const last = (s: (typeof streams)[number]) => (s.archived ? 2 : Number(complete(s.id)));
+  for (const t of tasks) t.cancelledDependency = planOpen(t) && !!t.waitingOn?.some((id) => index.get(id)?.column === "cancelled");
+  const groups = new Map<string, Task[]>();
+  for (const task of tasks) {
+    const group = groups.get(task.stream) ?? [];
+    group.push(task);
+    groups.set(task.stream, group);
+  }
+  const scope = (id: string) => groups.get(id) ?? [];
+  const projectRuns = (project: string) => runs.filter((r) => r.project === project && r.state !== "ended");
+  const plans = new Map(
+    streams.map(({ id, project }) => {
+      const list = scope(id);
+      const active = projectRuns(project).filter((r) => r.stream === id || list.some((t) => t.planWork?.run === r));
+      const moved = tasks.filter((t) => t.movedFrom?.stream === id && t.movedFrom.project === project);
+      const progress = planProgress(list, active, moved);
+      const milestones = new Map(
+        [...new Set(list.map((t) => t.milestone))].map((name) => {
+          const rows = list.filter((t) => t.milestone === name);
+          return [
+            name,
+            planProgress(
+              rows,
+              active.filter((r) => rows.some((t) => t.planWork?.run === r)),
+            ),
+          ] as const;
+        }),
+      );
+      return [id, { ...progress, active, moved, milestones }] as const;
+    }),
+  );
+  const plan = (id: string) => plans.get(id)!;
+  const settled = (id: string) => !!plans.get(id)?.settled;
+  const last = (s: (typeof streams)[number]) => (s.archived ? 2 : Number(settled(s.id)));
   streams.sort((a, b) => last(a) - last(b));
+  const firstStream = streams.find((s) => !s.archived && !settled(s.id) && (scope(s.id).length || plan(s.id).active.length)) ?? streams[0];
   const reviews = [
     ...new Map(
       tasks.flatMap((t) =>
@@ -308,7 +435,11 @@ export function workspace(
     tasks,
     taskById,
     scope,
-    complete,
+    plan,
+    settled,
+    firstStream,
+    decisions: tasks.filter((t) => t.movedFrom || needsOwner(t)),
+    projectRuns,
     reviews,
     related,
     reviewFor,

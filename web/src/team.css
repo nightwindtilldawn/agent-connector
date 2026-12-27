@@ -90,12 +90,17 @@
 .team-filter .team-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 /* The least of the conversation that is always there: 120px, over the button that goes to its end. The strip gives way
    first and scrolls in itself; nothing else is ever drawn over it. */
-.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; min-height: 162px; }
-.team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
+.team-scroll-wrap { position: relative; flex: 1 1 0; display: flex; flex-direction: column; min-height: 162px; }
+/* The scrollbar's place is kept: opening the first long thing changes no line's width. */
+.team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
 .team .team-scroll > * { max-width: 860px; margin-inline: auto; }
 .team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
-.team-latest { position: absolute; left: 0; right: 0; bottom: var(--space-3); display: flex; justify-content: center; pointer-events: none; }
-.team-latest > * { pointer-events: auto; box-shadow: var(--shadow-popover); border-radius: var(--radius-pill); }
+.team-streams { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--gap-stack); align-items: start; }
+.team .team-streams > .ui-card { margin-block: 0; }
+.team-stream-body { display: flex; flex-direction: column; gap: var(--space-2); overflow-wrap: anywhere; min-width: 0; }
+/* A row of its own under the conversation while there is more below: it stands over no words and no control. */
+.team-latest { flex: none; display: flex; justify-content: center; padding-block: var(--space-1); }
+.team-latest > * { border-radius: var(--radius-pill); }
 .team-compose { flex: none; container-type: inline-size; padding: 0 var(--space-5) var(--space-3); }
 .team .team-compose > * { max-width: 860px; margin-inline: auto; }
 /* What the leader is doing and who has work: two lines over the composer that change in place, and never push it away.
@@ -124,11 +129,6 @@
 .team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
 .team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .team-kept-goal-text { white-space: pre-wrap; }
-.team-sent-to { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); max-width: 100%; overflow-wrap: anywhere; text-align: end; }
-/* On every message but the newest it waits for the pointer or the keyboard, so the feed stays a conversation. */
-.team-line--owner:not(.team-line--newest) .team-as-goal { opacity: 0; }
-.team-line--owner:is(:hover, :focus-within) .team-as-goal { opacity: 1; }
-@media (hover: none) { .team-line--owner .team-as-goal { opacity: 1; } }
 .team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
 /* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
 .team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }
@@ -151,6 +151,10 @@
 .team .team-progress-tasks { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1) 0 var(--space-1) var(--space-3); }
 .team-progress-tasks > li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--font-size-sm); }
 .team-progress-tasks .team-task-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Wrap the state and Open together when the task title needs a line of its own. */
+.team-progress .team-progress-tasks > li { flex-wrap: wrap; row-gap: var(--space-0-5); }
+.team-progress .team-task-title { flex: 1 1 max-content; white-space: normal; }
+.team-progress .ui-actions { margin-inline-start: auto; }
 
 /* ---- columns by the room's width ---- */
 .team-scrim.ui-button { position: absolute; inset: 0; z-index: 3; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: var(--color-overlay); }
@@ -188,7 +192,8 @@
 /* The button that goes to the end stands beside the conversation here, left of its scrollbar, and never over its words. */
 .team[data-short] .team-scroll-wrap { min-height: 122px; }
 .team[data-short] .team-scroll { overscroll-behavior: auto; padding-block: var(--space-2); padding-inline-end: calc(var(--space-8) + var(--space-2)); }
-.team[data-short] .team-latest { left: auto; right: 18px; bottom: var(--space-2); }
+.team[data-short] .team-latest { position: absolute; right: 18px; bottom: var(--space-2); padding: 0; }
+.team[data-short] .team-latest > * { box-shadow: var(--shadow-popover); }
 .team[data-short] .team-now { flex: none; max-height: none; margin-block-end: var(--space-1); padding-block: var(--space-0-5); }
 .team[data-short] .team-now:not(.team-now--line) { position: relative; padding-inline-end: calc(var(--space-8) + var(--space-3)); }
 .team[data-short] .team-now:not(.team-now--line) > .team-now-opens { position: absolute; top: var(--space-0-5); right: var(--space-3); }
@@ -229,18 +234,45 @@
   overflow-wrap: anywhere;
 }
 
-.team-talk { display: flex; flex-direction: column; gap: var(--space-5); }
+/* Labels only a screen reader hears lie in here with their lines, and make no other column longer. */
+.team-talk { position: relative; display: flex; flex-direction: column; gap: var(--space-5); }
 .team-line { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .team-line--owner { align-items: flex-end; }
 .team-line--note { padding-left: var(--space-3); border-left: var(--space-0-5) solid var(--color-border-subtle); }
 .team-bubble {
-  max-width: 78%;
+  max-width: min(88%, 62ch); /* about 75 characters of a sentence */
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-2xl) var(--radius-2xl) var(--radius-sm) var(--radius-2xl);
   background: var(--color-bg-selected);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* When it was sent and how it stands, in one line under it. What opens from it is as wide as it needs. */
+.team-sent { max-width: 88%; }
+.team-sent > summary { margin-left: auto; font-variant-numeric: tabular-nums; }
+.team-sent-state { white-space: nowrap; }
+.team-sent-state svg { width: var(--icon-size-sm); height: var(--icon-size-sm); margin-left: var(--space-1); vertical-align: -0.2em; color: var(--color-accent-fg); }
+.team-line--owner:is([data-state="failed"], [data-state="refused"]) .team-sent-state { color: var(--color-danger-fg); }
+.team-line--owner[data-state="unknown"] .team-sent-state { color: var(--color-warning-fg); }
+.team .team-sent > .ui-disclosure-body { margin-top: var(--space-1); padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-lg); background: var(--color-bg-raised); }
+.team .team-facts { display: grid; gap: var(--space-1); margin: 0; }
+.team-facts > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: baseline; gap: var(--space-2); }
+.team-facts dt { color: var(--color-fg-muted); }
+.team-facts dd { margin: 0; color: var(--color-fg-primary); overflow-wrap: anywhere; }
+.team-facts .ui-icon-button { vertical-align: middle; }
+/* Something that ran in the background: a line in a frame of its own, beside nobody's name. It starts where an answer's words do. */
+.team-event { max-width: 100%; }
+.team-line > .team-event { margin-left: calc(var(--space-8) + var(--space-3)); }
+.team .team-event > summary { padding: var(--space-1) var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-lg); background: var(--color-bg-raised); }
+.team-event > summary > span { display: flex; align-items: center; gap: var(--gap-inline); min-width: 0; }
+.team-event b { flex: none; font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
+.team-event-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-event time { flex: none; margin-left: var(--space-1); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+.team-event-mark { flex: none; width: var(--icon-size-md); height: var(--icon-size-md); }
+.team-event-mark--success { color: var(--color-success-fg); }
+.team-event-mark--danger { color: var(--color-danger-fg); }
+.team-event-mark--warning { color: var(--color-warning-fg); }
+.team .team-event > .ui-disclosure-body { margin: var(--space-2) 0 0 var(--space-2); padding: 0 0 0 var(--space-3); border-left: var(--space-0-5) solid var(--color-border-subtle); overflow-wrap: anywhere; }
+.team-raw { margin: 0; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--color-bg-inset); font-family: var(--font-mono); font-size: var(--font-size-sm); line-height: var(--line-height-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-line--owner:is([data-state="failed"], [data-state="refused"]) .team-bubble { background: var(--color-danger-bg); }
 /* Not known whether it arrived: neither delivered nor failed. */
 .team-line--owner[data-state="unknown"] .team-bubble { background: var(--color-warning-bg); }
@@ -288,5 +320,13 @@
 /* Made-up data is marked down the page's whole side, so no part of it can be taken for the project. */
 .team[data-sample] { border-left: var(--space-1) dashed var(--color-warning-fg); }
 .team-meter { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
-.team-run progress { width: 100%; accent-color: var(--color-accent-fill); }
-.team[data-state="limit"] .team-run progress { accent-color: var(--color-warning-fg); }
+/* The run's turns: how many of the limit, and what is left of it. */
+.team-turns { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-turns-head { display: flex; align-items: center; gap: var(--space-1); }
+.team-turns-edit { margin-left: auto; }
+.team-turns-count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; color: var(--color-fg-secondary); }
+.team-turns-count strong { font-size: calc(var(--font-size-xl) * 1.6); font-weight: var(--font-weight-semibold); line-height: 1; color: var(--color-fg-primary); }
+.team-costs { display: flex; flex-direction: column; gap: var(--space-1-5); margin: 0; }
+.team-costs > div { display: flex; justify-content: space-between; gap: var(--space-4); }
+.team-costs dd { flex: none; margin: 0; font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+.team-limit-says { min-height: 1.45em; font-variant-numeric: tabular-nums; }

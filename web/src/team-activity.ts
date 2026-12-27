@@ -20,6 +20,7 @@ import {
   type Need,
   needs,
   runOpen,
+  runProgress,
   sessionName,
   sessionOf,
   stoppedAs,
@@ -153,7 +154,7 @@ export function lastSeen(items: readonly ConversationItem[], session: string): S
   const turn = known.findLastIndex((i) => i.role === "user");
   const seen = { session, at: last.at, now: null, after: turn < 0 ? null : `talk:${session}:${known[turn].id}` };
   if (last.planEvent) return { ...seen, was: "Updated its own plan" };
-  if (last.role === "user") return { ...seen, was: "Got a message" };
+  if (last.role === "user") return { ...seen, was: last.background ? "Heard back from a background task" : "Got a message" };
   if (last.role === "assistant" && !last.tool) return { ...seen, was: "Wrote a message" };
   const call = known.slice(turn + 1).findLast((i) => i.role === "assistant" && i.tool);
   // A result whose call isn't among this turn's lines.
@@ -369,26 +370,24 @@ export function assignments(data: TeamPageData, sent: readonly SentMessage[]): A
   const none = { why: null, decision, open: [] };
   if (!runOpen(data)) return { ...none, run: "No Team run", says: `No Team assignments${wrote ? " for this message" : ""}` };
   const run = data.pausedAll ? "Team run, everything paused" : data.run?.state === "paused" ? "Team run, paused" : "Team run";
-  const mine = data.tasks.filter((t) => !t.moved && t.column !== "cancelled");
+  const progress = runProgress(data.run, data.tasks);
   // Nobody has work before the plan only where there are no tasks yet. The engine approves one plan a run, so today
   // that is always so; made-up data shows a later one beside the tasks there are.
-  if (data.card && !mine.length) return { ...none, run, says: "Awaiting your approval of the plan. Nobody is assigned before it" };
-  if (!mine.length)
+  if (data.card && !progress.total) return { ...none, run, says: "Awaiting your approval of the plan. Nobody is assigned before it" };
+  if (!progress.total)
     return {
       ...none,
       run,
       says: data.needsPlan ? "Planning. Nobody is assigned until you approve a plan" : "No Team assignments",
       why: data.needsPlan ? planWaits(data) : null,
     };
-  const open = mine
-    .filter((t) => t.column !== "done")
-    .sort((a, b) => ORDER.indexOf(a.column) - ORDER.indexOf(b.column))
-    .map((t) => assignmentOf(data, t));
+  const open = progress.open.sort((a, b) => ORDER.indexOf(a.column) - ORDER.indexOf(b.column)).map((t) => assignmentOf(data, t));
   const counts = new Map<string, number>();
   for (const a of open) counts.set(a.state, (counts.get(a.state) ?? 0) + 1);
-  const done = mine.length - open.length;
   const parts = [...counts].map(([state, n]) => `${n} ${state[0].toLowerCase()}${state.slice(1)}`);
-  if (done) parts.push(`${done} complete`);
+  if (progress.aside) parts.push(`${progress.aside} set aside`);
+  if (progress.changedDone) parts.push(`${progress.changedDone} done but changed after approval`);
+  if (progress.done) parts.push(`${progress.done} complete`);
   return { run, says: parts.join(", "), why: data.card ? "Another plan waits for your approval. Its tasks aren't assigned before it" : null, decision, open };
 }
 

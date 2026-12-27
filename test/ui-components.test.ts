@@ -10,7 +10,9 @@ const tokens = read("web/src/ui/tokens.css");
 const ui = read("web/src/ui/ui.css");
 const styles = read("web/src/styles.css");
 const guide = read("docs/ui-components.md");
-const web = readdirSync(new URL("../web/src", import.meta.url)).filter((f) => f.endsWith(".tsx"));
+const web = readdirSync(new URL("../web/src", import.meta.url), { encoding: "utf8", recursive: true })
+  .map((file) => file.replaceAll("\\", "/"))
+  .filter((file) => file.endsWith(".tsx") && !file.startsWith("ui/"));
 const source = Object.fromEntries(web.map((f) => [f, read(`web/src/${f}`)]));
 
 const defined = (css: string) => new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
@@ -123,29 +125,119 @@ test("a Settings page refreshes through PageRefresh, in the header", () => {
 
 // The older control classes, by the files that still use them. A file leaves the list when its owner moves it to
 // ./ui (docs/ui-components.md, "Adoption"); nothing is added.
-const LEGACY: Record<string, string[]> = {
-  "set-button": ["BoardGuidelines.tsx", "BoardOffers.tsx", "BoardRoles.tsx", "Messages.tsx", "OperationApprovals.tsx", "TaskCard.tsx", "Workbench.tsx"],
-  "ms-input": ["BoardOffers.tsx", "BoardRoles.tsx"],
-  segmented: ["Stats.tsx"],
-  "icon-button": ["TopBar.tsx"],
-  "ms-button": [],
-  "ms-notice": [],
-  "ms-check": [],
-  "ms-badge": [],
-  "ms-confirm": [],
-  "ms-field-error": [],
+const LEGACY: Record<string, Record<string, number>> = {
+  "wb-btn": {
+    "GroupingPreview.tsx": 8,
+    "ImportGrouping.tsx": 3,
+    "InitiativePanel.tsx": 7,
+    "InitiativeSettings.tsx": 4,
+    "Responsibilities.tsx": 2,
+    "ScopeControls.tsx": 9,
+    "TaskForms.tsx": 2,
+    "Workbench.tsx": 64,
+    "WorkstreamActivity.tsx": 4,
+    "Workstreams.tsx": 4,
+  },
+  "set-button": { "BoardGuidelines.tsx": 3, "BoardOffers.tsx": 4, "Messages.tsx": 13, "OperationApprovals.tsx": 3, "TaskCard.tsx": 3, "Workbench.tsx": 1 },
+  "ms-input": { "BoardOffers.tsx": 1 },
+  "icon-button": { "TopBar.tsx": 5 },
+  segmented: {},
+  "ms-button": {},
+  "ms-notice": {},
+  "ms-check": {},
+  "ms-badge": {},
+  "ms-confirm": {},
+  "ms-field-error": {},
 };
 
-/** Every whitespace-separated word inside a string literal of `text`: the class names it can render. */
-const classWords = (text: string) => new Set([...text.matchAll(/["'`]([^"'`\n]*)["'`]/g)].flatMap((m) => m[1].split(/[\s${}]+/)));
+/** Class words are a migration inventory of source references, not a count of instances on screen. */
+const classWords = (text: string) => [...text.matchAll(/["'`]([^"'`\n]*)["'`]/g)].flatMap((m) => m[1].split(/[\s${}]+/));
 const words = Object.fromEntries(web.map((file) => [file, classWords(source[file])]));
 
 test("the older control classes stay where they are and spread no further", () => {
   for (const [name, allowed] of Object.entries(LEGACY)) {
-    const users = web.filter((file) => words[file].has(name)).sort();
-    const extra = users.filter((file) => !allowed.includes(file));
-    assert.deepEqual(extra, [], `.${name} in ${extra.join(", ")}: compose ./ui instead`);
-    const gone = allowed.filter((file) => !users.includes(file));
-    assert.deepEqual(gone, [], `.${name} is no longer in ${gone.join(", ")}: take it off the list in this test and the guide`);
+    const actual: Record<string, number> = {};
+    for (const file of web) {
+      const count = words[file].filter((word: string) => word === name).length;
+      if (count) actual[file] = count;
+    }
+    assert.deepEqual(actual, allowed, `.${name}: compose ./ui for new controls. Reduce this inventory and update the guide after migration.`);
+  }
+});
+
+// Native control sites without a legacy class must not spread either. Count
+// per file and element, including nested features. Keep special semantics
+// (Settings tabs, native radios and inert Markdown checkboxes) in the count.
+const NATIVE = {
+  "App.tsx": { button: 1, details: 1 },
+  "BoardGuidelines.tsx": { button: 3, textarea: 1, details: 2 },
+  "BoardOffers.tsx": { button: 4, input: 1, select: 2, details: 2 },
+  "BoardReviews.tsx": { select: 3, details: 1 },
+  "BoardRoles.tsx": { details: 2 },
+  "ClaudeTaskSettings.tsx": { textarea: 1 },
+  "ConversationPane.tsx": { button: 2 },
+  "EvidenceSearch.tsx": { input: 1, select: 1 },
+  "GroupingPreview.tsx": { button: 8, input: 5, select: 1, details: 3 },
+  "ImportGrouping.tsx": { button: 3, input: 2, select: 1 },
+  "InitiativePanel.tsx": { button: 7, select: 1, details: 2 },
+  "InitiativeSettings.tsx": { button: 4, input: 1, select: 1, details: 2 },
+  "KnowledgeSettings.tsx": { select: 1 },
+  "Messages.tsx": { button: 21, input: 1, select: 2, details: 1 },
+  "MessagingPermissions.tsx": { input: 1, select: 3 },
+  "MessagingSettings.tsx": { input: 1 },
+  "OpenInApp.tsx": { button: 1 },
+  "OperationApprovals.tsx": { button: 3, details: 2 },
+  "OwnerRecords.tsx": { input: 1, textarea: 1, select: 2 },
+  "ProjectSettings.tsx": { input: 1, select: 1, details: 2 },
+  "ProjectTrust.tsx": { input: 2, select: 1 },
+  "ReplyBox.tsx": { button: 2, textarea: 1 },
+  "RequestCard.tsx": { input: 1 },
+  "Responsibilities.tsx": { button: 2, details: 2 },
+  "RunPlan.tsx": { button: 2, select: 1 },
+  "ScopeControls.tsx": { button: 9, select: 3, details: 2 },
+  "SessionMemory.tsx": { input: 1 },
+  "Settings.tsx": { button: 1 },
+  "Sidebar.tsx": { button: 12, input: 2, details: 1 },
+  "Stats.tsx": { details: 1 },
+  "TaskCard.tsx": { button: 3, details: 5 },
+  "TaskForms.tsx": { button: 2, input: 7, textarea: 3, select: 4 },
+  "TopBar.tsx": { button: 13, input: 2, select: 1 },
+  "Transcript.tsx": { button: 5, details: 1 },
+  "UpdateNotice.tsx": { button: 2 },
+  "Workbench.tsx": { button: 65, input: 5, select: 2, details: 3 },
+  "WorkstreamActivity.tsx": { button: 4 },
+  "Workstreams.tsx": { button: 4, input: 6, select: 3 },
+  "markdown.tsx": { input: 1 },
+  "rich/CopyButton.tsx": { button: 1 },
+  "settingsParts.tsx": { input: 2, select: 1 },
+  "strip.tsx": { button: 9 },
+};
+
+test("native controls outside shared UI stay at the recorded sites, including nested features", () => {
+  const found: Record<string, Record<string, number>> = {};
+  for (const file of web) {
+    for (const name of ["button", "input", "textarea", "select", "details"]) {
+      const count = tags(source[file], name).length;
+      if (count) {
+        found[file] ??= {};
+        found[file][name] = count;
+      }
+    }
+  }
+  assert.deepEqual(found, NATIVE, "Use shared controls for new actions. Reduce the counts when migrating an existing view.");
+  const [task] = tags(source["markdown.tsx"], "input");
+  assert.match(task, /type="checkbox".*disabled readOnly/, "a Markdown task only illustrates the agent's text");
+});
+
+test("migrated decision, usage, session creation and role actions stay on shared controls", () => {
+  for (const file of ["RequestCard.tsx", "HeldMessageCard.tsx", "Stats.tsx", "Limits.tsx", "NewSession.tsx", "BoardRoles.tsx"]) {
+    for (const tag of ["button", "input", "select", "textarea"]) {
+      const raw = tags(source[file], tag);
+      // A provider question may require an unanswered native radio group.
+      if (file === "RequestCard.tsx" && tag === "input") {
+        assert.equal(raw.length, 1);
+        assert.match(raw[0], /type="radio"/);
+      } else assert.deepEqual(raw, [], `${file} draws a local ${tag}`);
+    }
   }
 });

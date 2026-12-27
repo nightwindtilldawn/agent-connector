@@ -367,6 +367,23 @@ test("benchmark window: nothing starts at or after the cutoff, late answers are 
   assert.equal(calls.filter((c) => c[0] === "settle").length >= out.forwards, true);
   assert.equal(out.settleMs.length, 0);
   assert.ok(out.drainMs > 0);
+
+  // An answer exactly at the cutoff belongs only to the late count, but still contributes to its latency sample.
+  for (const ok of [true, false]) {
+    const boundary = virtual();
+    const answer = async ({ op }) => {
+      if (op !== "admit") return { ok: true };
+      boundary.block(120);
+      return ok ? { ok } : { ok, reason: "busy" };
+    };
+    const one = await agentLoop({
+      call: answer, post: async () => ({}), wait: boundary.wait, now: boundary.now, name: "a",
+      m: { ...m, workload: { periodMs: 200 } },
+    });
+    assert.deepEqual([one.started, one.accepted, one.refused], [1, 0, 0]);
+    assert.deepEqual([one.acceptedLate, one.refusedLate], ok ? [1, 0] : [0, 1]);
+    assert.deepEqual([one.okMs, one.refusedMs], ok ? [[120], []] : [[], [120]]);
+  }
 });
 
 test("benchmark window (review of #232): a wait that oversleeps a whole period misses that slot and does not run it late", async () => {

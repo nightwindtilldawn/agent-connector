@@ -5,6 +5,7 @@ import { basename, join, sep } from "node:path";
 import { config } from "../config.ts";
 import { PlanReader, planInputs, type PlanAdapter } from "../run-plan.ts";
 import { findFiles } from "../files.ts";
+import { backgroundEvent } from "./claude-notification.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem } from "./types.ts";
 
 /** A copy of what Claude Code sent to the model: never a prompt or a call. */
@@ -32,7 +33,10 @@ export function claudePrompt(v: any): boolean {
   );
 }
 
-const interrupted = (v: any) => (firstText(v.message?.content) ?? "").startsWith("[Request interrupted");
+// A sourced quote is a prompt, even when it reproduces the entire notice. Older unsourced notices are ambiguous.
+const interrupted = (v: any) =>
+  (firstText(v.message?.content) ?? "").startsWith("[Request interrupted") &&
+  (typeof v.interruptedMessageId === "string" || (v.origin === undefined && v.promptSource === undefined));
 /**
  * A background task's result: a turn Claude Code starts itself to continue the same work, whether or not the
  * record is marked as metadata (the plan reader below reads it the same way).
@@ -190,9 +194,9 @@ export const claude: Agent = {
       // carry the same one, and prompts that arrive together have each their own and are answered in one turn.
       const notice = interrupted(v);
       if (notice && typeof v.interruptedMessageId === "string") sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
-      else if (!notice || v.origin !== undefined || v.promptSource !== undefined) {
+      else if (!notice) {
         sink.turn?.({ sessionId, phase: "start", at });
-        const words = claudePrompt(v) && !notice ? promptWords(v) : undefined;
+        const words = claudePrompt(v) ? promptWords(v) : undefined;
         const title = words && titleFrom(words);
         if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
       }
@@ -244,7 +248,8 @@ export const claude: Agent = {
       if (text.startsWith("<local-command-")) return [];
       if (claudePrompt(v)) {
         const words = interrupted(v) ? "(interrupted)" : promptWords(v);
-        if (words) rows.push({ id, role: "user", at, text: words });
+        const background = continuation(v) && words && !interrupted(v) ? { background: backgroundEvent(words) } : {};
+        if (words) rows.push({ id, role: "user", at, text: words, ...background });
         return rows;
       }
       if (Array.isArray(content)) {

@@ -27,13 +27,13 @@ Three parts of the existing engine assume a single process and have to change be
 
 ## Results
 
-Prior use 70 of 100, three processes each asking for 15 at the same moment:
+With 70 of 100 already spent, three processes each ask for 15 at the same moment. The process that opened the task exits before these races so its meter cannot write during the comparison. Separate tests below exercise polling with concurrent writes.
 
 | Arm | Admitted | Total | Losers |
 |---|---:|---:|---|
 | Threshold check, no transaction | 3 | 115 | none |
 | Holds counted, no transaction | 3 | 115 | none |
-| Holds counted, deferred transaction | 1 | 85 | fail at once with `SQLITE_BUSY`, even with a 5 s busy timeout |
+| Holds counted, deferred transaction | 1 | 85 | fail at once with `SQLITE_BUSY` or `SQLITE_BUSY_SNAPSHOT`, even with a 5 s busy timeout |
 | `BEGIN IMMEDIATE`, no busy timeout | 1 | 85 | fail at once with `SQLITE_BUSY` |
 | `BEGIN IMMEDIATE`, 5 s busy timeout | 2 | 100 | one clean refusal |
 

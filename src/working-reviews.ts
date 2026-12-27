@@ -315,6 +315,17 @@ export class WorkReviews {
     return { rows: found.slice(0, limit), more: found.length > limit };
   }
 
+  /** The owner's board uses listed()'s order and one extra row to tell whether each task has more. */
+  histories(limit: number): Map<string, ReviewRow[]> {
+    const rows = this.rows<ReviewRow>(
+      `WITH ranked AS (
+         SELECT id, task, row_number() OVER (PARTITION BY task ORDER BY taken_at DESC, id) AS n FROM work_reviews
+       ) SELECT v.* FROM ranked r JOIN work_reviews v ON v.id = r.id WHERE r.n <= ? ORDER BY r.task, r.n`,
+      limit + 1,
+    );
+    return Map.groupBy(rows, (r) => r.task);
+  }
+
   activeOn(proposal: string): ReviewRow | undefined {
     return this.row<ReviewRow>("SELECT * FROM work_reviews WHERE proposal = ? AND state = 'active'", proposal);
   }
@@ -324,15 +335,17 @@ export class WorkReviews {
     return this.rows<ReviewRow>("SELECT * FROM work_reviews WHERE designation = ? AND state = 'active' ORDER BY taken_at, id", designation);
   }
 
-  /** The verdicts on a claim's proposals other than `except`, newest first. */
-  earlier(claim: string, except: string | null, limit: number): ReviewRow[] {
-    return this.rows<ReviewRow>(
-      `SELECT v.* FROM work_reviews v JOIN work_proposals p ON p.id = v.proposal
-        WHERE v.claim = ? AND v.proposal IS NOT ? AND v.verdict_seq IS NOT NULL ORDER BY p.rowid DESC, v.verdict_seq DESC LIMIT ?`,
-      claim,
-      except,
+  /** The latest verdicts on earlier proposals of each active claim, newest first. */
+  earlier(limit: number): Map<string, ReviewRow[]> {
+    const rows = this.rows<ReviewRow>(
+      `WITH ranked AS (
+         SELECT v.id, v.claim, row_number() OVER (PARTITION BY v.claim ORDER BY p.rowid DESC, v.verdict_seq DESC) AS n
+         FROM work_reviews v JOIN work_proposals p ON p.id = v.proposal JOIN work_claims c ON c.id = v.claim
+         WHERE c.state = 'active' AND p.state <> 'pending' AND v.verdict_seq IS NOT NULL
+       ) SELECT v.* FROM ranked r JOIN work_reviews v ON v.id = r.id WHERE r.n <= ? ORDER BY r.claim, r.n`,
       limit,
     );
+    return Map.groupBy(rows, (r) => r.claim);
   }
 
   /**
@@ -341,11 +354,13 @@ export class WorkReviews {
    * reviewed yet doesn't clear it: the next verdict does. In the order they were made, whatever the clock said. Worked out when read; nothing is stored.
    */
   disagreement(claim: string): boolean {
-    const latest = this.rows<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? ORDER BY rowid", claim).map(
-      (p) => this.verdicts(p.id).at(-1)?.state,
+    const latest = this.rows<{ state: string | null }>(
+      `SELECT (SELECT v.state FROM work_reviews v WHERE v.proposal = p.id AND v.verdict_seq IS NOT NULL ORDER BY v.verdict_seq DESC LIMIT 1) AS state
+       FROM work_proposals p WHERE p.claim = ? ORDER BY p.rowid`,
+      claim,
     );
-    const reviewed = latest.findLastIndex((state) => state !== undefined);
-    return reviewed >= 1 && latest[reviewed] === "changes-requested" && latest[reviewed - 1] === "changes-requested";
+    const reviewed = latest.findLastIndex((r) => r.state !== null);
+    return reviewed >= 1 && latest[reviewed].state === "changes-requested" && latest[reviewed - 1].state === "changes-requested";
   }
 
   /** Whether a verdict given with `trust` counts toward a required review under the project's setting now. */
@@ -384,7 +399,18 @@ export class WorkReviews {
    * now. The hierarchy is read from the ledger at this moment, never cached.
    */
   independence(reviewer: Reviewer, task: string): Independence {
-    return this.independenceFrom(reviewer, this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task));
+    // A provisioned helper and the leader who assigned it are on the author side, even before a claim or after retirement.
+    const holders = this.rows<Reviewer>(
+      `SELECT session, integration FROM work_claims WHERE task = ?
+      UNION SELECT session, substr(session,1,instr(session,':')-1) FROM team_worker_requests
+      WHERE task=? AND action IN ('assign','create') AND session IS NOT NULL AND state<>'refused'
+      UNION SELECT caller, substr(caller,1,instr(caller,':')-1) FROM team_worker_requests
+      WHERE task=? AND action IN ('assign','create') AND state NOT IN ('refused','cancelled')`,
+      task,
+      task,
+      task,
+    );
+    return this.independenceFrom(reviewer, holders);
   }
 
   /**

@@ -14,6 +14,7 @@ import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/sr
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { CLAIMS_IN_A_RUN, modeEffects, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
 import { act, loadTeam, pausedEverywhere, type TeamAsks } from "../web/src/team-source.ts";
+import { roomWindow } from "../web/src/team-window.ts";
 import { changeTask, draftOf, proposalOf } from "../web/src/team-plan-edit.ts";
 import {
   absentParts,
@@ -147,8 +148,8 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     world.claims.setSettings(world.project, { mode: "allow" });
     // The setting, by the route every project setting uses.
     sent.length = 0;
-    await api.setProjectTeam(world.project, "ask");
-    assert.deepEqual(sent, [posted("/api/v1/working-state/projects", { project: world.project, team: "ask" })]);
+    await api.setProjectTeam(world.project, "ask", "off");
+    assert.deepEqual(sent, [posted("/api/v1/working-state/projects", { project: world.project, team: "ask", expectedTeam: "off" })]);
 
     // No run and no leader: the page offers the sessions the engine places here, and a run can't start yet.
     let data = await page();
@@ -157,7 +158,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     assert.equal(startLeaders(data).why, "A run needs a leader. Choose one under Leader first.");
     // Reading asked for the runs, the workstreams, the sessions, what billing holds, how sessions are organized and whether agent messaging is on, of this project, and for no plan: there is no run.
     // And for the board, in the same read: who leads outside a run is on it, and the page sends to that leader.
-    const query = `?project=${encodeURIComponent(world.project).replaceAll("%20", "+")}`;
+    const query = `?${new URLSearchParams({ project: world.project })}`;
     sent.length = 0;
     await loadTeam(world.project, undefined, "");
     assert.deepEqual(sent.map((r) => r.path).sort(), [
@@ -166,7 +167,7 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
       `${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`,
       `/api/v1/working-state/organization${query}`,
       PLANS + query,
-      RUNS + query,
+      RUNS + query + "&scoped=1",
       WAKES + query,
     ]);
 
@@ -889,6 +890,117 @@ test("a turn of the run's sessions that didn't finish stays shown, after the nex
   }
 });
 
+test("a future Team task or active claim status fails the read before Ready can be shown", async () => {
+  try {
+    const read = (work: object | null, task = { status: "open", column: "ready" }) => {
+      const run = { id: "r", state: "running", tasks: [{ task: "t" }], ...(work && { work: [work] }) };
+      const answers: Record<string, unknown> = {
+        [RUNS]: { runs: [run] },
+        [PLANS]: { workstreams: [] },
+        "/api/v1/messaging/policy": { policy: { enabled: true } },
+        "/api/v1/working-state/board": { projects: [], designations: [], tasks: [{ id: "t", ...task }] },
+      };
+      globalThis.fetch = async (url) => Response.json(answers[String(url).split("?")[0]] ?? {});
+      return loadTeam("p", undefined, "");
+    };
+    for (const status of ["future", "ready", "waiting", "constructor", ""]) {
+      assert.equal((await read({ status })).state, "failed", status);
+      assert.equal((await read({ status: "open", claim: { state: "active", progress: status } })).state, "failed", status);
+    }
+    assert.equal((await read({ status: "open", claim: { state: "future", progress: "blocked" } })).state, "failed");
+    assert.equal((await read(null, { status: "future", column: "ready" })).state, "failed");
+    assert.equal((await read(null, { status: "open", column: "future" })).state, "failed");
+    assert.equal((await read(null)).state, "ready", "an earlier engine without run work");
+    for (const status of ["open", "in_progress", "blocked", "done", "cancelled"]) assert.equal((await read({ status })).state, "ready", status);
+    for (const progress of ["blocked", "in_progress"]) assert.equal((await read({ status: "open", claim: { state: "active", progress } })).state, "ready");
+    assert.equal((await read({ status: "open", claim: { state: "completed" } })).state, "ready", "old claim, no longer active");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("Team only reports a write as made on a positive acknowledgement, with no automatic retry", async () => {
+  try {
+    const resume: TeamAction = { to: "runs", change: { action: "resume-all" } };
+    for (const [status, body, outcome] of [
+      [200, '{"ok":true}', "made"],
+      [200, '{"ok":false}', "unknown"],
+      [200, '{"ok":"true"}', "unknown"],
+      [200, "{", "unknown"],
+      [200, "", "unknown"],
+      [200, "null", "unknown"],
+      [409, '{"error":"Already resumed"}', "refused"],
+      [404, "{}", "refused"],
+    ] as const) {
+      let sent = 0;
+      globalThis.fetch = async () => {
+        sent++;
+        return new Response(body, { status });
+      };
+      const result = await act(resume, "");
+      assert.equal(result.ok ? "made" : result.unknown ? "unknown" : "refused", outcome, body);
+      if (!result.ok && status === 409) assert.equal(result.message, "Already resumed");
+      assert.equal(sent, 1);
+    }
+    globalThis.fetch = async () => Response.json({ ok: false, result: { state: "declined" } });
+    for (const action of [
+      { to: "plans", change: { action: "decline", plan: "p", revision: 1 } },
+      { to: "runs", change: { action: "execution", project: "p", revision: 1, mode: "workstreams" } },
+      { to: "wakes", change: { action: "dismiss", wake: "w" } },
+      { to: "claim", claim: "c" },
+      { to: "proposal", decision: "decline", proposal: "p" },
+      { to: "designate", project: "p", session: "s", role: "r", run: null },
+      { to: "apply-leader", token: "t" },
+    ] satisfies TeamAction[]) {
+      const result = await act(action, "");
+      assert.ok(!result.ok && result.unknown, action.to);
+    }
+    await assert.rejects(pausedEverywhere(), /Couldn't read/);
+    let count = 0;
+    globalThis.fetch = async () => {
+      count++;
+      return Response.json({ ok: true, result: { token: "preview", affected: [] } });
+    };
+    const scope = await act({ to: "scope", request: { kind: "delegate", project: "p", scope: "s", task: "t" } }, "");
+    assert.ok(!scope.ok && !scope.unknown && scope.message.includes("Nothing changed"));
+    assert.equal(count, 1, "an incomplete preview never triggers an apply");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a lost receipt after commit requests fresh state and blocks a second press until the read", async () => {
+  try {
+    let writes = 0;
+    let paused = true;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method !== "POST") return Response.json({ paused });
+      writes++;
+      paused = false;
+      throw new TypeError("connection lost");
+    };
+    const room = roomWindow((action) => act(action, ""));
+    const reads = room.open();
+    reads.begin()(true);
+    let readBack: Promise<boolean> | undefined;
+    room.onOutdated(() => {
+      readBack = pausedEverywhere();
+    });
+    const resume: TeamAction = { to: "runs", change: { action: "resume-all" } };
+    assert.equal(await room.press("p", "resume", resume), false);
+    assert.ok(room.sending("p").refused[0].unknown);
+    assert.equal(room.fresh(), "reading");
+    assert.equal(await room.press("p", "duplicate", resume), false);
+    assert.equal(writes, 1);
+    assert.equal(await readBack, false);
+    reads.begin()(true);
+    assert.equal(room.fresh(), "current");
+    reads.close();
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("Pause all is read by itself, and lifted, whatever any project's Team setting", async () => {
   const { world, sent } = await opened("pause");
   try {
@@ -936,7 +1048,7 @@ test("the room's claims step writes Ask only while claims are still Off and Team
     world.claims.setSettings(world.project, { mode: "off", team: "ask" });
     assert.deepEqual(await press(claims), [
       { method: "GET", path: "/api/v1/working-state/board?context=workbench", body: null },
-      posted(SETTINGS, { project: world.project, mode: "ask" }),
+      posted(SETTINGS, { project: world.project, mode: "ask", expectedMode: "off", expectedTeam: "ask" }),
     ]);
     assert.deepEqual(saved(), { mode: "ask", team: "ask" });
 

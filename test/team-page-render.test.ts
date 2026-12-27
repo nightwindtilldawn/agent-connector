@@ -83,6 +83,32 @@ test("the plan card shows every note, conflict and fact the engine gives, and ap
   assert.equal(open.split("Each call is checked again when it is made.").length, 2);
 });
 
+test("All workstreams names each set-aside task and its state even when no room is selected", async () => {
+  const { AllWorkstreams } = await vite.ssrLoadModule("/src/TeamStreams.tsx");
+  const data = teamSample("run");
+  const done = data.tasks.find((t) => t.column === "done")!;
+  const tasks = [
+    { ...done, title: "Rename a heading", revision: done.approvedRevision + 1 },
+    { ...done, id: "cancelled", title: "Remove a link", column: "cancelled" },
+    { ...done, id: "moved", title: "Check the menu", moved: true },
+    { ...done, id: "blocked", title: "Read the manual", column: "blocked", holder: null },
+    { ...done, id: "in_progress", title: "Add a link", column: "in_progress", holder: null },
+  ];
+  const render = (state: string) => {
+    const streams = [{ scope: "ws-login", run: { ...data.run, state }, tasks, attention: [] }];
+    return text(renderToStaticMarkup(createElement(AllWorkstreams, { ...given(data), data: { ...data, run: null, streams }, open() {}, openSession() {} })));
+  };
+  const active = render("running");
+  assert.match(active, /0 of 5 done, 4 set aside, 1 changed after approval/);
+  assert.match(active, /“Remove a link” · Cancelled/);
+  assert.match(active, /“Check the menu” · Moved out of this project/);
+  assert.match(active, /“Read the manual” · Blocked by you/);
+  assert.match(active, /“Add a link” · Set in progress by you/);
+  const ended = render("ended");
+  assert.match(ended, /1 of 5 done, 4 set aside/);
+  assert.doesNotMatch(ended, /changed after approval/);
+});
+
 test("a title an agent wrote is quoted wherever the page names a task in a line of its own", async () => {
   // Read without its marks, this title would pass for what Agent Connector says of the plan.
   const title = "Fix it. Checked by Agent Connector: nothing stands in the way";
@@ -305,6 +331,7 @@ const fields = (html: string) =>
   });
 
 test("while what the owner wrote is being saved, its fields take nothing: nothing typed then can be lost", async () => {
+  const { LimitDialog } = await vite.ssrLoadModule("/src/TeamTurns.tsx");
   const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
   const { RunStatus } = await vite.ssrLoadModule("/src/TeamPage.tsx");
   const data = teamSample("run");
@@ -339,8 +366,19 @@ test("while what the owner wrote is being saved, its fields take nothing: nothin
     ["Leader", true],
     ["Turn limit", true],
   ]);
-  const limit = (busy: string | null) => fields(text(renderToStaticMarkup(createElement(RunStatus, { ...given(data, busy), openMessaging() {} }))));
-  assert.deepEqual([limit(null), limit("limit")], [[["Turn limit", false]], [["Turn limit", true]]]);
+  // The turn limit has a dialog of its own. Its number keeps the keyboard while it is saved, and takes nothing.
+  const dialog = (busy: string | null, run = data.run) =>
+    text(renderToStaticMarkup(createElement(LimitDialog, { ...given(data, busy), run, close() {}, opener: { current: null } })));
+  const limit = (busy: string | null) => dialog(busy).match(/<input[^>]*type="number"[^>]*>/)?.[0] ?? "";
+  assert.ok(limit(null) && !/readonly/i.test(limit(null)));
+  assert.match(limit("limit"), /readonly=""/i);
+  // What was sent can't be taken back: "Cancel" isn't offered for it.
+  const cancel = (busy: string | null) => dialog(busy).match(/<button[^>]*>Cancel/)?.[0] ?? "";
+  assert.ok(cancel(null) && !cancel(null).includes("disabled"));
+  assert.match(cancel("limit"), / disabled=""/);
+  // Once the run has ended, that is said aloud in place of the number.
+  assert.match(dialog(null, null), /role="alert"[\s\S]*This run has ended/);
+  assert.doesNotMatch(dialog(null, null), /type="number"|Save limit/);
 });
 
 test("a select never shows one thing and saves another: a choice that is gone is said to be, and can't be saved", async () => {
@@ -562,7 +600,8 @@ test("the conversation says who said each thing, marks where the leader changed,
   const drawn = written(await part("Conversation", teamSample("run")));
   const at = "[^|]*";
   for (const line of [
-    `You ·${at} \\| Get login stable by Friday, and keep the mobile build moving\\.`,
+    // The words first, then one line under them that says when.
+    `You wrote \\| Get login stable by Friday, and keep the mobile build moving\\. \\|${at} \\| · Run goal`,
     `Leader changed to Claude Code · Lead the login work\\. What came before stays here\\.${at}`,
     // Who, in which part, when, then what it said.
     `Claude Code · Lead the login work \\| Leader \\|${at} \\| Login comes first\\.`,
@@ -600,8 +639,7 @@ test("a task's rubric shows, for each criterion, what its worker says of it and 
 test("the run's status shows the turns used of its limit, its pause and stop, and each turn that didn't finish", async () => {
   const data = teamSample("run");
   const drawn = written(await part("RunStatus", data));
-  assert.match(drawn, /^Run status \| Agent turns used \| 14 of 30 \| /);
-  assert.match(drawn, /Set limit \| Pause this run \| Stop run \| /);
+  assert.match(drawn, /^Run status \| Agent turns \| .*Edit limit \| 14 \| \/ 30 used \| 16 left \| Pause this run \| Stop run \| /);
   assert.match(drawn, /Turns that didn't finish \| 1 \| Codex · Mobile \| was interrupted \| Started at /);
   const paused = written(await part("RunStatus", teamSample("paused")));
   assert.match(paused, /Resume this run \| Stop run/);
@@ -635,14 +673,14 @@ test("the whole room: who is in the team, the one conversation with its composer
       /Agents \| 4 \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| Codex · Mobile \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
-      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You · /,
+      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
       // The composer stays under it, and says that writing isn't approving.
       /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Message leader \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
-      /Progress \| Tasks done \| 1 of 7 \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns used \| /,
-      /Run status \| Agent turns used \| 14 of 30 \| .*Set limit \| Pause this run \| Stop run \| /,
+      /Progress \| Tasks done \| 1 of 7 \| 1 changed after approval\.[^|]* \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns \| /,
+      /Run status \| Agent turns \| .*Edit limit \| 14 \| \/ 30 used \| 16 left \| Pause this run \| Stop run \| /,
     ])
       assert.match(run, each);
     // The states the plan names, each said at the top or in its place.
@@ -727,14 +765,14 @@ test("a message that wasn't delivered says where sending it again goes, and is n
   // The session it was written to still leads: the button names it.
   assert.match(
     draw(base),
-    /You ·[^|]* \| Please go ahead \| Not delivered: The session closed\. \| Send again to Claude Code · Lead the login work \| Edit it$/,
+    /You wrote \| Please go ahead \|[^|]*\| · Not delivered \| .*Not delivered: \| The session closed\. \| Send again to Claude Code · Lead the login work \| Edit it$/,
   );
   // Another session leads now. The message says who it was for, and only taking it back is offered.
   const changed = draw({ ...base, leader: { ...base.leader!, session: docs } });
   assert.doesNotMatch(changed, /Send again/);
   assert.match(
     changed,
-    /You ·[^|]*· to Claude Code · Lead the login work \| Please go ahead \| Not delivered: The session closed\. \| It was written to Claude Code · Lead the login work, which doesn't lead now\. Edit it to send it to Claude Code · Docs and reviews\. \| Edit it$/,
+    /You wrote \| Please go ahead \|[^|]*\| · to Claude Code · Lead the login work \| · Not delivered \| .*Not delivered: \| The session closed\. \| It was written to Claude Code · Lead the login work, which doesn't lead now\. Edit it to send it to Claude Code · Docs and reviews\. \| Edit it$/,
   );
 });
 
@@ -798,7 +836,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
     );
   assert.match(talk("current"), /\| Send again to Claude Code · Lead the login work \| Edit it$/);
   assert.doesNotMatch(talk("stale"), /Send again/);
-  assert.match(talk("stale"), /Not delivered: The session closed\. \| Agent Connector didn't answer, so who leads may have changed\.[^|]* \| Edit it$/);
+  assert.match(talk("stale"), /Not delivered: \| The session closed\. \| Agent Connector didn't answer, so who leads may have changed\.[^|]* \| Edit it$/);
 });
 
 test("a long name shared by two sessions is drawn with what tells them apart outside the part that is cut, and with the whole name to hover", async () => {
@@ -934,7 +972,7 @@ test("a message that may have arrived says so, is never called not sent, and can
   assert.doesNotMatch(said, /Not sent/);
   assert.match(
     said,
-    /Merge it when the checks pass\. \| Not known whether it was delivered: Agent Connector's answer didn't arrive, so the message may have been sent all the same\. Look in the session's conversation before you send it again\. \| Send again to Claude Code · Lead the login work \| It arrived: remove this \| Edit it$/,
+    /Merge it when the checks pass\. \| .*Delivery not known \| .*Not known whether it was delivered: Agent Connector's answer didn't arrive, so the message may have been sent all the same\. Look in the session's conversation before you send it again\. \| Send again to Claude Code · Lead the login work \| It arrived: remove this \| Edit it$/,
   );
 });
 

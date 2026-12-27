@@ -139,7 +139,12 @@ function reserveTrial(db: Db, id: string) {
 }
 
 function providerWarning(mode?: NativeConversation) {
-  const access = mode === "collaboration" ? "Owner starts the session. Approved agents can incur charges." : "Owner-initiated startup and replies only.";
+  const access =
+    mode === "team"
+      ? "Automatic startup requires separate permission. Approved agents can incur charges."
+      : mode === "collaboration"
+        ? "Owner starts the session. Approved agents can incur charges."
+        : "Owner-initiated startup and replies only.";
   return (
     access +
     " The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them."
@@ -181,10 +186,13 @@ export function nativeSessionLauncher(options: NativeOptions) {
   const delegated = options.funding === "provider";
   const trial = options.trial && Object.freeze({ ...options.trial });
   const conversation = options.conversation;
-  if (conversation !== undefined && (trial || adapter.transport !== "installed" || !delegated || !["owner", "collaboration", "coding"].includes(conversation)))
+  if (
+    conversation !== undefined &&
+    (trial || adapter.transport !== "installed" || !delegated || !["owner", "collaboration", "coding", "team"].includes(conversation))
+  )
     throw Error(denied);
   if (adapter.transport === "installed" && !trial && !conversation) throw Error(denied);
-  const collaborate = conversation === "collaboration";
+  const collaborate = conversation === "collaboration" || conversation === "team";
   if (collaborate && !integrations.checksOwnership) throw Error(denied);
   if (trial && (!delegated || !/^[0-9a-f]{64}$/.test(trial.id) || !trial.prompt)) throw Error(denied);
   const unavailable = delegated ? "Provider Managed billing or native identity is unconfirmed." : "Native subscription eligibility is unconfirmed.";
@@ -210,7 +218,13 @@ export function nativeSessionLauncher(options: NativeOptions) {
     throw Error(unavailable);
   const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated, conversation);
   const billing = new Billing(db);
-  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, collaborate ? "supervised-collaboration" : "supervised");
+  const profile = new ExecutionProfile(
+    descriptor,
+    registry,
+    new AuditLog(db),
+    undefined,
+    conversation === "team" ? "supervised-team" : collaborate ? "supervised-collaboration" : "supervised",
+  );
   const scope = profileQuery(descriptor, "billing").subject;
   function start(workspace: string, authorized: () => boolean, duration?: SessionDuration): OwnedSession {
     // Qualification is independent of configurable defaults and all stored limits.
@@ -303,6 +317,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
           sessions: source.sessions,
           delivery: source.delivery,
           tools: source.tools,
+          ...(conversation === "team" &&
+            source.teamOverview && { teamOverview: (id: string) => id === sessionId && eligible() && workbench.list!(1, id)[0]?.reachable === true }),
           refuseCall: source.refuseCall,
         }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
@@ -329,13 +345,14 @@ export function nativeSessionLauncher(options: NativeOptions) {
         interrupt,
         replies: {
           status: replies.status,
-          async send(id, text) {
+          async send(id, text, _billingId, _ownerCurrent, beforePrompt) {
             if (trial && text !== trial.prompt) return { error: "Only the exact synthetic qualification prompt is allowed." };
             if (typeof text !== "string" || !text.trim() || text.length > 32000 || /^\s*[/@!]/.test(text) || text.includes("\0") || !maySend(id))
               return { error: denied };
             sent = true;
             try {
-              const result = await replies.send(id, text);
+              // An enrolled client can still have an engine-owned queue. Keep the original leader check through it.
+              const result = await replies.send(id, text, undefined, undefined, beforePrompt);
               if ("id" in result) {
                 // The ACP session owns the in-flight turn. Only a new owner
                 // message after it becomes idle can start a subsequent turn.
@@ -408,7 +425,10 @@ export function nativeSessionLauncher(options: NativeOptions) {
     {
       id: descriptor.id,
       integration,
-      name: adapter.transport === "installed" ? descriptor.provider + " · " + descriptor.executionEnvironment + " · Owner session" : descriptor.provider,
+      name:
+        adapter.transport === "installed"
+          ? descriptor.provider + " · " + descriptor.executionEnvironment + (conversation === "team" ? " · Team" : " · Owner session")
+          : descriptor.provider,
       help:
         adapter.transport === "installed"
           ? conversation

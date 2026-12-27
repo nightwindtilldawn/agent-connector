@@ -177,6 +177,7 @@ installEngineShutdown(server, () =>
     () => stopDiagnostics?.(),
     () => reads?.shutdown(),
     async () => {
+      for (const releases of nativeReleases) releases.stopStarting?.();
       await Promise.all([...launchers.map((launcher) => launcher.shutdown()), ...nativeReleases.map((releases) => releases.active()?.shutdown())]);
     },
   ),
@@ -185,7 +186,18 @@ finishStartup();
 if (process.platform === "win32") stopDiagnostics = watchClients(db, clientAdapters);
 // No environment-driven launch before the app shutdown handlers own cleanup.
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+// A saved desktop startup decision takes precedence over the offline helper. Never start hosted
+// sessions from a standalone CLI engine or replay old turns, roles or claims.
+const grokList = grokProfiles?.releases.view();
+if (grokProfiles && grokList?.startup?.enabled && process.send) {
+  process.once("message", (message) => {
+    if (message && typeof message === "object" && "type" in message && message.type === "desktop-ready" && process.connected)
+      void grokProfiles.releases
+        .startOnDesktop?.()
+        .catch(() => console.error("Team startup failed. Check Settings."))
+        .finally(() => engine.emit("change"));
+  });
+} else if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
   void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);

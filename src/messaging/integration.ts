@@ -5,7 +5,7 @@
 // changing the ones below.
 import type { Billing, BillingCapability } from "../billing.ts";
 import type { AgentSessionPrincipal, Principal } from "./principal.ts";
-import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
+import type { LiveState, ReplyFooter, SessionView, StopStatus } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
 import type { TurnEvidence } from "../turn-records.ts";
@@ -151,10 +151,21 @@ export interface Delivery {
   dispatch(
     sessionId: string,
     message: { id: string; text: string },
-    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
+    opts: {
+      mayWake: false;
+      billingId?: string;
+      beforeLook?: () => Promise<void>;
+      lastLook?: (looked?: boolean) => string | undefined;
+      /** If a prompt waits in the engine's queue, check again at actual submission. A reason cancels it. */
+      beforePrompt?: () => string | undefined;
+    },
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
+  /** How long a pending observation alone can keep a handoff in flight. Defaults to one hour, capped at one day. */
+  pendingTimeoutMs?: number;
+  /** Fresh evidence that an overdue handoff is still waiting on a live operation. A queue receipt alone is insufficient. */
+  pendingActive?(sessionId: string, id: string, now: number): boolean;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
   replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
@@ -179,13 +190,7 @@ export interface Interrupt {
   status(sessionId: string, id: string): StopStatus | undefined;
 }
 
-export interface StopStatus {
-  state: "waiting" | "stopped" | "refused";
-  reason?: string;
-  /** Set when the agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
-  holdsInput?: boolean;
-  note?: string;
-}
+export type { StopStatus } from "../api-types.ts";
 
 /** What the ledger holds of a session's log: the time of its last line. */
 export type SessionLog = (sessionId: string) => { at: number | null } | undefined;
@@ -222,9 +227,9 @@ export interface AgentIntegration {
   turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
   /**
    * Its sessions may be shown to the session that leads a project's Team (team_overview, src/organize.ts): which there
-   * are, what they say they are for, and what they reported. Default-deny, and never for a desktop-only source.
+   * are, what they say they are for, and what they reported. Desktop-only metadata requires a separate, explicit Team opt-in.
    */
-  teamOverview?: true;
+  teamOverview?: true | ((sessionId: string) => boolean);
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
   /**
@@ -233,6 +238,9 @@ export interface AgentIntegration {
    */
   refuseCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }): string | undefined;
 }
+
+export type ReplyReceipt = (id?: string, uncertain?: boolean) => void;
+export type ReplyCheck = (() => string | undefined) & { record?: () => ReplyReceipt | undefined };
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
@@ -244,7 +252,9 @@ export interface WorkbenchReplies {
     text: string,
     billingId?: string,
     ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
-  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+    /** An owner message conditional on the same leader. Recheck after waits and in any local queue. */
+    beforePrompt?: ReplyCheck,
+  ): { id: string } | { error: string; uncertain?: boolean } | Promise<{ id: string } | { error: string; uncertain?: boolean }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   /** As `status`, but throws when what is there can't be read now: so nothing at all means that the channel doesn't know the reply. */
   read?(sessionId: string, id: string): ReplyStatus | undefined;
@@ -301,7 +311,7 @@ export class Integrations {
    * and an engine that stops right after the handoff would have none of it. What this returns is told what became of
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
-  replying?: (agent: string, sessionId: string) => ((id?: string) => void) | undefined;
+  replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {

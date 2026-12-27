@@ -97,7 +97,7 @@ export function PlanView({ edit, setEdit, savedEdit, ...shared }: Props) {
 }
 
 /** A plan's tasks as its author wrote them, each with its criteria: what the owner reads before deciding. */
-function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: PlanProposal; card?: PlanCard }) {
+export function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: PlanProposal; card?: PlanCard }) {
   const titleOf = (key: string) => proposal.tasks.find((t) => t.key === key)?.title ?? key;
   return (
     <ol className="team-plan-tasks">

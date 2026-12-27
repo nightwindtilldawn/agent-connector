@@ -28,10 +28,11 @@
 //         room-<state>-<theme>-<width>x<height>.png on made-up data and real-<state>-… on the engine's routes, at
 //         1920x1080, 1440x900, 1280x720 and two narrow sizes, with what the owner presses there. --room real leaves
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
-//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --themes light takes one theme, so two walks can go on side by side.
+//         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --room conversation shows a run's turns, background tasks and long messages (conversation.cjs), one part of it with --states turns, background or messages; --pictures takes its pictures of any build and checks nothing, and --message <file> writes that text as the long message. --themes light takes one theme, so two walks can go on side by side.
+//         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -46,6 +47,8 @@ const { values: args } = parseArgs({
     states: { type: "string" },
     room: { type: "string", default: "" },
     themes: { type: "string", default: "" },
+    message: { type: "string" },
+    pictures: { type: "boolean", default: false },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
@@ -62,6 +65,7 @@ process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
 process.env.AC_TEST_HOMES = dir;
 
 const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
+const samples = await import("../../test/team-talk-samples.ts");
 const { Projects } = await import("../../src/messaging/projects.ts");
 const { appBearer } = await import("../../app/engine.mjs");
 const { freePort } = await import("../../test/workbench-client.ts");
@@ -129,6 +133,62 @@ const proposeDone = (player, key, claim, summary) =>
 
 let more = 0;
 const steps = {
+  // Real request projection, entirely within the private preview engine. No provider is contacted.
+  "interface-diagram": () => {
+    world.say("lead", "agent", "```mermaid\nflowchart TD\nA[Review] --> B{Ready?}\nB -->|Yes| C[Accept]\nB -->|No| D[Revise]\n```");
+    world.changed();
+  },
+  // Populate the private message journal without invoking a provider or delivering anything.
+  "interface-message": () => {
+    const now = Date.now();
+    const sender = JSON.stringify({ kind: "agent-session", agent: "claude", sessionId: "lead", trust: "routing", evidence: [] });
+    const insert = world.db.prepare(
+      `INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,
+        from_agent,from_session,to_agent,to_session,text,state,created_at,updated_at)
+        VALUES (?,'agent-message/1',?,?,'preview',?,'claude','lead','codex','auth',?,'observed',?,?)`,
+    );
+    insert.run("m-preview", "x-preview", "i-preview", sender, "Please check the **reset flow** on mobile.\n\n- Try the link twice\n- Wait one hour", now, now);
+    for (let i = 1; i <= 16; i++) {
+      const time = now - i * 1000;
+      insert.run("m-preview" + i, "x-preview" + i, "i-preview" + i, sender, "Check " + i, time, time);
+    }
+    const letter = Array.from({ length: 35 }, (_, i) => `Paragraph ${i} about the mobile reset flow and this deadline.`).join("\n\n");
+    insert.run("m-letter", "x-letter", "i-letter", sender, letter, now - 17000, now - 17000);
+    world.changed();
+  },
+  "interface-progress": async () => {
+    const claim = await world.claim("auth", "help-pages");
+    await world.call("auth", "report_progress", {
+      claim,
+      report: {
+        revision: world.state.task("help-pages").revision,
+        summary: "Moved the account and settings pages. " + "Reviewed the old addresses and checked their redirects. ".repeat(7),
+        criteria: [{ index: 0, status: "in-progress" }],
+        next: "Check links from the home page.",
+      },
+    });
+    world.changed();
+  },
+  "interface-requests": async () => {
+    const { parseClaudeRequest } = await import("../../src/agents/claude-requests.ts");
+    const request = (session_id, tool_name, tool_input) => {
+      world.requests.add("claude", parseClaudeRequest({ session_id, tool_name, tool_input }), () => {});
+    };
+    request("lead", "Read", { file_path: "C:\\Example\\my-app\\docs\\help.md" });
+    request("docs", "AskUserQuestion", {
+      questions: [{
+        header: "Order",
+        question: "Which help pages should open first?",
+        multiSelect: false,
+        options: [
+          { label: "New users", description: "Open the getting started page." },
+          { label: "Existing users", description: "Show troubleshooting and account recovery first." },
+        ],
+      }],
+    });
+    world.say("docs", "agent", "**First** review the [release notes](https://example.invalid/notes).\n\n| Part | State |\n|---|---|\n| Help | Ready |");
+    world.changed();
+  },
   // ---- one message and what follows it (feedback.cjs) ----
   /** Team on, a leader between two turns, and two sessions that work by themselves. */
   "feedback-begin": async () => {
@@ -152,6 +212,50 @@ const steps = {
   },
   "feedback-hold": () => world.holdsReplies("lead", true),
   "feedback-let-in": () => world.holdsReplies("lead", false),
+  // ---- the conversation's turns, background tasks and long messages (conversation.cjs) ----
+  /** A run of 30 turns whose leader and owner have said a few things. */
+  "conversation-begin": async () => {
+    await steps["feedback-begin"]();
+    for (const name of ["Checkout", "Mobile app"]) world.stream(name);
+    const { designations } = await world.call("lead", "list_tasks");
+    world.runs.start(world.project, { goal: "Make signing up simpler.", leader: designations[0].id, turnLimit: 30 });
+    world.useTurns(1);
+  },
+  "conversation-turns": ({ used }) => world.useTurns(used),
+  "conversation-end": () => {
+    world.runs.stop(world.runs.list(world.project)[0].id);
+    world.changed();
+  },
+  "conversation-run": () => {
+    const { id, state, turnLimit, turnsUsed } = world.runs.list(world.project)[0];
+    return { id, state, turnLimit, turnsUsed, runs: world.runs.list(world.project).length, plans: world.plans.waitingFor(id)?.state ?? null };
+  },
+  "conversation-notices": ({ which }) => {
+    const { COMPLETED, FAILED, STOPPED, WAITING, MALFORMED } = samples;
+    if (which === "first") {
+      world.say("lead", "owner", "Did the sign-up fixes pass on main?");
+      world.say("lead", "agent", "The changes are merged. I'll wait for the tests to finish and check the result.");
+      world.notify("lead", COMPLETED);
+      world.say("lead", "agent", "**All tests passed** on `main`. The sign-up fixes work with the rest of the build.");
+    } else {
+      for (const text of [FAILED, STOPPED, WAITING, MALFORMED]) world.notify("lead", text);
+      world.say("lead", "agent", "The mobile build failed on a missing package. I am looking at it.");
+    }
+    world.changed();
+  },
+  /** Somebody writes the same text into the leader's conversation themselves, as it is and inside a fence. */
+  "conversation-pasted": () => {
+    world.say("lead", "owner", samples.COMPLETED);
+    world.say("lead", "agent", "That is the text of a notification. Was there something you wanted me to do with it?");
+    world.changed();
+  },
+  "conversation-says": ({ text }) => {
+    world.say("lead", "agent", text);
+    world.changed();
+  },
+  "conversation-texts": () => ({ long: samples.LONG_MESSAGE, plain: samples.PLAIN_LINES, completed: samples.COMPLETED }),
+  // Without the blank ends a file has: the composer sends none, as it always did (`outgoing` in web/src/team-room.ts).
+  "conversation-long-elsewhere": () => (args.message ? readFileSync(args.message, "utf8").trim() : null),
   // ---- short windows (short.cjs) ----
   /** A run whose leader has said a few things and proposed a plan, which waits for the owner. */
   "short-plan": async () => {
@@ -173,6 +277,62 @@ const steps = {
     await world.call("auth", "report_progress", { claim, progress: "blocked", blocker });
     world.step("lead", "Edit", { file_path: join(world.folder, "a-very-long-file-name-that-somebody-chose-for-the-page-that-signs-people-up.tsx") });
     world.does("lead", "running");
+  },
+  // The independent mode walk provisions only private fixture sessions, one per live role.
+  "workstreams-begin": async () => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.trust("mobile", "corroborated");
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    const streams = ["Checkout", "Mobile app", "Help pages"].map((name) => world.stream(name));
+    for (const [i, session] of ["docs", "lead", "auth"].entries()) await world.scoped(session, ROLE.lead, streams[i]);
+    world.changed();
+    return streams;
+  },
+  "workstreams-plans": async ({ streams }) => {
+    const address = (scope) => world.runs.execution(world.project).targets.find((t) => t.scope === scope);
+    const [a,b,c] = streams;
+    for (const [scope, session] of [[null, "lead"], [a, "mobile"], [b, "lead"], [c, "auth"]])
+      if (address(scope)?.session !== world.keyOf(session)) throw Error("Wrong leader after handover");
+    const propose = async (scope, session, title, agent) => {
+      const {run, designation} = address(scope);
+      const plan = { schema:"plan/1", workstream:{existing:scope}, tasks:[planTask("check",title,{agent})] };
+      await world.call(session,"propose_plan",{run, designation,plan});
+      if (world.plans.waitingFor(run)?.revision !== 1) throw Error("Each plan starts at revision one");
+    };
+    await propose(a, "mobile", "Check tax at checkout", world.keyOf("docs"));
+    const first=world.plans.waitingFor(address(a).run);
+    await world.claims.readWaiting(world.plans.named(first.id));
+    world.plans.approve(first.id, first.revision);
+    await world.settled();
+    const claim=await accept("docs", "check");
+    await world.call("docs","report_progress",{claim,progress:"blocked",blocker:"Waiting for the tax fixture."});
+    for(const [scope, session, goal, turnLimit, title] of [[b,"lead","Verify mobile sign in.",20,"Check sign-in on mobile"],[c,"auth","Check links in the help pages.",32,"Check help links"]]) {
+      const {designation:leader,epoch}=address(scope);
+      world.runs.start(world.project,{scope,leader,goal,turnLimit,epoch});
+      await propose(scope,session,title,null);
+      world.say(session,"agent",`I drafted the plan to ${title.toLowerCase()}. Ready for your review.`);
+    }
+    world.changed();
+    return streams.map(address);
+  },
+  "workstreams-states": ({streams}) => streams.map((scope) => world.runs.list(world.project).find((r)=>world.runs.record(r.id).leaderScope===scope)?.state),
+  // Represent a launch whose receipt was lost. No native session is ever started in the walk.
+  "workstreams-quarantine": ({ run }) => {
+    const stopped = world.runs.run(run);
+    if (stopped?.state !== "ended") throw Error("Expected an ended run");
+    world.db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,action,state,created,updated)
+      VALUES ('synthetic-request','test:lead','request','synthetic','{}',?,'check',1,'ended-leader','create','quarantined',?,?)`).run(run, Date.now(), Date.now());
+    world.changed();
+  },
+  "workstreams-end": async () => {
+    for (const r of world.runs.list(world.project)) if (r.state !== "ended") world.runs.stop(r.id);
+    await world.settled();
+    world.changed();
+    return world.runs.execution(world.project).unresolved?.length ?? 0;
+  },
+  "workstreams-rolled-back": () => {
+    const { mode, revision } = world.runs.execution(world.project);
+    if (mode !== "single" || revision !== 2) throw Error("Rollback was not committed");
   },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */
@@ -675,6 +835,7 @@ try {
       TEAM_PREVIEW_STATES: args.states ?? "",
       TEAM_PREVIEW_ROOM: args.room,
       TEAM_PREVIEW_THEMES: args.themes,
+      TEAM_PREVIEW_PICTURES: args.pictures ? "1" : "",
     },
   });
   child.on("message", async ({ id, world: open, step, ...more }) => {

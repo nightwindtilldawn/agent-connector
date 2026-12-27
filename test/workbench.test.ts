@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { Board, RequestView, SessionView, WorkstreamsSnapshot } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
+import type { StopStatus } from "../src/messaging/integration.ts";
+import { api, type StopStatus as PageStopStatus } from "../web/src/api.ts";
 import { emptyDraft } from "../web/src/taskForms.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
 import { workspace } from "../web/src/workspace.ts";
@@ -52,6 +54,12 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.match(inline, /<strong>Final paragraph<\/strong>/);
   assert.match(inline, /Copy message/);
   assert.doesNotMatch(inline, />Expand</);
+  const rich = renderToStaticMarkup(
+    createElement(MessageContent, { text: text + "\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n~~~mermaid\ngraph TD\nA --> B\n~~~" }),
+  );
+  assert.equal(rich.match(/<table\b/g)?.length, 1);
+  assert.equal(rich.match(/<figure\b/g)?.length, 1, "a closed message reader builds no second diagram");
+  assert.doesNotMatch(rich, /<dialog/);
   const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
   assert.match(purged, /Content unavailable/);
   assert.doesNotMatch(purged, /button|dialog/);
@@ -190,7 +198,7 @@ test("the role picker offers a role that is part of Team only in a project the b
       act() {},
     };
     const html = renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
-    const picker = html.match(/Role <select[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    const picker = html.match(/<select[^>]* name="role"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
     return [...picker.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   };
   // Team is off in the first project: the engine would refuse the Team role there, so it isn't offered.
@@ -252,7 +260,7 @@ test("operations show their exact scope, and only the desktop app's page offers 
 
 test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {
   const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
-  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onChange() {}, ...props }));
+  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onRead() {}, ...props }));
   const html = render({
     quotas: [
       {
@@ -271,6 +279,24 @@ test("the limits inspector distinguishes shared credit contributions, balances a
   assert.match(render({ loading: true }), /Reading limits/);
   assert.match(render({}), /No plan limits available/);
   assert.match(render({ unavailable: true }), /Could not load plan limits/);
+});
+
+test("Sessions collapses details before navigation, protecting the center even at extreme saved widths", async () => {
+  const { paneLayout, rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
+  for (const preferred of [48, 200, 300, 480]) {
+    for (const width of [320, 360, 390, 519, 520, 640, 720, 839, 840, 960, 1280]) {
+      const { available, sidebar, sideDrawer, detailsDrawer } = paneLayout(width, preferred, Math.min(200, preferred));
+      assert.equal(available + sidebar, width);
+      assert.equal(sideDrawer, sidebar === 0);
+      assert.ok(available - (detailsDrawer ? 0 : rightPanelBounds(available).max) >= 320);
+      if (width >= preferred + 540) {
+        assert.equal(sidebar, preferred);
+        assert.equal(detailsDrawer, false);
+      }
+    }
+  }
+  assert.equal(paneLayout(720, 300, 200).available, 420);
+  assert.equal(paneLayout(390, 300, 200).sideDrawer, true);
 });
 
 test("right panel bounds reserve the center after accounting for the sidebar", async () => {
@@ -313,6 +339,46 @@ test("responsibilities follow claims and exact reviews, with project grants sepa
   assert.match(render({}), /Roles unavailable/);
   assert.match(render({ roles: [], designations: [] }), /No live project roles/);
   assert.doesNotMatch(render({}, ""), /Project-wide roles/);
+});
+
+test("the workbench reads every integration Stop result, including older replies without the optional note", async () => {
+  const real = globalThis.fetch;
+  const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "0".repeat(64) } });
+  try {
+    const results: StopStatus[] = [
+      { state: "waiting" },
+      { state: "refused", reason: "No active turn" },
+      { state: "stopped" },
+      { state: "stopped", holdsInput: true, note: "Type in the session first." },
+    ];
+    for (const result of results) {
+      globalThis.fetch = async (url) => {
+        assert.equal(url, "/api/v1/sessions/fixture%3As/stop/id");
+        return Response.json(result);
+      };
+      const answer: PageStopStatus = await api.stopStatus("fixture:s", "id");
+      assert.deepEqual(answer, result);
+    }
+  } finally {
+    globalThis.fetch = real;
+    if (kept) Object.defineProperty(globalThis, "localStorage", kept);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("an active session can be stopped independently of whether it accepts replies", () => {
+  for (const kind of ["composer", "readonly", "offline"]) {
+    for (const working of [false, true]) {
+      for (const canStop of [false, true]) {
+        const session = { key: "fixture:s", agent: "fixture", canStop, reply: { kind, title: "No replies" } };
+        const html = renderToStaticMarkup(createElement(SessionFooter, { session, working }));
+        assert.equal(html.includes("Stop fixture&#x27;s turn"), working && canStop);
+        assert.equal(html.includes("<textarea"), kind === "composer");
+        assert.equal(html.includes("No replies"), kind !== "composer");
+      }
+    }
+  }
 });
 
 test("the reply footer blocks unverifiable composers while retaining offline notes and supported controls", async () => {
@@ -362,6 +428,32 @@ function card(overrides: Partial<RequestView> = {}) {
   return renderToStaticMarkup(createElement(RequestCard, { request: { ...request, ...overrides } }));
 }
 
+test("plugin receipts show the request and its actual status, never a second decision or an assumed thread answer", () => {
+  for (const kind of ["permission", "question"] as const)
+    for (const state of ["queued", "delivered", "uncertain"] as const) {
+      const reason = "Plugin status " + state;
+      const html = card({
+        agent: "deepseek",
+        kind,
+        summary: "Review the export",
+        questions: [{ question: "Which format?", options: [], multiSelect: false }],
+        delivery: { state, reason, answers: {} },
+      });
+      assert.doesNotMatch(html, /<button|<input|<textarea|Your answers|Recorded in this thread|Waiting for the thread/);
+      assert.match(html, />Review the export</);
+      assert.ok(html.includes(reason));
+      assert.match(html, /role="status"/);
+    }
+  const html = card({
+    kind: "question",
+    questions: [{ question: "Which format?", options: [], multiSelect: false }],
+    delivery: { state: "queued", answers: { "Which format?": { selected: ["CSV"] } } },
+  });
+  assert.match(html, /Waiting for the thread/);
+  assert.match(html, />CSV</);
+  assert.doesNotMatch(html, /<button|<input/);
+});
+
 test("a permission card identifies the agent and offers persistent approval only with a rule", () => {
   const html = card();
   assert.match(html, /aria-label="Codex waits for you: Bash, Run tests"/);
@@ -371,11 +463,34 @@ test("a permission card identifies the agent and offers persistent approval only
   assert.match(card({ agent: "claude", alwaysRule: "Bash(npm test:*)" }), /Always allow <code>Bash\(npm test:\*\)<\/code>/);
 });
 
+test("an unfamiliar provider keeps its identity and uses the same one-time decision controls", () => {
+  const html = card({ agent: "fixture" });
+  assert.match(html, /aria-label="fixture waits for you: Bash, Run tests"/);
+  assert.match(html, /class="agent-logo-fallback"/);
+  assert.match(html, /class="ui-button ui-button--primary"[^>]*>Allow once</);
+  assert.match(html, /class="ui-button ui-button--danger-quiet"[^>]*>Deny</);
+  assert.doesNotMatch(html, /Always allow/);
+});
+
+test("request decisions use the shared contrast pairs and fields, with space for a long approval scope", () => {
+  const permission = card({ alwaysRule: "Bash(npm test:*)" });
+  assert.match(permission, /class="ui-button ui-button--primary"[^>]*>Allow once</);
+  assert.match(permission, /class="ui-button ui-button--danger-quiet"[^>]*>Deny</);
+  assert.match(permission, /class="ui-button ui-button--wrap"[^>]*><span>Always allow <code>Bash/);
+  const plan = card({ kind: "plan", plan: "**Read this**" });
+  assert.match(plan, /class="ui-input"[^>]*aria-label="Feedback for the plan"/);
+  assert.match(plan, /ui-button--wrap"[^>]*>Approve and auto-accept edits/);
+  assert.match(plan, /Exactly as written/);
+});
+
 test("a question card displays choices and a custom answer field and requires an answer before sending", () => {
   const html = card({ kind: "question", questions: [{ question: "Which model?", options: [{ label: "Model A" }], multiSelect: false }] });
-  assert.match(html, /type="radio"/);
+  assert.match(html, /class="ui-checkbox ui-checkbox--long"><input[^>]*type="radio"/);
+  const multi = card({ kind: "question", questions: [{ question: "Which models?", options: [{ label: "Model A" }], multiSelect: true }] });
+  assert.match(multi, /class="ui-checkbox ui-checkbox--long"><input[^>]*type="checkbox"/);
   assert.match(html, />Model A</);
   assert.match(html, /aria-label="Other answer to: Which model\?"/);
+  assert.match(html, /class="ui-input"/);
   assert.match(html, /<button[^>]*disabled[^>]*>Send answers</);
   assert.match(html, />Skip</);
 });

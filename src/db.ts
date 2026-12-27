@@ -1,7 +1,7 @@
 // The ledger: which files were read how far, the sessions they belong to and
 // every metered model call. Node's built-in SQLite, so nothing to compile.
 import { DatabaseSync } from "node:sqlite";
-import { migrate, type Migration } from "./migrations.ts";
+import { migrate, type Migration, supportedVersion } from "./migrations.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -34,6 +34,18 @@ export function needsBillingUpgrade(file: string): boolean {
 export function openDb(file: string, migrations?: Migration[]): Db {
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
+  try {
+    supportedVersion(db, migrations);
+    initialize(db);
+    migrate(db, migrations);
+    return db;
+  } catch (error) {
+    if (db.isOpen) db.close();
+    throw error;
+  }
+}
+
+function initialize(db: Db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     -- Checkpoint at about 1 MB instead of SQLite's 1,000 pages (about 4 MB), and cut the log back to
@@ -89,8 +101,6 @@ export function openDb(file: string, migrations?: Migration[]): Db {
     );
     CREATE INDEX IF NOT EXISTS turn_changes_session ON turn_changes(session);
   `);
-  migrate(db, migrations); // later schema changes, in order (src/migrations.ts)
-  return db;
 }
 
 /**

@@ -72,7 +72,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
           }),
       ),
     );
-    // What a person at the workbench sees: an API call every 25 ms, and a Stop every 250 ms.
+    // Wait 25 ms between probes. Try a Stop after the first ping and every tenth ping thereafter.
     const pings = [],
       cancels = [];
     let cancelFailed = 0;
@@ -106,6 +106,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     if (!engineStats.window) throw Error("The Engine never read its figures at the cutoff.");
     const out = await results;
     const sorted = (k) => out.flatMap((r) => r[k]).sort((a, b) => a - b);
+    // Admission latencies include late answers. The accepted and refused rates below exclude them.
     const okMs = sorted("okMs"),
       refusedMs = sorted("refusedMs"),
       settle = sorted("settleMs");

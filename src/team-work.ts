@@ -33,6 +33,7 @@ import {
   type TaskEvidence,
   type TaskRecord,
   type TeamFinding,
+  type TeamFolderBlocker,
   type TeamTaskView,
   type WakeCause,
   type WakeReason,
@@ -51,7 +52,7 @@ import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 import { named, type OfferRow, type WorkOffers } from "./working-offers.ts";
-import { completionReport, storedCompletionReport } from "./working-reports.ts";
+import { completionReport, failedAcceptance, storedCompletionReport } from "./working-reports.ts";
 import { type ReviewRow, storedReview, type WorkReviews } from "./working-reviews.ts";
 import { becameDone, evidenceWith, TASK_LIMITS } from "./working-state.ts";
 
@@ -182,6 +183,11 @@ export interface TeamFolders {
    */
   beforeOffer(folders: readonly string[], patient?: boolean): Promise<ReadonlySet<string>>;
   /**
+   * What stopped the last look at a folder's checkout, for the owner to be shown: null when nothing did, undefined
+   * when none was made yet. Nothing is decided on it: an offer goes by the look made for it.
+   */
+  blockerOf?(folder: string): TeamFolderBlocker | null | undefined;
+  /**
    * What a session at work in one folder may have changed of what a turn in another shows. The answer is asked for a
    * file, by its path from the repository's root, or with none for whatever that turn's checkout shows.
    */
@@ -270,6 +276,8 @@ export interface TeamWorkHost {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
   foldersOf?: (session: string) => string[];
+  /** What keeps an offer from being made on a look at a folder (`TeamBaselines.blockerOf`): null when nothing does, undefined when none was made. Only shown, never decided on. */
+  folderBlocker?: (folder: string) => TeamFolderBlocker | null | undefined;
   /** `TeamFolders.reaches`. Without it only a session in the very same folder is beside a turn. */
   reaches?: TeamFolders["reaches"];
   /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file. */
@@ -876,6 +884,14 @@ export class TeamWork {
         });
   }
 
+  /** Only a permitted, pending designated offer has a receipt. A held contact has to be approved first. */
+  delegatedOffer(offer: string, at: number) {
+    const r = this.db.prepare("SELECT run,task FROM team_worker_requests WHERE offer=? AND action='assign' AND state='assigned'").get(offer) as
+      | { run: string; task: string }
+      | undefined;
+    if (r) this.ask(r.run, r.task, at);
+  }
+
   /**
    * Whether each blocked task waits in a circle, worked out anew from what is recorded now. The ledger keeps it with
    * the blocker, and an answer recorded since the last pass can have broken a circle or closed one.
@@ -950,6 +966,18 @@ export class TeamWork {
   }
 
   /** The folders a session that a task waits for may be at work in: what is known of it now, and where it was just listed. */
+  /**
+   * What keeps an offer from being made on a look at one of a session's folders, for the owner to be shown. Of several,
+   * the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an
+   * offer only waited too long for. Null with none.
+   */
+  private folderBlock(session: string | null): TeamFolderBlocker | null {
+    if (!session || !this.host.folderBlocker) return null;
+    const rank = (b: TeamFolderBlocker) => (b.code === "too-many-entries" ? 0 : b.code === "too-slow" && b.step === "wait" ? 2 : 1);
+    const found = this.whereabouts(session).flatMap((folder) => this.host.folderBlocker?.(folder) ?? []);
+    return found.reduce<TeamFolderBlocker | null>((first, b) => (first === null || rank(b) < rank(first) ? b : first), null);
+  }
+
   whereabouts(session: string): string[] {
     const listed = this.seen.get(session)?.now;
     const workspace = listed && "workspace" in listed ? listed.workspace : null;
@@ -1254,13 +1282,13 @@ export class TeamWork {
    * waits as if the plan had named the new session, and is offered to it by the rule; a released task is open to
    * claims under the project's ordinary rules.
    */
-  agentChanged(change: { run: string; task: string; from: string | null; to: string | null }, at: number): void {
+  agentChanged(change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }, at: number): void {
     if (this.activeClaim(change.task))
       throw new ClaimError("claim-live", "A session holds this task now. End its claim first, then name another session or release the task.");
-    this.host.offers.endWhere("task = ?", [change.task], change.to === null ? "released" : "worker-changed", OWNER, at);
+    this.host.offers.endWhere("task = ?", [change.task], change.to === null ? "released" : "worker-changed", change.delegated ? ENGINE : OWNER, at);
     const t = teamTask(this.db, change.task);
     if (!t) return;
-    this.unmark(t, ["unassignable"], at);
+    this.unmark(t, ["unassignable"], at, change.delegated ? ENGINE : OWNER);
     this.keep(
       { ...this.work(t), phase: "waiting", offer: null, claim: null, listed: null, listed_at: null, last: change.to === null ? "released" : "worker-changed" },
       at,
@@ -1571,6 +1599,21 @@ export class TeamWork {
     });
   }
 
+  /** Workbench only. After a stop the board can report another disagreement on the same
+   * claim. Match its newest reviewed proposal to the exact verdict the owner cleared.
+   * Use ledger order as in WorkReviews.disagreement, independent of display history limits. */
+  clearedDisagreement(t: Pick<TeamTask, "task" | "run">, claim: string): boolean {
+    const accepted = parsed<string[]>(this.work(t).accepted, []);
+    if (!accepted.some((key) => key.startsWith("disagreement:"))) return false;
+    const last = this.db
+      .prepare(
+        `SELECT v.id FROM work_proposals p JOIN work_reviews v ON v.proposal = p.id
+         WHERE p.claim = ? AND v.verdict_seq IS NOT NULL ORDER BY p.rowid DESC, v.verdict_seq DESC LIMIT 1`,
+      )
+      .get(claim) as { id: string } | undefined;
+    return !!last && accepted.includes(`disagreement:${last.id}`);
+  }
+
   /** The owner decided a plan (TeamPlans tells this in its transaction): a cause for the leader. What follows from it is `advance`'s. */
   planDecided(decision: { run: string; plan: string; at: number }): void {
     this.host.causes?.arise({ reason: "plan-decided", subject: decision.plan, task: null }, null, decision.run, { now: decision.at });
@@ -1675,7 +1718,7 @@ export class TeamWork {
    * 1. Team is on, the task is a run's task at its approved revision, and the run hasn't ended;
    * 2. the proposal is pending, its claim live, and it was made for that revision;
    * 3. every dependency is done;
-   * 4. its completion report marks every criterion met, each with evidence;
+   * 4. its completion report marks every criterion met with evidence and has no failed acceptance check;
    * 5. every check the owner's confirmation makes under owner-after-review holds, over the counting verdicts
    *    recorded after the task's review cutoff and, where it names a reviewer, that reviewer's alone;
    * 6. the task isn't marked as needing the owner;
@@ -1781,24 +1824,27 @@ export class TeamWork {
    */
   private ruleCannot(p: ProposalRow, task: TaskRecord, settings: ProjectWorkSettings): string | null {
     if (!storedCompletionReport(p.report)) return "needs-report";
-    if (!this.everyMet(p, task)) return "criterion-not-met";
+    const issue = this.reportIssue(p, task);
+    if (issue) return issue;
     const needs = this.host.reviews.ruleNeeds(p, settings);
     if (needs && needs !== "needs-approving-review" && needs !== "separation-unknown") return needs;
     return evidenceWith(task, p.evidence).length > TASK_LIMITS.evidence ? "evidence-full" : null;
   }
 
   /**
-   * Whether a proposal's stored report marks every criterion of the task met, each with its evidence. It is held to
+   * Why a stored report cannot support automatic completion. It is held to
    * every rule a report is held to when it is sent, against this proposal and these criteria, and isn't taken at its
    * word: one written for another revision, or that points to evidence the proposal doesn't have, says nothing.
    */
-  private everyMet(p: ProposalRow, task: TaskRecord): boolean {
+  private reportIssue(p: ProposalRow, task: TaskRecord): string | null {
     try {
       const { schema: _schema, ...said } = JSON.parse(p.report ?? "null") as Record<string, unknown>;
       const report = completionReport(said, { revision: Number(p.revision), evidence: JSON.parse(p.evidence) as TaskEvidence[] }, task.acceptance);
-      return report.criteria.every((c) => c.status === "met" && c.evidence.length > 0);
+      if (!report.criteria.every((c) => c.status === "met" && c.evidence.length > 0)) return "criterion-not-met";
+      // This decision belongs to the current proposal. A replacement goes through review again.
+      return failedAcceptance(report) ? "verification-failed" : null;
     } catch {
-      return false;
+      return "criterion-not-met";
     }
   }
 
@@ -2130,7 +2176,9 @@ export class TeamWork {
         const lack = this.lacks.get(t.task) ?? "session-unread";
         // Listed already, and by now for the other of the two: the owner is shown which, and nobody is told again.
         if (lacking && w.listed !== lack) this.keep({ ...w, listed: lack }, at);
-        if (lacking || at - since < UNREAD_LISTED_MS) continue;
+        // A folder with more in it than a look may read stays so until somebody changes that: waiting says nothing new.
+        const certain = lack === "folder-unread" && this.folderBlock(t.agent)?.code === "too-many-entries";
+        if (lacking || (at - since < UNREAD_LISTED_MS && !certain)) continue;
         this.keep({ ...w, listed: lack, listed_at: at }, at);
         this.tell(t, "task-stalled", this.held(t.task, lack, at), at);
         continue;
@@ -2510,6 +2558,8 @@ export class TeamWork {
         const place = w.phase === "waiting" && row.agent ? this.place(t, task) : null;
         return place === "room" ? "room" : place === "offer" ? (this.lacks.get(row.task) ?? "session-unread") : null;
       };
+      const waited = waits();
+      const shown = withUntold(listed());
       const can: string[] = [];
       // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
       if (running && (!t || (task.status !== "open" && task.status !== "done"))) can.push("edit-task", "stop-run");
@@ -2544,8 +2594,9 @@ export class TeamWork {
           found: this.foundAs(row),
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live && !adrift,
-          waits: waits(),
-          listed: withUntold(listed()),
+          waits: waited,
+          folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
+          listed: shown,
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal
@@ -2556,6 +2607,7 @@ export class TeamWork {
                 revision: Number(proposal.revision),
                 at: Number(proposal.at),
                 confirmNeeds,
+                ...(report && { verification: report.verification ?? null }),
                 ...(confirmNeeds === "changes-unread" && openTurn && { openTurn }),
                 shown: this.shown(proposal) as string,
               }
@@ -2583,6 +2635,7 @@ export class TeamWork {
             verdict: v.state,
             counts: counts(v),
             countsForOwner: trusted(v),
+            ...(fits && { summary: storedReview(v.review)?.summary ?? null }),
             beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),

@@ -35,17 +35,41 @@ const ifMadeHere = (n: number, where: "in" | "outside") =>
     : `${n} claim requests on tasks ${where} this project are from before the task’s last edit. Each closes only if its task was in this project then.`;
 
 /** The project's team run that hasn't ended, or null for none; `unread` while the page doesn't know. The board has no runs. */
-export type OpenRun = Pick<TeamRun, "goal"> | null | "unread";
+export type OpenRun = (Pick<TeamRun, "goal"> & { id?: string }) | { active: Pick<TeamRun, "goal" | "id">[] } | null | "unread";
 
-export function openRunOf(answer: Pick<TeamRunsAnswer, "runs">): OpenRun {
+export function expectedRuns(run: OpenRun) {
+  if (run === null) return [];
+  if (run === "unread") return undefined;
+  return "active" in run ? run.active.map((r) => r.id) : run.id ? [run.id] : undefined;
+}
+
+export function openRunOf(answer: Pick<TeamRunsAnswer, "runs" | "execution">): OpenRun {
+  if (answer.execution?.mode === "workstreams") return { active: answer.runs.filter((r) => r.state !== "ended").map(({ id, goal }) => ({ id, goal })) };
   const run = answer.runs.find((r) => r.state !== "ended");
-  return run ? { goal: run.goal } : null;
+  return run ? { goal: run.goal, ...(run.id && { id: run.id }) } : null;
+}
+
+/** Only what can end under this choice. An unrelated edit to the project's other policies can still be saved. */
+export function modePreview(board: Board, project: string, next: AgentWriteMode, run: OpenRun) {
+  const settings = board.projects.find((p) => p.project === project);
+  const expectedMode = settings?.mode ?? "off";
+  const expectedTeam = next === "off" ? (settings?.team ?? "off") : undefined;
+  const expectedClaims =
+    next === "off" || expectedMode === "allow"
+      ? board.tasks.flatMap((t) => (t.project === project && t.claim && (next === "off" || t.claim.basis === "allow-corroborated") ? [t.claim.id] : []))
+      : undefined;
+  return { expectedMode, expectedTeam, expectedClaims, expectedRuns: expectedTeam && expectedTeam !== "off" ? expectedRuns(run) : undefined };
 }
 
 /** That a change ends the open run, or null where none is open. One that isn't known may be there, and that is said. */
 function runEnds(run: OpenRun): string | null {
   if (run === null) return null;
-  const which = run === "unread" ? "A team run that is open here" : `The team run “${goalOf(run.goal)}”`;
+  if (run !== "unread" && "active" in run)
+    return run.active.length
+      ? `This ends ${counted(run.active.length, "workstream run")} permanently. Their tasks stay as they are. ${run.active.map((r) => `“${goalOf(r.goal)}” (${r.id})`).join(", ")}.`
+      : null;
+  const which =
+    run === "unread" ? "You can turn this off once Agent Connector checks for open runs. A team run that is open here" : `The team run “${goalOf(run.goal)}”`;
   return `${which} ends, and can't be started again. Its tasks stay as they are.`;
 }
 
@@ -59,7 +83,7 @@ export function modeEffects(board: Board, project: string, next: AgentWriteMode,
   const tasks = board.tasks.filter((t) => t.project === project);
   const claimed = tasks.filter((t) => t.claim);
   const requests = tasks.reduce((n, t) => n + t.requests.length, 0);
-  const roles = (board.designations ?? []).filter((d) => d.project === project);
+  const roles = [...(board.designations ?? []), ...(board.roleScopes?.grants ?? [])].filter((d) => d.project === project);
   const live = roles.filter((d) => d.state === "live").length;
   const lines: string[] = [];
   /** The claims that end, and the proposals on them, which can't be confirmed afterwards. */

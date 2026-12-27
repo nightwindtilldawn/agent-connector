@@ -1571,9 +1571,18 @@ test("a ledger with settings, designations, offers, claims and proposals upgrade
       // The settings table has the triggers it had, word for word; so has every other table, but for the one this
       // milestone replaces. No temporary table is left behind.
       const now = triggers(db as never);
-      // Beside them only session organization's own, which turn that setting off and no other (migration 45).
+      // Subsequent migrations add organization controls (45), scoped target invalidation (46)
+      // and revocation of delegated worker grants if designated offers are disabled (47).
       const added = onSettings(db as never).filter((name) => !hadOnSettings.includes(name));
-      assert.deepEqual(added, ["work_project_settings_organize_needs_team", "work_project_settings_organize_off", "work_project_settings_organize_team_first"]);
+      assert.match(now.get("team_target_policy")!, /INSERT INTO team_target_events/);
+      assert.match(now.get("team_worker_offers")!, /UPDATE team_worker_grants SET revoked/);
+      assert.deepEqual(added, [
+        "team_target_policy",
+        "team_worker_offers",
+        "work_project_settings_organize_needs_team",
+        "work_project_settings_organize_off",
+        "work_project_settings_organize_team_first",
+      ]);
       assert.equal(onSettings(db as never).length, hadOnSettings.length + added.length);
       for (const [name, sql] of hadTriggers)
         if (name === "work_designations_one_holder") {
@@ -1927,6 +1936,50 @@ test("an approval the ledger holds is held to every rule a verdict is given unde
   } finally {
     s.done();
   }
+});
+
+test("board history has an independent cap per task, preserves ties and rechecks each reviewer's relationship", async (t) => {
+  const s = setup();
+  t.after(s.done);
+  s.open();
+  s.tasks("a", "b");
+  const designation = await s.reviewer("reader");
+  const a = s.propose("first", "a");
+  const b = s.propose("second", "b");
+  const first = ok(s.take(s.caller("reader"), designation, a.proposal)).review as string;
+  // Repeated lapses with a tied timestamp, on one task only. Keep the storage rules for each row.
+  const lapse = s.db.prepare("UPDATE work_reviews SET state = 'lapsed', ended_at = lapses_at, reason = 'expired' WHERE id = ?");
+  const take = s.db.prepare(`INSERT INTO work_reviews
+    (id, proposal, claim, task, project, revision, session, integration, principal, designation, state, taken_at, lapses_at)
+    SELECT ?, proposal, claim, task, project, revision, session, integration, principal, designation, 'active', taken_at, lapses_at
+    FROM work_reviews WHERE id = ?`);
+  lapse.run(first);
+  const ids = [first];
+  for (let i = 0; i < 200; i++) {
+    const id = "history-" + i;
+    take.run(id, first);
+    lapse.run(id);
+    ids.push(id);
+  }
+  const only = s.reviewed("reader", designation, b.proposal);
+  const contexts = () => s.claims.board(true).tasks.map((card) => card.context!);
+  const [many, single] = contexts();
+  assert.equal(many.more, true);
+  assert.deepEqual(
+    many.history.map((r) => r.id),
+    ids.sort().slice(0, 200),
+  );
+  assert.equal(single.more, false);
+  assert.deepEqual(
+    single.history.map((r) => r.id),
+    [only],
+  );
+  assert.equal(many.history[0].independence, "same-integration");
+  s.owner.set("claude:reader", "claude:first");
+  assert.deepEqual(
+    contexts().map((c) => c.history[0].independence),
+    ["none", "same-integration"],
+  );
 });
 
 test("only the owner's workspace reads earlier finding criteria, once per referenced revision and only from readable history", async () => {

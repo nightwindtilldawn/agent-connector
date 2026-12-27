@@ -749,14 +749,16 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     return outcome ?? { state: "uncertain", reason: CLOSED };
   }
 
+  const pendingActive = (id: string, messageId: string) => id === info.sessionId && client.open && active?.messageId === messageId;
   const delivery: Delivery = {
     availability: (id) => (!matches(id) ? { ok: false, reason: CLOSED } : active ? { ok: false, reason: BUSY } : { ok: true, needsWake: false }),
     deferReply: (id) => matches(id) && active !== undefined,
     dispatch: (id, message) => dispatch(id, message),
+    pendingActive,
     observe(id, { id: messageId, receipt }) {
       if (id !== info.sessionId || receipt !== messageId) return "unknown";
       if (receipts.has(messageId)) return "observed";
-      return client.open && active?.messageId === messageId ? "pending" : "unknown";
+      return pendingActive(id, messageId) ? "pending" : "unknown";
     },
     turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
   };

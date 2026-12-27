@@ -40,6 +40,11 @@
 }
 .ui-button[aria-busy="true"] { cursor: progress; }
 .ui-button--sm { height: var(--control-height-sm); padding: 0 var(--control-padding-inline-sm); font-size: var(--font-size-sm); }
+.ui-button--wrap {
+  min-width: 0; max-width: 100%; height: auto; min-height: var(--control-height-md);
+  white-space: normal; overflow-wrap: anywhere; line-height: var(--line-height-tight); padding-block: var(--space-1);
+}
+.ui-button--wrap.ui-button--sm { min-height: var(--control-height-sm); }
 .ui-button--primary {
   background: var(--color-accent-fill); border-color: var(--color-accent-fill); color: var(--color-accent-on); font-weight: var(--font-weight-semibold);
 }
@@ -157,6 +162,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-number { display: grid; grid-template-columns: 88px auto; column-gap: var(--space-2); row-gap: var(--space-0-5); align-items: center; }
 .ui-number .ui-input { width: 88px; text-align: right; font-variant-numeric: tabular-nums; }
 .ui-number-unit { font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+/* With its two steps: one frame around the buttons and the number between them, as wide as the form. */
+.ui-number--steps { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ui-number--steps .ui-input { flex: 1 1 0; width: auto; min-width: 0; height: var(--control-height-lg); text-align: center; font-size: var(--font-size-xl); appearance: textfield; }
+.ui-number--steps .ui-input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.ui-number--steps .ui-icon-button { flex: none; width: var(--control-height-lg); height: var(--control-height-lg); border: var(--border-width) solid var(--color-border-control); }
+.ui-number--steps .ui-number-range { flex-basis: 100%; text-align: start; }
 .ui-number-range { grid-column: 1; font-size: var(--font-size-xs); color: var(--color-fg-muted); text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---- Segmented control and choice cards ---- */
@@ -202,6 +213,10 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-disclosure > summary:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
 .ui-disclosure-icon { flex: none; width: var(--icon-size-sm); height: var(--icon-size-sm); transition: transform var(--duration-normal) var(--easing-standard); }
 .ui-disclosure[open] > summary .ui-disclosure-icon { transform: rotate(90deg); }
+.ui-disclosure > summary .ui-disclosure-icon--end { transform: rotate(90deg); }
+.ui-disclosure[open] > summary .ui-disclosure-icon--end { transform: rotate(-90deg); }
+/* Nothing stands before its words, so what it opens begins where they do. */
+.ui-disclosure:where(:has(> summary > .ui-disclosure-icon--end)) > .ui-disclosure-body { padding-left: 0; }
 .ui-disclosure-meta { color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
 .ui-disclosure-meta::before { content: "·"; margin-inline: var(--space-1); }
 /* A disclosure that is a part of a card or a group: its title reads as a heading. */
@@ -383,6 +398,8 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   width: min(560px, 100vw); height: 100vh; max-height: none; margin: 0 0 0 auto;
   border-width: 0 0 0 var(--border-width); border-radius: 0;
 }
+.ui-dialog--left { margin: 0 auto 0 0; border-width: 0 var(--border-width) 0 0; }
+.ui-dialog-host { display: contents; }
 .ui-dialog-box { display: flex; flex-direction: column; max-height: inherit; height: 100%; min-height: 0; }
 .ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: min(86vh, 900px); }
 .ui-dialog-head {
@@ -499,6 +516,9 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-progress--warning .ui-progress-fill { background: var(--color-warning-fg); }
 .ui-progress--danger .ui-progress-fill { background: var(--color-danger-fg); }
 .ui-progress--neutral .ui-progress-fill { background: var(--color-fg-muted); }
+/* Equal parts with a gap after each, as wide as the component says. Only the shape is masked: the bar and its fill stay whole under it. */
+.ui-progress--segments { height: 10px; border-radius: 0; mask-image: linear-gradient(to right, var(--color-fg-primary) calc(100% - var(--space-0-5)), transparent 0); mask-repeat: repeat-x; }
+.ui-progress--segments .ui-progress-fill { border-radius: 0; }
 .ui-ring { flex: none; width: 20px; height: 20px; }
 .ui-ring circle { fill: none; stroke-width: 2.5; }
 .ui-ring-track { stroke: var(--color-bg-pressed); }

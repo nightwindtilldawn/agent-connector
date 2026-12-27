@@ -90,7 +90,7 @@ Today the ledger syncs every commit to disk (`PRAGMA synchronous = FULL` in WAL 
 
 The alternative measured here: hold commits are written to the journal and not synced one by one (`NORMAL`). The Engine's own writes stay synced. SQLite [documents](https://www.sqlite.org/pragma.html#pragma_synchronous) that a synced commit in WAL mode syncs the journal, which holds the earlier unsynced commits too. In the benchmark the stand-in makes such a write every 50 ms.
 
-Main thread only, same runner, agents, workloads and four-second window as the main benchmark. Accepted a second, then P50 / P95 / P99 of accepted reservations and the longest event-loop block, in milliseconds. Raw figures are in [bench/close-results.json](bench/close-results.json).
+These runs use the main thread and the same [measurement rules](architecture.md#the-three-configurations) as the main benchmark. Each cell gives successful reservations per second, then P50 / P95 / P99 latency and the longest event-loop block in milliseconds. The rate counts successes answered before the four-second cutoff. Latency includes every successful reservation started inside the window, even when the answer arrived late. Raw figures are in [bench/close-results.json](bench/close-results.json).
 
 | Workload | Agents | Target /s | One synced commit each | Shared synced commits | Unsynced, one commit each |
 |---|---:|---:|---|---|---|

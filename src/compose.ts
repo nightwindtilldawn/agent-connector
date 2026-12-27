@@ -25,7 +25,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
-import { TeamBaselines } from "./team-baselines.ts";
+import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -81,9 +81,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   const projects = new Projects(db);
   const policy = new PolicyStore(dataDir);
   // Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
-  // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
+  // transaction that allows a delivery. With no run and nothing paused, ordinary traffic proceeds without a turn debit.
+  const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
   const teamRuns = new TeamRuns(db, {
+    integrations,
+    checkout: verified.verify,
+    scopeIdentity: (project) => nativeRoot(projects, project),
     settings: (project) => workClaims.settings(project),
+    replyPending: (ref) => workClaims.replyPending(ref),
     // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
     reviewerChanged: (change) => workClaims.reviewerChanged(change),
     agentChanged: (change) => workClaims.agentChanged(change),
@@ -187,6 +192,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     settings: (project) => workClaims.settings(project),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
+    workFolder: async (session, listed) => {
+      const blocker = await teamBaselines.suitability(session, listed ? [listed] : []);
+      return blocker && `Team couldn't look at its folder, so no task would be offered to it there: ${blockerSaid(blocker)} ${blockerRecovery(blocker)}`;
+    },
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
@@ -203,6 +212,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
   // messenger's sender for them is taken here, once, and held by this module alone. main.ts runs their pass on a timer.
   const teamWakes = new TeamWakes(db, {
+    checkout: verified.verify,
     runs: teamRuns,
     integrations,
     access,
@@ -324,7 +334,6 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // a session's standing is the ledger's session hierarchy, read at each write. A checkout is verified with the same
   // strict placement and the folder identities project consent uses: a volume is qualified outside a write only.
   const standing = sessionStanding(db, ledgerOwners(db, agents), integrations);
-  const verified = checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) });
   const workstreams = new Workstreams(db, { projects, sessions: standing, checkouts: verified, onChange: () => engine.emit("change") });
   // Session organization (docs/adr/0008-session-organization.md): automatic places in those workstreams, for display.
   // Agents reach it through two tools, inside the claims' agent write. Nothing above reads a place to decide anything.

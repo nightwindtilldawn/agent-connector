@@ -1096,8 +1096,9 @@ test("shipped declarations keep tool permissions independent of reply channels",
     // Session organization (src/organize-tools.ts) is offered beside them, while a project has it on.
     work.push("team_overview", "organize_sessions", "get_guidelines");
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
-    assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work, ...memory]);
-    assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work, ...memory]);
+    const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers");
+    assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
+    assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message", "publish_plan", ...work]);
     const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
     const { toolAllowed } = await import("../src/messaging/integration.ts");
@@ -1109,7 +1110,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
       assert.equal(!!integration.delivery, id !== "antigravity");
       assert.equal(integration.identity, undefined);
       assert.equal(integration.sessions, undefined);
-      for (const tool of [...messaging, "publish_plan", ...work, ...memory]) assert.equal(toolAllowed(integration, tool), false);
+      for (const tool of [...messaging, "publish_plan", ...workerTools, ...memory]) assert.equal(toolAllowed(integration, tool), false);
     }
   } finally {
     db.close();

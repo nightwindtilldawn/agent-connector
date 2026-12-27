@@ -117,7 +117,8 @@ export function ChoiceList<T extends string>({
   labelledBy,
 }: {
   value: T;
-  options: ReadonlyArray<readonly [T, string, string]>;
+  /** Label and help may include figures or other non-interactive inline content. */
+  options: ReadonlyArray<readonly [T, ReactNode, ReactNode]>;
   onChange: (v: T) => void;
   labelledBy: string;
 }) {

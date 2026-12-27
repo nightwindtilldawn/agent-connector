@@ -90,9 +90,14 @@ test("a room is drawn only for a project with Team on, and Team itself can alway
   const setup = read("web/src/TeamSetup.tsx") + read("web/src/team-setup.ts");
   assert.doesNotMatch(setup, /TeamPage|loadTeam|team-source|team-room|team-window|teamRuns|readRoom|localStorage/);
   // The project's page leads there only where that project's own setting is on.
-  const check = workbench.indexOf("const teamOn = teamShown(board.projects.find((p) => p.project === project.id));");
-  assert.ok(check > 0, "the project page reads the project's own setting");
-  assert.ok(workbench.indexOf("{teamOn && onTeam && (") > check);
+  const shortcut = workbench.slice(workbench.indexOf("function openTeam()"), workbench.indexOf("function renderPlan()"));
+  assert.match(
+    shortcut,
+    /onTeam\s*&&\s*teamShown\(board\.projects\.find\(\(p\) => p\.project === project\.id\)\)\s*&&/,
+    "only where the project's own setting allows it",
+  );
+  assert.match(shortcut, /rememberTeamProject\(project\.id\);\s*onTeam\(\);/);
+  assert.match(workbench, /<h1>\{project\.name\}<\/h1>[\s\S]*?\{openTeam\(\)\}\s*<p>Workstreams<\/p>/);
   assert.equal(workbench.match(/Open Team/g)?.length, 1);
   // The app's navigation offers Team from the first launch, whatever any project's setting, between the task
   // workspace and the statistics, and the app reads nothing to do so.
@@ -363,9 +368,9 @@ test("workstreams show progress and how many items need the owner", () => {
   assert.deepEqual(
     rows.map((r) => [r.id, r.name, r.note, r.needs]),
     [
-      [null, "All workstreams", "1 of 7 done, 1 blocked, 3 in review", 7],
+      [null, "All workstreams", "1 of 7 done, 1 blocked, 3 in review, 1 changed after approval", 7],
       ["ws-login", "Login fixes", "0 of 3 done, 2 in review", 3],
-      ["ws-mobile", "Mobile app", "0 of 3 done, 1 blocked, 1 in review", 4],
+      ["ws-mobile", "Mobile app", "0 of 3 done, 1 blocked, 1 in review, 1 changed after approval", 4],
       ["ws-docs", "Docs cleanup", "1 of 1 done", 0],
     ],
   );
@@ -648,12 +653,14 @@ test("in a short room the conversation keeps its least, and nothing that stands 
       .split("}")
       .find((r) => r.split("{")[0].trim() === selector)
       ?.split("{")[1] ?? "";
-  // The button that goes to the end lies on the feed, 36px of it, and has room under the least. In a short room it
+  // The button that goes to the end has a row of its own under the feed, 32px of it, inside the least. In a short room it
   // stands beside the words, in a margin that is always kept for it, so nothing is laid out anew when it comes.
+  assert.match(rule(".team-latest"), /flex: none;/);
+  assert.doesNotMatch(rule(".team-latest"), /position:/, "it lies over nothing");
   assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 156, "the least, and the button under it");
   assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team[data-short] .team-scroll-wrap"))?.[1]) >= 120, "the least in a short room");
   assert.match(rule(".team[data-short] .team-scroll"), /padding-inline-end: calc\(var\(--space-8\) \+ var\(--space-2\)\);/);
-  assert.match(rule(".team[data-short] .team-latest"), /left: auto;/);
+  assert.match(rule(".team[data-short] .team-latest"), /position: absolute; right: 18px;/);
   // The page keeps the conversation where it is in the window itself (useShort), and the browser doesn't do it as well.
   assert.match(rule(".team-main"), /overflow-anchor: none;/);
   // What experiments/team-page/short.cjs measures on the page rests on these: the least of the feed is its frame's,

@@ -16,15 +16,34 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - The Legacy Planning Board and its Settings link have retired. Both `?view=board` and
   `?view=board-legacy` now open the Task workspace, preserving saved session links and browser history.
 
+### Fixed
+
+- Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
+
+- Claude Code and Codex receive startup advice for tasks, independent reviews, plans, memory and organization within the relay’s existing 1,000-character limit.
+
+- Project settings check the confirmation against the saved mode, affected claims and open runs before ending work. If another window changed them, review the updated settings and confirm again. Older pages need a refresh before turning Team off or restricting claims.
+- Tests for Codex startup now report a failed handoff or a missing start signal and release the simulated client on failure.
+- The project-read operator removes its unused temporary folder if setup fails. It keeps evidence whenever task shutdown is uncertain.
+- Generated turn-history tests now preserve long Windows working directories while still exercising oversized log lines.
+- CI checks local test discovery against every Windows shard and flags unclassified tests. The default suite includes two offline checks of Claude invocation evidence.
+- **Team can look at a main checkout that holds many worktrees.** A task named for a session in the project's main checkout was never offered: the folder held 285 worktrees and 217,000 files and folders, over the 100,000 a look may read, and the card said only "Its folder can't be looked at". A look now passes by the checkouts inside a folder, by what Git says they are and not by a folder name, and a snapshot leaves the linked worktrees inside it out. A folder counts as a checkout only where a Git folder names it back and its files read as Git reads them, so a `.git` file alone hides nothing. Files of the project that stood where a worktree now is read as deleted, and a submodule is looked through however deep it is and whatever it holds. The limits are unchanged. The folder's own tracked files, deletions, files that always need you and submodules are looked at as before, and each worktree is still measured by itself. See [Checkouts inside a folder](docs/team.md#checkouts-inside-a-folder).
+- **A task that waits for its folder says why.** The card names the folder and what stopped the look: too many files, with the subfolder that holds most of them, a step that took too long, a folder that can't be read, or a snapshot Git couldn't take. It says what to do. A folder that holds too much is listed at the next pass, not after 10 minutes. A plan's card says the same of each session it names to do a task, before you approve.
+- **Workbench keeps cancelled tasks in the history and out of plan totals.** Closed work distinguishes completed plans, plans closed with cancellations and fully cancelled plans. Open Team runs and outstanding decisions stay visible. Task rows explain assignment, reviews, reported stalls and cancelled prerequisites.
+
 ### Added
 
-- An offline study of [request-level reservations in the Billing Ledger](experiments/billing-ledger-requests/README.md),
-  with a [measured comparison of three ways to write it](experiments/billing-ledger-requests/architecture.md): agents
-  writing SQLite directly, the Engine's main thread, and a worker thread. It also says
-  [what changes when the budget is followed closely and not to the cent](experiments/billing-ledger-requests/close-budget.md):
-  three pauses that are no longer needed, a simpler way to keep up with many requests, and how far over the budget
-  each form ran. Experiments and a recommendation only. No production billing code, provider, key or paid request is
-  involved.
+- **The Team conversation is easier to read, and a run's turns are easier to follow.** Three parts of the room:
+  - **Agent turns.** Run status says "1 / 30 used" and "29 left". An info button explains what counts: your messages use no turn, and a wake-up that waits has used none yet. **Edit limit** opens a dialog with steps, +10, +30, +50 and +100, and what would be left. It follows the run while it is open, and a save that fails keeps your number. For the last three turns, and at the limit, the page says that agent messages and wake-ups are held. Who may change the limit and how turns are counted are as before.
+  - **Background tasks.** When something Claude Code ran in the background ends, the conversation shows one closed line, such as "Background task completed · Wait for main's tests", instead of the client's markup as somebody's message. It opens to the exit code and the raw notification. Only the client's own marker makes such a line, so the same text pasted into a message stays in that message. What can't be read is an "update", and never a success.
+  - **Your messages.** Their formatting is drawn: numbered lists, bold, code and fenced blocks. Lines are at most about 75 characters long, and a long message folds with "Show more". The time and the delivery state are one line, which opens to the recipient, the workstream, the delivery and "Copy message". What is sent, copied, sent again or made a run's goal is still exactly what you wrote.
+  - "Jump to latest" has a row of its own and no longer lies over the conversation. Opening something in the feed no longer makes it jump to its end.
+
+- An [offline study of request-level reservations](experiments/billing-ledger-requests/README.md)
+  [compares three ways to write to the Billing Ledger](experiments/billing-ledger-requests/architecture.md).
+  It recommends one writer on the Engine's main thread with shared, synced commits. The
+  [budget experiments](experiments/billing-ledger-requests/close-budget.md) measure overshoot and explain
+  the risk of losing records after a power cut with unsynced commits. Production billing is unchanged.
 
 - **Claude Agent API billing, offline.** Try a sample prompt, a one-time edit decision, parallel requests and a missing usage report in Usage & Billing. Agents lists the requirements for live use. The [offline route](docs/api-funded-routes.md) checks Monitored Budget and gateway accounting on synthetic data. No live requests or credentials are enabled.
 
@@ -883,6 +902,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
+- When old designations reach their retention limit, housekeeping checks run history once for all former leaders.
+- Team runs now read recorded role actions directly from the role registry, removing a circular dependency on task claims.
+
 - **CI runs the tests in eight parts at once**, where it ran them in four. A run takes as long as its slowest part, and with four the slowest took 13 to 17 minutes. Node gives each test file to exactly one part by its place in the list of files, so every test still runs once. The job `check` is green only when every part passed, as before, and `npm run check` is unchanged. A part still takes as long as its slowest file, and two files set that: `test/team-baselines.test.ts` took about 14 minutes by itself and `test/team-work.test.ts` about 6. They are now seven files and three, cut between tests by how long each took, with what the parts share in `test/team-baselines-setup.ts` and `test/team-work-setup.ts`. No test was changed, added or removed.
 - A project's page in the workbench no longer has the "Project view" switch with Team inside it. Where Team is on, it has an "Open Team" button that opens the Team room on that project.
 - **A message that was uncertain fails when its client then definitely refuses it.** The journal watched an `uncertain` message for a day and recognized only that it had arrived after all. It now also takes in the client's definite refusal: the message is `failed`, with the client's reason, and is never sent again. This holds for every message, with Team on or off. Limits that were reserved for the message stay counted. A Claude Code receipt that is there and can't be read for a moment, because the client is writing it, no longer makes its message uncertain: it is asked about again. One the channel has read and found not whole, with the same contents at its own looks for five minutes, is removed, and its message is then uncertain as before, so it can be sent again and its text is cleared on time. A prompt file that can't be read at all, because another program holds it, is never removed for that. See [docs/stage-7-design.md](docs/stage-7-design.md).
@@ -979,7 +1002,48 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- A failed acceptance check now holds automatic Team completion even after reviewer approval. Workers can submit a corrected proposal for fresh review. Owners see the checks and reviewer summary before deciding.
+- **Stop in Claude Code** checks that the same outer turn and session are still running after the plugin takes
+  the request. It leaves a replacement turn alone, including when its start and the click share a timestamp.
+  Reload the Claude Code plugin to pick up the fix and report long-running submissions. An older plugin cannot confirm which prompt is still active after the delivery deadline.
+- **Message delivery** no longer stays queued indefinitely on a receipt alone. An unconfirmed handoff becomes
+  uncertain after an hour, with ten extra minutes for plugin channels. Confirmed active waits can continue.
+  Connector checks for late evidence for up to 24 hours from that transition and never resends automatically.
+  The existing text and metadata retention settings still apply.
+- **Team wake-ups** keep their 30-minute answer deadline across sleep. If delivery becomes uncertain after a
+  workstream wake-up settles, the owner can check the client and confirm that the queue has drained.
+  The ledger moves to version 48. See [upgrade and rollback](docs/team-workstreams.md#upgrade-restart-and-rollback).
+- **DeepSeek fork usage** excludes the parent's calls even when the first line arrives separately or Connector
+  restarts mid-read. Historical totals haven't been recalculated. Claude history and run plans now preserve a
+  user's quoted interruption notice as a prompt.
+- **Plugin updates** verify the new DeepSeek module before switching the configuration and pruning old copies.
+  Relay setup checks both clients first and reports a partial update if the second configuration fails to publish.
+  Both installers refuse symbolic links and hard-linked settings so an update cannot silently separate shared files.
+- **DeepSeek questions and approvals** require a fresh plugin check-in. The updated plugin identifies its own
+  open requests and confirms when it receives a response. Older plugins can confirm only the host process.
+  Update the Harness plugin with `npm run dsh-plugin:install` to get the new receipts.
+- Session replies keep edits made while a previous reply is sending. The update prompt explains which drafts survive a reload. A running session that allows Stop keeps that control when it stops accepting replies.
+- Team progress includes cancelled and moved tasks and counts completed work at the approved revision. A missing write receipt triggers a fresh read. Unknown task states leave the last view marked stale.
+- Older strip refreshes can no longer replace or clear newer results. Streamed diagrams wait for a matching closing fence. Messages builds the expanded reader only when opened.
+- Desktop startup recovers when the engine disconnects during a readiness check. If the web build fails, `start.cmd` explains when to refresh dependencies with `npm ci`.
+- Opening a newer ledger leaves its schema and journal mode alone and releases the file. Migration, billing and Team wake-up failures now preserve the original SQLite error.
+- A Claude process name can no longer appear on another agent's session with the same ID.
+
 - DeepSeek Harness shows where to continue a conversation even when its plugin is running. Settings lists plugin questions and permission requests separately from replies, which remain disabled. The Antigravity CLI billing row uses the same logo as its sessions.
+
+- Sessions keeps questions, answers and replies in reach in narrow windows. Navigation and details
+  can open as keyboard-accessible drawers. Similar session titles keep a distinguishing word or ID.
+  Decision labels, activity text and waiting-strip metadata have stronger contrast.
+- In short or zoomed windows, Messages scrolls the sender and recipient with the message so there
+  is room to read the exchange. Resizing keeps your place when you scroll away from a focused control
+  and keeps the control in view when you are using it.
+- Workbench drawers keep focus inside and return it on close. Role changes report their outcome beside
+  the editor and preserve refused input. Session creation can recheck available providers and open Capabilities.
+- Usage & Billing identifies unsaved rules and guards leaving the editor. Statistics and plan limits
+  distinguish failed and stale reads, offer separate retries and name the time of the last good read.
+  Top-bar percentages clear when a refresh fails and return with a successful read.
+  Chart dates work from the keyboard. Patterns match the legend in forced colors. Settings tabs follow
+  their visible direction.
 
 - Team (draft, switched off): the last look before a message is handed over asks once, at its start, for all its parts (`askedOnce`). Since the change below, the run's limiter asked between the look at a wake-up's causes and the handoff: an owner's answer heard there was recorded, and the wake-up it had made needless still went and could take the run's last turn. Of a session that was sent a wake-up, only that wake-up's message is asked about.
 - Team (draft, switched off): the owner's acts on a run, on a plan and on a task ask first as well, through one shared `askFirst` (`src/transaction.ts`). Before, they advanced the run's tasks in transactions of their own: after a worker lost its access, naming another session or reviewer, or editing the task, closed its blocker before the owner's answer or the leader's wake-up that the client had already started on was counted.

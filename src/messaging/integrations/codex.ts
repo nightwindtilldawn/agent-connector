@@ -13,7 +13,7 @@
 // two messages have the same text. Agent senders never wake a closed thread.
 import { blankCodexRollout, codexStart } from "../../agents/native-start.ts";
 import { codexToolName } from "../../relay/names.ts";
-import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
+import { WORKBENCH_TOOLS } from "../agent-tools.ts";
 
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
@@ -186,6 +186,10 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       const open = (deps.turnOpen ?? codexTurnOpen)(file);
       return open === null ? "unknown" : open;
     },
+    // A queued next message can be waiting for a genuine long turn. A receipt without a live turn is bounded.
+    pendingActive(thread) {
+      return this.turnActive?.(thread) === true;
+    },
     observe(thread, message) {
       const file = threadFile(db, thread);
       if (!file) return "unknown";
@@ -230,33 +234,16 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
     },
     billing: codexQueueBilling,
     teamOverview: true,
-    tools: [
-      "whoami",
-      "list_sessions",
-      "send_message",
-      "get_replies",
-      "publish_plan",
-      "list_tasks",
-      "claim_task",
-      "report_progress",
-      "release_task",
-      "assign_task",
-      "review_task",
-      "propose_plan",
-      "team_overview",
-      "organize_sessions",
-      "get_guidelines",
-      ...PROJECT_MEMORY_TOOLS,
-    ],
+    tools: WORKBENCH_TOOLS,
     identity: codexIdentity(db, deps),
     sessions: codexSessions(db, deps),
     delivery: codexDelivery(db, deps),
     replies: {
       canQueue: () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && (deps?.canSend?.() ?? codexAvailable()),
-      send(thread, text) {
+      send(thread, text, _billingId, _ownerCurrent, beforePrompt) {
         const file = threadFile(db, thread) ?? undefined;
         if (codexIsReviewer(file)) return { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." };
-        return outbox.send(thread, text, file);
+        return outbox.send(thread, text, file, undefined, undefined, beforePrompt);
       },
       status: (thread, id) => outbox.status(thread, id),
     },

@@ -1,9 +1,13 @@
 import type {
+  AgentWriteMode,
+  BackgroundEvent,
+  TeamMode,
   Decision,
   DesignationCandidate,
   HeldMessageView as HeldMessage,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
@@ -17,6 +21,7 @@ export type {
   Question,
   RequestView as PendingRequest,
   SessionView as Session,
+  StopStatus,
   TokenTotals,
 } from "../../src/api-types.ts";
 
@@ -57,6 +62,8 @@ export interface ConversationItem {
   at?: number;
   text?: string;
   tool?: { name: string; input?: string };
+  /** The session's client reported something that ran in the background. Told by the record's own marker, never by `text`. */
+  background?: BackgroundEvent;
 }
 
 export interface ReplyStatus {
@@ -331,10 +338,14 @@ export const api = {
   changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
     post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
-  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  setProjectMode: (
+    project: string,
+    mode: AgentWriteMode,
+    expected: { expectedMode: AgentWriteMode; expectedTeam?: TeamMode; expectedRuns?: string[]; expectedClaims?: string[] },
+  ) => post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, ...expected }),
   /** Team for a project: off, or ask (docs/team.md). */
-  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  setProjectTeam: (project: string, team: TeamMode, expectedTeam: TeamMode, expectedRuns?: string[]) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedTeam, expectedRuns }),
   /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
   setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),
@@ -353,7 +364,7 @@ export const api = {
     ),
   /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
   teamRuns: (project: string, signal?: AbortSignal) =>
-    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project, scoped: "1" }), signal),
   /** The newest `limit` things a run's sessions sent about its tasks, and how many came before them. */
   teamUpdates: (run: string, limit: number, signal?: AbortSignal) =>
     get<import("../../src/api-types.ts").TeamUpdates>("/api/v1/working-state/runs/updates?" + new URLSearchParams({ run, limit: String(limit) }), signal),
@@ -366,7 +377,13 @@ export const api = {
   teamWakes: (about: { run: string } | { project: string }, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamWakesAnswer>("/api/v1/working-state/wakes?" + new URLSearchParams(about), signal),
   changeTeamWake: (change: { action: "dismiss"; wake: string }) => post<{ ok: true; result: unknown }>("/api/v1/working-state/wakes", change),
-  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/runs", change),
+  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) =>
+    post<{ ok: true; result: unknown }>(
+      change.action === "execution" || change.action === "resolve-handoff" || "epoch" in change
+        ? "/api/v1/working-state/runs/scoped"
+        : "/api/v1/working-state/runs",
+      change,
+    ),
   changeTeamPlan: (change: import("./team-contract.ts").TeamPlanChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/plans", change),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
@@ -443,6 +460,8 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
+  teamWorkers: (body: import("../../src/team-worker-api.ts").WorkerOwner) =>
+    post<import("../../src/team-worker-api.ts").WorkerView>("/api/v1/workbench/team-workers", body),
   nativeOptions: (project: string) =>
     post<{
       project: string;
@@ -465,6 +484,8 @@ export const api = {
       releases?: import("../../src/api-types.ts").NativeReleaseView;
       releaseLists?: import("../../src/api-types.ts").NativeReleaseView[];
     }>("/api/v1/workbench/launchers"),
+  setTeamStartup: (decision: { revision: string; enable: false } | { revision: string; enable: true; binding: string; consent: string; acceptCharges: true }) =>
+    post<{ ok: true }>("/api/v1/workbench/launchers/startup", decision),
   selectRelease: (revision: string, id: string | null) => post<{ ok: true }>("/api/v1/workbench/launchers/release", { revision, id }),
   changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
@@ -476,7 +497,7 @@ export const api = {
     post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token, revision }),
   discardLaunched: (id: string, token: string) => post<object>("/api/v1/workbench/launchers", { id, action: "discard", token }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
-  sessions: () => get<Session[]>("/api/sessions"),
+  sessions: (signal?: AbortSignal) => get<Session[]>("/api/sessions", signal),
   session: async (key: string, signal: AbortSignal, nativeRoot?: string): Promise<Session | null> => {
     const suffix = nativeRoot ? "?nativeRoot=" + encodeURIComponent(nativeRoot) : "";
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}${suffix}`, { signal, headers: authHeaders() });
@@ -507,7 +528,7 @@ export const api = {
     // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
     return Array.isArray(result) ? { items: result, unreadable: false } : result;
   },
-  requests: () => get<PendingRequest[]>("/api/requests"),
+  requests: (signal?: AbortSignal) => get<PendingRequest[]>("/api/requests", signal),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
@@ -527,7 +548,7 @@ export const api = {
   stopStatus: (key: string, id: string) => get<StopStatus>(`/api/v1/sessions/${encodeURIComponent(key)}/stop/${id}`),
   hooks: () => get<Hooks>("/api/hooks"),
   integrations: () => get<Integrations>("/api/integrations"),
-  quotas: () => get<QuotaReading[]>("/api/quotas"),
+  quotas: (signal?: AbortSignal) => get<QuotaReading[]>("/api/quotas", signal),
   registry: (signal?: AbortSignal) => get<import("../../src/api-types.ts").RegistryView>("/api/registry", signal),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
   /** The currency an account's toolbar ring shows. */
@@ -594,14 +615,6 @@ export const AGENTS: Record<string, AgentInfo> = {
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
-
-export interface StopStatus {
-  state: "waiting" | "stopped" | "refused";
-  reason?: string;
-  /** The agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
-  holdsInput?: boolean;
-  note?: string;
-}
 
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";

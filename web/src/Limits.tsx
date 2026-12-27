@@ -1,30 +1,56 @@
-// Plan limits: how much of each agent's usage windows is spent and when they
-// reset, in a panel.
-import { useState } from "react";
+// Plan limits: how much of each agent's usage windows is spent and when they reset.
 import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
+import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { formatMoney, shownBalances } from "./money.ts";
+import { percentText, remainingOf } from "./ring.ts";
+import { Button, Notice, ProgressBar, Spinner } from "./ui/index.ts";
+import { useUsage, type UsageRead } from "./usageRead.ts";
 
-function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
-  const used = Math.round(w.usedPercent);
-  const contribution = inspector && w.id.startsWith("product:");
+const readLimits = (signal: AbortSignal, refresh: boolean) => (refresh ? api.refreshQuotas() : api.quotas(signal));
+
+/** The panels share a single read with the top bar. A failed request leaves the
+ * last snapshot in the dated panel, but no out-of-date percentages in the bar. */
+export function usePlanLimits(changes: EventTarget) {
+  const { value, updatedAt, failure, loading, activity, request } = useUsage(changes, readLimits);
+  const quotas = value ?? [];
+  const cause = failure?.cause;
+  const reason =
+    cause instanceof ApiReadError || cause instanceof ApiWriteError
+      ? `The engine returned HTTP ${cause.status}.`
+      : "Check the engine connection and try again.";
+  const rings: QuotaReading[] = failure
+    ? quotas.map(({ agent }) => ({ agent, windows: [], observedAt: null, source: "", error: `Could not load plan limits. ${reason}` }))
+    : quotas;
+  // Retry a failed GET with a GET. Only an explicit provider refresh can POST.
+  const refresh = !failure || failure.refresh;
+  return { rings, quotas, updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
+}
+
+function Bar({ w }: { w: QuotaWindow }) {
+  const used = Math.min(100, Math.max(0, w.usedPercent));
+  const contribution = w.id.startsWith("product:");
+  const label = `${percentText(used)} ${contribution ? "of shared credits" : "used"}`;
+  const level = contribution ? "low" : limitLevel(used);
   return (
     <div className="limit">
       <div className="limit-head">
         <span>{w.name}</span>
-        <strong>
-          {used}%{inspector && (contribution ? " of shared credits" : " used")}
-        </strong>
+        <strong>{label}</strong>
       </div>
-      <div className="meter" role="meter" aria-valuenow={w.usedPercent} aria-valuemin={0} aria-valuemax={100} aria-label={w.name}>
-        <span className={contribution ? "low" : limitLevel(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
-      </div>
-      {inspector && !contribution && <span className="limit-reset">{100 - used}% remaining</span>}
-      {w.resetAt != null && (
+      <ProgressBar
+        label={`${w.name}, ${contribution ? "share of credits" : "used"}`}
+        value={used}
+        max={100}
+        tone={level === "high" ? "danger" : level === "mid" ? "warning" : "info"}
+      />
+      {!contribution && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
+      {w.resetAt != null ? (
         <div className="limit-reset" title={new Date(w.resetAt).toLocaleString()}>
           Resets {resetsIn(w.resetAt)}
         </div>
+      ) : (
+        !contribution && <span className="limit-reset">Reset time unknown</span>
       )}
     </div>
   );
@@ -32,55 +58,70 @@ function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
 
 export function LimitsPanel({
   quotas,
-  onChange,
+  onRead,
   inspector = false,
-  loading = false,
-  unavailable = false,
+  loading,
+  unavailable,
+  updatedAt,
+  activity,
+  refresh,
+  reason,
 }: {
   quotas: QuotaReading[];
-  onChange: (q: QuotaReading[]) => void;
+  onRead: () => void;
   inspector?: boolean;
-  loading?: boolean;
-  unavailable?: boolean;
+  loading: boolean;
+  unavailable: boolean;
+  updatedAt: number | null;
+  activity: UsageRead<QuotaReading[]>["activity"];
+  refresh: boolean;
+  reason: string;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      onChange(await api.refreshQuotas());
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const first = updatedAt == null;
+  const time = first ? "" : new Date(updatedAt).toLocaleString();
+  const problem = first ? "Could not load plan limits." : `Plan limits are stale. Last read from the engine ${time}.`;
+  const label = unavailable ? "Retry" : "Refresh";
   return (
     <section className="limits pad">
       <div className="limits-title">
         <h3 className="group">{inspector ? "Provider usage" : "Plan limits"}</h3>
-        <button type="button" className="link" disabled={busy} onClick={refresh}>
-          {busy ? "Reading…" : "Refresh"}
-        </button>
+        <Button
+          size="sm"
+          variant="quiet"
+          subject={refresh ? "refresh providers" : "read limits"}
+          aria-label={`${label} plan limits`}
+          busy={loading}
+          onClick={onRead}
+        >
+          {label}
+        </Button>
       </div>
-      {!quotas.length && (
-        <p className="muted small">
-          {!inspector || loading || busy ? "Reading limits…" : unavailable ? "Could not load plan limits." : "No plan limits available."}
-        </p>
+      <span className="sr-only" role="status">
+        {activity === "reading" ? "Reading plan limits…" : unavailable ? `${problem} ${reason}` : activity === "updated" ? "Plan limits read." : ""}
+      </span>
+      {unavailable ? (
+        <Notice tone="danger" live={false} title={problem}>
+          {reason}
+        </Notice>
+      ) : first && loading ? (
+        <Spinner label="Reading limits…" />
+      ) : (
+        <>
+          {!first && <p className="muted small">Read from engine {time}</p>}
+          {!quotas.length && <p className="muted small">No plan limits available.</p>}
+        </>
       )}
       {quotas.map((q) => (
         <div key={q.agent} className="limits-agent">
           <div className="limits-who">
-            {inspector ? <AgentLogo agent={q.agent} size={18} /> : <span className="dot" style={{ background: AGENTS[q.agent]?.color }} />}
+            <AgentLogo agent={q.agent} size={18} />
             <strong>{quotaName(q.agent)}</strong>
-            {/* The plan, unless the heading already says it. */}
             {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
           </div>
           {q.windows.map((w) => (
-            <Bar key={w.id} w={w} inspector={inspector} />
+            <Bar key={w.id} w={w} />
           ))}
-          {inspector && !!q.balances?.length && <small className="muted">Balance</small>}
+          {!!q.balances?.length && <small className="muted">Balance</small>}
           {shownBalances(q).map((b) => (
             <div key={b.id} className="limit-head balance">
               <span>{b.label}</span>
@@ -88,18 +129,15 @@ export function LimitsPanel({
             </div>
           ))}
           {q.notice && <p className="muted small">{q.notice}</p>}
-          {q.error && (
-            <p className="limits-error small">{q.windows.length || (inspector && q.balances?.length) ? `Showing older numbers. ${q.error}` : q.error}</p>
-          )}
-          {inspector && !q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
-          {q.observedAt && (
+          {q.error && <Notice tone="danger">{q.windows.length || q.balances?.length ? `Showing older numbers. ${q.error}` : q.error}</Notice>}
+          {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
+          {q.observedAt != null && (
             <p className="muted small" title={q.source}>
-              Checked {timeAgo(q.observedAt)}
+              Checked {new Date(q.observedAt).toLocaleString()}
             </p>
           )}
         </div>
       ))}
-      {error && <p className="limits-error small">{error}</p>}
     </section>
   );
 }

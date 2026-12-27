@@ -80,6 +80,7 @@ export class ExecutionProfile {
   private options?: ExecutionOptions;
   private readonly supervised: boolean;
   private readonly collaborationRequired: boolean;
+  private readonly team: boolean;
   private readonly check?: (authorized: () => boolean) => OwnedSession;
 
   constructor(
@@ -87,9 +88,10 @@ export class ExecutionProfile {
     registry: Registry,
     audit: AuditLog,
     check?: (authorized: () => boolean) => OwnedSession,
-    mode?: "supervised" | "supervised-collaboration",
+    mode?: "supervised" | "supervised-collaboration" | "supervised-team",
   ) {
-    this.collaborationRequired = mode === "supervised-collaboration";
+    this.team = mode === "supervised-team";
+    this.collaborationRequired = this.team || mode === "supervised-collaboration";
     this.supervised = mode === "supervised" || this.collaborationRequired;
     if (this.supervised && check) throw Error("A local check cannot qualify native billing.");
     this.check = check;
@@ -227,6 +229,17 @@ export class ExecutionProfile {
           });
       },
     };
+  }
+
+  /** Only the launch controller calls this, after matching a saved desktop decision.
+   * Grant a fresh lease, never a recovery or a reused session identity. */
+  startFromOwnerDecision() {
+    if (!this.team || this.options || !this.required().every((key) => this.qualification(key) === "confirmed"))
+      throw Error("This profile cannot start automatically.");
+    this.audit.record({ kind: "system", component: "launcher" }, "execution-profile", subject(this.descriptor), "startup");
+    this.options = { collaboration: true, gracefulRecovery: false, crashRecovery: false };
+    this.revision = randomUUID();
+    return this.revision;
   }
 
   /** The server authenticates the desktop app separately from paired browsers.

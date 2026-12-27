@@ -214,6 +214,9 @@ app
     same(await kept(), "", "backing out: the browser kept something of Team");
 
     // ---- one step confirmed, the next one kept: what is shown is what is saved ----
+    const claimsFirst = 'POST /api/v1/working-state/projects {"mode":"ask","expectedMode":"off"}';
+    const enableTeam = 'POST /api/v1/working-state/projects {"team":"ask","expectedTeam":"off"}';
+    const claimsInRoom = 'POST /api/v1/working-state/projects {"mode":"ask","expectedMode":"off","expectedTeam":"ask"}';
     await click(TEAM, "Team again");
     await wait(SETUP, "the setup again");
     // By keyboard alone: Tab reaches the steps in their order, after everything above them, and Enter presses one.
@@ -232,7 +235,7 @@ app
     same(await focused(), "Change to Ask", "Tab from where the step was reaches its confirmation");
     await key("Enter");
     await wait(`${status("Agent claims")} === "Ask"`, "agent claims saved as Ask, shown without a reload");
-    same(writes, ['POST /api/v1/working-state/projects {"mode":"ask"}'], "confirming one step made one write");
+    same(writes, [claimsFirst], "confirming one step made one write");
     await wait(`document.activeElement === ${button("Enable Team")}`, "the keyboard on the next step");
     await click(button("Enable Team"), "Enable Team");
     await wait(says("Not changed yet · Team: Off to Ask"), "what turning Team on would do");
@@ -251,7 +254,7 @@ app
     await click(button("Change to Ask"), "Change to Ask");
     await wait(ROOM, "the room, once Team is on");
     check(await run(`window.teamSetupLoaded === true`), "the page was loaded again to show the room");
-    same(writes, ['POST /api/v1/working-state/projects {"mode":"ask"}', 'POST /api/v1/working-state/projects {"team":"ask"}'], "what the whole setup wrote");
+    same(writes, [claimsFirst, enableTeam], "what the whole setup wrote");
     same(await ask({ step: "saved" }), after({ rows: 1, first: { ...start.first, mode: "ask", team: "ask" } }), "what the whole setup saved");
     await wait(`document.querySelector(".team-leader-name")?.textContent.includes("Choose a leader")`, "Choose a leader, where nobody leads");
     // Nobody leads: the message field and "Message leader" are there, and neither can be used.
@@ -319,7 +322,7 @@ app
     await click(button("Enable Team"), "Enable Team, with claims still Off");
     await click(button("Change to Ask"), "Change to Ask");
     await wait(`${ROOM} && document.querySelector(".team-rail-head select")?.value === ${JSON.stringify(start.fresh.project)}`, "the fresh project's room");
-    same(writes, ['POST /api/v1/working-state/projects {"team":"ask"}'], "Team confirmed first: one write, and claims not touched");
+    same(writes, [enableTeam], "Team confirmed first: one write, and claims not touched");
     same(await ask({ step: "saved" }), { ...both, rows: 3, fresh: { ...both.fresh, team: "ask" } }, "Team confirmed first: what is saved");
     // The claims step is in the room, where the setup left off: nothing sends the owner to Project details.
     await wait(says("Agent claims are Off for this project"), "the claims step, in the room");
@@ -347,7 +350,7 @@ app
     await click(button("Change to Ask"), "Change to Ask, in the room");
     // The confirmation stays until the room has read that claims are on: then the step is gone, with its note.
     await wait(`${ROOM} && !${says("Not changed yet")} && !${says("Agent claims are Off for this project")}`, "the claims step gone once claims are on");
-    same(writes, ['POST /api/v1/working-state/projects {"team":"ask"}', 'POST /api/v1/working-state/projects {"mode":"ask"}'], "Team first, then claims: the two writes");
+    same(writes, [enableTeam, claimsInRoom], "Team first, then claims: the two writes");
     same(await ask({ step: "saved" }), { ...both, rows: 3, fresh: { ...both.fresh, team: "ask", mode: "ask" } }, "Team first, then claims: what is saved");
 
     // ---- configured: a leader chosen in the first project ----

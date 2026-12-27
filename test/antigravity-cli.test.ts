@@ -29,6 +29,7 @@ import type { NativeConversation } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
+import { leadingRefusal } from "../src/team-runs.ts";
 import { temporaryDirectory } from "../src/windows-installation.ts";
 import { buildAntigravityClient } from "./fixtures/antigravity-client.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
@@ -197,6 +198,29 @@ async function setup(t: TestContext) {
   const log = () => (existsSync(join(home, "events.txt")) ? readFileSync(join(home, "events.txt"), "utf8").trim().split("\n") : []);
   return { root, home, workspace, dataDir, installation, input, db, registry, review, engine, log };
 }
+
+test("an enrolled ACP owner reply keeps its leader condition until the queued prompt actually starts", windows, async (t) => {
+  const f = await setup(t);
+  const { id } = await f.review("owner");
+  const e = await f.engine();
+  const session = await e.open(id);
+  const route = e.integrations.get("antigravity-acp")!.replies!;
+  await session.send("hold");
+  await eventually(async () => (await session.last()) === "holding");
+  let leader = session.key;
+  const target = { project: f.workspace, run: "active" };
+  const runs = { messagesTo: () => ({ run: target.run, session: leader }) };
+  const check = () => leadingRefusal(runs, target, session.key)?.error;
+  const queued = await route.send(session.id, "for the original leader", undefined, undefined, check);
+  assert.ok("id" in queued, JSON.stringify(queued));
+  assert.equal(route.status(session.id, queued.id)?.state, "waiting");
+  leader = "other:leader";
+  writeFileSync(join(f.home, "go"), "");
+  await eventually(async () => (await session.state()) === "idle");
+  assert.equal(route.status(session.id, queued.id)?.state, "refused");
+  assert.equal(f.log().filter((event) => event === "session/prompt").length, 1);
+  assert.equal(await session.last(), "holdingreleased");
+});
 
 test("an owner conversation needs a review, billing, trust and a start, then runs several turns in one process", windows, async (t) => {
   // A key in the engine's own environment must not reach the client. The stand-in exits if it does.

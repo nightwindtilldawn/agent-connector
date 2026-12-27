@@ -11,10 +11,22 @@
 import { lastSeen } from "./team-activity.ts";
 import { readThread } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
-import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
+import {
+  TASK_STATUSES,
+  type Board,
+  type BoardColumn,
+  type BoardTask,
+  type ClaimState,
+  type DesignationView,
+  type RequestView,
+  type ReviewView,
+  type TeamRunTask,
+  type TeamTaskView,
+  type TeamUpdate,
+} from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, runProgress, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -73,7 +85,7 @@ function notedOf(t: BoardTask): Map<number, CriterionClaim> {
 }
 
 /** The run's latest verdict that counts now, by the engine's own word: one given before the owner changed the reviewer doesn't. */
-const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
+export const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
 const pendingOf = (w: TeamTaskView) => (w.proposal?.state === "pending" ? w.proposal : null);
 const claimOf = (w: TeamTaskView) => (w.claim?.state === "active" ? w.claim : null);
 
@@ -84,12 +96,17 @@ const agrees = (t: BoardTask, w: TeamTaskView): boolean =>
   (t.claim?.id ?? null) === (claimOf(w)?.id ?? null) &&
   (t.proposal?.id ?? null) === (pendingOf(w)?.id ?? null);
 
-/** Where a task stands by the run's answer. What it waits on is the board's to say, while nobody holds it. */
-function columnOf(t: BoardTask | undefined, w: TeamTaskView): BoardColumn {
-  if (w.status !== "open") return w.status as BoardColumn;
-  const claim = claimOf(w);
-  if (claim) return claim.progress as BoardColumn;
-  return t && t.status === "open" && !t.claim ? t.column : "ready";
+const ENDED_CLAIMS = new Set<string>(["released", "lapsed", "revoked", "policy-ended", "superseded", "completed"] satisfies ClaimState[]);
+
+/** A task status and a claim's progress have narrower vocabularies than a
+ * board column. Only a known open, unclaimed task defers to the board. */
+export function runColumn(w: TeamTaskView): BoardColumn | null {
+  const status = TASK_STATUSES.find((s) => s === w.status);
+  if (!status) throw new Error("Unknown Team task status");
+  if (status !== "open") return status;
+  if (!w.claim || ENDED_CLAIMS.has(w.claim.state)) return null;
+  if (w.claim.state === "active" && (w.claim.progress === "in_progress" || w.claim.progress === "blocked")) return w.claim.progress;
+  throw new Error("Unknown Team claim status");
 }
 
 /** Each criterion of a run's task with the worker's claim and the finding of the verdict that counts, by the run's answer. */
@@ -160,11 +177,13 @@ export function leaderTalk(
     // Even a framed, empty or undated user turn ends the previous thread.
     if (item.role === "user") {
       close();
-      const { workstream } = framed(item.text ?? "") ? {} : readThread(item.text ?? "", threads);
+      const { workstream } = item.background || framed(item.text ?? "") ? {} : readThread(item.text ?? "", threads);
       asked = item.at !== undefined && workstream ? { at: item.at, workstream } : null;
     }
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
-    if (item.role === "user") {
+    if (item.background) {
+      out.push({ kind: "background", id: `talk:${session}:${item.id}`, at: item.at, session, event: item.background, text: item.text });
+    } else if (item.role === "user") {
       if (framed(item.text)) continue;
       out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, ...readThread(item.text, threads), session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent) {
@@ -226,14 +245,12 @@ export interface ProjectLeader {
 }
 
 /**
- * Who led the whole project and when, oldest first, by the engine's own record and nothing else: each of the project's
- * designations that may lead, from when it was made until it ended. The board lists the live ones and the newest that
- * ended. One it no longer lists is not here, and nothing is shown for its time: no browser's memory stands in for it.
- * A designation for one workstream is none of these. It leads only the runs started for that workstream, and each
- * run's own record says when.
+ * Who led in this scope, oldest first. Use the board's windows for the times between runs. In independent mode
+ * the project leader never stands in for a workstream leader.
  */
-export function projectLeaders(board: Pick<Board, "designations">, project: string): ProjectLeader[] {
-  return board.designations
+export function projectLeaders(board: Pick<Board, "designations" | "roleScopes">, project: string, scope: string | null = null): ProjectLeader[] {
+  const rows = scope === null ? board.designations : [...(board.roleScopes?.grants ?? []), ...(board.roleScopes?.ended ?? [])].filter((d) => d.scope === scope);
+  return rows
     .filter((d) => d.project === project && (grants(d, OFFER) || grants(d, LEAD)))
     .map((d) => ({ designation: d.id, session: d.session, from: d.createdAt, until: d.state === "live" ? null : (d.endedAt ?? d.createdAt) }))
     .sort((a, b) => a.from - b.from);
@@ -276,11 +293,21 @@ export function ledByOthers(led: readonly ProjectLeader[], runs: readonly RunLea
 /** Every session that holds a role in a project now. */
 export const rolesHeld = (board: Board, project: string): string[] => [...new Set(liveRoles(board, project).map(({ d }) => d.session))].sort();
 
+/** Keep the list read and the detail it asks for on the same immutable run scope. All Workstreams has no implicit run. */
+export function runsFor(answer: TeamAnswers["runs"], scope?: string | null) {
+  if (answer.execution?.mode !== "workstreams") return answer.runs;
+  return scope ? answer.runs.filter((r) => r.leaderScope === scope) : [];
+}
+
 export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Date.now()): TeamPageData {
   const { project } = context;
   const { board } = answers;
   const settings = board.projects.find((p) => p.project === project);
-  const run = answers.runs.runs.find((r) => r.state !== "ended") ?? answers.runs.runs[0] ?? null;
+  const { execution } = answers.runs;
+  const scoped = execution?.mode === "workstreams";
+  const scopeId = scoped ? answers.scope : null;
+  const history = runsFor(answers.runs, scopeId);
+  const run = history.find((r) => r.state !== "ended") ?? history[0] ?? null;
   const open = run !== null && run.state !== "ended";
 
   // ---- roles and leaders ----
@@ -306,14 +333,26 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const leading = live.filter(({ d }) => grants(d, OFFER) || grants(d, LEAD)).map(leaderOf);
   // The engine says what an open run's leader lacks. A leader the board doesn't show yet is still the run's.
   const runLeader = open && run.leader && run.leaderSession ? leading.find((l) => l.designation === run.leader) : undefined;
-  const leader: TeamLeader | null = open
-    ? run.leader && run.leaderSession
-      ? {
-          ...(runLeader ?? { designation: run.leader, session: run.leaderSession, scope: run.leaderScope ?? null, leads: true, offers: null }),
-          lacks: run.leaderLacks,
-        }
-      : null
-    : (leading.find((l) => l.scope === null) ?? null);
+  const address = scoped && scopeId ? execution.targets.find((t) => t.scope === scopeId && t.project === project) : undefined;
+  const selected = address && leading.find((l) => l.scope === address.scope && l.designation === address.designation && l.session === address.session);
+  // The board and runs are separate reads. If they disagree, wait for the next read instead of addressing a different session.
+  const target =
+    address &&
+    address.run === (open ? run.id : null) &&
+    (!open || (address.designation === run.leader && address.session === run.leaderSession)) &&
+    (selected || (!address.designation && !address.session))
+      ? address
+      : undefined;
+  const leader: TeamLeader | null = scoped
+    ? (target && selected) || null
+    : open
+      ? run.leader && run.leaderSession
+        ? {
+            ...(runLeader ?? { designation: run.leader, session: run.leaderSession, scope: run.leaderScope ?? null, leads: true, offers: null }),
+            lacks: run.leaderLacks,
+          }
+        : null
+      : (leading.find((l) => l.scope === null) ?? null);
 
   // ---- tasks ----
   const byId = new Map(board.tasks.map((t) => [t.id, t]));
@@ -357,7 +396,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const [claim, proposal] = [claimOf(w), pendingOf(w)];
     const verdict = standingVerdict(w)?.verdict;
     return {
-      column: columnOf(t, w),
+      column: runColumn(w) ?? (t && t.status === "open" && !t.claim ? t.column : "ready"),
       holder: claim?.session ?? null,
       // Its words are the board's, and only the claim's own.
       blocker: claim && t?.claim?.id === claim.id ? t.claim.blocker : null,
@@ -369,7 +408,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       criteria: rubricOf(t, w),
     };
   };
-  const taskOf = (rt: TeamRunTask, w: TeamTaskView | undefined): TeamTask => {
+  const taskOf = (rt: TeamRunTask, w: TeamTaskView | undefined, scope?: string | null): TeamTask => {
     const t = byId.get(rt.task);
     const part = board.roleScopes?.tasks.find((p) => p.task === rt.task);
     return {
@@ -378,7 +417,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       key: rt.key,
       title: w?.title ?? t?.title ?? rt.key,
       objective: t?.objective ?? "",
-      workstream: streamOf(rt.task),
+      workstream: scoped ? (scope ?? null) : streamOf(rt.task),
       revision: w?.revision ?? t?.revision ?? rt.revision,
       approvedRevision: rt.revision,
       moved: t ? t.project !== project : !w,
@@ -401,12 +440,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       taskOf(
         rt,
         of.work?.find((w) => w.task === rt.task),
+        of.leaderScope,
       ),
     );
   const statesOf = (of: RunAnswer) => (of.work ? Object.fromEntries(of.work.map((w) => [w.task, w])) : null);
   const tasks = run ? tasksOf(run) : [];
   // The page shows one run. What the owner has to settle in another is theirs all the same, and nothing else says so.
-  const others = answers.runs.runs.filter((r) => {
+  const others = (scoped && !scopeId ? answers.runs.runs.filter((r) => !r.leaderScope) : history).filter((r) => {
     if (r === run) return false;
     const of = { run: r, tasks: tasksOf(r), taskStates: statesOf(r), sessions: [], workstreams: [] };
     return of.tasks.some((t) => taskNeeds(of, t).length > 0);
@@ -419,9 +459,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const work: TeamEntry[] = [];
   const state: TeamEntry[] = [];
   const leads: TeamEntry[] = [];
-  const ledProject = projectLeaders(board, project);
+  const ledProject = scoped && !scopeId ? [] : projectLeaders(board, project, scopeId);
   const said = (items: readonly ConversationItem[], session: string, from: number, until: number | null) =>
-    leaderTalk(items, session, from, until, answers.threads, ledByOthers(ledProject, answers.runs.runs, session));
+    leaderTalk(items, session, from, until, answers.threads, ledByOthers(ledProject, history, session));
   // The plans of the run that is shown, and of no other: approving one creates its tasks in its own run.
   const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
   const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
@@ -438,7 +478,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
         work.push(line(`plan:${p.id}:decided`, p.decidedAt, `plan-${p.state}`));
     }
     // The last plan is the approved one, if any is: whatever was sent of its tasks came after it.
-    for (const u of sent?.updates ?? []) work.push(updateOf(u, streamOf(u.task)));
+    for (const u of sent?.updates ?? []) work.push(updateOf(u, scopeId ?? streamOf(u.task)));
     if (run.state === "paused" && run.pausedAt !== null) state.push(line("paused", run.pausedAt, "paused"));
     if (run.endedAt !== null) state.push(line("ended", run.endedAt, "ended"));
     // Each leader's words for the time it led, by the engine's own record of it. An engine without one can't say whose
@@ -471,16 +511,18 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       (run && e.at >= run.startedAt ? after : before).push(e);
     }
   };
-  const duringRun = (at: number) => answers.runs.runs.some((r) => at >= r.startedAt && (r.endedAt === null || at < r.endedAt));
+  const duringRun = (at: number) => history.some((r) => at >= r.startedAt && (r.endedAt === null || at < r.endedAt));
   for (const [i, l] of ledProject.entries()) {
     const talk = answers.talks[l.session];
-    if (talk) between(said(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at)));
+    // Outside a scoped run one session can hold several designations. Untagged native chat cannot be attributed safely.
+    if (talk)
+      between(said(talk.items, l.session, l.from, l.until).filter((e) => !duringRun(e.at) && (!scoped || ("workstream" in e && e.workstream === scopeId))));
     // The same session appointed again is no change of leader, and a change during a run is in that run's record.
     const last = ledProject[i - 1];
     if (last && last.session !== l.session && !duringRun(l.from)) between([{ kind: "leader-changed", id: `led:${l.designation}`, at: l.from, to: l.session }]);
   }
   const past: TeamEntry[] = [];
-  for (const r of answers.runs.runs.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
+  for (const r of history.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
     past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
     for (const l of r.leaders ?? []) {
@@ -492,11 +534,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   after.sort((a, b) => a.at - b.at);
   const talked = oneConversation(oneConversation(past, before), work, state, leads, after);
   // The earlier of the two begins: nothing stands before the first line of all.
-  const conversation = oneConversation(...[talked, independent].sort((a, b) => (a[0]?.at ?? 0) - (b[0]?.at ?? 0)));
+  const conversation = oneConversation(...[talked, independent].sort((a, b) => (a[0]?.at ?? 0) - (b[0]?.at ?? 0))).filter(
+    (e) => !scoped || (scopeId ? !("workstream" in e) || e.workstream === scopeId || (e.kind !== "update" && !e.workstream) : e.kind === "update"),
+  );
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
-    .filter((l) => l.project === project && l.steps.length > 0)
+    .filter((l) => l.project === project && l.steps.length > 0 && (!scopeId || l.steps.some((s) => tasks.some((t) => t.id === s.task))))
     .map((l) => {
       const steps = l.steps.map((s) => ({ session: s.session ?? null, task: s.task, waitsOn: s.waitsOn, title: byId.get(s.waitsOn)?.title ?? null }));
       return {
@@ -535,6 +579,10 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const named = new Set<string>([...(answers.candidates?.map((c) => c.session) ?? []), ...listed.keys()]);
   for (const { d } of live) named.add(d.session);
   if (leader) named.add(leader.session);
+  if (scoped) {
+    for (const t of execution.targets) if (t.session) named.add(t.session);
+    for (const r of answers.runs.runs) for (const task of r.tasks) for (const key of [task.agent, task.reviewer]) if (key) named.add(key);
+  }
   for (const p of plans) {
     if (p.author !== "owner") named.add(p.author.session);
     for (const t of p.proposal.tasks) for (const s of [t.agent, t.reviewer]) if (s) named.add(s);
@@ -568,7 +616,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // "Sent at most once").
   const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
   const earlierWakes = [...elsewhere.values()]
-    .filter((w) => w.settledAt === null)
+    .filter((w) => w.settledAt === null && (!scoped || history.some((r) => r.id === w.run) || inRun.includes(w.recipient)))
     .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
   for (const w of earlierWakes) named.add(w.recipient);
   const asking = new Set([...inRun, ...wereIn]);
@@ -595,6 +643,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     .filter((r) => open && asking.has(r.session));
   for (const p of permissions) named.add(p.session);
   const sessions = [...named].sort().map(sessionAs);
+  // The list is newest first. An open run always wins over ended history for this workstream.
+  const latestByScope = new Map<string, RunAnswer>();
+  if (scoped)
+    for (const entry of answers.runs.runs) {
+      if (entry.leaderScope && (entry.state !== "ended" || !latestByScope.has(entry.leaderScope))) latestByScope.set(entry.leaderScope, entry);
+    }
 
   const billing = answers.wakes?.billing?.map((b) => ({ agent: b.agent, agentName: b.name, reason: b.refuses })) ?? null;
   const used = new Set(open ? inRun.map(agentOf) : []);
@@ -603,6 +657,30 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
 
   return {
     at: now,
+    execution,
+    target,
+    // An owner can still settle a worker duty from an ended scoped run after returning to single mode.
+    history: scoped ? (scopeId ? history : answers.runs.runs) : execution?.revision ? answers.runs.runs.filter((r) => r.leaderScope) : undefined,
+    streams: scoped
+      ? answers.workstreams.map(({ id }) => {
+          const latest = latestByScope.get(id) ?? null;
+          const scopeTasks = latest === run ? tasks : latest ? tasksOf(latest) : [];
+          const attention: string[] = [];
+          if (latest && latest.state !== "ended") {
+            if (!latest.leaderSession) attention.push("Choose a leader");
+            if (latest.latestPlan?.state === "proposed") attention.push("Plan waiting");
+            if (latest.planBlocked || latest.planStalled) attention.push("Plan blocked");
+            if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
+          }
+          if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
+          if (
+            scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) ||
+            (latest && latest.state !== "ended" && runProgress(latest, scopeTasks).exceptions)
+          )
+            attention.push("Task decision");
+          return { scope: id, run: latest, tasks: scopeTasks, attention };
+        })
+      : undefined,
     project,
     team: teamShown(settings) && settings ? settings.team : "off",
     mode: settings?.mode ?? "off",
@@ -615,7 +693,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     // Of the session that leads now, and of no other: another leader's is another session's.
     seen: leader && lastSeen(answers.talks[leader.session]?.items ?? [], leader.session),
     planless: answers.runs.planless ?? [],
-    leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
+    leaders: leading
+      .filter((l) => l.leads && (!scoped || (target && l.designation === target.designation && l.scope === target.scope)))
+      .sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     holders: rolesHeld(board, project),
@@ -644,7 +724,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     taskStates: run ? statesOf(run) : {},
     wakes: answers.wakes && wakes,
     earlierWakes,
-    unsent: answers.wakes?.unsent ?? [],
+    unsent: scoped && !open ? [] : (answers.wakes?.unsent ?? []),
     messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],
     unfinished: run ? (run.unfinished ?? null) : { turns: [], more: 0 },
