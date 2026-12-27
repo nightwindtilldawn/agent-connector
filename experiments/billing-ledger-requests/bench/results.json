@@ -1,0 +1,8899 @@
+[
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 11,
+   "p95": 34,
+   "p99": 34,
+   "max": 34
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 23
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.1,
+   "max": 16.7
+  },
+  "streamLateMs": {
+   "p99": 16.7,
+   "max": 16.8
+  },
+  "pingMs": {
+   "p50": 0.62,
+   "p99": 4.52,
+   "max": 5.3
+  },
+  "stop": {
+   "p50": 0.14,
+   "max": 15.2,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5.8,
+   "max": 5.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 12,
+   "maxWaitMs": 16,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 34,
+   "medianAgentP95Ms": 34
+  },
+  "cpuMs": {
+   "engine": 124,
+   "agents": 78
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 131
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 11,
+   "p95": 30,
+   "p99": 30,
+   "max": 30
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 6
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.6,
+   "max": 18.7
+  },
+  "streamLateMs": {
+   "p99": 17.6,
+   "max": 19.8
+  },
+  "pingMs": {
+   "p50": 0.58,
+   "p99": 6.47,
+   "max": 6.8
+  },
+  "stop": {
+   "p50": 0.63,
+   "max": 3.2,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 8.2,
+   "max": 8.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 30,
+   "medianAgentP95Ms": 30
+  },
+  "cpuMs": {
+   "engine": 172,
+   "agents": 63
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 12,
+   "p95": 30,
+   "p99": 30,
+   "max": 30
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 4,
+   "p99": 8
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.1,
+   "max": 17.2
+  },
+  "streamLateMs": {
+   "p99": 15.1,
+   "max": 22.6
+  },
+  "pingMs": {
+   "p50": 0.59,
+   "p99": 3.61,
+   "max": 3.7
+  },
+  "stop": {
+   "p50": 0.82,
+   "max": 4.3,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 11.6,
+   "max": 11.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 2,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 30,
+   "medianAgentP95Ms": 30
+  },
+  "cpuMs": {
+   "engine": 172,
+   "agents": 141
+  },
+  "rssMb": {
+   "engine": 155,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 29,
+   "p95": 64,
+   "p99": 90,
+   "max": 90
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 18,
+   "p99": 52
+  },
+  "drainMsMax": 19,
+  "loopMs": {
+   "p99": 48.1,
+   "max": 93.5
+  },
+  "streamLateMs": {
+   "p99": 77.4,
+   "max": 86.8
+  },
+  "pingMs": {
+   "p50": 0.57,
+   "p99": 50.4,
+   "max": 79.7
+  },
+  "stop": {
+   "p50": 15.17,
+   "max": 46.6,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 80.7,
+   "max": 80.7,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 165,
+   "maxWaitMs": 78.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 90,
+   "medianAgentP95Ms": 63
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 108
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 655
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 12,
+   "p95": 20,
+   "p99": 26,
+   "max": 26
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 4,
+   "p99": 11
+  },
+  "drainMsMax": 9,
+  "loopMs": {
+   "p99": 16,
+   "max": 16.1
+  },
+  "streamLateMs": {
+   "p99": 16.3,
+   "max": 16.7
+  },
+  "pingMs": {
+   "p50": 0.49,
+   "p99": 6.18,
+   "max": 6.9
+  },
+  "stop": {
+   "p50": 3.16,
+   "max": 9.3,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5.9,
+   "max": 5.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 26,
+   "medianAgentP95Ms": 22
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 45
+  },
+  "rssMb": {
+   "engine": 137,
+   "agents": 648
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 13,
+   "p95": 20,
+   "p99": 37,
+   "max": 37
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 4,
+   "p99": 20
+  },
+  "drainMsMax": 4,
+  "loopMs": {
+   "p99": 16,
+   "max": 17.8
+  },
+  "streamLateMs": {
+   "p99": 16.7,
+   "max": 17.5
+  },
+  "pingMs": {
+   "p50": 0.48,
+   "p99": 5.68,
+   "max": 6.3
+  },
+  "stop": {
+   "p50": 2.58,
+   "max": 5.2,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 15.8,
+   "max": 15.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 3,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 6,
+   "maxWaitMs": 12.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 37,
+   "medianAgentP95Ms": 20
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 158
+  },
+  "rssMb": {
+   "engine": 161,
+   "agents": 648
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 31,
+  "acceptedPerSecond": 30,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 19,
+  "counts": {
+   "started": 124,
+   "accepted": 121,
+   "acceptedLate": 3,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 76
+  },
+  "acceptedMs": {
+   "p50": 115,
+   "p95": 366,
+   "p99": 1193,
+   "max": 1306
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 49,
+   "p99": 1314
+  },
+  "drainMsMax": 19,
+  "loopMs": {
+   "p99": 95.2,
+   "max": 176.6
+  },
+  "streamLateMs": {
+   "p99": 182.5,
+   "max": 182.5
+  },
+  "pingMs": {
+   "p50": 0.59,
+   "p99": 175.58,
+   "max": 175.6
+  },
+  "stop": {
+   "p50": 0.17,
+   "max": 77.3,
+   "recorded": 8,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 175.1,
+   "max": 175.1,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 124,
+   "shared": 8,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 224,
+   "maxWaitMs": 1405.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 13,
+   "worstAgentP95Ms": 1306,
+   "medianAgentP95Ms": 375
+  },
+  "cpuMs": {
+   "engine": 110,
+   "agents": 437
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 1301
+  },
+  "correct": true,
+  "check": {
+   "holds": 124,
+   "forwards": 124,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 50,
+  "acceptedPerSecond": 50,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 200,
+   "accepted": 200,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 13,
+   "p95": 22,
+   "p99": 26,
+   "max": 42
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 4,
+   "p99": 11
+  },
+  "drainMsMax": 6,
+  "loopMs": {
+   "p99": 14.9,
+   "max": 16
+  },
+  "streamLateMs": {
+   "p99": 13.2,
+   "max": 14.9
+  },
+  "pingMs": {
+   "p50": 0.43,
+   "p99": 3.32,
+   "max": 5.7
+  },
+  "stop": {
+   "p50": 4.64,
+   "max": 6.2,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5.9,
+   "max": 5.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 200,
+   "shared": 18,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 10,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 42,
+   "medianAgentP95Ms": 23
+  },
+  "cpuMs": {
+   "engine": 266,
+   "agents": 358
+  },
+  "rssMb": {
+   "engine": 139,
+   "agents": 1299
+  },
+  "correct": true,
+  "check": {
+   "holds": 200,
+   "forwards": 200,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 50,
+  "acceptedPerSecond": 50,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 200,
+   "accepted": 199,
+   "acceptedLate": 1,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 12,
+   "p95": 24,
+   "p99": 30,
+   "max": 35
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 5,
+   "p99": 19
+  },
+  "drainMsMax": 5,
+  "loopMs": {
+   "p99": 15.1,
+   "max": 15.7
+  },
+  "streamLateMs": {
+   "p99": 14.7,
+   "max": 14.8
+  },
+  "pingMs": {
+   "p50": 0.43,
+   "p99": 3.23,
+   "max": 3.3
+  },
+  "stop": {
+   "p50": 3.69,
+   "max": 17.9,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 14.9,
+   "max": 14.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 3,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 200,
+   "shared": 18,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 10,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 17,
+   "maxWaitMs": 12.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 35,
+   "medianAgentP95Ms": 28
+  },
+  "cpuMs": {
+   "engine": 469,
+   "agents": 797
+  },
+  "rssMb": {
+   "engine": 166,
+   "agents": 1296
+  },
+  "correct": true,
+  "check": {
+   "holds": 200,
+   "forwards": 200,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 33,
+  "acceptedPerSecond": 33,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 67,
+  "counts": {
+   "started": 131,
+   "accepted": 130,
+   "acceptedLate": 0,
+   "refused": 1,
+   "refusedLate": 0,
+   "missed": 269
+  },
+  "acceptedMs": {
+   "p50": 177,
+   "p95": 1207,
+   "p99": 1734,
+   "max": 1805
+  },
+  "refusedMs": {
+   "p50": 2444,
+   "p95": 2444,
+   "p99": 2444,
+   "max": 2444
+  },
+  "settleMs": {
+   "p50": 80,
+   "p99": 1641
+  },
+  "drainMsMax": 1084,
+  "loopMs": {
+   "p99": 444.3,
+   "max": 667.4
+  },
+  "streamLateMs": {
+   "p99": 647.4,
+   "max": 647.4
+  },
+  "pingMs": {
+   "p50": 7.54,
+   "p99": 639.17,
+   "max": 639.2
+  },
+  "stop": {
+   "p50": 12.89,
+   "max": 30.6,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 975.5,
+   "max": 975.5,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 1
+  },
+  "mix": {
+   "requests": 131,
+   "shared": 10,
+   "duplicateAdmits": 10,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 250,
+   "maxWaitMs": 1750.6,
+   "busyErrors": 1
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 1805,
+   "medianAgentP95Ms": 734
+  },
+  "cpuMs": {
+   "engine": 79,
+   "agents": 845
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2591
+  },
+  "correct": true,
+  "check": {
+   "holds": 130,
+   "forwards": 130,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 399,
+   "accepted": 399,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 1
+  },
+  "acceptedMs": {
+   "p50": 14,
+   "p95": 24,
+   "p99": 28,
+   "max": 39
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 6,
+   "p99": 16
+  },
+  "drainMsMax": 10,
+  "loopMs": {
+   "p99": 12.9,
+   "max": 17.2
+  },
+  "streamLateMs": {
+   "p99": 12.4,
+   "max": 13.4
+  },
+  "pingMs": {
+   "p50": 0.41,
+   "p99": 5.29,
+   "max": 6
+  },
+  "stop": {
+   "p50": 7.51,
+   "max": 19.1,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6,
+   "max": 6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 399,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 19,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 39,
+   "medianAgentP95Ms": 24
+  },
+  "cpuMs": {
+   "engine": 515,
+   "agents": 1159
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2593
+  },
+  "correct": true,
+  "check": {
+   "holds": 399,
+   "forwards": 399,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 399,
+   "accepted": 399,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 1
+  },
+  "acceptedMs": {
+   "p50": 14,
+   "p95": 26,
+   "p99": 33,
+   "max": 50
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 6,
+   "p99": 20
+  },
+  "drainMsMax": 14,
+  "loopMs": {
+   "p99": 14.8,
+   "max": 25.1
+  },
+  "streamLateMs": {
+   "p99": 14.5,
+   "max": 14.6
+  },
+  "pingMs": {
+   "p50": 0.43,
+   "p99": 3.96,
+   "max": 6.1
+  },
+  "stop": {
+   "p50": 8.61,
+   "max": 19.1,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 20.8,
+   "max": 20.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 6,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 399,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 31,
+   "maxWaitMs": 17.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 19,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 50,
+   "medianAgentP95Ms": 26
+  },
+  "cpuMs": {
+   "engine": 984,
+   "agents": 1623
+  },
+  "rssMb": {
+   "engine": 178,
+   "agents": 2596
+  },
+  "correct": true,
+  "check": {
+   "holds": 399,
+   "forwards": 399,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 39,
+  "acceptedPerSecond": 34,
+  "refusedPerSecond": 3,
+  "latePerSecond": 2,
+  "missedPerSecond": 212,
+  "counts": {
+   "started": 154,
+   "accepted": 137,
+   "acceptedLate": 6,
+   "refused": 11,
+   "refusedLate": 0,
+   "missed": 846
+  },
+  "acceptedMs": {
+   "p50": 229,
+   "p95": 2126,
+   "p99": 2284,
+   "max": 2322
+  },
+  "refusedMs": {
+   "p50": 2254,
+   "p95": 2281,
+   "p99": 2281,
+   "max": 2281
+  },
+  "settleMs": {
+   "p50": 173,
+   "p99": 2422
+  },
+  "drainMsMax": 2440,
+  "loopMs": {
+   "p99": 875,
+   "max": 1850.7
+  },
+  "streamLateMs": {
+   "p99": 1829.8,
+   "max": 1829.8
+  },
+  "pingMs": {
+   "p50": 0.6,
+   "p99": 1824.09,
+   "max": 1824.1
+  },
+  "stop": {
+   "p50": 2.55,
+   "max": 2.5,
+   "recorded": 1,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 1846.3,
+   "max": 1846.3,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 11
+  },
+  "mix": {
+   "requests": 154,
+   "shared": 9,
+   "duplicateAdmits": 5,
+   "duplicateReceipts": 5,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 277,
+   "maxWaitMs": 2252.5,
+   "busyErrors": 30
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 2322,
+   "medianAgentP95Ms": 990
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 1423
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 6455
+  },
+  "correct": true,
+  "check": {
+   "holds": 143,
+   "forwards": 143,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 183,
+  "acceptedPerSecond": 178,
+  "refusedPerSecond": 0,
+  "latePerSecond": 4,
+  "missedPerSecond": 68,
+  "counts": {
+   "started": 730,
+   "accepted": 713,
+   "acceptedLate": 17,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 270
+  },
+  "acceptedMs": {
+   "p50": 169,
+   "p95": 276,
+   "p99": 289,
+   "max": 303
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 80,
+   "p99": 101
+  },
+  "drainMsMax": 66,
+  "loopMs": {
+   "p99": 100.9,
+   "max": 101.8
+  },
+  "streamLateMs": {
+   "p99": 81.8,
+   "max": 81.8
+  },
+  "pingMs": {
+   "p50": 70.6,
+   "p99": 87.42,
+   "max": 87.4
+  },
+  "stop": {
+   "p50": 77.93,
+   "max": 83.9,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 12.7,
+   "max": 12.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 730,
+   "shared": 58,
+   "duplicateAdmits": 34,
+   "duplicateReceipts": 33,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 14,
+   "medianCycles": 15,
+   "worstAgentP95Ms": 303,
+   "medianAgentP95Ms": 278
+  },
+  "cpuMs": {
+   "engine": 985,
+   "agents": 2917
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 6477
+  },
+  "correct": true,
+  "check": {
+   "holds": 730,
+   "forwards": 730,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 184,
+  "acceptedPerSecond": 178,
+  "refusedPerSecond": 0,
+  "latePerSecond": 6,
+  "missedPerSecond": 67,
+  "counts": {
+   "started": 734,
+   "accepted": 710,
+   "acceptedLate": 24,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 266
+  },
+  "acceptedMs": {
+   "p50": 181,
+   "p95": 297,
+   "p99": 330,
+   "max": 346
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 80,
+   "p99": 142
+  },
+  "drainMsMax": 66,
+  "loopMs": {
+   "p99": 76.9,
+   "max": 105
+  },
+  "streamLateMs": {
+   "p99": 99.1,
+   "max": 99.1
+  },
+  "pingMs": {
+   "p50": 19.91,
+   "p99": 84.5,
+   "max": 84.5
+  },
+  "stop": {
+   "p50": 61.32,
+   "max": 76.7,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 102.8,
+   "max": 102.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 40,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 734,
+   "shared": 58,
+   "duplicateAdmits": 34,
+   "duplicateReceipts": 33,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 73,
+   "maxWaitMs": 100.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 14,
+   "medianCycles": 15,
+   "worstAgentP95Ms": 346,
+   "medianAgentP95Ms": 303
+  },
+  "cpuMs": {
+   "engine": 782,
+   "agents": 3203
+  },
+  "rssMb": {
+   "engine": 170,
+   "agents": 6479
+  },
+  "correct": true,
+  "check": {
+   "holds": 734,
+   "forwards": 734,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 57,
+  "acceptedPerSecond": 39,
+  "refusedPerSecond": 13,
+  "latePerSecond": 5,
+  "missedPerSecond": 444,
+  "counts": {
+   "started": 226,
+   "accepted": 155,
+   "acceptedLate": 11,
+   "refused": 52,
+   "refusedLate": 8,
+   "missed": 1774
+  },
+  "acceptedMs": {
+   "p50": 247,
+   "p95": 2253,
+   "p99": 2357,
+   "max": 2366
+  },
+  "refusedMs": {
+   "p50": 2261,
+   "p95": 2369,
+   "p99": 2395,
+   "max": 2395
+  },
+  "settleMs": {
+   "p50": 173,
+   "p99": 3380
+  },
+  "drainMsMax": 4137,
+  "loopMs": {
+   "p99": 268.3,
+   "max": 1739.6
+  },
+  "streamLateMs": {
+   "p99": 1727.6,
+   "max": 1727.6
+  },
+  "pingMs": {
+   "p50": 0.61,
+   "p99": 1711.06,
+   "max": 1711.1
+  },
+  "stop": {
+   "p50": 1855.11,
+   "max": 1855.1,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1732,
+   "max": 1732,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 60
+  },
+  "mix": {
+   "requests": 226,
+   "shared": 17,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 2,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 311,
+   "maxWaitMs": 2258.7,
+   "busyErrors": 98
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2366,
+   "medianAgentP95Ms": 659
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 2198
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 12890
+  },
+  "correct": true,
+  "check": {
+   "holds": 166,
+   "forwards": 166,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 195,
+  "acceptedPerSecond": 187,
+  "refusedPerSecond": 0,
+  "latePerSecond": 8,
+  "missedPerSecond": 306,
+  "counts": {
+   "started": 778,
+   "accepted": 747,
+   "acceptedLate": 31,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 1222
+  },
+  "acceptedMs": {
+   "p50": 280,
+   "p95": 400,
+   "p99": 432,
+   "max": 454
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 167,
+   "p99": 253
+  },
+  "drainMsMax": 191,
+  "loopMs": {
+   "p99": 202,
+   "max": 202
+  },
+  "streamLateMs": {
+   "p99": 182,
+   "max": 182
+  },
+  "pingMs": {
+   "p50": 159.8,
+   "p99": 250.77,
+   "max": 250.8
+  },
+  "stop": {
+   "p50": 160.99,
+   "max": 170.1,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5,
+   "max": 5,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 778,
+   "shared": 76,
+   "duplicateAdmits": 36,
+   "duplicateReceipts": 30,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 454,
+   "medianAgentP95Ms": 373
+  },
+  "cpuMs": {
+   "engine": 921,
+   "agents": 4234
+  },
+  "rssMb": {
+   "engine": 145,
+   "agents": 12845
+  },
+  "correct": true,
+  "check": {
+   "holds": 778,
+   "forwards": 778,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 196,
+  "acceptedPerSecond": 192,
+  "refusedPerSecond": 0,
+  "latePerSecond": 4,
+  "missedPerSecond": 304,
+  "counts": {
+   "started": 783,
+   "accepted": 766,
+   "acceptedLate": 17,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 1217
+  },
+  "acceptedMs": {
+   "p50": 294,
+   "p95": 415,
+   "p99": 457,
+   "max": 507
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 193,
+   "p99": 253
+  },
+  "drainMsMax": 92,
+  "loopMs": {
+   "p99": 190.3,
+   "max": 197.1
+  },
+  "streamLateMs": {
+   "p99": 193.1,
+   "max": 193.1
+  },
+  "pingMs": {
+   "p50": 38.97,
+   "p99": 178.95,
+   "max": 178.9
+  },
+  "stop": {
+   "p50": 214.45,
+   "max": 249.7,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 193,
+   "max": 193,
+   "busy": 0
+  },
+  "queue": {
+   "max": 93,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 783,
+   "shared": 76,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 30,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 41,
+   "maxWaitMs": 190.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 507,
+   "medianAgentP95Ms": 405
+  },
+  "cpuMs": {
+   "engine": 1000,
+   "agents": 5035
+  },
+  "rssMb": {
+   "engine": 173,
+   "agents": 12839
+  },
+  "correct": true,
+  "check": {
+   "holds": 783,
+   "forwards": 783,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 26,
+   "p95": 31,
+   "p99": 31,
+   "max": 31
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 6
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.2,
+   "max": 18.2
+  },
+  "streamLateMs": {
+   "p99": 15.1,
+   "max": 29.4
+  },
+  "pingMs": {
+   "p50": 0.42,
+   "p99": 4.45,
+   "max": 6
+  },
+  "stop": {
+   "p50": 0.14,
+   "max": 15,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 17.9,
+   "max": 17.9,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 31,
+   "medianAgentP95Ms": 31
+  },
+  "cpuMs": {
+   "engine": 16,
+   "agents": 16
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 25,
+   "p95": 51,
+   "p99": 51,
+   "max": 51
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 7
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16,
+   "max": 16.3
+  },
+  "streamLateMs": {
+   "p99": 14.7,
+   "max": 15.7
+  },
+  "pingMs": {
+   "p50": 0.51,
+   "p99": 5.6,
+   "max": 6.1
+  },
+  "stop": {
+   "p50": 0.45,
+   "max": 3,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6,
+   "max": 6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 51,
+   "medianAgentP95Ms": 51
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 32
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 129
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 5,
+  "startedPerSecond": 5,
+  "acceptedPerSecond": 5,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 20,
+   "accepted": 20,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 31,
+   "p95": 46,
+   "p99": 46,
+   "max": 46
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 7
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16,
+   "max": 17.1
+  },
+  "streamLateMs": {
+   "p99": 15.4,
+   "max": 17.3
+  },
+  "pingMs": {
+   "p50": 0.42,
+   "p99": 3.31,
+   "max": 3.8
+  },
+  "stop": {
+   "p50": 0.69,
+   "max": 3.8,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 14.7,
+   "max": 14.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 5,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 20,
+   "shared": 0,
+   "duplicateAdmits": 0,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 1,
+   "maxWaitMs": 12.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 46,
+   "medianAgentP95Ms": 46
+  },
+  "cpuMs": {
+   "engine": 234,
+   "agents": 63
+  },
+  "rssMb": {
+   "engine": 155,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 69,
+   "p95": 121,
+   "p99": 121,
+   "max": 121
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 33
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.1,
+   "max": 18.9
+  },
+  "streamLateMs": {
+   "p99": 18.7,
+   "max": 29.1
+  },
+  "pingMs": {
+   "p50": 0.42,
+   "p99": 5.54,
+   "max": 8
+  },
+  "stop": {
+   "p50": 0.14,
+   "max": 15.7,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 18.3,
+   "max": 18.3,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 25,
+   "maxWaitMs": 78.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 121,
+   "medianAgentP95Ms": 89
+  },
+  "cpuMs": {
+   "engine": 141,
+   "agents": 282
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 650
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 47,
+   "p95": 96,
+   "p99": 104,
+   "max": 104
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 6,
+   "p99": 16
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 18.5,
+   "max": 72
+  },
+  "streamLateMs": {
+   "p99": 49,
+   "max": 56.9
+  },
+  "pingMs": {
+   "p50": 0.45,
+   "p99": 20.57,
+   "max": 61.2
+  },
+  "stop": {
+   "p50": 0.49,
+   "max": 70.9,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6.4,
+   "max": 6.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 104,
+   "medianAgentP95Ms": 93
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 344
+  },
+  "rssMb": {
+   "engine": 137,
+   "agents": 649
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 25,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 71,
+   "p95": 107,
+   "p99": 108,
+   "max": 108
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 10,
+   "p99": 37
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 17.9,
+   "max": 62.7
+  },
+  "streamLateMs": {
+   "p99": 48.4,
+   "max": 61.2
+  },
+  "pingMs": {
+   "p50": 0.43,
+   "p99": 50.57,
+   "max": 51.2
+  },
+  "stop": {
+   "p50": 0.6,
+   "max": 3.2,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 60.8,
+   "max": 60.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 26,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 10,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 10,
+   "maxWaitMs": 58.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 108,
+   "medianAgentP95Ms": 107
+  },
+  "cpuMs": {
+   "engine": 124,
+   "agents": 78
+  },
+  "rssMb": {
+   "engine": 161,
+   "agents": 648
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 50,
+  "acceptedPerSecond": 50,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 200,
+   "accepted": 200,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 121,
+   "p95": 477,
+   "p99": 583,
+   "max": 583
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 79
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 19.5,
+   "max": 35
+  },
+  "streamLateMs": {
+   "p99": 29.8,
+   "max": 33.2
+  },
+  "pingMs": {
+   "p50": 0.44,
+   "p99": 33.62,
+   "max": 35
+  },
+  "stop": {
+   "p50": 0.12,
+   "max": 31.1,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 34.5,
+   "max": 34.5,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 200,
+   "shared": 18,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 10,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 65,
+   "maxWaitMs": 541.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 583,
+   "medianAgentP95Ms": 336
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 202
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 1302
+  },
+  "correct": true,
+  "check": {
+   "holds": 200,
+   "forwards": 200,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 50,
+  "acceptedPerSecond": 50,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 200,
+   "accepted": 200,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 79,
+   "p95": 139,
+   "p99": 157,
+   "max": 160
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 12,
+   "p99": 23
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 67,
+   "max": 128.5
+  },
+  "streamLateMs": {
+   "p99": 106.1,
+   "max": 120.6
+  },
+  "pingMs": {
+   "p50": 0.4,
+   "p99": 112.17,
+   "max": 115.4
+  },
+  "stop": {
+   "p50": 0.38,
+   "max": 10,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 8.1,
+   "max": 8.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 200,
+   "shared": 18,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 10,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 160,
+   "medianAgentP95Ms": 144
+  },
+  "cpuMs": {
+   "engine": 376,
+   "agents": 392
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 200,
+   "forwards": 200,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 50,
+  "startedPerSecond": 50,
+  "acceptedPerSecond": 50,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 200,
+   "accepted": 200,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 146,
+   "p95": 170,
+   "p99": 170,
+   "max": 170
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 22,
+   "p99": 56
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 31.7,
+   "max": 141.3
+  },
+  "streamLateMs": {
+   "p99": 139.4,
+   "max": 141.5
+  },
+  "pingMs": {
+   "p50": 0.46,
+   "p99": 113.41,
+   "max": 114.6
+  },
+  "stop": {
+   "p50": 0.63,
+   "max": 4.2,
+   "recorded": 12,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 139.9,
+   "max": 139.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 50,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 200,
+   "shared": 18,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 10,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 19,
+   "maxWaitMs": 137.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 170,
+   "medianAgentP95Ms": 170
+  },
+  "cpuMs": {
+   "engine": 282,
+   "agents": 547
+  },
+  "rssMb": {
+   "engine": 169,
+   "agents": 1298
+  },
+  "correct": true,
+  "check": {
+   "holds": 200,
+   "forwards": 200,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 95,
+  "acceptedPerSecond": 95,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 5,
+  "counts": {
+   "started": 381,
+   "accepted": 380,
+   "acceptedLate": 1,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 19
+  },
+  "acceptedMs": {
+   "p50": 451,
+   "p95": 1777,
+   "p99": 2006,
+   "max": 2006
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 142
+  },
+  "drainMsMax": 17,
+  "loopMs": {
+   "p99": 50.7,
+   "max": 156.1
+  },
+  "streamLateMs": {
+   "p99": 73.7,
+   "max": 154.4
+  },
+  "pingMs": {
+   "p50": 0.46,
+   "p99": 125.88,
+   "max": 125.9
+  },
+  "stop": {
+   "p50": 30.38,
+   "max": 331.6,
+   "recorded": 10,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 140.8,
+   "max": 140.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 381,
+   "shared": 26,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 13,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 139,
+   "maxWaitMs": 1973.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 2006,
+   "medianAgentP95Ms": 1342
+  },
+  "cpuMs": {
+   "engine": 46,
+   "agents": 545
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2601
+  },
+  "correct": true,
+  "check": {
+   "holds": 381,
+   "forwards": 381,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 400,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 138,
+   "p95": 266,
+   "p99": 312,
+   "max": 323
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 28,
+   "p99": 55
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 98,
+   "max": 243
+  },
+  "streamLateMs": {
+   "p99": 212.9,
+   "max": 228.2
+  },
+  "pingMs": {
+   "p50": 0.45,
+   "p99": 227.43,
+   "max": 227.4
+  },
+  "stop": {
+   "p50": 0.54,
+   "max": 20.1,
+   "recorded": 9,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6.1,
+   "max": 6.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 323,
+   "medianAgentP95Ms": 286
+  },
+  "cpuMs": {
+   "engine": 453,
+   "agents": 952
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 400,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 235,
+   "p95": 276,
+   "p99": 276,
+   "max": 277
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 47,
+   "p99": 101
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 59.8,
+   "max": 201.6
+  },
+  "streamLateMs": {
+   "p99": 174.5,
+   "max": 187.4
+  },
+  "pingMs": {
+   "p50": 0.67,
+   "p99": 179.95,
+   "max": 180
+  },
+  "stop": {
+   "p50": 2.66,
+   "max": 206.7,
+   "recorded": 10,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 197,
+   "max": 197,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 29,
+   "maxWaitMs": 194.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 277,
+   "medianAgentP95Ms": 275
+  },
+  "cpuMs": {
+   "engine": 485,
+   "agents": 1451
+  },
+  "rssMb": {
+   "engine": 168,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 140,
+  "acceptedPerSecond": 127,
+  "refusedPerSecond": 5,
+  "latePerSecond": 9,
+  "missedPerSecond": 110,
+  "counts": {
+   "started": 560,
+   "accepted": 506,
+   "acceptedLate": 18,
+   "refused": 19,
+   "refusedLate": 17,
+   "missed": 440
+  },
+  "acceptedMs": {
+   "p50": 673,
+   "p95": 2810,
+   "p99": 3993,
+   "max": 4313
+  },
+  "refusedMs": {
+   "p50": 2471,
+   "p95": 4495,
+   "p99": 4495,
+   "max": 4495
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 1526
+  },
+  "drainMsMax": 151,
+  "loopMs": {
+   "p99": 95.2,
+   "max": 171.6
+  },
+  "streamLateMs": {
+   "p99": 150,
+   "max": 164.4
+  },
+  "pingMs": {
+   "p50": 0.48,
+   "p99": 95.52,
+   "max": 95.5
+  },
+  "stop": {
+   "p50": 2.61,
+   "max": 984.8,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 170.6,
+   "max": 170.6,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 36
+  },
+  "mix": {
+   "requests": 560,
+   "shared": 44,
+   "duplicateAdmits": 23,
+   "duplicateReceipts": 26,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 241,
+   "maxWaitMs": 2248.4,
+   "busyErrors": 37
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 4313,
+   "medianAgentP95Ms": 2302
+  },
+  "cpuMs": {
+   "engine": 140,
+   "agents": 1051
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 6470
+  },
+  "correct": true,
+  "check": {
+   "holds": 524,
+   "forwards": 524,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 208,
+  "acceptedPerSecond": 203,
+  "refusedPerSecond": 0,
+  "latePerSecond": 5,
+  "missedPerSecond": 43,
+  "counts": {
+   "started": 830,
+   "accepted": 810,
+   "acceptedLate": 20,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 170
+  },
+  "acceptedMs": {
+   "p50": 592,
+   "p95": 1051,
+   "p99": 1148,
+   "max": 1176
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 171,
+   "p99": 237
+  },
+  "drainMsMax": 432,
+  "loopMs": {
+   "p99": 213,
+   "max": 213
+  },
+  "streamLateMs": {
+   "p99": 193,
+   "max": 193
+  },
+  "pingMs": {
+   "p50": 149.36,
+   "p99": 207.78,
+   "max": 207.8
+  },
+  "stop": {
+   "p50": 162.25,
+   "max": 190.2,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6,
+   "max": 6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 830,
+   "shared": 67,
+   "duplicateAdmits": 41,
+   "duplicateReceipts": 39,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 1176,
+   "medianAgentP95Ms": 979
+  },
+  "cpuMs": {
+   "engine": 1000,
+   "agents": 1980
+  },
+  "rssMb": {
+   "engine": 149,
+   "agents": 6481
+  },
+  "correct": true,
+  "check": {
+   "holds": 830,
+   "forwards": 830,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 250,
+  "startedPerSecond": 250,
+  "acceptedPerSecond": 131,
+  "refusedPerSecond": 119,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 1000,
+   "accepted": 525,
+   "acceptedLate": 0,
+   "refused": 475,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 315,
+   "p95": 387,
+   "p99": 388,
+   "max": 388
+  },
+  "refusedMs": {
+   "p50": 17,
+   "p95": 352,
+   "p99": 353,
+   "max": 353
+  },
+  "settleMs": {
+   "p50": 60,
+   "p99": 133
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 87,
+   "max": 338.7
+  },
+  "streamLateMs": {
+   "p99": 326.1,
+   "max": 326.1
+  },
+  "pingMs": {
+   "p50": 0.72,
+   "p99": 328.51,
+   "max": 328.5
+  },
+  "stop": {
+   "p50": 64.43,
+   "max": 297.7,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 324.6,
+   "max": 324.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 475,
+   "restarts": 0
+  },
+  "refused": {
+   "busy": 475
+  },
+  "mix": {
+   "requests": 1000,
+   "shared": 91,
+   "duplicateAdmits": 28,
+   "duplicateReceipts": 28,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 36,
+   "maxWaitMs": 322.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 388,
+   "medianAgentP95Ms": 385
+  },
+  "cpuMs": {
+   "engine": 500,
+   "agents": 1638
+  },
+  "rssMb": {
+   "engine": 190,
+   "agents": 6463
+  },
+  "correct": true,
+  "check": {
+   "holds": 525,
+   "forwards": 525,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 161,
+  "acceptedPerSecond": 125,
+  "refusedPerSecond": 7,
+  "latePerSecond": 30,
+  "missedPerSecond": 339,
+  "counts": {
+   "started": 643,
+   "accepted": 499,
+   "acceptedLate": 18,
+   "refused": 26,
+   "refusedLate": 100,
+   "missed": 1357
+  },
+  "acceptedMs": {
+   "p50": 780,
+   "p95": 3535,
+   "p99": 4037,
+   "max": 4556
+  },
+  "refusedMs": {
+   "p50": 4549,
+   "p95": 4555,
+   "p99": 4556,
+   "max": 4556
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 2304
+  },
+  "drainMsMax": 214,
+  "loopMs": {
+   "p99": 92.1,
+   "max": 113.1
+  },
+  "streamLateMs": {
+   "p99": 101.7,
+   "max": 107.3
+  },
+  "pingMs": {
+   "p50": 0.46,
+   "p99": 106.17,
+   "max": 106.2
+  },
+  "stop": {
+   "p50": 2.57,
+   "max": 437.3,
+   "recorded": 9,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 112.4,
+   "max": 112.4,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 126
+  },
+  "mix": {
+   "requests": 643,
+   "shared": 54,
+   "duplicateAdmits": 24,
+   "duplicateReceipts": 20,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 233,
+   "maxWaitMs": 2266.2,
+   "busyErrors": 133
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 4556,
+   "medianAgentP95Ms": 923
+  },
+  "cpuMs": {
+   "engine": 141,
+   "agents": 2348
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 12897
+  },
+  "correct": true,
+  "check": {
+   "holds": 517,
+   "forwards": 517,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 260,
+  "acceptedPerSecond": 198,
+  "refusedPerSecond": 54,
+  "latePerSecond": 8,
+  "missedPerSecond": 240,
+  "counts": {
+   "started": 1040,
+   "accepted": 793,
+   "acceptedLate": 30,
+   "refused": 217,
+   "refusedLate": 0,
+   "missed": 960
+  },
+  "acceptedMs": {
+   "p50": 1068,
+   "p95": 1752,
+   "p99": 2035,
+   "max": 2056
+  },
+  "refusedMs": {
+   "p50": 60,
+   "p95": 62,
+   "p99": 66,
+   "max": 66
+  },
+  "settleMs": {
+   "p50": 256,
+   "p99": 420
+  },
+  "drainMsMax": 932,
+  "loopMs": {
+   "p99": 768.1,
+   "max": 768.1
+  },
+  "streamLateMs": {
+   "p99": 756.7,
+   "max": 756.7
+  },
+  "pingMs": {
+   "p50": 218.27,
+   "p99": 795,
+   "max": 795
+  },
+  "stop": {
+   "p50": 331.46,
+   "max": 331.5,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 4,
+   "max": 4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {
+   "connection": 217
+  },
+  "mix": {
+   "requests": 1040,
+   "shared": 94,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 31,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2056,
+   "medianAgentP95Ms": 1637
+  },
+  "cpuMs": {
+   "engine": 843,
+   "agents": 2693
+  },
+  "rssMb": {
+   "engine": 150,
+   "agents": 12852
+  },
+  "correct": true,
+  "check": {
+   "holds": 823,
+   "forwards": 823,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 304,
+  "acceptedPerSecond": 202,
+  "refusedPerSecond": 83,
+  "latePerSecond": 19,
+  "missedPerSecond": 196,
+  "counts": {
+   "started": 1215,
+   "accepted": 807,
+   "acceptedLate": 77,
+   "refused": 331,
+   "refusedLate": 0,
+   "missed": 785
+  },
+  "acceptedMs": {
+   "p50": 674,
+   "p95": 1388,
+   "p99": 1389,
+   "max": 1389
+  },
+  "refusedMs": {
+   "p50": 65,
+   "p95": 711,
+   "p99": 712,
+   "max": 712
+  },
+  "settleMs": {
+   "p50": 312,
+   "p99": 673
+  },
+  "drainMsMax": 375,
+  "loopMs": {
+   "p99": 319,
+   "max": 330
+  },
+  "streamLateMs": {
+   "p99": 325.7,
+   "max": 325.7
+  },
+  "pingMs": {
+   "p50": 99.9,
+   "p99": 437.62,
+   "max": 437.6
+  },
+  "stop": {
+   "p50": 349.29,
+   "max": 349.3,
+   "recorded": 2,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 321.4,
+   "max": 321.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 244,
+   "restarts": 0
+  },
+  "refused": {
+   "connection": 162,
+   "busy": 169
+  },
+  "mix": {
+   "requests": 1215,
+   "shared": 115,
+   "duplicateAdmits": 46,
+   "duplicateReceipts": 37,
+   "duplicateRetryable": 5
+  },
+  "contention": {
+   "waitsOver1ms": 29,
+   "maxWaitMs": 318.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 1389,
+   "medianAgentP95Ms": 1048
+  },
+  "cpuMs": {
+   "engine": 767,
+   "agents": 2903
+  },
+  "rssMb": {
+   "engine": 180,
+   "agents": 12868
+  },
+  "correct": true,
+  "check": {
+   "holds": 884,
+   "forwards": 884,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 227,
+  "acceptedPerSecond": 227,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 909,
+   "accepted": 908,
+   "acceptedLate": 1,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 3,
+   "p99": 5,
+   "max": 18
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 5
+  },
+  "drainMsMax": 3,
+  "loopMs": {
+   "p99": 2080.4,
+   "max": 2080.4
+  },
+  "streamLateMs": {
+   "p99": 2083.6,
+   "max": 2083.6
+  },
+  "pingMs": {
+   "p50": 37.8,
+   "p99": 2064.61,
+   "max": 2064.6
+  },
+  "stop": {
+   "p50": 59.05,
+   "max": 59,
+   "recorded": 1,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 2079.5,
+   "max": 2079.5,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "mix": {
+   "requests": 909,
+   "shared": 83,
+   "duplicateAdmits": 48,
+   "duplicateReceipts": 52,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 3,
+   "maxWaitMs": 46.4,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 909,
+   "medianCycles": 909,
+   "worstAgentP95Ms": 3,
+   "medianAgentP95Ms": 3
+  },
+  "cpuMs": {
+   "engine": 31,
+   "agents": 594
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 142
+  },
+  "correct": true,
+  "check": {
+   "holds": 909,
+   "forwards": 909,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 168,
+  "acceptedPerSecond": 167,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 670,
+   "accepted": 669,
+   "acceptedLate": 1,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 3,
+   "p95": 5,
+   "p99": 8,
+   "max": 503
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 6
+  },
+  "drainMsMax": 5,
+  "loopMs": {
+   "p99": 6.8,
+   "max": 502.5
+  },
+  "streamLateMs": {
+   "p99": 10.9,
+   "max": 485.1
+  },
+  "pingMs": {
+   "p50": 1.56,
+   "p99": 12.53,
+   "max": 494.9
+  },
+  "stop": {
+   "p50": 2.92,
+   "max": 8.3,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6.9,
+   "max": 6.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 670,
+   "shared": 65,
+   "duplicateAdmits": 34,
+   "duplicateReceipts": 39,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 670,
+   "medianCycles": 670,
+   "worstAgentP95Ms": 5,
+   "medianAgentP95Ms": 5
+  },
+  "cpuMs": {
+   "engine": 828,
+   "agents": 359
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 133
+  },
+  "correct": true,
+  "check": {
+   "holds": 670,
+   "forwards": 670,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 158,
+  "acceptedPerSecond": 158,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 631,
+   "accepted": 631,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 3,
+   "p95": 5,
+   "p99": 11,
+   "max": 21
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 14
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 7.8,
+   "max": 19.9
+  },
+  "streamLateMs": {
+   "p99": 13.5,
+   "max": 14
+  },
+  "pingMs": {
+   "p50": 0.34,
+   "p99": 18.52,
+   "max": 19.2
+  },
+  "stop": {
+   "p50": 1.26,
+   "max": 5.8,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 19,
+   "max": 19,
+   "busy": 0
+  },
+  "queue": {
+   "max": 2,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 631,
+   "shared": 64,
+   "duplicateAdmits": 32,
+   "duplicateReceipts": 36,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 18,
+   "maxWaitMs": 16,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 631,
+   "medianCycles": 631,
+   "worstAgentP95Ms": 5,
+   "medianAgentP95Ms": 5
+  },
+  "cpuMs": {
+   "engine": 781,
+   "agents": 375
+  },
+  "rssMb": {
+   "engine": 164,
+   "agents": 134
+  },
+  "correct": true,
+  "check": {
+   "holds": 631,
+   "forwards": 631,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 233,
+  "acceptedPerSecond": 232,
+  "refusedPerSecond": 1,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 933,
+   "accepted": 926,
+   "acceptedLate": 4,
+   "refused": 3,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 4,
+   "p99": 6,
+   "max": 1855
+  },
+  "refusedMs": {
+   "p50": 2269,
+   "p95": 2269,
+   "p99": 2269,
+   "max": 2269
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 5
+  },
+  "drainMsMax": 3,
+  "loopMs": {
+   "p99": 2081.4,
+   "max": 2081.4
+  },
+  "streamLateMs": {
+   "p99": 2061.7,
+   "max": 2061.7
+  },
+  "pingMs": {
+   "p50": 1792.88,
+   "p99": 1792.88,
+   "max": 1792.9
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2071.1,
+   "max": 2071.1,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 3
+  },
+  "mix": {
+   "requests": 933,
+   "shared": 88,
+   "duplicateAdmits": 44,
+   "duplicateReceipts": 54,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 12,
+   "maxWaitMs": 1851.7,
+   "busyErrors": 4
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 116,
+   "worstAgentP95Ms": 1855,
+   "medianAgentP95Ms": 4
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 393
+  },
+  "rssMb": {
+   "engine": 130,
+   "agents": 673
+  },
+  "correct": true,
+  "check": {
+   "holds": 930,
+   "forwards": 930,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 194,
+  "acceptedPerSecond": 193,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 775,
+   "accepted": 772,
+   "acceptedLate": 3,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 12,
+   "p95": 18,
+   "p99": 20,
+   "max": 23
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 12,
+   "p99": 22
+  },
+  "drainMsMax": 13,
+  "loopMs": {
+   "p99": 19,
+   "max": 22.1
+  },
+  "streamLateMs": {
+   "p99": 16,
+   "max": 18.1
+  },
+  "pingMs": {
+   "p50": 11.06,
+   "p99": 21.72,
+   "max": 21.7
+  },
+  "stop": {
+   "p50": 11.02,
+   "max": 17,
+   "recorded": 9,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 6,
+   "max": 6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 775,
+   "shared": 77,
+   "duplicateAdmits": 49,
+   "duplicateReceipts": 44,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 153,
+   "medianCycles": 154,
+   "worstAgentP95Ms": 18,
+   "medianAgentP95Ms": 18
+  },
+  "cpuMs": {
+   "engine": 781,
+   "agents": 672
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 649
+  },
+  "correct": true,
+  "check": {
+   "holds": 775,
+   "forwards": 775,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 173,
+  "acceptedPerSecond": 172,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 691,
+   "accepted": 687,
+   "acceptedLate": 4,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 11,
+   "p95": 30,
+   "p99": 34,
+   "max": 38
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 11,
+   "p99": 35
+  },
+  "drainMsMax": 9,
+  "loopMs": {
+   "p99": 24.3,
+   "max": 28
+  },
+  "streamLateMs": {
+   "p99": 23.5,
+   "max": 23.5
+  },
+  "pingMs": {
+   "p50": 0.61,
+   "p99": 19.32,
+   "max": 19.5
+  },
+  "stop": {
+   "p50": 11.81,
+   "max": 20.6,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 27.1,
+   "max": 27.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 6,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 691,
+   "shared": 64,
+   "duplicateAdmits": 45,
+   "duplicateReceipts": 41,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 79,
+   "maxWaitMs": 24.4,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 136,
+   "medianCycles": 138,
+   "worstAgentP95Ms": 32,
+   "medianAgentP95Ms": 29
+  },
+  "cpuMs": {
+   "engine": 735,
+   "agents": 1018
+  },
+  "rssMb": {
+   "engine": 167,
+   "agents": 650
+  },
+  "correct": true,
+  "check": {
+   "holds": 691,
+   "forwards": 691,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 233,
+  "acceptedPerSecond": 229,
+  "refusedPerSecond": 2,
+  "latePerSecond": 2,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 933,
+   "accepted": 915,
+   "acceptedLate": 6,
+   "refused": 9,
+   "refusedLate": 3,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 4,
+   "p99": 6,
+   "max": 2266
+  },
+  "refusedMs": {
+   "p50": 2257,
+   "p95": 2262,
+   "p99": 2262,
+   "max": 2262
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 5
+  },
+  "drainMsMax": 3,
+  "loopMs": {
+   "p99": 2258.6,
+   "max": 2258.6
+  },
+  "streamLateMs": {
+   "p99": 2269,
+   "max": 2269
+  },
+  "pingMs": {
+   "p50": 1722.64,
+   "p99": 2242.65,
+   "max": 2242.6
+  },
+  "stop": {
+   "p50": 2.73,
+   "max": 2.7,
+   "recorded": 1,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 2257.9,
+   "max": 2257.9,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 12
+  },
+  "mix": {
+   "requests": 933,
+   "shared": 71,
+   "duplicateAdmits": 50,
+   "duplicateReceipts": 42,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 7,
+   "maxWaitMs": 2261.8,
+   "busyErrors": 13
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2266,
+   "medianAgentP95Ms": 1862
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 484
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 1301
+  },
+  "correct": true,
+  "check": {
+   "holds": 921,
+   "forwards": 921,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 188,
+  "acceptedPerSecond": 187,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 752,
+   "accepted": 746,
+   "acceptedLate": 6,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 25,
+   "p95": 33,
+   "p99": 37,
+   "max": 46
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 25,
+   "p99": 37
+  },
+  "drainMsMax": 27,
+  "loopMs": {
+   "p99": 34,
+   "max": 36
+  },
+  "streamLateMs": {
+   "p99": 30,
+   "max": 32.1
+  },
+  "pingMs": {
+   "p50": 24.2,
+   "p99": 34.21,
+   "max": 34.2
+  },
+  "stop": {
+   "p50": 22.08,
+   "max": 34,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 4.9,
+   "max": 4.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 752,
+   "shared": 72,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 43,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 72,
+   "medianCycles": 75,
+   "worstAgentP95Ms": 34,
+   "medianAgentP95Ms": 33
+  },
+  "cpuMs": {
+   "engine": 766,
+   "agents": 654
+  },
+  "rssMb": {
+   "engine": 143,
+   "agents": 1298
+  },
+  "correct": true,
+  "check": {
+   "holds": 752,
+   "forwards": 752,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 166,
+  "acceptedPerSecond": 165,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 662,
+   "accepted": 660,
+   "acceptedLate": 2,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 31,
+   "p95": 51,
+   "p99": 58,
+   "max": 63
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 31,
+   "p99": 61
+  },
+  "drainMsMax": 7,
+  "loopMs": {
+   "p99": 36.8,
+   "max": 43.9
+  },
+  "streamLateMs": {
+   "p99": 42.1,
+   "max": 42.6
+  },
+  "pingMs": {
+   "p50": 18.57,
+   "p99": 36.41,
+   "max": 36.4
+  },
+  "stop": {
+   "p50": 17.41,
+   "max": 34.2,
+   "recorded": 9,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 42,
+   "max": 42,
+   "busy": 0
+  },
+  "queue": {
+   "max": 11,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 662,
+   "shared": 60,
+   "duplicateAdmits": 29,
+   "duplicateReceipts": 40,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 82,
+   "maxWaitMs": 39.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 64,
+   "medianCycles": 66,
+   "worstAgentP95Ms": 54,
+   "medianAgentP95Ms": 51
+  },
+  "cpuMs": {
+   "engine": 688,
+   "agents": 719
+  },
+  "rssMb": {
+   "engine": 182,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 662,
+   "forwards": 662,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 237,
+  "acceptedPerSecond": 228,
+  "refusedPerSecond": 4,
+  "latePerSecond": 5,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 947,
+   "accepted": 912,
+   "acceptedLate": 8,
+   "refused": 17,
+   "refusedLate": 10,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 4,
+   "p99": 679,
+   "max": 2277
+  },
+  "refusedMs": {
+   "p50": 2266,
+   "p95": 2272,
+   "p99": 2273,
+   "max": 2273
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 6
+  },
+  "drainMsMax": 3,
+  "loopMs": {
+   "p99": 2269.1,
+   "max": 2269.1
+  },
+  "streamLateMs": {
+   "p99": 2248.6,
+   "max": 2248.6
+  },
+  "pingMs": {
+   "p50": 671.49,
+   "p99": 1060.55,
+   "max": 1060.6
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2255.1,
+   "max": 2255.1,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 27
+  },
+  "mix": {
+   "requests": 947,
+   "shared": 92,
+   "duplicateAdmits": 65,
+   "duplicateReceipts": 48,
+   "duplicateRetryable": 1
+  },
+  "contention": {
+   "waitsOver1ms": 18,
+   "maxWaitMs": 2272,
+   "busyErrors": 30
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2277,
+   "medianAgentP95Ms": 4
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 751
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2596
+  },
+  "correct": true,
+  "check": {
+   "holds": 920,
+   "forwards": 920,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 188,
+  "acceptedPerSecond": 185,
+  "refusedPerSecond": 0,
+  "latePerSecond": 3,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 752,
+   "accepted": 741,
+   "acceptedLate": 11,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 51,
+   "p95": 60,
+   "p99": 65,
+   "max": 66
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 52,
+   "p99": 64
+  },
+  "drainMsMax": 43,
+  "loopMs": {
+   "p99": 62.2,
+   "max": 62.8
+  },
+  "streamLateMs": {
+   "p99": 42.8,
+   "max": 42.8
+  },
+  "pingMs": {
+   "p50": 51.25,
+   "p99": 64.83,
+   "max": 64.8
+  },
+  "stop": {
+   "p50": 51.37,
+   "max": 56.2,
+   "recorded": 5,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5,
+   "max": 5,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 752,
+   "shared": 64,
+   "duplicateAdmits": 42,
+   "duplicateReceipts": 31,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 36,
+   "medianCycles": 38,
+   "worstAgentP95Ms": 66,
+   "medianAgentP95Ms": 61
+  },
+  "cpuMs": {
+   "engine": 921,
+   "agents": 1190
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 752,
+   "forwards": 752,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 183,
+  "acceptedPerSecond": 182,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 730,
+   "accepted": 726,
+   "acceptedLate": 4,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 54,
+   "p95": 92,
+   "p99": 108,
+   "max": 110
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 59,
+   "p99": 107
+  },
+  "drainMsMax": 52,
+  "loopMs": {
+   "p99": 57.9,
+   "max": 60
+  },
+  "streamLateMs": {
+   "p99": 49.7,
+   "max": 50
+  },
+  "pingMs": {
+   "p50": 34.16,
+   "p99": 53.07,
+   "max": 53.1
+  },
+  "stop": {
+   "p50": 64.29,
+   "max": 81.6,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 59.6,
+   "max": 59.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 730,
+   "shared": 62,
+   "duplicateAdmits": 41,
+   "duplicateReceipts": 30,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 63,
+   "maxWaitMs": 57.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 35,
+   "medianCycles": 36,
+   "worstAgentP95Ms": 107,
+   "medianAgentP95Ms": 92
+  },
+  "cpuMs": {
+   "engine": 875,
+   "agents": 1278
+  },
+  "rssMb": {
+   "engine": 168,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 730,
+   "forwards": 730,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 251,
+  "acceptedPerSecond": 229,
+  "refusedPerSecond": 11,
+  "latePerSecond": 11,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 1002,
+   "accepted": 916,
+   "acceptedLate": 11,
+   "refused": 44,
+   "refusedLate": 31,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 5,
+   "p99": 1638,
+   "max": 2256
+  },
+  "refusedMs": {
+   "p50": 2255,
+   "p95": 2257,
+   "p99": 2257,
+   "max": 2257
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 217
+  },
+  "drainMsMax": 4,
+  "loopMs": {
+   "p99": 2252.3,
+   "max": 2252.3
+  },
+  "streamLateMs": {
+   "p99": 2251.6,
+   "max": 2251.6
+  },
+  "pingMs": {
+   "p50": 530.65,
+   "p99": 1296.37,
+   "max": 1296.4
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2250.7,
+   "max": 2250.7,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 75
+  },
+  "mix": {
+   "requests": 1002,
+   "shared": 90,
+   "duplicateAdmits": 44,
+   "duplicateReceipts": 37,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 32,
+   "maxWaitMs": 2252.7,
+   "busyErrors": 80
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2256,
+   "medianAgentP95Ms": 0
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 1409
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 6468
+  },
+  "correct": true,
+  "check": {
+   "holds": 927,
+   "forwards": 927,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 195,
+  "acceptedPerSecond": 188,
+  "refusedPerSecond": 0,
+  "latePerSecond": 7,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 780,
+   "accepted": 752,
+   "acceptedLate": 28,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 129,
+   "p95": 150,
+   "p99": 206,
+   "max": 230
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 126,
+   "p99": 150
+  },
+  "drainMsMax": 120,
+  "loopMs": {
+   "p99": 150.1,
+   "max": 150.1
+  },
+  "streamLateMs": {
+   "p99": 130,
+   "max": 130
+  },
+  "pingMs": {
+   "p50": 128.48,
+   "p99": 148.35,
+   "max": 148.3
+  },
+  "stop": {
+   "p50": 116.15,
+   "max": 126.8,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 5.8,
+   "max": 5.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 780,
+   "shared": 62,
+   "duplicateAdmits": 40,
+   "duplicateReceipts": 34,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 14,
+   "medianCycles": 16,
+   "worstAgentP95Ms": 230,
+   "medianAgentP95Ms": 150
+  },
+  "cpuMs": {
+   "engine": 938,
+   "agents": 1856
+  },
+  "rssMb": {
+   "engine": 143,
+   "agents": 6470
+  },
+  "correct": true,
+  "check": {
+   "holds": 780,
+   "forwards": 780,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 191,
+  "acceptedPerSecond": 185,
+  "refusedPerSecond": 0,
+  "latePerSecond": 6,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 762,
+   "accepted": 740,
+   "acceptedLate": 22,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 155,
+   "p95": 188,
+   "p99": 215,
+   "max": 234
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 155,
+   "p99": 234
+  },
+  "drainMsMax": 75,
+  "loopMs": {
+   "p99": 135.1,
+   "max": 138.7
+  },
+  "streamLateMs": {
+   "p99": 131.5,
+   "max": 131.5
+  },
+  "pingMs": {
+   "p50": 0.64,
+   "p99": 131.25,
+   "max": 131.3
+  },
+  "stop": {
+   "p50": 173.76,
+   "max": 183.3,
+   "recorded": 5,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 134.9,
+   "max": 134.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 51,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 762,
+   "shared": 60,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 33,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 44,
+   "maxWaitMs": 132.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 14,
+   "medianCycles": 15,
+   "worstAgentP95Ms": 234,
+   "medianAgentP95Ms": 190
+  },
+  "cpuMs": {
+   "engine": 656,
+   "agents": 1748
+  },
+  "rssMb": {
+   "engine": 188,
+   "agents": 6468
+  },
+  "correct": true,
+  "check": {
+   "holds": 762,
+   "forwards": 762,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 275,
+  "acceptedPerSecond": 226,
+  "refusedPerSecond": 24,
+  "latePerSecond": 25,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 1098,
+   "accepted": 904,
+   "acceptedLate": 9,
+   "refused": 96,
+   "refusedLate": 89,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 2,
+   "p95": 4,
+   "p99": 555,
+   "max": 2271
+  },
+  "refusedMs": {
+   "p50": 2262,
+   "p95": 2265,
+   "p99": 2265,
+   "max": 2268
+  },
+  "settleMs": {
+   "p50": 2,
+   "p99": 6
+  },
+  "drainMsMax": 3,
+  "loopMs": {
+   "p99": 2283.8,
+   "max": 2283.8
+  },
+  "streamLateMs": {
+   "p99": 2263.3,
+   "max": 2263.3
+  },
+  "pingMs": {
+   "p50": 48.87,
+   "p99": 1608.85,
+   "max": 1608.8
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2282.8,
+   "max": 2282.8,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 185
+  },
+  "mix": {
+   "requests": 1098,
+   "shared": 118,
+   "duplicateAdmits": 45,
+   "duplicateReceipts": 42,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 20,
+   "maxWaitMs": 2263.8,
+   "busyErrors": 188
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2264,
+   "medianAgentP95Ms": 0
+  },
+  "cpuMs": {
+   "engine": 31,
+   "agents": 1217
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 12867
+  },
+  "correct": true,
+  "check": {
+   "holds": 913,
+   "forwards": 913,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 205,
+  "acceptedPerSecond": 193,
+  "refusedPerSecond": 0,
+  "latePerSecond": 11,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 818,
+   "accepted": 773,
+   "acceptedLate": 45,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 252,
+   "p95": 434,
+   "p99": 731,
+   "max": 752
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 249,
+   "p99": 288
+  },
+  "drainMsMax": 237,
+  "loopMs": {
+   "p99": 280.5,
+   "max": 280.5
+  },
+  "streamLateMs": {
+   "p99": 260.3,
+   "max": 260.3
+  },
+  "pingMs": {
+   "p50": 253.08,
+   "p99": 275.6,
+   "max": 275.6
+  },
+  "stop": {
+   "p50": 235.23,
+   "max": 235.2,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 3,
+   "max": 3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 818,
+   "shared": 78,
+   "duplicateAdmits": 36,
+   "duplicateReceipts": 32,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 752,
+   "medianAgentP95Ms": 281
+  },
+  "cpuMs": {
+   "engine": 750,
+   "agents": 2173
+  },
+  "rssMb": {
+   "engine": 144,
+   "agents": 12814
+  },
+  "correct": true,
+  "check": {
+   "holds": 818,
+   "forwards": 818,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 209,
+  "acceptedPerSecond": 194,
+  "refusedPerSecond": 0,
+  "latePerSecond": 15,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 834,
+   "accepted": 774,
+   "acceptedLate": 60,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 288,
+   "p95": 333,
+   "p99": 357,
+   "max": 359
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 301,
+   "p99": 357
+  },
+  "drainMsMax": 164,
+  "loopMs": {
+   "p99": 257,
+   "max": 263.1
+  },
+  "streamLateMs": {
+   "p99": 255.6,
+   "max": 255.6
+  },
+  "pingMs": {
+   "p50": 1.03,
+   "p99": 259.5,
+   "max": 259.5
+  },
+  "stop": {
+   "p50": 309.46,
+   "max": 356.7,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 260.9,
+   "max": 260.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 834,
+   "shared": 78,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 32,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 20,
+   "maxWaitMs": 258.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 359,
+   "medianAgentP95Ms": 331
+  },
+  "cpuMs": {
+   "engine": 640,
+   "agents": 2249
+  },
+  "rssMb": {
+   "engine": 176,
+   "agents": 12825
+  },
+  "correct": true,
+  "check": {
+   "holds": 834,
+   "forwards": 834,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 16,
+  "acceptedPerSecond": 16,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 84,
+  "counts": {
+   "started": 64,
+   "accepted": 63,
+   "acceptedLate": 0,
+   "refused": 1,
+   "refusedLate": 0,
+   "missed": 336
+  },
+  "acceptedMs": {
+   "p50": 208,
+   "p95": 1537,
+   "p99": 1993,
+   "max": 1993
+  },
+  "refusedMs": {
+   "p50": 2266,
+   "p95": 2266,
+   "p99": 2266,
+   "max": 2266
+  },
+  "settleMs": {
+   "p50": 284,
+   "p99": 2287
+  },
+  "drainMsMax": 885,
+  "loopMs": {
+   "p99": 1652.6,
+   "max": 1652.6
+  },
+  "streamLateMs": {
+   "p99": 1631.6,
+   "max": 1631.6
+  },
+  "pingMs": {
+   "p50": 18.59,
+   "p99": 1624.13,
+   "max": 1624.1
+  },
+  "stop": {
+   "p50": 12.41,
+   "max": 12.4,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1650.4,
+   "max": 1650.4,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 1
+  },
+  "mix": {
+   "requests": 64,
+   "shared": 3,
+   "duplicateAdmits": 2,
+   "duplicateReceipts": 2,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 114,
+   "maxWaitMs": 2267.8,
+   "busyErrors": 1
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 1993,
+   "medianAgentP95Ms": 689
+  },
+  "cpuMs": {
+   "engine": 15,
+   "agents": 139
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2586
+  },
+  "correct": true,
+  "check": {
+   "holds": 63,
+   "forwards": 63,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 32,
+  "acceptedPerSecond": 30,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 68,
+  "counts": {
+   "started": 127,
+   "accepted": 118,
+   "acceptedLate": 9,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 273
+  },
+  "acceptedMs": {
+   "p50": 336,
+   "p95": 449,
+   "p99": 491,
+   "max": 497
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 221,
+   "p99": 307
+  },
+  "drainMsMax": 249,
+  "loopMs": {
+   "p99": 262.3,
+   "max": 262.3
+  },
+  "streamLateMs": {
+   "p99": 242.2,
+   "max": 242.2
+  },
+  "pingMs": {
+   "p50": 204.52,
+   "p99": 295.09,
+   "max": 295.1
+  },
+  "stop": {
+   "p50": 152.6,
+   "max": 152.6,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 16.9,
+   "max": 16.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 127,
+   "shared": 11,
+   "duplicateAdmits": 10,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 6,
+   "worstAgentP95Ms": 497,
+   "medianAgentP95Ms": 424
+  },
+  "cpuMs": {
+   "engine": 266,
+   "agents": 467
+  },
+  "rssMb": {
+   "engine": 137,
+   "agents": 2567
+  },
+  "correct": true,
+  "check": {
+   "holds": 127,
+   "forwards": 127,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 24,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 76,
+  "counts": {
+   "started": 98,
+   "accepted": 97,
+   "acceptedLate": 1,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 302
+  },
+  "acceptedMs": {
+   "p50": 483,
+   "p95": 703,
+   "p99": 728,
+   "max": 728
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 344,
+   "p99": 531
+  },
+  "drainMsMax": 295,
+  "loopMs": {
+   "p99": 348.9,
+   "max": 354.9
+  },
+  "streamLateMs": {
+   "p99": 355,
+   "max": 355
+  },
+  "pingMs": {
+   "p50": 51.09,
+   "p99": 347.61,
+   "max": 347.6
+  },
+  "stop": {
+   "p50": 77.83,
+   "max": 197.9,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 347.2,
+   "max": 347.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 98,
+   "shared": 7,
+   "duplicateAdmits": 5,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 29,
+   "maxWaitMs": 328.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 728,
+   "medianAgentP95Ms": 637
+  },
+  "cpuMs": {
+   "engine": 219,
+   "agents": 788
+  },
+  "rssMb": {
+   "engine": 160,
+   "agents": 2565
+  },
+  "correct": true,
+  "check": {
+   "holds": 98,
+   "forwards": 98,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 398,
+   "acceptedLate": 2,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 29,
+   "p95": 48,
+   "p99": 56,
+   "max": 64
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 18,
+   "p99": 21
+  },
+  "drainMsMax": 19,
+  "loopMs": {
+   "p99": 33.1,
+   "max": 34.4
+  },
+  "streamLateMs": {
+   "p99": 32.7,
+   "max": 32.7
+  },
+  "pingMs": {
+   "p50": 3.12,
+   "p99": 20.74,
+   "max": 21.4
+  },
+  "stop": {
+   "p50": 45.45,
+   "max": 47.9,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 20.7,
+   "max": 20.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 9,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 20,
+   "worstAgentP95Ms": 64,
+   "medianAgentP95Ms": 49
+  },
+  "cpuMs": {
+   "engine": 359,
+   "agents": 1077
+  },
+  "rssMb": {
+   "engine": 140,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 72,
+  "acceptedPerSecond": 69,
+  "refusedPerSecond": 0,
+  "latePerSecond": 3,
+  "missedPerSecond": 29,
+  "counts": {
+   "started": 286,
+   "accepted": 275,
+   "acceptedLate": 11,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 114
+  },
+  "acceptedMs": {
+   "p50": 199,
+   "p95": 304,
+   "p99": 342,
+   "max": 362
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 66,
+   "p99": 129
+  },
+  "drainMsMax": 83,
+  "loopMs": {
+   "p99": 64,
+   "max": 65.1
+  },
+  "streamLateMs": {
+   "p99": 58.7,
+   "max": 58.7
+  },
+  "pingMs": {
+   "p50": 33.76,
+   "p99": 48.88,
+   "max": 48.9
+  },
+  "stop": {
+   "p50": 78.5,
+   "max": 172.2,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 63.6,
+   "max": 63.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 20,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 286,
+   "shared": 20,
+   "duplicateAdmits": 21,
+   "duplicateReceipts": 12,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 71,
+   "maxWaitMs": 45,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 13,
+   "medianCycles": 14,
+   "worstAgentP95Ms": 362,
+   "medianAgentP95Ms": 309
+  },
+  "cpuMs": {
+   "engine": 157,
+   "agents": 1079
+  },
+  "rssMb": {
+   "engine": 173,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 286,
+   "forwards": 286,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 31,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 2,
+  "latePerSecond": 5,
+  "missedPerSecond": 69,
+  "counts": {
+   "started": 124,
+   "accepted": 99,
+   "acceptedLate": 3,
+   "refused": 6,
+   "refusedLate": 16,
+   "missed": 276
+  },
+  "acceptedMs": {
+   "p50": 1193,
+   "p95": 3656,
+   "p99": 4374,
+   "max": 4562
+  },
+  "refusedMs": {
+   "p50": 4543,
+   "p95": 4560,
+   "p99": 4562,
+   "max": 4562
+  },
+  "settleMs": {
+   "p50": 16,
+   "p99": 2402
+  },
+  "drainMsMax": 64,
+  "loopMs": {
+   "p99": 673.2,
+   "max": 998.8
+  },
+  "streamLateMs": {
+   "p99": 978.5,
+   "max": 978.5
+  },
+  "pingMs": {
+   "p50": 2.55,
+   "p99": 996.96,
+   "max": 997
+  },
+  "stop": {
+   "p50": 15.21,
+   "max": 275.3,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 996.4,
+   "max": 996.4,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 22
+  },
+  "mix": {
+   "requests": 124,
+   "shared": 8,
+   "duplicateAdmits": 7,
+   "duplicateReceipts": 2,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 47,
+   "maxWaitMs": 2267.7,
+   "busyErrors": 24
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 4562,
+   "medianAgentP95Ms": 2355
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 521
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2584
+  },
+  "correct": true,
+  "check": {
+   "holds": 102,
+   "forwards": 102,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 48,
+  "acceptedPerSecond": 35,
+  "refusedPerSecond": 0,
+  "latePerSecond": 13,
+  "missedPerSecond": 53,
+  "counts": {
+   "started": 190,
+   "accepted": 140,
+   "acceptedLate": 50,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 210
+  },
+  "acceptedMs": {
+   "p50": 1022,
+   "p95": 1699,
+   "p99": 1849,
+   "max": 1868
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 323,
+   "p99": 1185
+  },
+  "drainMsMax": 1440,
+  "loopMs": {
+   "p99": 881.3,
+   "max": 881.3
+  },
+  "streamLateMs": {
+   "p99": 861,
+   "max": 861
+  },
+  "pingMs": {
+   "p50": 372.82,
+   "p99": 1090.61,
+   "max": 1090.6
+  },
+  "stop": {
+   "p50": 199.35,
+   "max": 199.4,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 19.4,
+   "max": 19.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 190,
+   "shared": 12,
+   "duplicateAdmits": 15,
+   "duplicateReceipts": 7,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 1868,
+   "medianAgentP95Ms": 1574
+  },
+  "cpuMs": {
+   "engine": 140,
+   "agents": 315
+  },
+  "rssMb": {
+   "engine": 138,
+   "agents": 2571
+  },
+  "correct": true,
+  "check": {
+   "holds": 190,
+   "forwards": 190,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 48,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 23,
+  "missedPerSecond": 53,
+  "counts": {
+   "started": 190,
+   "accepted": 100,
+   "acceptedLate": 90,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 210
+  },
+  "acceptedMs": {
+   "p50": 1731,
+   "p95": 2390,
+   "p99": 2391,
+   "max": 2391
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 373,
+   "p99": 1296
+  },
+  "drainMsMax": 2159,
+  "loopMs": {
+   "p99": 1658.8,
+   "max": 1658.8
+  },
+  "streamLateMs": {
+   "p99": 1653.6,
+   "max": 1653.6
+  },
+  "pingMs": {
+   "p50": 66.56,
+   "p99": 1653.67,
+   "max": 1653.7
+  },
+  "stop": {
+   "p50": 449.36,
+   "max": 449.4,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1653.1,
+   "max": 1653.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 190,
+   "shared": 12,
+   "duplicateAdmits": 14,
+   "duplicateReceipts": 8,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 20,
+   "maxWaitMs": 1634.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2391,
+   "medianAgentP95Ms": 2048
+  },
+  "cpuMs": {
+   "engine": 140,
+   "agents": 487
+  },
+  "rssMb": {
+   "engine": 165,
+   "agents": 2571
+  },
+  "correct": true,
+  "check": {
+   "holds": 190,
+   "forwards": 190,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 400,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 58,
+   "p95": 83,
+   "p99": 98,
+   "max": 98
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 31,
+   "p99": 54
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 34.5,
+   "max": 36.5
+  },
+  "streamLateMs": {
+   "p99": 32.4,
+   "max": 32.8
+  },
+  "pingMs": {
+   "p50": 2.63,
+   "p99": 20.28,
+   "max": 21.7
+  },
+  "stop": {
+   "p50": 14.81,
+   "max": 31,
+   "recorded": 12,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 19.3,
+   "max": 19.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 98,
+   "medianAgentP95Ms": 97
+  },
+  "cpuMs": {
+   "engine": 156,
+   "agents": 795
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2597
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 400,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 84,
+   "p95": 120,
+   "p99": 121,
+   "max": 121
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 122,
+   "p99": 169
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 63.4,
+   "max": 76
+  },
+  "streamLateMs": {
+   "p99": 64,
+   "max": 64
+  },
+  "pingMs": {
+   "p50": 17.98,
+   "p99": 53.47,
+   "max": 53.5
+  },
+  "stop": {
+   "p50": 62.21,
+   "max": 125,
+   "recorded": 8,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 74.8,
+   "max": 74.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 45,
+   "maxWaitMs": 57.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 121,
+   "medianAgentP95Ms": 120
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 791
+  },
+  "rssMb": {
+   "engine": 181,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "targetPerSecond": null,
+  "startedPerSecond": 40,
+  "acceptedPerSecond": 30,
+  "refusedPerSecond": 5,
+  "latePerSecond": 5,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 159,
+   "accepted": 121,
+   "acceptedLate": 5,
+   "refused": 19,
+   "refusedLate": 14,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 16,
+   "p95": 20,
+   "p99": 2207,
+   "max": 2285
+  },
+  "refusedMs": {
+   "p50": 2250,
+   "p95": 2268,
+   "p99": 2268,
+   "max": 2268
+  },
+  "settleMs": {
+   "p50": 16,
+   "p99": 81
+  },
+  "drainMsMax": 18,
+  "loopMs": {
+   "p99": 2246,
+   "max": 2246
+  },
+  "streamLateMs": {
+   "p99": 2230.1,
+   "max": 2230.1
+  },
+  "pingMs": {
+   "p50": 1742.19,
+   "p99": 1742.19,
+   "max": 1742.2
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2244.2,
+   "max": 2244.2,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 33
+  },
+  "mix": {
+   "requests": 159,
+   "shared": 18,
+   "duplicateAdmits": 8,
+   "duplicateReceipts": 7,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 8,
+   "maxWaitMs": 2267.8,
+   "busyErrors": 34
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2285,
+   "medianAgentP95Ms": 0
+  },
+  "cpuMs": {
+   "engine": 16,
+   "agents": 282
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2579
+  },
+  "correct": true,
+  "check": {
+   "holds": 126,
+   "forwards": 126,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "targetPerSecond": null,
+  "startedPerSecond": 33,
+  "acceptedPerSecond": 30,
+  "refusedPerSecond": 0,
+  "latePerSecond": 3,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 131,
+   "accepted": 120,
+   "acceptedLate": 11,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 326,
+   "p95": 342,
+   "p99": 344,
+   "max": 345
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 327,
+   "p99": 342
+  },
+  "drainMsMax": 341,
+  "loopMs": {
+   "p99": 343.1,
+   "max": 343.1
+  },
+  "streamLateMs": {
+   "p99": 323,
+   "max": 323
+  },
+  "pingMs": {
+   "p50": 313.47,
+   "p99": 318.33,
+   "max": 318.3
+  },
+  "stop": {
+   "p50": 338.5,
+   "max": 338.5,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 16,
+   "max": 16,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 131,
+   "shared": 11,
+   "duplicateAdmits": 9,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 6,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 345,
+   "medianAgentP95Ms": 332
+  },
+  "cpuMs": {
+   "engine": 125,
+   "agents": 424
+  },
+  "rssMb": {
+   "engine": 136,
+   "agents": 2564
+  },
+  "correct": true,
+  "check": {
+   "holds": 131,
+   "forwards": 131,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "targetPerSecond": null,
+  "startedPerSecond": 27,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 109,
+   "accepted": 100,
+   "acceptedLate": 9,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 409,
+   "p95": 603,
+   "p99": 604,
+   "max": 604
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 406,
+   "p99": 603
+  },
+  "drainMsMax": 199,
+  "loopMs": {
+   "p99": 365.2,
+   "max": 450.9
+  },
+  "streamLateMs": {
+   "p99": 442.5,
+   "max": 442.5
+  },
+  "pingMs": {
+   "p50": 18.62,
+   "p99": 364.14,
+   "max": 364.1
+  },
+  "stop": {
+   "p50": 417.97,
+   "max": 465.2,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 448.9,
+   "max": 448.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 109,
+   "shared": 9,
+   "duplicateAdmits": 6,
+   "duplicateReceipts": 5,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 16,
+   "maxWaitMs": 430.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 604,
+   "medianAgentP95Ms": 564
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 171
+  },
+  "rssMb": {
+   "engine": 160,
+   "agents": 2564
+  },
+  "correct": true,
+  "check": {
+   "holds": 109,
+   "forwards": 109,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "targetPerSecond": null,
+  "startedPerSecond": 310,
+  "acceptedPerSecond": 307,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 1238,
+   "accepted": 1229,
+   "acceptedLate": 9,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 31,
+   "p95": 46,
+   "p99": 49,
+   "max": 51
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 31,
+   "p99": 48
+  },
+  "drainMsMax": 32,
+  "loopMs": {
+   "p99": 35.1,
+   "max": 36.1
+  },
+  "streamLateMs": {
+   "p99": 31.4,
+   "max": 31.4
+  },
+  "pingMs": {
+   "p50": 2.95,
+   "p99": 18.37,
+   "max": 18.5
+  },
+  "stop": {
+   "p50": 46.7,
+   "max": 50.7,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 18.6,
+   "max": 18.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 1238,
+   "shared": 123,
+   "duplicateAdmits": 60,
+   "duplicateReceipts": 61,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 59,
+   "medianCycles": 62,
+   "worstAgentP95Ms": 48,
+   "medianAgentP95Ms": 46
+  },
+  "cpuMs": {
+   "engine": 891,
+   "agents": 2955
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2596
+  },
+  "correct": true,
+  "check": {
+   "holds": 1238,
+   "forwards": 1238,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "targetPerSecond": null,
+  "startedPerSecond": 159,
+  "acceptedPerSecond": 156,
+  "refusedPerSecond": 0,
+  "latePerSecond": 3,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 635,
+   "accepted": 623,
+   "acceptedLate": 12,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 62,
+   "p95": 123,
+   "p99": 126,
+   "max": 172
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 62,
+   "p99": 125
+  },
+  "drainMsMax": 46,
+  "loopMs": {
+   "p99": 63.2,
+   "max": 65.9
+  },
+  "streamLateMs": {
+   "p99": 57.4,
+   "max": 57.9
+  },
+  "pingMs": {
+   "p50": 34.82,
+   "p99": 65.31,
+   "max": 65.3
+  },
+  "stop": {
+   "p50": 18.91,
+   "max": 93.9,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 65,
+   "max": 65,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 635,
+   "shared": 52,
+   "duplicateAdmits": 38,
+   "duplicateReceipts": 29,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 44,
+   "maxWaitMs": 47,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 31,
+   "medianCycles": 32,
+   "worstAgentP95Ms": 125,
+   "medianAgentP95Ms": 123
+  },
+  "cpuMs": {
+   "engine": 188,
+   "agents": 506
+  },
+  "rssMb": {
+   "engine": 168,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 635,
+   "forwards": 635,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 13,
+  "acceptedPerSecond": 10,
+  "refusedPerSecond": 2,
+  "latePerSecond": 2,
+  "missedPerSecond": 87,
+  "counts": {
+   "started": 53,
+   "accepted": 38,
+   "acceptedLate": 8,
+   "refused": 7,
+   "refusedLate": 0,
+   "missed": 347
+  },
+  "acceptedMs": {
+   "p50": 690,
+   "p95": 2339,
+   "p99": 2460,
+   "max": 2460
+  },
+  "refusedMs": {
+   "p50": 2279,
+   "p95": 2415,
+   "p99": 2415,
+   "max": 2415
+  },
+  "settleMs": {
+   "p50": 202,
+   "p99": 2377
+  },
+  "drainMsMax": 2876,
+  "loopMs": {
+   "p99": 1227.9,
+   "max": 1227.9
+  },
+  "streamLateMs": {
+   "p99": 1207.7,
+   "max": 1207.7
+  },
+  "pingMs": {
+   "p50": 50.62,
+   "p99": 1198.85,
+   "max": 1198.9
+  },
+  "stop": {
+   "p50": 28.4,
+   "max": 28.6,
+   "recorded": 3,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1225.5,
+   "max": 1225.5,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 7
+  },
+  "mix": {
+   "requests": 53,
+   "shared": 2,
+   "duplicateAdmits": 3,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 87,
+   "maxWaitMs": 2268,
+   "busyErrors": 14
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2460,
+   "medianAgentP95Ms": 1858
+  },
+  "cpuMs": {
+   "engine": 126,
+   "agents": 468
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2583
+  },
+  "correct": true,
+  "check": {
+   "holds": 46,
+   "forwards": 46,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 18,
+  "acceptedPerSecond": 16,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 83,
+  "counts": {
+   "started": 70,
+   "accepted": 63,
+   "acceptedLate": 7,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 330
+  },
+  "acceptedMs": {
+   "p50": 491,
+   "p95": 759,
+   "p99": 826,
+   "max": 826
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 463,
+   "p99": 621
+  },
+  "drainMsMax": 467,
+  "loopMs": {
+   "p99": 558.9,
+   "max": 558.9
+  },
+  "streamLateMs": {
+   "p99": 538.9,
+   "max": 538.9
+  },
+  "pingMs": {
+   "p50": 346.51,
+   "p99": 623.42,
+   "max": 623.4
+  },
+  "stop": {
+   "p50": 119.22,
+   "max": 119.2,
+   "recorded": 1,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 32.8,
+   "max": 32.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 70,
+   "shared": 4,
+   "duplicateAdmits": 4,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 826,
+   "medianAgentP95Ms": 582
+  },
+  "cpuMs": {
+   "engine": 171,
+   "agents": 513
+  },
+  "rssMb": {
+   "engine": 135,
+   "agents": 2562
+  },
+  "correct": true,
+  "check": {
+   "holds": 70,
+   "forwards": 70,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 15,
+  "acceptedPerSecond": 13,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 86,
+  "counts": {
+   "started": 58,
+   "accepted": 50,
+   "acceptedLate": 8,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 342
+  },
+  "acceptedMs": {
+   "p50": 787,
+   "p95": 894,
+   "p99": 916,
+   "max": 916
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 545,
+   "p99": 804
+  },
+  "drainMsMax": 624,
+  "loopMs": {
+   "p99": 465.6,
+   "max": 465.6
+  },
+  "streamLateMs": {
+   "p99": 445.3,
+   "max": 445.3
+  },
+  "pingMs": {
+   "p50": 331.49,
+   "p99": 439.36,
+   "max": 439.4
+  },
+  "stop": {
+   "p50": 721.19,
+   "max": 721.2,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 464,
+   "max": 464,
+   "busy": 0
+  },
+  "queue": {
+   "max": 20,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 58,
+   "shared": 4,
+   "duplicateAdmits": 3,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 14,
+   "maxWaitMs": 429.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 916,
+   "medianAgentP95Ms": 837
+  },
+  "cpuMs": {
+   "engine": 157,
+   "agents": 122
+  },
+  "rssMb": {
+   "engine": 157,
+   "agents": 2562
+  },
+  "correct": true,
+  "check": {
+   "holds": 58,
+   "forwards": 58,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 78,
+  "acceptedPerSecond": 77,
+  "refusedPerSecond": 0,
+  "latePerSecond": 1,
+  "missedPerSecond": 22,
+  "counts": {
+   "started": 313,
+   "accepted": 308,
+   "acceptedLate": 5,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 87
+  },
+  "acceptedMs": {
+   "p50": 152,
+   "p95": 251,
+   "p99": 259,
+   "max": 262
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 81,
+   "p99": 84
+  },
+  "drainMsMax": 82,
+  "loopMs": {
+   "p99": 65,
+   "max": 65.8
+  },
+  "streamLateMs": {
+   "p99": 45.7,
+   "max": 45.7
+  },
+  "pingMs": {
+   "p50": 34.15,
+   "p99": 38.53,
+   "max": 38.5
+  },
+  "stop": {
+   "p50": 92.81,
+   "max": 93.6,
+   "recorded": 6,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 35.3,
+   "max": 35.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 15,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 313,
+   "shared": 21,
+   "duplicateAdmits": 23,
+   "duplicateReceipts": 13,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 15,
+   "medianCycles": 16,
+   "worstAgentP95Ms": 262,
+   "medianAgentP95Ms": 254
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 812
+  },
+  "rssMb": {
+   "engine": 139,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 313,
+   "forwards": 313,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 38,
+  "acceptedPerSecond": 36,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 62,
+  "counts": {
+   "started": 152,
+   "accepted": 144,
+   "acceptedLate": 8,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 248
+  },
+  "acceptedMs": {
+   "p50": 302,
+   "p95": 409,
+   "p99": 416,
+   "max": 432
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 204,
+   "p99": 234
+  },
+  "drainMsMax": 234,
+  "loopMs": {
+   "p99": 125,
+   "max": 125
+  },
+  "streamLateMs": {
+   "p99": 105,
+   "max": 105
+  },
+  "pingMs": {
+   "p50": 81.49,
+   "p99": 96.91,
+   "max": 96.9
+  },
+  "stop": {
+   "p50": 217.39,
+   "max": 219.5,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 123.4,
+   "max": 123.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 152,
+   "shared": 12,
+   "duplicateAdmits": 12,
+   "duplicateReceipts": 6,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 39,
+   "maxWaitMs": 89.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 432,
+   "medianAgentP95Ms": 406
+  },
+  "cpuMs": {
+   "engine": 233,
+   "agents": 439
+  },
+  "rssMb": {
+   "engine": 164,
+   "agents": 2571
+  },
+  "correct": true,
+  "check": {
+   "holds": 152,
+   "forwards": 152,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 23,
+  "acceptedPerSecond": 14,
+  "refusedPerSecond": 1,
+  "latePerSecond": 8,
+  "missedPerSecond": 77,
+  "counts": {
+   "started": 91,
+   "accepted": 57,
+   "acceptedLate": 8,
+   "refused": 3,
+   "refusedLate": 23,
+   "missed": 309
+  },
+  "acceptedMs": {
+   "p50": 1062,
+   "p95": 2751,
+   "p99": 4404,
+   "max": 4404
+  },
+  "refusedMs": {
+   "p50": 4554,
+   "p95": 4554,
+   "p99": 4554,
+   "max": 4554
+  },
+  "settleMs": {
+   "p50": 32,
+   "p99": 3193
+  },
+  "drainMsMax": 1979,
+  "loopMs": {
+   "p99": 1889.5,
+   "max": 1889.5
+  },
+  "streamLateMs": {
+   "p99": 1892.9,
+   "max": 1892.9
+  },
+  "pingMs": {
+   "p50": 18.98,
+   "p99": 1885.53,
+   "max": 1885.5
+  },
+  "stop": {
+   "p50": 479.28,
+   "max": 479.3,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1885,
+   "max": 1885,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 26
+  },
+  "mix": {
+   "requests": 91,
+   "shared": 8,
+   "duplicateAdmits": 5,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 28,
+   "maxWaitMs": 2192.4,
+   "busyErrors": 28
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 4404,
+   "medianAgentP95Ms": 1030
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 280
+  },
+  "rssMb": {
+   "engine": 132,
+   "agents": 2582
+  },
+  "correct": true,
+  "check": {
+   "holds": 65,
+   "forwards": 65,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 25,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 75,
+  "counts": {
+   "started": 100,
+   "accepted": 100,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 300
+  },
+  "acceptedMs": {
+   "p50": 1763,
+   "p95": 3217,
+   "p99": 3463,
+   "max": 3463
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 567,
+   "p99": 1038
+  },
+  "drainMsMax": 2551,
+  "loopMs": {
+   "p99": 1081.1,
+   "max": 1081.1
+  },
+  "streamLateMs": {
+   "p99": 1061,
+   "max": 1061
+  },
+  "pingMs": {
+   "p50": 506.48,
+   "p99": 1040.38,
+   "max": 1040.4
+  },
+  "stop": {
+   "p50": 28.38,
+   "max": 28.4,
+   "recorded": 1,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 32.8,
+   "max": 32.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 7,
+   "duplicateAdmits": 5,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 3463,
+   "medianAgentP95Ms": 2967
+  },
+  "cpuMs": {
+   "engine": 110,
+   "agents": 655
+  },
+  "rssMb": {
+   "engine": 135,
+   "agents": 2564
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 17,
+  "refusedPerSecond": 0,
+  "latePerSecond": 9,
+  "missedPerSecond": 75,
+  "counts": {
+   "started": 100,
+   "accepted": 66,
+   "acceptedLate": 34,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 300
+  },
+  "acceptedMs": {
+   "p50": 2342,
+   "p95": 4119,
+   "p99": 4119,
+   "max": 4119
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 1675,
+   "p99": 1675
+  },
+  "drainMsMax": 3837,
+  "loopMs": {
+   "p99": 1242.6,
+   "max": 1242.6
+  },
+  "streamLateMs": {
+   "p99": 1248,
+   "max": 1248
+  },
+  "pingMs": {
+   "p50": 34.58,
+   "p99": 1099.53,
+   "max": 1099.5
+  },
+  "stop": {
+   "p50": 1300.93,
+   "max": 1300.9,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 1239.4,
+   "max": 1239.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 38,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 100,
+   "shared": 7,
+   "duplicateAdmits": 5,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 11,
+   "maxWaitMs": 1204.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 4119,
+   "medianAgentP95Ms": 4118
+  },
+  "cpuMs": {
+   "engine": 281,
+   "agents": 781
+  },
+  "rssMb": {
+   "engine": 158,
+   "agents": 2549
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 100,
+  "acceptedPerSecond": 100,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 400,
+   "accepted": 400,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 111,
+   "p95": 229,
+   "p99": 291,
+   "max": 291
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 63,
+   "p99": 97
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 65.6,
+   "max": 67.6
+  },
+  "streamLateMs": {
+   "p99": 58.5,
+   "max": 58.5
+  },
+  "pingMs": {
+   "p50": 34.05,
+   "p99": 52.18,
+   "max": 52.2
+  },
+  "stop": {
+   "p50": 90.42,
+   "max": 93.7,
+   "recorded": 7,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 35.4,
+   "max": 35.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 400,
+   "shared": 31,
+   "duplicateAdmits": 26,
+   "duplicateReceipts": 17,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 291,
+   "medianAgentP95Ms": 229
+  },
+  "cpuMs": {
+   "engine": 547,
+   "agents": 1347
+  },
+  "rssMb": {
+   "engine": 140,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "targetPerSecond": 100,
+  "startedPerSecond": 75,
+  "acceptedPerSecond": 75,
+  "refusedPerSecond": 0,
+  "latePerSecond": 0,
+  "missedPerSecond": 25,
+  "counts": {
+   "started": 300,
+   "accepted": 300,
+   "acceptedLate": 0,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 100
+  },
+  "acceptedMs": {
+   "p50": 481,
+   "p95": 1069,
+   "p99": 1178,
+   "max": 1178
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 218,
+   "p99": 233
+  },
+  "drainMsMax": 884,
+  "loopMs": {
+   "p99": 124.5,
+   "max": 124.5
+  },
+  "streamLateMs": {
+   "p99": 104.5,
+   "max": 104.5
+  },
+  "pingMs": {
+   "p50": 81.27,
+   "p99": 97.35,
+   "max": 97.4
+  },
+  "stop": {
+   "p50": 216.99,
+   "max": 219.1,
+   "recorded": 4,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 123,
+   "max": 123,
+   "busy": 0
+  },
+  "queue": {
+   "max": 76,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 300,
+   "shared": 21,
+   "duplicateAdmits": 22,
+   "duplicateReceipts": 12,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 38,
+   "maxWaitMs": 88.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 1178,
+   "medianAgentP95Ms": 855
+  },
+  "cpuMs": {
+   "engine": 188,
+   "agents": 467
+  },
+  "rssMb": {
+   "engine": 173,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 300,
+   "forwards": 300,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "targetPerSecond": null,
+  "startedPerSecond": 25,
+  "acceptedPerSecond": 16,
+  "refusedPerSecond": 5,
+  "latePerSecond": 5,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 101,
+   "accepted": 63,
+   "acceptedLate": 2,
+   "refused": 19,
+   "refusedLate": 17,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 31,
+   "p95": 34,
+   "p99": 2208,
+   "max": 2208
+  },
+  "refusedMs": {
+   "p50": 2250,
+   "p95": 2252,
+   "p99": 2252,
+   "max": 2252
+  },
+  "settleMs": {
+   "p50": 31,
+   "p99": 35
+  },
+  "drainMsMax": 32,
+  "loopMs": {
+   "p99": 2246,
+   "max": 2246
+  },
+  "streamLateMs": {
+   "p99": 2242.6,
+   "max": 2242.6
+  },
+  "pingMs": {
+   "p50": 1963.35,
+   "p99": 1963.35,
+   "max": 1963.3
+  },
+  "stop": {
+   "p50": 0,
+   "max": 0,
+   "recorded": 0,
+   "failed": 1
+  },
+  "otherWritesMs": {
+   "p99": 2245,
+   "max": 2245,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 36
+  },
+  "mix": {
+   "requests": 101,
+   "shared": 4,
+   "duplicateAdmits": 2,
+   "duplicateReceipts": 1,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 2,
+   "maxWaitMs": 2174.9,
+   "busyErrors": 37
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2208,
+   "medianAgentP95Ms": 0
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 111
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2576
+  },
+  "correct": true,
+  "check": {
+   "holds": 65,
+   "forwards": 65,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "targetPerSecond": null,
+  "startedPerSecond": 19,
+  "acceptedPerSecond": 15,
+  "refusedPerSecond": 0,
+  "latePerSecond": 4,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 75,
+   "accepted": 59,
+   "acceptedLate": 16,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 650,
+   "p95": 660,
+   "p99": 685,
+   "max": 685
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 651,
+   "p99": 661
+  },
+  "drainMsMax": 690,
+  "loopMs": {
+   "p99": 677.9,
+   "max": 677.9
+  },
+  "streamLateMs": {
+   "p99": 639,
+   "max": 639
+  },
+  "pingMs": {
+   "p50": 621.8,
+   "p99": 630.04,
+   "max": 630
+  },
+  "stop": {
+   "p50": 58.04,
+   "max": 58,
+   "recorded": 1,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 64.2,
+   "max": 64.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 75,
+   "shared": 5,
+   "duplicateAdmits": 4,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 685,
+   "medianAgentP95Ms": 659
+  },
+  "cpuMs": {
+   "engine": 140,
+   "agents": 765
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 2557
+  },
+  "correct": true,
+  "check": {
+   "holds": 75,
+   "forwards": 75,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "targetPerSecond": null,
+  "startedPerSecond": 15,
+  "acceptedPerSecond": 13,
+  "refusedPerSecond": 0,
+  "latePerSecond": 2,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 59,
+   "accepted": 52,
+   "acceptedLate": 7,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 756,
+   "p95": 851,
+   "p99": 851,
+   "max": 851
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 749,
+   "p99": 1272
+  },
+  "drainMsMax": 433,
+  "loopMs": {
+   "p99": 817.4,
+   "max": 817.4
+  },
+  "streamLateMs": {
+   "p99": 820.2,
+   "max": 820.2
+  },
+  "pingMs": {
+   "p50": 4.21,
+   "p99": 700.2,
+   "max": 700.2
+  },
+  "stop": {
+   "p50": 840.88,
+   "max": 840.9,
+   "recorded": 2,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 814.8,
+   "max": 814.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 59,
+   "shared": 4,
+   "duplicateAdmits": 3,
+   "duplicateReceipts": 3,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 9,
+   "maxWaitMs": 761.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 851,
+   "medianAgentP95Ms": 850
+  },
+  "cpuMs": {
+   "engine": 172,
+   "agents": 532
+  },
+  "rssMb": {
+   "engine": 157,
+   "agents": 2556
+  },
+  "correct": true,
+  "check": {
+   "holds": 59,
+   "forwards": 59,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "targetPerSecond": null,
+  "startedPerSecond": 155,
+  "acceptedPerSecond": 151,
+  "refusedPerSecond": 0,
+  "latePerSecond": 4,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 618,
+   "accepted": 604,
+   "acceptedLate": 14,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 62,
+   "p95": 66,
+   "p99": 96,
+   "max": 96
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 62,
+   "p99": 66
+  },
+  "drainMsMax": 64,
+  "loopMs": {
+   "p99": 66.3,
+   "max": 66.7
+  },
+  "streamLateMs": {
+   "p99": 46.7,
+   "max": 46.7
+  },
+  "pingMs": {
+   "p50": 33.8,
+   "p99": 37.01,
+   "max": 37
+  },
+  "stop": {
+   "p50": 92.96,
+   "max": 95.8,
+   "recorded": 6,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 31.6,
+   "max": 31.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 618,
+   "shared": 49,
+   "duplicateAdmits": 36,
+   "duplicateReceipts": 28,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 30,
+   "medianCycles": 31,
+   "worstAgentP95Ms": 66,
+   "medianAgentP95Ms": 66
+  },
+  "cpuMs": {
+   "engine": 422,
+   "agents": 1143
+  },
+  "rssMb": {
+   "engine": 143,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 618,
+   "forwards": 618,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "targetPerSecond": null,
+  "startedPerSecond": 70,
+  "acceptedPerSecond": 67,
+  "refusedPerSecond": 0,
+  "latePerSecond": 3,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 279,
+   "accepted": 268,
+   "acceptedLate": 11,
+   "refused": 0,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 140,
+   "p95": 143,
+   "p99": 186,
+   "max": 186
+  },
+  "refusedMs": {
+   "p50": 0,
+   "p95": 0,
+   "p99": 0,
+   "max": 0
+  },
+  "settleMs": {
+   "p50": 140,
+   "p99": 186
+  },
+  "drainMsMax": 138,
+  "loopMs": {
+   "p99": 84,
+   "max": 85.7
+  },
+  "streamLateMs": {
+   "p99": 91.3,
+   "max": 91.3
+  },
+  "pingMs": {
+   "p50": 6.11,
+   "p99": 82.74,
+   "max": 82.7
+  },
+  "stop": {
+   "p50": 141.04,
+   "max": 143.1,
+   "recorded": 5,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 84.4,
+   "max": 84.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "mix": {
+   "requests": 279,
+   "shared": 20,
+   "duplicateAdmits": 21,
+   "duplicateReceipts": 12,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 30,
+   "maxWaitMs": 48,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 13,
+   "medianCycles": 14,
+   "worstAgentP95Ms": 186,
+   "medianAgentP95Ms": 185
+  },
+  "cpuMs": {
+   "engine": 281,
+   "agents": 534
+  },
+  "rssMb": {
+   "engine": 163,
+   "agents": 2577
+  },
+  "correct": true,
+  "check": {
+   "holds": 279,
+   "forwards": 279,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 500,
+  "acceptedPerSecond": 343,
+  "refusedPerSecond": 157,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 2000,
+   "accepted": 1373,
+   "acceptedLate": 0,
+   "refused": 627,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 56,
+   "p95": 124,
+   "p99": 138,
+   "max": 147
+  },
+  "refusedMs": {
+   "p50": 39,
+   "p95": 65,
+   "p99": 66,
+   "max": 67
+  },
+  "settleMs": {
+   "p50": 8,
+   "p99": 15
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.1,
+   "max": 22.3
+  },
+  "streamLateMs": {
+   "p99": 17.5,
+   "max": 20.3
+  },
+  "pingMs": {
+   "p50": 0.4,
+   "p99": 30.33,
+   "max": 33.4
+  },
+  "stop": {
+   "p50": 0.41,
+   "max": 25.9,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 8,
+   "max": 8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 432
+  },
+  "refused": {
+   "busy": 424,
+   "connection": 203
+  },
+  "mix": {
+   "requests": 2000,
+   "shared": 190,
+   "duplicateAdmits": 70,
+   "duplicateReceipts": 62,
+   "duplicateRetryable": 8
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 147,
+   "medianAgentP95Ms": 98
+  },
+  "cpuMs": {
+   "engine": 625,
+   "agents": 4492
+  },
+  "rssMb": {
+   "engine": 151,
+   "agents": 12963
+  },
+  "correct": true,
+  "check": {
+   "holds": 1373,
+   "forwards": 1373,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "targetPerSecond": 500,
+  "startedPerSecond": 500,
+  "acceptedPerSecond": 215,
+  "refusedPerSecond": 286,
+  "latePerSecond": 0,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 2000,
+   "accepted": 858,
+   "acceptedLate": 0,
+   "refused": 1142,
+   "refusedLate": 0,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 52,
+   "p95": 112,
+   "p99": 141,
+   "max": 142
+  },
+  "refusedMs": {
+   "p50": 36,
+   "p95": 66,
+   "p99": 103,
+   "max": 105
+  },
+  "settleMs": {
+   "p50": 7,
+   "p99": 20
+  },
+  "drainMsMax": 0,
+  "loopMs": {
+   "p99": 16.1,
+   "max": 27.6
+  },
+  "streamLateMs": {
+   "p99": 15.6,
+   "max": 17.5
+  },
+  "pingMs": {
+   "p50": 0.37,
+   "p99": 22.16,
+   "max": 24.3
+  },
+  "stop": {
+   "p50": 0.55,
+   "max": 29.5,
+   "recorded": 13,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 20.7,
+   "max": 20.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 961,
+   "restarts": 0
+  },
+  "refused": {
+   "connection": 185,
+   "busy": 957
+  },
+  "mix": {
+   "requests": 2000,
+   "shared": 190,
+   "duplicateAdmits": 48,
+   "duplicateReceipts": 37,
+   "duplicateRetryable": 4
+  },
+  "contention": {
+   "waitsOver1ms": 7,
+   "maxWaitMs": 17.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 142,
+   "medianAgentP95Ms": 111
+  },
+  "cpuMs": {
+   "engine": 485,
+   "agents": 2251
+  },
+  "rssMb": {
+   "engine": 189,
+   "agents": 12948
+  },
+  "correct": true,
+  "check": {
+   "holds": 858,
+   "forwards": 858,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 2745,
+  "acceptedPerSecond": 2620,
+  "refusedPerSecond": 115,
+  "latePerSecond": 11,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 10981,
+   "accepted": 10478,
+   "acceptedLate": 42,
+   "refused": 458,
+   "refusedLate": 3,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 18,
+   "p95": 29,
+   "p99": 34,
+   "max": 62
+  },
+  "refusedMs": {
+   "p50": 19,
+   "p95": 29,
+   "p99": 34,
+   "max": 36
+  },
+  "settleMs": {
+   "p50": 18,
+   "p99": 33
+  },
+  "drainMsMax": 16,
+  "loopMs": {
+   "p99": 20.2,
+   "max": 23.2
+  },
+  "streamLateMs": {
+   "p99": 15.5,
+   "max": 19.6
+  },
+  "pingMs": {
+   "p50": 8.15,
+   "p99": 21.66,
+   "max": 21.7
+  },
+  "stop": {
+   "p50": 20.51,
+   "max": 30.2,
+   "recorded": 10,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 7,
+   "max": 7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0
+  },
+  "refused": {
+   "task threshold": 461
+  },
+  "mix": {
+   "requests": 10981,
+   "shared": 1113,
+   "duplicateAdmits": 553,
+   "duplicateReceipts": 498,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 106,
+   "medianCycles": 110,
+   "worstAgentP95Ms": 31,
+   "medianAgentP95Ms": 29
+  },
+  "cpuMs": {
+   "engine": 2782,
+   "agents": 16352
+  },
+  "rssMb": {
+   "engine": 160,
+   "agents": 12959
+  },
+  "correct": true,
+  "check": {
+   "holds": 10520,
+   "forwards": 10520,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "targetPerSecond": null,
+  "startedPerSecond": 2239,
+  "acceptedPerSecond": 2171,
+  "refusedPerSecond": 57,
+  "latePerSecond": 12,
+  "missedPerSecond": 0,
+  "counts": {
+   "started": 8957,
+   "accepted": 8683,
+   "acceptedLate": 41,
+   "refused": 228,
+   "refusedLate": 5,
+   "missed": 0
+  },
+  "acceptedMs": {
+   "p50": 19,
+   "p95": 37,
+   "p99": 46,
+   "max": 63
+  },
+  "refusedMs": {
+   "p50": 20,
+   "p95": 35,
+   "p99": 39,
+   "max": 41
+  },
+  "settleMs": {
+   "p50": 19,
+   "p99": 42
+  },
+  "drainMsMax": 26,
+  "loopMs": {
+   "p99": 25.6,
+   "max": 29.9
+  },
+  "streamLateMs": {
+   "p99": 22.8,
+   "max": 23.2
+  },
+  "pingMs": {
+   "p50": 2.48,
+   "p99": 23.59,
+   "max": 24
+  },
+  "stop": {
+   "p50": 21.45,
+   "max": 35.9,
+   "recorded": 11,
+   "failed": 0
+  },
+  "otherWritesMs": {
+   "p99": 26.9,
+   "max": 26.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {
+   "task threshold": 233
+  },
+  "mix": {
+   "requests": 8957,
+   "shared": 885,
+   "duplicateAdmits": 449,
+   "duplicateReceipts": 419,
+   "duplicateRetryable": 0
+  },
+  "contention": {
+   "waitsOver1ms": 73,
+   "maxWaitMs": 24.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 85,
+   "medianCycles": 89,
+   "worstAgentP95Ms": 40,
+   "medianAgentP95Ms": 37
+  },
+  "cpuMs": {
+   "engine": 2563,
+   "agents": 7837
+  },
+  "rssMb": {
+   "engine": 218,
+   "agents": 12952
+  },
+  "correct": true,
+  "check": {
+   "holds": 8724,
+   "forwards": 8724,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ }
+]

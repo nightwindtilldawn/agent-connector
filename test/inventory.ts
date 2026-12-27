@@ -9,6 +9,9 @@ import { parseSync } from "vite";
 // side-effect review. This list is for comparison only, never a set of commands to run.
 const standalone = [
   "experiments/api-route-offline/requests.test.mjs",
+  "experiments/billing-ledger-requests/architectures.test.mjs",
+  "experiments/billing-ledger-requests/close-budget.test.mjs",
+  "experiments/billing-ledger-requests/processes.test.mjs",
   "experiments/claude-qualification/native-file-guard.test.mjs",
   "experiments/claude-qualification/roots-relay.test.mjs",
   "experiments/claude-qualification/subscription-preflight.test.mjs",

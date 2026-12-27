@@ -39,6 +39,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Your messages.** Their formatting is drawn: numbered lists, bold, code and fenced blocks. Lines are at most about 75 characters long, and a long message folds with "Show more". The time and the delivery state are one line, which opens to the recipient, the workstream, the delivery and "Copy message". What is sent, copied, sent again or made a run's goal is still exactly what you wrote.
   - "Jump to latest" has a row of its own and no longer lies over the conversation. Opening something in the feed no longer makes it jump to its end.
 
+- An [offline study of request-level reservations](experiments/billing-ledger-requests/README.md)
+  [compares three ways to write to the Billing Ledger](experiments/billing-ledger-requests/architecture.md).
+  It recommends one writer on the Engine's main thread with shared, synced commits. The
+  [budget experiments](experiments/billing-ledger-requests/close-budget.md) measure overshoot and explain
+  the risk of losing records after a power cut with unsynced commits. Production billing is unchanged.
+
 - **Claude Agent API billing, offline.** Try a sample prompt, a one-time edit decision, parallel requests and a missing usage report in Usage & Billing. Agents lists the requirements for live use. The [offline route](docs/api-funded-routes.md) checks Monitored Budget and gateway accounting on synthetic data. No live requests or credentials are enabled.
 
 - **The Team room keeps the conversation in sight in short and zoomed windows.** At 200% zoom in a 1280 by 720 window, the strip over the composer left 8 pixels of the conversation, and its words ran into the strip's. In a smaller window the composer ran off the page. Now at least 120 pixels of the conversation are always there with nothing over them, also with the strip opened, a notice, "Jump to latest" or a draft that grows, and an owner who reads back keeps the line they are at. In a short room the header and the strip take one line each, and the strip opens with a press and folds again for an owner who writes. Where even that is too much the whole column scrolls. `capture.mjs --only room --room short` and `--room writing` measure what can really be seen, at 640 by 360, 480 by 320 and other sizes.
