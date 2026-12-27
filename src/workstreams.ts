@@ -97,7 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
-import { initiativeKey, reserveName } from "./initiative-names.ts";
+import { initiativeKey, reserveName } from "./workstream-reservations.ts";
 import { clusterEvidence } from "./grouping-source.ts";
 import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -121,6 +121,7 @@ import {
   type WorkstreamImportTask,
   type WorkstreamImportView,
   type WorkstreamsChange,
+  type EarlierDecisions,
   type WorkstreamsSnapshot,
   type GroupReceipt,
   type GroupEffects,
@@ -464,6 +465,7 @@ const SYSTEM = { kind: "system", component: "workstreams" } as const;
 
 /** The fields each action takes, besides `action` and `expectedRevision`. Any other field is refused. */
 const ACTIONS: Record<string, readonly string[]> = {
+  "resolve-earlier": ["receipt", "decision"],
   suggest: ["project", "visible"],
   organize: ["project", "visible", "draft", "creates", "pins"],
   "undo-grouping": ["project", "visible", "receipt", "unpin", "archive"],
@@ -481,12 +483,12 @@ const ACTIONS: Record<string, readonly string[]> = {
   import: ["source", "decisions"],
 };
 /** The actions that take `preview: true`: checked as the write would be, and nothing written. */
-const PREVIEWED = ["organize", "undo-grouping", "suggest", "bind", "unbind", "rebind", "import"];
+const PREVIEWED = ["resolve-earlier", "organize", "undo-grouping", "suggest", "bind", "unbind", "rebind", "import"];
 /** The actions written only as the confirmation of a preview: the write names the fingerprint the preview answered. */
-const CONFIRMED = ["organize", "undo-grouping", "bind", "rebind", "import"];
+const CONFIRMED = ["resolve-earlier", "organize", "undo-grouping", "bind", "rebind", "import"];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
 
-const FINGERPRINT_FIELD = "fingerprint is what a preview of this bind, rebind or import answered. A write of one names it, and nothing else does.";
+const FINGERPRINT_FIELD = "Supply the fingerprint from the preview only when confirming that change.";
 const PREVIEW_CHANGED = "What this would change isn't what the preview showed. Preview it again.";
 const DECISIONS = "decisions holds groups, tasks and sessions, each a list of what the import holds, with the use the owner chose for it.";
 const UNSUPPORTED = "This engine can't verify checkouts.";
@@ -763,52 +765,45 @@ export class Workstreams {
   /** Every checkout verified since the last look was saved, by root: by that look, a preview or a refused write alike. */
   private glimpsed = new Map<string, Glimpse>();
   private lastActivity?: { key: string; page: WorkstreamActivity };
+  private readonly earlierTables: boolean;
 
   constructor(db: Db, deps: WorkstreamDeps) {
     this.db = db;
     this.deps = deps;
     this.audit = new AuditLog(db);
     this.clock = deps.clock ?? Date.now;
+    // A ledger opened partway through the original Workstreams upgrades predates migration 32.
+    this.earlierTables = !!this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'");
   }
 
-  initiativeRevision() {
-    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
-  }
-  /** Owner organization and initiative intake serialize against one sequence.
-   * No new W1 action. The caller supplies a synchronous decision, never a transport. */
-  initiativeWrite<T>(
-    expected: number | null,
-    decide: (revision: number, at: number, create: (project: string, name: string) => string) => { value: T; changed: boolean },
-  ): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    let result: { value: T; changed: boolean };
+  /** Read by the owner on demand, even for a project that has since been removed or registered again.
+   * Follow the receipt and its original incarnation, never today's project or agent roster. */
+  earlier(): EarlierDecisions {
+    this.db.exec("BEGIN");
     try {
-      const current = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
-      if (expected !== null && current !== expected) throw new WorkstreamError("stale", "Refresh the initiative preview.");
-      const at = this.clock();
-      let created = false;
-      result = decide(current + 1, at, (project, name) => {
-        if (created || !this.real(project)) throw invalid("Verify the project before creating a workstream.");
-        created = true;
-        return this.add(project, label(name, "name", WORKSTREAM_LIMITS.name), current + 1, at);
-      });
-      if (created && !result.changed) throw invalid("An initiative creation needs a revision.");
-      if (result.changed) this.run("UPDATE workstream_revision SET revision = ?", current + 1);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
+      const revision = this.revision();
+      if (!this.earlierTables) return { revision, items: [], policies: [], publications: [], suppressions: [] };
+      return {
+        revision,
+        items: this.all(`SELECT i.receipt,coalesce(r.root,i.incarnation) project,r.generation,
+          coalesce(p.session,a.session) session,coalesce(p.provider,a.provider) provider,p.label,w.name,
+          coalesce(a.stream,p.stream) stream,p.state proposal,p.expires,a.origin,
+          CASE WHEN a.receipt IS NOT NULL THEN coalesce(a.ended,'associated') END association,
+          i.outcome,i.at,s.suppressed
+          FROM initiative_intake i LEFT JOIN initiative_incarnations r USING(incarnation)
+          LEFT JOIN initiative_proposals p USING(receipt) LEFT JOIN initiative_associations a USING(receipt)
+          LEFT JOIN workstreams w ON w.id=coalesce(a.stream,p.stream)
+          LEFT JOIN initiative_suppression s ON s.incarnation=i.incarnation AND s.session=coalesce(p.session,a.session)
+          ORDER BY (p.state IS 'pending') DESC,(a.receipt IS NOT NULL AND a.ended IS NULL) DESC,i.rowid DESC`),
+        policies: this.all("SELECT root project,generation,mode,policy FROM initiative_roots WHERE policy>0"),
+        publications: this.all(`SELECT coalesce(r.root,p.incarnation) project,r.generation,p.revision,p.spelling,p.stream,p.audience,p.ended
+          FROM initiative_publications p LEFT JOIN initiative_incarnations r USING(incarnation) ORDER BY p.revision DESC`),
+        suppressions: this.all(`SELECT coalesce(r.root,s.incarnation) project,r.generation,s.session,s.suppressed,s.revision
+          FROM initiative_suppression s LEFT JOIN initiative_incarnations r USING(incarnation) ORDER BY s.revision DESC`),
+      };
+    } finally {
+      this.db.exec("ROLLBACK");
     }
-    if (result.changed) this.deps.onChange?.();
-    return result.value;
-  }
-
-  initiativeAvailable(session: string): boolean {
-    return (
-      this.deps.sessions(session) === "top" &&
-      !this.one(SQL.matched, session) &&
-      (this.one<ChoiceRow>(SQL.choice, session)?.target ?? "automatic") === "automatic"
-    );
   }
 
   /** A single owner read. Never infer history from a session's current folder or a task's current placement.
@@ -987,7 +982,7 @@ export class Workstreams {
     if (typeof action !== "string" || !Object.hasOwn(ACTIONS, action)) throw invalid("Unsupported workstream action.");
     for (const field of Object.keys(fields)) if (!ACTIONS[action].includes(field)) throw invalid(`Unknown field for ${action}: ${field}.`);
     if (preview !== undefined && (preview !== true || !PREVIEWED.includes(action)))
-      throw invalid("preview is true, and for bind, unbind, rebind and import only.");
+      throw invalid("Use preview: true only for an action that supports a preview.");
     const confirms = CONFIRMED.includes(action) && !preview;
     if (confirms ? typeof given !== "string" || !FINGERPRINT.test(given) : given !== undefined) throw invalid(FINGERPRINT_FIELD);
     if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0)
@@ -1408,6 +1403,28 @@ export class Workstreams {
   /** Checks what an action asks for on its own, and returns the change to make inside the write transaction. */
   private plan(action: string, a: Record<string, unknown>): Change {
     switch (action) {
+      case "resolve-earlier": {
+        const { receipt, decision } = a;
+        if (!this.earlierTables || typeof receipt !== "string" || !receipt || (decision !== "close" && decision !== "detach" && decision !== "reset"))
+          throw invalid("Choose a decision from Earlier decisions.");
+        return (revision, _at, confirm) => {
+          // No old caller grant survives restart. Close as expired, never approve or infer a decline.
+          // The original trigger records suppression on detach. Only an ended link or declined proposal
+          // permits a reset, for that session in that incarnation, as before.
+          const sql =
+            decision === "close"
+              ? "UPDATE initiative_proposals SET state='expired',revision=? WHERE receipt=? AND state='pending'"
+              : decision === "detach"
+                ? "UPDATE initiative_associations SET ended='detached',ended_at=? WHERE receipt=? AND ended IS NULL"
+                : `UPDATE initiative_suppression SET suppressed=0,revision=? WHERE suppressed=1 AND (incarnation,session) IN (
+                  SELECT incarnation,session FROM initiative_associations WHERE receipt=? AND ended IS NOT NULL
+                  UNION SELECT incarnation,session FROM initiative_proposals WHERE receipt=? AND state='declined')`;
+          const rows = this.all(sql + " RETURNING incarnation,session", revision, receipt, ...(decision === "reset" ? [receipt] : []));
+          if (rows.length !== 1) throw new WorkstreamError("stale", "This earlier decision is no longer available. Refresh the history.");
+          confirm(decision, receipt, rows[0]);
+          return { subject: receipt, note: decision };
+        };
+      }
       case "create-and-join": {
         const project = scope(a.project);
         const name = label(a.name, "name", WORKSTREAM_LIMITS.name);
@@ -1423,11 +1440,7 @@ export class Workstreams {
           // Only the shortcut rejects normalized duplicates, including archived and former names.
           // A missing reply must never turn a second attempt into a second stream.
           if (
-            this.one(
-              "SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id=m.stream WHERE w.project=? AND m.normalized=? LIMIT 1",
-              project,
-              key,
-            ) ||
+            this.nameUsed(project, key) ||
             this.all<{ name: string }>("SELECT name FROM workstreams WHERE project=?", project).some((row) => initiativeKey(row.name) === key)
           )
             throw new WorkstreamError("name-taken", "This project already uses or previously used that name. Check existing and archived workstreams.");
@@ -1491,14 +1504,14 @@ export class Workstreams {
           // Its position, its tasks, its sessions and their matches stay as they are, to be read under Archived and
           // restored. Storage suspends its bindings with it (migration 29): an archived workstream matches nothing new.
           if (
-            this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'") &&
+            this.earlierTables &&
             this.one(
               "SELECT 1 FROM initiative_associations WHERE stream=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND state='pending'",
               id,
               id,
             )
           )
-            throw new WorkstreamError("initiative", "Resolve pending initiative proposals and detach active associations before archiving.");
+            throw new WorkstreamError("initiative", "Open Earlier decisions to close pending proposals and detach active associations before archiving.");
           this.archiveChecked(id, revision, at);
           return { subject: id };
         };
@@ -2071,9 +2084,17 @@ export class Workstreams {
   }
 
   private view(): WorkstreamsSnapshot {
+    // Only probe for history. Ordinary project registration creates an empty root, as it did in schema 32.
+    const { revision, earlier } = this.one<{ revision: number; earlier: number }>(
+      this.earlierTables
+        ? `SELECT revision, EXISTS(SELECT 1 FROM initiative_incarnations UNION ALL SELECT 1 FROM initiative_intake
+           UNION ALL SELECT 1 FROM initiative_suppression UNION ALL SELECT 1 FROM initiative_publications) earlier FROM workstream_revision`
+        : "SELECT revision, 0 earlier FROM workstream_revision",
+    )!;
     return {
       schema: WORKSTREAMS_SCHEMA,
-      revision: this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision,
+      revision,
+      ...(earlier && { hasEarlierDecisions: true as const }),
       workstreams: this.all<WorkstreamView>(SQL.streams).map((r) => ({ ...r })),
       tasks: this.all<PlacementRow>(SQL.placements).map((r) => ({ ...r, applies: !!r.applies })),
       sessions: this.all<ChoiceRow>(SQL.choices).map((r) => choiceView(r, this.deps.sessions(r.session) === "top")),

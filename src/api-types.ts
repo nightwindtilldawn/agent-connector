@@ -798,69 +798,35 @@ export interface CheckoutSuggestion {
   project: string;
 }
 
-/** Owner settings candidates are derived by the engine and never posted as assertions. */
-export type InitiativeMode = "off" | "suggest" | "auto-join";
-/** A positive provider qualification cannot unlock a later release. */
-export const supportedInitiativeMode = (value: unknown): value is Exclude<InitiativeMode, "off"> => value === "suggest" || value === "auto-join";
-export type InitiativePerson = { session: string; integration: string; provider: string };
-export type InitiativeSettings = {
-  project: string;
-  /** A later ledger mode is readable for withdrawal, never selectable here. */
-  mode: InitiativeMode | "autonomous";
-  allowed: InitiativeMode[];
-  pending: number;
-  generation: number;
-  recipients: InitiativePerson[];
-  shared: { stream: string; name: string; audience: InitiativePerson[] }[];
-};
-export type InitiativeSettingRequest =
-  | { action: "policy"; project: string; mode: InitiativeMode; expected: number }
-  | { action: "publish"; project: string; stream: string; name: string; audience: InitiativePerson[]; expected: number }
-  | { action: "save"; token: string };
-export type InitiativeSettingResult =
-  | { saved: true }
-  | { token: string; prior: InitiativeSettings; revision: number; change: Exclude<InitiativeSettingRequest, { action: "save" }> };
-
-/** Separate owner-only projection valid at exactly one W1 revision. Never part of the agent registry. */
-export interface InitiativeView {
-  settings: InitiativeSettings[];
+/** Schema 32 history, available only to the owner and only on request. */
+export interface EarlierDecisions {
   revision: number;
-  associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[];
   items: {
     receipt: string;
     project: string;
-    session: string;
-    provider: string;
-    name: string;
+    generation: number | null;
+    session: string | null;
+    provider: string | null;
+    label: string | null;
+    name: string | null;
     stream: string | null;
-    state: string;
-    origin: string;
+    proposal: string | null;
     expires: number | null;
-    suppressed: boolean;
-    gap: boolean;
+    origin: string | null;
+    association: string | null;
+    outcome: string;
+    at: number;
+    suppressed: number | null;
   }[];
+  policies: { project: string; generation: number; mode: string; policy: number }[];
+  publications: { project: string; generation: number | null; revision: number; spelling: string; stream: string; audience: string; ended: number | null }[];
+  suppressions: { project: string; generation: number | null; session: string; suppressed: number; revision: number }[];
 }
-export type InitiativeRequest =
-  | { action: "preview"; receipt: string; expected: number; redirect?: string }
-  | { action: "approve" | "decline" | "confirm"; token: string }
-  | { action: "detach" | "reset" | "revalidate"; receipt: string; expected: number };
-export type InitiativeReply =
-  | { state: string }
-  | {
-      token: string;
-      action: "preview" | "detach" | "reset" | "revalidate";
-      project: string;
-      session: string;
-      stream: string | null;
-      name?: string;
-      requested?: string;
-      conflicts?: string[];
-      destinationWarning?: string;
-      evidence?: string;
-      unchanged?: string;
-    };
+export type EarlierDecision = "close" | "detach" | "reset";
+
 /** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
 export interface WorkstreamsSnapshot {
+  hasEarlierDecisions?: true;
   schema: typeof WORKSTREAMS_SCHEMA;
   revision: number;
   workstreams: WorkstreamView[];
@@ -937,6 +903,7 @@ export interface GroupDraft {
   rows: GroupRow[];
 }
 export type WorkstreamRequest =
+  | ({ action: "resolve-earlier"; receipt: string; decision: EarlierDecision } & CheckoutConfirmation)
   | (GroupDecision & CheckoutConfirmation)
   | { action: "suggest"; project: string; visible: string[]; preview: true }
   | { action: "create"; project: string | null; name: string }

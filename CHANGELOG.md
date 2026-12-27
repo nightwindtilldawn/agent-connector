@@ -13,6 +13,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Removed
 
+- Retired the unused initiative inbox, settings and agent protocol. Team and the Workbench use
+  [session organization](docs/session-organization.md). When earlier records exist, owners can inspect
+  them under **Workbench → Projects → Earlier decisions**, close proposals, detach associations and
+  lift eligible suppressions. No data migration or settings change is needed.
 - The Legacy Planning Board and its Settings link have retired. Both `?view=board` and
   `?view=board-legacy` now open the Task workspace, preserving saved session links and browser history.
 
@@ -34,6 +38,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Workbench keeps cancelled tasks in the history and out of plan totals.** Closed work distinguishes completed plans, plans closed with cancellations and fully cancelled plans. Open Team runs and outstanding decisions stay visible. Task rows explain assignment, reviews, reported stalls and cancelled prerequisites.
 
 ### Added
+
+- The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.
+  Concurrent requests share synchronized commits. Restarting preserves outstanding amounts, and repeated
+  attempts and usage reports do not count twice. Live API billing remains disabled.
 
 - **The Team conversation is easier to read, and a run's turns are easier to follow.** Three parts of the room:
   - **Agent turns.** Run status says "1 / 30 used" and "29 left". An info button explains what counts: your messages use no turn, and a wake-up that waits has used none yet. **Edit limit** opens a dialog with steps, +10, +30, +50 and +100, and what would be left. It follows the run while it is open, and a save that fails keeps your number. For the last three turns, and at the limit, the page says that agent messages and wake-ups are held. Who may change the limit and how turns are counted are as before.

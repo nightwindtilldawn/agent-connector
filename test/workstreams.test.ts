@@ -988,6 +988,8 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     // With no legacy intake service, the optional inbox is absent and accepts no decisions (ADR 0008).
     assert.deepEqual(await send("GET", ROUTE + "/initiative", app), { status: 200, body: null });
     assert.equal((await send("POST", ROUTE + "/initiative", app, {})).status, 404);
+    assert.equal((await send("POST", ROUTE + "/initiative/settings", app, {})).status, 404);
+    assert.deepEqual((await send("GET", ROUTE + "/earlier", app)).body, { revision: 0, items: [], policies: [], publications: [], suppressions: [] });
     assert.equal(changes, 0);
     // A browser signs in the way `npm run open` does it: with a code the app's bearer can ask for.
     const bind = randomBytes(32).toString("hex");
@@ -1001,6 +1003,7 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     for (const wrong of [{}, hook, { "x-agent-key": randomBytes(32).toString("hex") }] as Array<Record<string, string>>) {
       assert.equal((await send("GET", ROUTE, wrong)).status, 401);
       assert.equal((await send("GET", ROUTE + "/activity?project=", wrong)).status, 401);
+      assert.equal((await send("GET", ROUTE + "/earlier", wrong)).status, 401);
       assert.equal((await send("POST", ROUTE, wrong, create)).status, 401);
     }
     assert.deepEqual((await send("GET", ROUTE + "/activity?project=", browser)).body, { rows: [], next: null, stale: false });
@@ -1063,15 +1066,15 @@ test("the organization decides nothing: only the composition root and the owner'
     "./db.ts",
     "./grouping-evidence.ts",
     "./grouping-source.ts",
-    "./initiative-names.ts",
     "./messaging/audit.ts",
     "./messaging/integration.ts",
     "./messaging/projects.ts",
     "./session-hierarchy.ts",
     "./working-state.ts",
     "./workstream-checkouts.ts",
+    "./workstream-reservations.ts",
   ]);
-  const names = sources.find(([name]) => name === "initiative-names.ts")![1];
+  const names = sources.find(([name]) => name === "workstream-reservations.ts")![1];
   assert.deepEqual([...names.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort(), ["./db.ts", "./workstream-name.ts"]);
   // The name key is shared with the inspector. It can only read the frozen API limit.
   const key = sources.find(([name]) => name === "workstream-name.ts")![1];

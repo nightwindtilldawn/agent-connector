@@ -1,5 +1,7 @@
 # Ongoing initiative organization · A1–A5
 
+**Historical specification, superseded by [ADR 0008](adr/0008-session-organization.md).** The owner approved retirement of the protocol on 27 December 2026. The requirements below describe the archived experiment. See [Earlier decisions](session-organization.md#earlier-decisions) for surviving records and [the experiment archive](../experiments/initiative-archive.md) for the source and evidence.
+
 December 14, 2026. The owner approved this direction and a narrow amendment to the [W1–W6 architecture](workbench-workstreams-and-board-transition.md). This document specifies the proposed implementation. Require independent design review and close material findings before code. No migration number, production opt-in, merge, deployment or new provider is authorized by this document.
 
 ## Architectural amendment

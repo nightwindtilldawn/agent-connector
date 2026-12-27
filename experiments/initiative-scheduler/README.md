@@ -1,5 +1,7 @@
 # Isolated response scheduler experiment
 
+> Archived experiment. Use the [pinned source and fixtures](../initiative-archive.md) for all commands and file paths below.
+
 **Result on Windows with Node 24.19.0 — qualification failed.** Keep all initiative operations unregistered. No part of this experiment is wired into the application. It does not open the user's database, install a relay, enable any project or contact an agent.
 
 Run `node experiments/initiative-scheduler/run.mjs` and `node experiments/initiative-scheduler/recovery.mjs` from the checkout. Both scripts use disposable files and generated sessions. Exit zero means the experiment completed its assertions. Neither script can grant qualification. Keep the JSON output from every run, including cancellations and failures.
