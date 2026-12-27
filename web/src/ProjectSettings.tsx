@@ -178,7 +178,7 @@ export function ProjectSettings({
           <small>{`Reviews advise you. ${onlyYou}.`}</small>
         ) : null}
         {reviews && mode !== "off" && (settings?.team ?? "off") !== "off" && (
-          <small>In a team run, the review its plan names completes a task by itself, unless something about it needs you.</small>
+          <small> In a team run, approval by the reviewer named in the plan completes a task unless something still needs your decision.</small>
         )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
