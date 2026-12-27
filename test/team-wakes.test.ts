@@ -2341,6 +2341,60 @@ test("a cause nothing can be done about at this moment isn't over: it waits, the
   );
 });
 
+test("a late follower pass respects the earlier wake deadline without assuming delivery or resending", async () => {
+  for (const mode of ["lost", "live", "early uncertainty"] as const) {
+    const s = setup({ time: { now: Date.now() } });
+    const { run } = await s.started();
+    await s.tick();
+    const wake = s.wakes.list()[0]!;
+    const id = wake.messageId!;
+    const sent = wake.sentAt!;
+    assert.equal(wake.state, "sent");
+    if (mode === "live") s.alpha.integration.delivery!.pendingActive = (session, message) => session === "a1" && message === id;
+    if (mode === "early uncertainty") {
+      s.alpha.evidence.set(id, "unknown");
+      s.messenger.follow(sent + UNANSWERED_MS - 1);
+    }
+    // The engine slept through both the 30-minute wake deadline and the longer pending-delivery limit.
+    s.time.now = Math.max(sent, s.messenger.journal.get(id)!.updatedAt) + 60 * 60_000;
+    s.messenger.follow(s.time.now);
+    await s.tick();
+    const status = () => [s.wakes.wake(wake.id)!.state, s.messenger.journal.get(id)!.state, s.used(run.id), s.alpha.dispatched.length];
+    const state = mode === "early uncertainty" ? "uncertain" : "unanswered";
+    assert.deepEqual(status(), [state, mode === "live" ? "queued" : "uncertain", 1, 1], mode);
+    s.alpha.evidence.set(id, "observed");
+    s.messenger.follow(++s.time.now);
+    await s.tick();
+    assert.deepEqual(status(), [mode === "early uncertainty" ? "sent" : "unanswered", "observed", 1, 1], mode);
+    s.db.close();
+  }
+});
+
+test("after an hour away a new cause can wake the same session once while the old message awaits evidence", async () => {
+  const s = setup({ time: { now: Date.now() } });
+  const { run } = await s.started();
+  await s.tick();
+  const first = s.wakes.list()[0]!;
+  const id = first.messageId!;
+  s.time.now = Math.max(first.sentAt!, s.messenger.journal.get(id)!.updatedAt) + 61 * 60_000;
+  s.messenger.follow(s.time.now);
+  s.wakes.arise({ reason: "review-ready", subject: "p1" }, first.recipient, run.id);
+  await s.tick();
+  await s.tick();
+  assert.deepEqual(s.of(first.recipient), [
+    ["unanswered", null, `plan-requested:${run.id}`],
+    ["sent", null, "review-ready:p1"],
+  ]);
+  assert.equal(s.messenger.journal.get(id)!.state, "uncertain");
+  const next = s.wakes.list()[0]!;
+  assert.deepEqual(
+    s.alpha.dispatched.map((m) => m.id),
+    [id, next.messageId],
+  );
+  assert.equal(s.used(run.id), 2);
+  s.db.close();
+});
+
 test("a sent wake-up follows the journal: a delivery that turns uncertain holds later ones, and one that turns out refused is tried again", async () => {
   const s = setup();
   const { run } = await s.settled();

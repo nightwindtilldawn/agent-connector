@@ -492,6 +492,8 @@ While a wake-up is outstanding, each pass reads its message's state in the messa
 
 This goes on after the last run has ended, for as long as a wake-up is outstanding.
 
+If the computer sleeps through the 30-minute answer window, the journal's timestamp matters. A sent wake-up becomes `unanswered` if the journal first recorded uncertainty after that window. Uncertainty recorded within the window still holds the wake-up. The message can still gain evidence in either case, without another send.
+
 An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its message turns out `failed`, the causes no read has shown wait again.
 
 #### Before the decision
