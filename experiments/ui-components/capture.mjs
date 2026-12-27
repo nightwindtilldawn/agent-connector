@@ -64,12 +64,15 @@ const electron = args.electron ?? (await import("electron")).default;
 
 const db = openDb(":memory:");
 if(args["agents-only"]){
+ const cost=db.prepare("INSERT INTO billing_tasks(id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,charged) VALUES(?, 'preview',?,?,'month','strict',200,200,?,?,?)");
+ for(const [id,agent,source,cents] of [["free","claude","api",0],["waiting","claude","credits",null],["confirmed","grok-native","api",123]])cost.run(id,agent,source,Date.now(),Date.now(),cents);
  const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
  for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
  for(let i=0;i<30;i++){
  const day=new Date();day.setDate(day.getDate()-i);
- const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent+"-preview";
- insert.run(agent+":m:"+i,agent,model,+day,1000+((i*1349)%3700),170*i);
+ if(agent==="deepseek"&&i===2)continue;
+ const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent==="codex"?(i%3===1?"codex-review":"codex-preview"):agent==="deepseek"&&i===4?"deepseek-"+"extended-".repeat(14):agent+"-preview";
+ insert.run(agent+":m:"+i,agent,model,+day,agent==="codex"?123456789+((i*129846321)%544000000):1000+((i*1349)%3700),agent==="codex"?i*192177:170*i);
  }
  }
 }
@@ -286,13 +289,21 @@ seedAgents(registry, [
   { id: "codex", name: "Codex" },
   { id: "grok", name: "Grok" },
 ]);
+const exampleWindow=(name,usedPercent)=>({id:name,name,short:name,usedPercent,resetAt:null,windowSeconds:null});
 const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   agent,
   everyMs: 60_000,
-  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:[exampleWindow("Weekly",76)]}),
+    ...(args["agents-only"] && agent==="claude" && {windows:[exampleWindow("Session",32),exampleWindow("Weekly",48)]}),
+    ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
+const wallet = {
+  agent:"deepseek",everyMs:60_000,read:async()=>({agent:"deepseek",source:"Example balances",observedAt:Date.now(),windows:[],balances:[
+  {id:"usd",label:"Credit",currency:"USD",amount:2.5},{id:"cny",label:"Other balance",currency:"CNY",amount:0}]})
+};
 const quotas = new Quotas(
   [
+    ...(args["agents-only"]?[wallet]:[]),
     synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
     synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
     synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),

@@ -1,6 +1,6 @@
 import test from "node:test";
 import { preview, resolveChoice, type Choice } from "../web/src/release-choice.ts";
-import { aggregate, usageEdges } from "../web/src/agent-usage.ts";
+import { aggregate, usageEdges, amount, series, chargeTotals, periodLabels } from "../web/src/agent-usage.ts";
 import type { NativeReleaseView } from "../src/api-types.ts";
 import assert from "node:assert/strict";
 import { openDb } from "../src/db.ts";
@@ -138,4 +138,34 @@ test("An offline catalog groups models and still resolves the exact reviewed ID"
   assert.equal(initial.scope.length, 2);
   assert.equal(initial.chosen, undefined);
   assert.equal(resolveChoice(list, (c) => c.qualified, { ...initial.state, model: "m2" }).chosen?.id, "id-m2");
+});
+
+test("Chart points keep an absent bucket separate from zero and never impute request counts", () => {
+  const example = { agent: "test", period: 0, model: "sample", requests: 0, input: 0, output: 0 };
+  const rows = [example, { ...example, period: 2, input: 3100000000, requests: null }, { ...example, period: 2, output: 42, requests: 1 }];
+  const points = series(rows, [10, 20, 30, 40]);
+  assert.deepEqual(points, [{ input: 0, output: 0, tokens: 0, requests: 0 }, null, { input: 3100000000, output: 42, tokens: 3100000042, requests: null }]);
+  assert.equal(amount(0), "0");
+  assert.equal(amount(null), "Unavailable");
+  assert.equal(amount(points[2]?.tokens, true), (3100000042).toLocaleString());
+  assert.notEqual(amount(points[2]?.tokens), amount(points[2]?.tokens, true));
+});
+
+test("An unreported charge, a confirmed zero, pending tasks and a mixed total stay distinct", () => {
+  const pending = { integration: "example", source: "api" as const, cents: null, pending: 2 };
+  const free = { ...pending, cents: 0, pending: 0 };
+  assert.deepEqual(chargeTotals([]), { cents: null, pending: 0 });
+  assert.deepEqual(chargeTotals([pending]), { cents: null, pending: 2 });
+  assert.deepEqual(chargeTotals([free]), { cents: 0, pending: 0 });
+  assert.deepEqual(chargeTotals([pending, free, { ...free, cents: 413 }]), { cents: 413, pending: 2 });
+});
+
+test("Local hour labels stay unique on both daylight saving transitions", () => {
+  for (const date of ["2026-03-08T12:00:00", "2026-11-01T12:00:00"]) {
+    const edges = usageEdges(1, new Date(date));
+    const labels = periodLabels(edges, true);
+    assert.equal(new Set(labels).size, edges.length - 1);
+    const duration = 24 + (new Date(edges.at(-1)!).getTimezoneOffset() - new Date(edges[0]).getTimezoneOffset()) / 60;
+    assert.equal(labels.length, Math.ceil(duration));
+  }
 });

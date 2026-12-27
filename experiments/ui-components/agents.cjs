@@ -1,5 +1,5 @@
 // Synthetic engine only. No real session launches, trust updates or billing writes.
-module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) => {
+module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, failRead }) => {
   const failures = [];
   const key = (code) => {
     w.webContents.sendInputEvent({ type: "keyDown", keyCode: code });
@@ -16,7 +16,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) 
     await click("document.querySelector('.agent-nav [data-agent=" + agent + "]')");
     await wait(active + ".querySelector('[data-profile=" + agent + "]')");
   };
-  const button = (text) => "[..." + active + ".querySelectorAll('button')].find(b=>b.textContent.includes('" + text + "'))";
+  const button = (text) => "[..." + active + ".querySelectorAll('button')].find(b=>b.getClientRects().length&&b.textContent.includes('" + text + "'))";
   w.webContents.debugger.attach("1.3");
   await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   for (const theme of ["dark", "light"]) {
@@ -121,16 +121,65 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) 
     await shot(theme + "-types");
     key("Escape");
     await wait("!document.querySelector('dialog[open]')");
-    await click(button("API usage"));
-    await wait(
-      "document.querySelector('dialog[open]').innerText.includes('42% used at last reading') && document.querySelector('dialog[open]').innerText.includes('Account refresh failed')",
-      "Cached quota is marked stale",
-    );
+    const report=active+".querySelector('.usage-page')";
+    const card=active+".querySelector('.agent-usage')";
+    const back=active+".querySelector('[data-usage-back]')";
+    const chart=report+".querySelector('[role=slider]')";
+    await click(card);
+    await wait(report+".innerText.includes('42% used at last reading') && "+report+".innerText.includes('Account refresh failed')", "Cached quota is marked stale");
+    await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-usage");
-    await click("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('By session type'))");
+    await click(button("By session type"));
+    await wait(report+".innerText.includes('Unclassified')");
     await shot(theme + "-sessions");
     key("Escape");
-    await wait("!document.querySelector('dialog[open]')");
+    await wait("!"+report+"&&document.activeElement==="+card);
+    await page("codex");
+    const picker=active+".querySelector('[name=usage-model]')";
+    await click(picker);
+    await click(active+".querySelector('[role=option][value=codex-preview]')");
+    await run(card+".focus()");
+    key("Enter");
+    await wait(report+"?.querySelector('[name=usage-model]')?.value==='codex-preview'");
+    await shot(theme+"-filtered");
+    const refresh="document.querySelector('[aria-label=\"Refresh agent status\"]')";
+    failRead("/api/stats");
+    await click(refresh);
+    await wait(report+".innerText.includes('Refresh failed.')");
+    await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'&&"+chart);
+    await shot(theme+"-failed");
+    failRead("");
+    await click(refresh);
+    await wait("!"+report+".innerText.includes('Refresh failed.')&&"+chart);
+    await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'");
+    await run(chart+".querySelector('rect').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));void 0");
+    await wait(report+".querySelector('.usage-tip')");
+    await run(chart+".querySelector('rect').dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));void 0");
+    await click(button("Input incl."));
+    await click(button("Output"));
+    await run(chart+".focus()");
+    key("Right");
+    await wait(chart+".getAttribute('aria-valuenow')==='1'");
+    await shot(theme+"-point");
+    key("Escape");
+    await wait(report+"&&!document.querySelector('.usage-tip')");
+    await click(button("Exact values"));
+    await click(report+".querySelector('.usage-data summary')");
+    await wait(report+".querySelectorAll('tbody tr').length===7");
+    await shot(theme+"-data");
+    await click(report+".querySelector('.usage-data summary')");
+    for(const [range,period] of [["Last 7 days","Today"],["Today","Last 30 days"],["Last 30 days","Last 7 days"]]){
+      await click(button(range));
+      await click("[...document.querySelectorAll('[role^=menuitem]')].find(b=>b.textContent.includes('"+period+"'))");
+      await wait(chart);
+      await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'");
+      await shot(theme+"-filter-"+period.replaceAll(" ","-"));
+    }
+    await click(back);
+    await wait("document.activeElement==="+card+"&&"+picker+".value==='codex-preview'");
+    await click(picker);
+    await click(active+".querySelector('[role=option][value=\"\"]')");
+    await page("grok");
     await click(button("Save changes"));
     await shot(theme + "-review");
     key("Escape");
@@ -172,7 +221,28 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks }) 
           failures.push([label,layout]);
         console.log("layout",label,JSON.stringify(layout));
         if (bad.length) failures.push([label, bad]);
-        if (zoom === 1 || agent === "grok") await shot(label);
+        await shot(label);
+        const savedScroll=await run(active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop");
+        await click(card);
+        await wait(report+"?.innerText.includes('Token usage')");
+        const spill=await run("[..."+report+".querySelectorAll('.usage-content,.usage-chart,.usage-account,.usage-row,.usage-options,.usage-heading'),"+report+"].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>[e.className,e.clientWidth,e.scrollWidth])");
+        if(spill.length)failures.push([label,spill]);
+        await shot(label+"-report");
+        if(width===1300){
+          if(agent==="claude")await wait(report+".innerText.includes('$0.00 USD confirmed') && "+report+".innerText.includes('1 pending')");
+          if(agent==="grok")await wait(report+".innerText.includes('$1.23 USD confirmed')");
+          if(agent==="deepseek"){
+            await click(report+".querySelector('.usage-account summary')");
+            await wait(report+".innerText.includes('0 CNY')");
+            await shot(theme+"-balances");
+          }
+          if(agent==="muse")await wait("!"+chart+" && "+report+".innerText.includes('No recorded tokens')");
+          await run(report+".querySelector('.usage-content > details summary').click();"+report+".scrollTop=9999;void 0");
+          await shot(label+"-breakdown");
+        }
+        await click(back);
+        await wait("document.activeElement==="+card);
+        await wait("Math.abs("+active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop-"+savedScroll+")<=1");
       }
     }
     w.setSize(1300, 900);

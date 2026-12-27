@@ -1,14 +1,14 @@
 import { createPortal } from "react-dom";
-import { createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, type ReactNode, type RefObject } from "react";
+import { useRef, createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, type ReactNode, type RefObject } from "react";
 import type { RegistryView, AgentUsage } from "../../src/api-types.ts";
 import { api, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
-import { modelName } from "../../src/grok-model-info.ts";
+
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AgentBanner } from "./AgentBanner.tsx";
-import { UsageContext, Period, UsageCard } from "./AgentUsage.tsx";
+import { UsageContext, Period, UsageCard, UsageReport, UsageModel, usageModels } from "./AgentUsage.tsx";
 import { usageEdges } from "./agent-usage.ts";
-import { Actions, Picker, Button, Dialog, Disclosure, IconButton, InfoIcon, StatusDot, CardHelp } from "./ui/index.ts";
+import { Actions, ChevronLeftIcon, Button, Dialog, Disclosure, IconButton, InfoIcon, StatusDot, CardHelp } from "./ui/index.ts";
 import "./agent-workspace.css";
 
 const AccountContext = createContext<RegistryView | undefined>(undefined);
@@ -37,7 +37,9 @@ export function AgentWorkspace({
   const [active, select] = useState("claude");
   const current = panes.some((p) => p.id === active) ? active : panes[0].id;
   const [days, setDays] = useState(7);
-  const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean }>({ edges: [] });
+  const [report, showReport] = useState<string>();
+  const [quotaFailed, failQuota] = useState(false);
+  const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean; days?: number; loading?: boolean }>({ edges: [] });
   const [registry, setRegistry] = useState<RegistryView>(),
     [quotas, setQuotas] = useState<QuotaReading[]>();
   const [pending] = useState(() => new Set<string>());
@@ -55,13 +57,13 @@ export function AgentWorkspace({
     const controller = new AbortController(),
       s = controller.signal;
     const edges = usageEdges(days);
-    setReading({ edges });
+    setReading((old) => ({ edges, days, loading: true, usage: old.days === days && old.edges[0] === edges[0] ? old.usage : undefined }));
     api.agentUsage(edges, s).then(
       (usage) => {
-        if (!s.aborted) setReading({ edges, usage });
+        if (!s.aborted) setReading({ days, edges, usage });
       },
       () => {
-        if (!s.aborted) setReading({ edges, failed: true });
+        if (!s.aborted) setReading((old) => ({ ...old, loading: false, failed: true }));
       },
     );
     return () => controller.abort();
@@ -72,10 +74,13 @@ export function AgentWorkspace({
       s = c.signal;
     api.quotas(s).then(
       (q) => {
-        if (!s.aborted) setQuotas(q);
+        if (!s.aborted) {
+          setQuotas(q);
+          failQuota(false);
+        }
       },
       () => {
-        if (!s.aborted) setQuotas(undefined);
+        if (!s.aborted) failQuota(true);
       },
     );
     api.registry(s).then(
@@ -91,7 +96,18 @@ export function AgentWorkspace({
   return (
     <Pending.Provider value={pending}>
       <AccountContext.Provider value={registry}>
-        <UsageContext.Provider value={{ days, setDays, ...reading, quotas }}>
+        <UsageContext.Provider
+          value={{
+            ...(reading.days === days ? reading : { edges: [] }),
+            days,
+            setDays,
+            quotas,
+            quotaFailed,
+            report,
+            showReport,
+            refreshing: refreshing || !!reading.loading,
+          }}
+        >
           <div className="agent-workspace">
             <nav aria-label="Integrations" className="agent-nav">
               <strong>Integrations</strong>
@@ -111,6 +127,7 @@ export function AgentWorkspace({
                     e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
                   }}
                   onClick={(e) => {
+                    showReport(undefined);
                     select(id);
                     e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
                   }}
@@ -209,13 +226,59 @@ export function AgentPage({
     accounts.length === 1 && !accounts[0].readError ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved")?.value : undefined;
   const installations = registry?.clients?.installations.filter((i) => i.harness === agent || i.harness === agent + "-native") ?? [];
   const profile = profileFor(agent);
-  const { usage } = useContext(UsageContext);
+  const { usage, report, showReport, failed } = useContext(UsageContext);
   const [filter, setFilter] = useState("");
-  const observed = [...new Set(usage?.models.filter((m) => m.agent === agent).map((m) => m.model))];
-  const selected = observed.includes(filter) ? filter : "";
+  const observed = usageModels(usage, agent, filter);
+  // The controls stay mounted behind the report. Short windows scroll the
+  // entire profile, so remember the position before hiding either surface.
+  const opened = report === agent;
+  const back = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLButtonElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const previous = useRef(0);
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    const inner = scroll.current;
+    if (!inner) return;
+    const outer = inner.parentElement!;
+    if (opened) {
+      outer.scrollTop = 0;
+      back.current?.focus({ preventScroll: true });
+    } else if (returning.current) {
+      returning.current = false;
+      inner.scrollTop = previous.current;
+      outer.scrollTop = previous.current;
+      card.current?.focus({ preventScroll: true });
+    }
+  }, [opened]);
   return (
     <section aria-label={title} className="agent-profile" data-profile={agent}>
-      <div className="agent-scroll">
+      {opened && (
+        <div className="agent-scroll usage-page">
+          <div className="agent-hero">
+            <AgentBanner />
+            <div className="agent-mark">
+              <AgentLogo agent={agent} size={34} />
+            </div>
+            <div>
+              <h3>{title} usage</h3>
+              <Button
+                ref={back}
+                variant="quiet"
+                data-usage-back=""
+                onClick={() => {
+                  returning.current = true;
+                  showReport(undefined);
+                }}
+              >
+                <ChevronLeftIcon /> Agent settings
+              </Button>
+            </div>
+          </div>
+          <UsageReport agent={agent} filter={filter} setFilter={setFilter} />
+        </div>
+      )}
+      <div className="agent-scroll" ref={scroll} hidden={opened}>
         <div className="agent-hero">
           <AgentBanner />
           <div className="agent-mark">
@@ -244,21 +307,9 @@ export function AgentPage({
                 <div>
                   <strong>Model usage</strong>
                   {observed.length ? (
-                    <Picker
-                      label="Model usage"
-                      name="usage-model"
-                      value={selected}
-                      onChange={setFilter}
-                      options={[
-                        { id: "", label: "All models" },
-                        ...observed.map((id) => ({
-                          id,
-                          label: observed.some((other) => other !== id && modelName(other) === modelName(id)) ? id : modelName(id),
-                        })),
-                      ]}
-                    />
+                    <UsageModel models={observed} filter={filter} setFilter={setFilter} />
                   ) : (
-                    <div className="agent-read">{profile.unavailable ? "Unavailable" : "No recorded models"}</div>
+                    <div className="agent-read">{failed || profile.unavailable ? "Unavailable" : usage ? "No recorded models" : "Reading…"}</div>
                   )}
                 </div>
                 <div>
@@ -271,7 +322,16 @@ export function AgentPage({
               <CardHelp>{profile.hint}</CardHelp>
             </>
           )}
-          <UsageCard agent={agent} title={title} filter={fields ? undefined : selected} />
+          <UsageCard
+            agent={agent}
+            filter={filter}
+            trigger={card}
+            onOpen={() => {
+              const inner = scroll.current!;
+              previous.current = inner.scrollTop + inner.parentElement!.scrollTop;
+              showReport(agent);
+            }}
+          />
           {children}
           <Disclosure className="agent-details" summary="Integration details" chevron="end">
             {accounts.map((a) => (
@@ -288,7 +348,9 @@ export function AgentPage({
           </Disclosure>
         </div>
       </div>
-      <footer className="agent-footer">{footer ?? <CardHelp>Manage this integration in its client.</CardHelp>}</footer>
+      <footer hidden={opened} className="agent-footer">
+        {footer ?? <CardHelp>Manage this integration in its client.</CardHelp>}
+      </footer>
     </section>
   );
 }
