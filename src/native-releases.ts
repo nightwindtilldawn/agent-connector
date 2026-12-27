@@ -90,9 +90,22 @@ export function nativeReleases(
       : undefined;
   const forgetStartup = () => {
     if (!team) return;
-    if (db.prepare("DELETE FROM native_startup WHERE provider=?").run(policy.provider).changes) {
+    let removed;
+    try {
+      removed = db.prepare("DELETE FROM native_startup WHERE provider=?").run(policy.provider).changes;
+    } catch {
+      warning = "Could not clear automatic startup. Turn it off and verify the setting before restarting.";
+      throw Error(warning);
+    }
+    if (removed) {
       revision = randomUUID();
-      audit.record({ kind: "system", component: "launcher" }, "native-startup", policy.provider, "cleared");
+      warning = undefined;
+      try {
+        audit.record({ kind: "system", component: "launcher" }, "native-startup", policy.provider, "cleared");
+      } catch {
+        warning = "Automatic startup is off, but its audit entry could not be saved.";
+        throw Error(warning);
+      }
     }
   };
   function binding() {
@@ -155,7 +168,7 @@ export function nativeReleases(
         try {
           const choice = choices.get(grant.selection);
           if (choice?.mode !== "team") throw Error();
-          await controller.change({ revision, id: grant.selection });
+          await select({ revision, id: grant.selection }, "startup");
           const selected = active;
           if (
             stopping ||
@@ -223,61 +236,73 @@ export function nativeReleases(
         }),
       };
     },
-    async change(raw) {
-      const input = change.safeParse(raw);
-      if (!input.success || input.data.revision !== revision || busy) throw Error("Refresh the release list before selecting.");
-      const { id } = input.data;
-      busy = true;
-      try {
-        if (id === null) {
-          if (!active) return;
-          forgetStartup();
-          active.revoke();
-          try {
-            const profile = active.launcher.profile;
-            const consent = profile?.view(true).revision;
-            if (consent) profile?.endSupervised(consent);
-            await active.launcher.shutdown();
-          } catch {
-            throw Error("Cleanup unconfirmed. Retry removal.");
-          }
-          const previous = active.id;
-          active = undefined;
-          audit.record({ kind: "user" }, "native-release", previous, "removed");
-          return;
-        }
-        const target = stored()?.selection;
-        if (target && id !== target) throw Error("Turn off automatic startup before selecting another release.");
-        const choice = choices.get(id);
-        if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !reviewed(choice.release, choice.mode))
-          throw Error("Choose a qualified release after removing any current selection.");
-        const { release, mode } = choice;
-        let valid = true,
-          prepared: Prepared | undefined;
-        const current = () => (valid &&= snapshot() && reviewed(release, mode) && (!prepared || prepared.valid()));
-        try {
-          prepared = await prepare(release, current, mode);
-          if (stopping || !current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
-          audit.record(stored()?.selection === id ? { kind: "system", component: "launcher" } : { kind: "user" }, "native-release", id, "selected");
-          active = {
-            ...prepared,
-            id,
-            release,
-            mode,
-            current: () => current() && (!!mode || trialUnused(db, id) || !!prepared?.launcher.view(true).session),
-            revoke() {
-              valid = false;
-            },
-          };
-        } catch {
-          valid = false;
-          throw Error("The installation, sign-in or evidence could not be verified. Requalify this release.");
-        }
-      } finally {
-        revision = randomUUID();
-        busy = false;
-      }
-    },
+    change: (raw) => select(raw, "user"),
   };
+  async function select(raw: unknown, origin: "user" | "startup") {
+    const input = change.safeParse(raw);
+    if (!input.success || input.data.revision !== revision || busy) throw Error("Refresh the release list before selecting.");
+    const { id } = input.data;
+    busy = true;
+    try {
+      if (id === null) {
+        if (!active) return;
+        active.revoke();
+        // Neither a persisted grant nor a failed audit may keep the live lease or child alive.
+        let failure: unknown;
+        try {
+          const profile = active.launcher.profile;
+          const consent = profile?.view(true).revision;
+          if (consent) profile?.endSupervised(consent);
+        } catch {
+          failure = Error("Could not confirm trust withdrawal. Retry removal.");
+        }
+        try {
+          forgetStartup();
+        } catch (error) {
+          failure = error;
+        }
+        try {
+          await active.launcher.shutdown();
+        } catch {
+          throw Error("Cleanup unconfirmed. Retry removal.");
+        }
+        if (failure) throw failure;
+        const previous = active.id;
+        active = undefined;
+        audit.record({ kind: "user" }, "native-release", previous, "removed");
+        return;
+      }
+      const target = stored()?.selection;
+      if (target && id !== target) throw Error("Turn off automatic startup before selecting another release.");
+      const choice = choices.get(id);
+      if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !reviewed(choice.release, choice.mode))
+        throw Error("Choose a qualified release after removing any current selection.");
+      const { release, mode } = choice;
+      let valid = true,
+        prepared: Prepared | undefined;
+      const current = () => (valid &&= snapshot() && reviewed(release, mode) && (!prepared || prepared.valid()));
+      try {
+        prepared = await prepare(release, current, mode);
+        if (stopping || !current() || prepared.launcher.info.id !== policy.profile(release, mode).base.id) throw Error();
+        audit.record(origin === "startup" ? { kind: "system", component: "launcher" } : { kind: "user" }, "native-release", id, "selected");
+        active = {
+          ...prepared,
+          id,
+          release,
+          mode,
+          current: () => current() && (!!mode || trialUnused(db, id) || !!prepared?.launcher.view(true).session),
+          revoke() {
+            valid = false;
+          },
+        };
+      } catch {
+        valid = false;
+        throw Error("The installation, sign-in or evidence could not be verified. Requalify this release.");
+      }
+    } finally {
+      revision = randomUUID();
+      busy = false;
+    }
+  }
   return controller;
 }

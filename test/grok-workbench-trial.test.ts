@@ -1,5 +1,6 @@
 import "./empty-homes.ts";
 import assert from "node:assert/strict";
+import { AuditLog } from "../src/messaging/audit.ts";
 import { once } from "node:events";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -910,10 +911,40 @@ test("Team: a saved target cannot be confused with a different manual selection 
   await assert.rejects(engine.change({ revision: view.revision, id: selectionId(f.candidate.release, "collaboration") }), /Turn off automatic startup/);
   assert.equal(engine.active(), undefined);
   assert.equal(f.events().length, 0);
+  await engine.change({ revision: engine.view().revision, id: view.startup?.target });
+  assert.equal(new AuditLog(f.db).recent().find((r) => r.action === "native-release")?.actor.kind, "user");
   engine.startupDecision!({ revision: engine.view().revision, enable: false });
   assert.equal(engine.view().startup?.target, undefined);
 });
 
+for (const fault of ["audit", "delete"])
+  test("Team: release removal stops the live session despite a startup " + fault + " failure", windows, async (t) => {
+    const f = await startupFixture(t);
+    const engine = await f.restart();
+    const launcher = engine.active()!;
+    try {
+      assert.ok(launcher.view(true).session?.key);
+      assert.equal(new AuditLog(f.db).recent().find((r) => r.action === "native-release")?.actor.kind, "system");
+      f.db.exec(
+        fault === "delete"
+          ? "CREATE TRIGGER fail_clear BEFORE DELETE ON native_startup BEGIN SELECT RAISE(ABORT,'fixture'); END"
+          : "CREATE TRIGGER fail_clear BEFORE INSERT ON audit_log WHEN NEW.action='native-startup' BEGIN SELECT RAISE(ABORT,'fixture'); END",
+      );
+      const remove = () => engine.change({ revision: engine.view().revision, id: null });
+      await assert.rejects(remove, /automatic startup/i);
+      assert.equal(engine.status()?.current, false);
+      assert.equal(f.integrations.get("grok-acp"), undefined);
+      assert.equal(launcher.view(true).profile?.consented, false);
+      assert.equal(engine.view().startup?.enabled, fault === "delete");
+      assert.match(engine.view().startup?.warning ?? "", fault === "delete" ? /before restarting/ : /audit entry/);
+      f.db.exec("DROP TRIGGER fail_clear");
+      await remove();
+      assert.equal(engine.active(), undefined);
+      assert.equal(engine.view().startup?.enabled, false);
+    } finally {
+      await launcher.shutdown();
+    }
+  });
 test("Team: explicit desktop opt-in opens one fresh session on restart, with no message, task or role replay", windows, async (t) => {
   const f = await startupFixture(t);
   assert.equal(f.events().length, 0);
