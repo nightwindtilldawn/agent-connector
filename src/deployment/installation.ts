@@ -2,7 +2,7 @@
 // it from one to the other. Reading changes nothing. Only `move` and `swapPackages` write, and only the command that
 // carries a plan out calls them (src/deployment/carry.ts).
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Deployment, Version } from "./history.ts";
 
@@ -50,7 +50,7 @@ export class Installation {
       this.ask(["log", "-g", "-1", "--format=%gd", "--date=unix", "HEAD"]),
     ]);
     const at = /@\{(\d+)\}/.exec(moved ?? "")?.[1];
-    return { commit, tree, branch, schema: commit && (await this.schema(commit)), changed: status !== null, movedAt: at ? Number(at) * 1000 : null };
+    return { commit, tree, branch, schema: commit ? await this.schema(commit) : null, changed: status !== null, movedAt: at ? Number(at) * 1000 : null };
   }
   /** Another version by its commit, branch or tag. */
   async version(name: string): Promise<Version> {
@@ -100,9 +100,9 @@ export class Installation {
 
   /**
    * Moves the checkout to a version. `ours`: a move of this very run was cut short, so what is changed in tracked files
-   * is that move's own half-written work. Otherwise a changed file stops it.
+   * is that move's own half-written work, which goes to `keep` before it is undone. Otherwise a changed file stops it.
    */
-  async move(to: Version, ours: number | null = null): Promise<void> {
+  async move(to: Version, ours: number | null = null, keep: string | null = null): Promise<void> {
     const lock = await this.git(["rev-parse", "--git-path", "index.lock"]).then(
       (p) => join(this.folder, p.trim()),
       () => null,
@@ -110,7 +110,11 @@ export class Installation {
     // A Git that was ended leaves its lock. Only one that is this run's is put aside: younger than the run, and at rest.
     if (ours !== null && lock && existsSync(lock) && statSync(lock).mtimeMs >= ours && Date.now() - statSync(lock).mtimeMs > 2_000)
       renameSync(lock, `${lock}.left-${Date.now()}`);
-    if (ours !== null) await this.git(["reset", "--quiet", "--hard", "HEAD"]);
+    if (ours !== null && (await this.ask(["status", "--porcelain", "--untracked-files=no"]))) {
+      // Were some of it somebody's after all, it is in this file.
+      if (keep) writeFileSync(keep, await this.git(["diff", "--binary", "HEAD"]));
+      await this.git(["reset", "--quiet", "--hard", "HEAD"]);
+    }
     const named = to.branch && (await this.ask(["rev-parse", "--verify", "--quiet", `refs/heads/${to.branch}`]));
     if (to.branch && named === to.commit) await this.git(["switch", "--quiet", to.branch]);
     else if (to.branch && !named) await this.git(["switch", "--quiet", "--no-track", "-c", to.branch, to.commit!]);
