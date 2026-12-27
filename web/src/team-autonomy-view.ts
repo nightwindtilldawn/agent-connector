@@ -73,7 +73,8 @@ export interface ActLine {
   what: string;
   at: number;
   /** Who did it: Agent Connector by its own rule, or the leader by its own call. */
-  by: "engine" | "leader";
+  /** Whose act it was: the engine's own, or the run's leader's. As the report says it (TeamReportRun.acts). */
+  by: "engine" | "run-leader";
   /** The engine's reason is its own fixed words. A leader's is what the leader wrote: shown as that, and never followed. */
   reason: string;
 }
@@ -85,7 +86,7 @@ export function autonomyActs(acts: readonly AutonomyAct[]): ActLine[] {
     .map((a) => {
       const { from, to } = a.detail as { from?: unknown; to?: unknown };
       const change = a.kind === "raise-limit" && typeof from === "number" && typeof to === "number" ? `: ${from} to ${to} turns` : "";
-      return { seq: a.seq, what: `${ACT[a.kind] ?? a.kind}${change}`, at: a.at, by: a.actor === "engine" ? "engine" : "leader", reason: a.reason };
+      return { seq: a.seq, what: `${ACT[a.kind] ?? a.kind}${change}`, at: a.at, by: a.actor === "engine" ? "engine" : "run-leader", reason: a.reason };
     });
 }
 
