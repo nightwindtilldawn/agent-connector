@@ -41,13 +41,15 @@ The Engine stand-in schedules a stream tick every 20 ms and a batch of non-billi
 How the load is counted. These rules are tested on a virtual clock in [architectures.test.mjs](architectures.test.mjs):
 
 - **Rates.** The target is the scheduled load. Started requests begin inside the four-second window. Accepted and refused rates count only answers received before the cutoff. Answers at or after the cutoff count separately as late. Missed requests were scheduled but never started.
-- **Latency percentiles** include late answers for requests started inside the window, grouped by whether the request succeeded or was refused. For example, in the direct-writer burst with 20 ms added per commit, 57 successes counted toward the rate and 8 arrived late. All 65 contributed to the 4,404 ms P99. The raw refusal reasons also include late refusals.
+- **Latency percentiles** include late answers for requests started inside the window, grouped by whether the request succeeded or was refused. The raw refusal reasons also include late refusals.
+- **Historical direct-writer bursts.** The archived runner recorded when the agent resumed after a write. Later synchronous writes in the burst or a duplicate could delay that timestamp, inflate latency and move an on-time success or refusal into the late count. In the 20 ms slow-disk burst, the runner counted 57 successes inside the window and 8 late. All 65 contributed to the reported 4,404 ms P99. The original return times cannot be recovered from those totals. The current runner timestamps direct writes as they return. The tables retain the original observations. The main-thread and worker comparisons use asynchronous loopback calls.
 - The cutoff is checked before every request, so nothing starts at or after it. A slot that is already a whole period late is skipped and counted as missed, never run late. In the 88 runs this was checked before waiting for a slot and not again after waking, so a wait that overslept a whole period would have run its slot late. An agent does nothing else while it waits, so that takes a stall of its whole process for 200 ms, or for a second in a burst. Whether one happened in those runs is not recorded. The runner now checks after waking too. It also now waits until the clock shows a deadline: a timer on this machine can wake a moment early, the reviewer saw one a millisecond early, so in the recorded runs a request could start that much before its slot.
 - Latency runs from the slot's scheduled instant to the answer, so waiting behind earlier requests of the same burst is included. On this machine a timer alone is up to 16 ms late, which is the floor of every scheduled figure. Overload has no schedule; there latency runs from the call.
 - Every hold is settled whatever the time. Settlements begun after the cutoff are drain: they are in no settlement latency, and their time is recorded apart as drain.
 - The Engine's event-loop, CPU and write figures cover about the measured interval, not exactly it. In the 88 runs the runner asked for the reset and for the read over HTTP, and the Engine answered when it got to them. In the reviewer's check of one slow configuration the reset was answered 61 ms after the start and the read 215 ms after the cutoff, so some early work can be missing from those figures and some drain included. The runner now has the Engine reset and read by its own timers and record the span covered, and the runs in [close-budget.md](close-budget.md) use that. The counts of started, accepted, refused, late and missed requests are kept by the agents and are not affected.
 - Each request's task, ceiling, charge and duplication come from a hash of the agent's seed and the request number, so every configuration sees the same trace whatever it refuses. Across all 88 runs: 58,584 requests started, 9.2% to a shared task, 5.4% of accepted requests re-sent, 4.7% of receipts re-sent. 18 re-sent messages got a retryable refusal (busy, unavailable or a dropped connection, not broken down) and are counted apart from replays.
 - A slow disk is simulated by holding the write lock an extra 5 or 20 ms on every commit. Every writer pays it, in every configuration, and the run fails if any writer reports a different delay.
+- **Lock contention.** The current runner counts the Engine's main connection once, plus each direct agent connection or the separate worker connection. It reports the runner's own direct Stop probes separately. Historical direct-writer lock waits exclude the Engine even though busy errors include it. The old main-thread calculation counted busy errors twice, but those rows recorded zero.
 
 88 runs of 4 seconds each. Machine: Ryzen 9 9900X, 24 threads, 31 GB, Windows 11, Node 24.19.0, SQLite WAL with full sync. Raw figures are in [bench/results.json](bench/results.json). One run per cell, so small differences mean nothing.
 
@@ -93,6 +95,8 @@ Direct writers stop keeping the schedule at 10 agents: of 50 a second, 31 start 
 Direct writers show a 2 ms median because whoever holds the lock keeps it. The rest wait out the 2 s busy timeout and are refused or answered late. The Engine's event loop was blocked for over 2 s at every size. One main-thread run, at one agent, shows a single 503 ms block that no other row repeats; it is unexplained.
 
 ### Burst
+
+For the direct writers, these rates and latencies include the [historical timing limitation](#the-three-configurations) above, including in the slow-storage table.
 
 | Agents | Target /s | Direct: started / accepted / refused / missed, then P50 / P95 / P99 | Main | Worker |
 |---:|---:|---|---|---|
@@ -187,7 +191,7 @@ For scale only: one hundred agents making one model request every two seconds wo
 
 Every one of the 88 runs ended with the ledger checked: one hold per forwarded request, no hold left unsettled, no charge above its ceiling, no task over its reservation, and every duplicate answered as a replay or given a retryable refusal and counted as such. The benchmark's tasks are inserted directly, so it does not test the monthly limit. That is enforced where tasks are opened, and tested through the real `Billing` in [processes.test.mjs](processes.test.mjs).
 
-[architectures.test.mjs](architectures.test.mjs) has 26 cases and [processes.test.mjs](processes.test.mjs) 24. [close-budget.test.mjs](close-budget.test.mjs) adds 12 for the looser rules.
+[architectures.test.mjs](architectures.test.mjs) has 28 cases and [processes.test.mjs](processes.test.mjs) 24. [close-budget.test.mjs](close-budget.test.mjs) adds 12 for the looser rules.
 
 | Case | Result, both single-writer forms |
 |---|---|

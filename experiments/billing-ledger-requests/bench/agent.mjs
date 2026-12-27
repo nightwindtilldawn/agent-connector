@@ -18,8 +18,9 @@ const post = (path, body) =>
     req.on("error", () => resolve({ ok: false, reason: "connection" }));
     req.end(JSON.stringify(body));
   });
+// Keep direct calls synchronous so agentLoop can timestamp the return before the next write.
 const call = db
-  ? async (m) => {
+  ? (m) => {
       try {
         return apply(db, m);
       } catch (error) {

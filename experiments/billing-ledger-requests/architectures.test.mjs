@@ -12,6 +12,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "../../src/billing.ts";
 import { admit, exposure, install, invariants, ledgerMeter, liveness, missing, open, reconcile, recoverAll, route, settle, stats, status } from "./request-holds.mjs";
 import { agentLoop } from "./bench/agent-loop.mjs";
+import { contention } from "./bench/run.mjs";
 import { localService, threadedService } from "./bench/service.mjs";
 
 const month = new Date().toISOString().slice(0, 7);
@@ -347,7 +348,7 @@ function virtual() {
 test("benchmark window: nothing starts at or after the cutoff, late answers are counted apart, latency runs from the schedule", async () => {
   const clock = virtual();
   const calls = [];
-  const call = async (m) => {
+  const call = (m) => {
     calls.push([m.op, clock.now() - 1000]);
     clock.block(55);
     return m.op === "admit" ? { ok: true } : { ok: true, replayed: false };
@@ -356,13 +357,10 @@ test("benchmark window: nothing starts at or after the cutoff, late answers are 
   const out = await agentLoop({ call, post: async () => ({}), wait: clock.wait, m, name: "a", now: clock.now });
   const admits = calls.filter((c) => c[0] === "admit").map((c) => c[1]);
   // Five were scheduled at 0. The third starts at 110 and is answered at 165, after the cutoff at 120. Two never start.
-  assert.equal(admits.filter((at, i) => i < 3 || at >= 120).length, admits.length, JSON.stringify(admits));
-  assert.ok(admits.every((at) => at < 120));
-  assert.equal(out.started + out.missed, 5);
-  assert.equal(out.started, out.accepted + out.acceptedLate);
-  assert.ok(out.acceptedLate >= 1 && out.missed >= 1);
+  assert.deepEqual(admits, [0, 55, 110]);
+  assert.deepEqual([out.started, out.accepted, out.acceptedLate, out.missed], [3, 2, 1, 2]);
   // Latency is from the scheduled instant, so waiting behind earlier items of the burst is included.
-  assert.ok(out.okMs.every((ms, i) => ms >= 55 * (i + 1)));
+  assert.deepEqual(out.okMs, [55, 110, 165]);
   // Every hold is settled, though the settlements begin after the cutoff and count as drain, not as latency.
   assert.equal(calls.filter((c) => c[0] === "settle").length >= out.forwards, true);
   assert.equal(out.settleMs.length, 0);
@@ -384,6 +382,34 @@ test("benchmark window: nothing starts at or after the cutoff, late answers are 
     assert.deepEqual([one.acceptedLate, one.refusedLate], ok ? [1, 0] : [0, 1]);
     assert.deepEqual([one.okMs, one.refusedMs], ok ? [[120], []] : [[], [120]]);
   }
+});
+
+test("direct burst: a slow duplicate cannot move earlier answers across the cutoff", async () => {
+  const clock = virtual();
+  const seen = new Set();
+  const call = ({ op, request }) => {
+    if (op !== "admit") return { ok: true };
+    const replayed = seen.has(request.attempt);
+    seen.add(request.attempt);
+    clock.block(replayed ? 100 : 10);
+    return { ok: true, replayed };
+  };
+  // Seed 22 duplicates the first admission. All five original answers precede that duplicate.
+  const m = { startAt: 1000, endAt: 1120, seed: 22, own: "t", shared: "t", workload: { periodMs: 1000, burst: 5 } };
+  const out = await agentLoop({ call, post: async () => ({}), wait: clock.wait, m, name: "a", now: clock.now });
+  assert.equal(out.mix.duplicateAdmits, 1);
+  assert.deepEqual([out.started, out.accepted, out.acceptedLate, out.missed], [5, 5, 0, 0]);
+  assert.deepEqual(out.okMs, [10, 20, 30, 40, 50]);
+  assert.equal(out.anomalies, 0);
+});
+
+test("contention counts each Engine and agent writer once for every metric", () => {
+  const main = { waits: 3, maxWaitMs: 40, busy: 2 };
+  const worker = { waits: 7, maxWaitMs: 55, busy: 1 };
+  const agents = [{ sqlite: { waits: 9, maxWaitMs: 12, busy: 5 } }, { sqlite: { waits: 1, maxWaitMs: 8, busy: 6 } }];
+  assert.deepEqual(contention("main", { main, writer: { ...main } }, []), { waitsOver1ms: 3, maxWaitMs: 40, busyErrors: 2 });
+  assert.deepEqual(contention("worker", { main, writer: worker }, []), { waitsOver1ms: 10, maxWaitMs: 55, busyErrors: 3 });
+  assert.deepEqual(contention("direct", { main, writer: null }, agents), { waitsOver1ms: 13, maxWaitMs: 40, busyErrors: 13 });
 });
 
 test("benchmark window (review of #232): a wait that oversleeps a whole period misses that slot and does not run it late", async () => {

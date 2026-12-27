@@ -78,8 +78,12 @@ export async function agentLoop({ call, post, wait, m, name, now = Date.now }) {
         const request = { task: shared ? m.shared : m.own, attempt: `${name}-${i}`, fingerprint: "f", ceiling: 1 + draw(m.seed, i, 2, 100), owner: name };
         const origin = scheduled ?? now();
         out.started++;
-        const r = await call({ op: "admit", request });
-        const answered = now();
+        const result = call({ op: "admit", request });
+        // A direct write has already returned. Capture its time before another burst item can block.
+        // Still yield so all original calls start before a duplicate. A loopback call returns a promise.
+        const returnedAt = typeof result.then === "function" ? undefined : now();
+        const r = await result;
+        const answered = returnedAt ?? now();
         const late = answered >= m.endAt;
         if (!r.ok) {
           late ? out.refusedLate++ : out.refused++;

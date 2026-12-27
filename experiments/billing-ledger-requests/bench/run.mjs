@@ -34,6 +34,19 @@ export const WORKLOADS = {
   overload: { providerMs: 0, events: false },
 };
 
+// Count each Engine and agent connection once. The runner's direct Stop probe is reported separately.
+// On the main thread the service and the Engine are two views of the same connection.
+export function contention(arch, engine, agents) {
+  const writers = [engine.main];
+  if (arch === "worker") writers.push(engine.writer);
+  if (arch === "direct") writers.push(...agents.map((agent) => agent.sqlite));
+  return {
+    waitsOver1ms: writers.reduce((n, w) => n + w.waits, 0),
+    maxWaitMs: round(Math.max(...writers.map((w) => w.maxWaitMs))),
+    busyErrors: writers.reduce((n, w) => n + w.busy, 0),
+  };
+}
+
 export async function run({ arch, agents, workload, seconds = 4, batch = false, slowMs = 0, limit = 128, busyMs = 2000, relaxedSync = false }) {
   const dir = mkdtempSync(join(tmpdir(), "billing-bench-"));
   const file = join(dir, "ledger.db");
@@ -158,11 +171,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       queue: engineStats.depth,
       refused: reasons,
       mix: { requests: sum("started"), ...mix },
-      contention: {
-        waitsOver1ms: writers.reduce((n, w) => n + w.waits, 0) + (arch === "worker" ? engineStats.main.waits : 0),
-        maxWaitMs: round(Math.max(...writers.map((w) => w.maxWaitMs), arch === "direct" ? 0 : engineStats.main.maxWaitMs)),
-        busyErrors: writers.reduce((n, w) => n + w.busy, 0) + engineStats.main.busy,
-      },
+      contention: contention(arch, engineStats, out),
       fairness: { slowestAgentCycles: cycles[0], medianCycles: pct(cycles, 50), worstAgentP95Ms: round(agentP95.at(-1) ?? 0, 2), medianAgentP95Ms: round(pct(agentP95, 50), 2) },
       // What the Engine's figures cover: from its reset to its read, with how late each was against the window.
       engineWindowMs: { span: round(engineStats.spanMs), resetLate: round(engineStats.window.resetLateMs), readLate: round(engineStats.window.readLateMs) },
