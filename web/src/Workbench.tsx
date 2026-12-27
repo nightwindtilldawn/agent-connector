@@ -63,7 +63,11 @@ import {
   latestReview,
   ownerOf,
   workSummary,
-  done,
+  planOpen,
+  planStatus,
+  planBlocked,
+  runLabel,
+  type planProgress,
   placementKey,
   defaultStream,
   type Task,
@@ -323,12 +327,12 @@ function byArrows(e: React.KeyboardEvent) {
   e.preventDefault();
   nodes[e.key === "Home" ? 0 : e.key === "End" ? nodes.length - 1 : Math.max(0, Math.min(nodes.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
 }
-function Meter({ list }: { list: Task[] }) {
+function Meter({ progress }: { progress: ReturnType<typeof planProgress> }) {
   return (
-    <div className="wbMeter">
-      <progress value={done(list)} max={list.length || 1} aria-label="Tasks complete" />
-      {done(list)} of {list.length} done
-    </div>
+    <span className="wbMeter">
+      {progress.total > 0 && <progress value={progress.done} max={progress.total} aria-label="Plan tasks complete" aria-valuetext={progress.label} />}
+      <span>{progress.label}</span>
+    </span>
   );
 }
 const views = ["Plan", "Activity", "Sessions"] as const;
@@ -496,7 +500,11 @@ export function Workspace({
     tasks,
     taskById,
     scope,
-    complete,
+    plan,
+    settled,
+    firstStream,
+    decisions,
+    projectRuns,
     reviews,
     related,
     reviewFor,
@@ -548,7 +556,7 @@ export function Workspace({
     if (reviewFor(id)?.state === "active") return "Reviewer";
     return board.designations?.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
-  const start: Place = { stream: streams.find((s) => !s.archived && scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
+  const start: Place = { stream: firstStream.id, view: "Plan" };
   const [saved, set] = useState(start);
   // The project a session is being started in from the Team room, while that dialog is open there.
   const [startingIn, startIn] = useState<string | null>(null);
@@ -574,7 +582,7 @@ export function Workspace({
     }
     const activity = [...working].map((id) => (task.claim?.holder === id ? "Holder " : "Reviewer ") + titleOf(id) + " is working");
     return {
-      state: working.size ? "Working" : "Idle",
+      state: working.size ? "Working" : "In progress",
       moving: working.size > 0,
       title: status(task) + " · " + (activity.length ? activity.join(", ") + " · Turn may concern other work" : "No active execution reported"),
     };
@@ -610,11 +618,10 @@ export function Workspace({
     showModal(name);
   }
   const [expanded, expand] = useState<string[]>([]),
-    [folded, fold] = useState<string[]>([
-      ...tasks
-        .filter((q) => tasks.filter((x) => x.stream === q.stream && x.milestone === q.milestone).every((t) => t.column === "done"))
-        .map((t) => JSON.stringify([t.stream, t.milestone])),
-    ]);
+    [folded, fold] = useState<string[]>([]);
+  // Default from the current projection. Reopening a once-finished milestone reveals it.
+  const [milestoneFolds, setMilestoneFolds] = useState<Record<string, boolean>>({});
+  const milestoneKey = (id: string, name: string) => JSON.stringify([id, name]);
   // Reveal a newly selected session once, including links opened outside the tree.
   // Later polling must not undo a deliberate collapse.
   const revealed = useRef<string | undefined>(undefined);
@@ -658,7 +665,7 @@ export function Workspace({
           }
         }
         if (st.archived) groups.push("archivedStreams");
-        else if (data.complete(st.id)) groups.push("completed");
+        else if (data.settled(st.id)) groups.push("completed");
       } else if (home !== undefined) {
         unfold.push(home);
         groups.push("general" + home);
@@ -698,11 +705,11 @@ export function Workspace({
     return (
       filter === "All tasks" ||
       (filter === "Open"
-        ? q.column !== "done" && q.column !== "cancelled"
+        ? planOpen(q)
         : filter === "Needs you"
           ? needsOwner(q)
           : filter === "Blocked"
-            ? q.column === "blocked"
+            ? planBlocked(q)
             : filter === "Cancelled"
               ? q.column === "cancelled"
               : related(q).length > 0)
@@ -853,7 +860,8 @@ export function Workspace({
     go({ stream: task.stream, view, task: task.id, review }, true);
     if (view === "Plan") {
       if (!visible(task)) filterBy("All tasks");
-      fold((old) => old.filter((m) => m !== JSON.stringify([task.stream, task.milestone])));
+      const key = milestoneKey(task.stream, task.milestone);
+      setMilestoneFolds((old) => ({ ...old, [key]: false }));
       revealTask.current = task.id;
     }
   }
@@ -876,9 +884,32 @@ export function Workspace({
   const dragging = useRef<(SessionDrag & { token: string }) | null>(null);
   const motion = useDragMotion(state.snapshot);
   const sourceRow = useRef<HTMLElement | null>(null);
-  const ordering = useRef<{ id: string; token: string; revision: number; completed: boolean } | null>(null);
+  const ordering = useRef<{ id: string; token: string; revision: number; settled: boolean } | null>(null);
   const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
   const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
+  // Regrouping remounts the whole subtree. Follow the focused control by its
+  // identity within this stream, never by row position or the current selection.
+  const navFocus = useRef<{ id: string; closed: boolean; key?: string } | null>(null);
+  useLayoutEffect(() => {
+    const prior = navFocus.current;
+    if (!prior || prior.closed === settled(prior.id)) return;
+    const st = streams.find((x) => x.id === prior.id);
+    if (st && !st.archived && rail.current && document.activeElement === document.body) {
+      if (settled(prior.id) && !expanded.includes("completed")) {
+        expand((old) => [...old, "completed"]);
+        return;
+      }
+      if (!settled(prior.id) && folded.includes(st.project)) {
+        fold((old) => old.filter((id) => id !== st.project));
+        return;
+      }
+      navFocus.current = null;
+      const row = rail.current.querySelector<HTMLElement>(`[data-stream-row="${CSS.escape(st.id)}"]`);
+      const control = prior.key ? row?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(prior.key)}"]`) : null;
+      if (control?.getClientRects().length) control.focus();
+      if (document.activeElement === document.body) row?.querySelector<HTMLButtonElement>(".streamLink")?.focus();
+    } else navFocus.current = null;
+  });
   const [hovered, hover] = useState<string | null>(null);
   function stopDrag() {
     if (!sourceRow.current) return;
@@ -931,8 +962,8 @@ export function Workspace({
         !snapshot ||
         from.revision !== currentRevision ||
         !e.dataTransfer.types.includes(streamType) ||
-        from.completed !== complete(id) ||
-        from.completed !== complete(from.id)
+        from.settled !== settled(id) ||
+        from.settled !== settled(from.id)
       )
         return;
       const box = e.currentTarget.firstElementChild!.getBoundingClientRect();
@@ -1013,7 +1044,7 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary {...(destination !== undefined && dropTarget(destination, key))}>
+        <summary data-nav-key={"details:" + key} {...(destination !== undefined && dropTarget(destination, key))}>
           <span className="navChevron">
             <I name="next" size={14} />
           </span>
@@ -1048,6 +1079,7 @@ export function Workspace({
         type="button"
         key={id}
         data-id={id}
+        data-nav-key={"session:" + id}
         draggable={movable}
         onDragStart={(e) => {
           const placement = movable && joinPlacement(id);
@@ -1083,6 +1115,7 @@ export function Workspace({
       <button
         type="button"
         className={"wb-btn archiveAction" + (row ? " square" : "")}
+        data-nav-key={"archive:" + id}
         aria-label={hint}
         title={hint + (tree.children.has(target) ? " and its subagents" : "") + " on this device. Conversation history is kept." + note}
         onClick={(event) => {
@@ -1123,6 +1156,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn square branchToggle"
+            data-nav-key={"children:" + id}
             aria-expanded={open}
             aria-label={"Toggle children of " + titleOf(id)}
             title={(open ? "Collapse" : "Expand") + " native subagents"}
@@ -1149,6 +1183,7 @@ export function Workspace({
       <button
         type="button"
         data-reviewer={v.reviewer}
+        data-nav-key={"review:" + v.id}
         className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")}
         key={v.id}
         onClick={() => pick(taskById(v.task), v)}
@@ -1215,7 +1250,21 @@ export function Workspace({
       open = expanded.includes(key),
       n = all.filter(active).length;
     return (
-      <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
+      <div
+        className="streamNav"
+        key={id}
+        {...orderTarget(id, st.project)}
+        onFocusCapture={(e) => {
+          navFocus.current = { id, closed: settled(id), key: e.target.dataset.navKey };
+        }}
+        onBlurCapture={() => {
+          const prior = navFocus.current;
+          // A detached button also blurs. Let the layout effect transfer that focus first.
+          queueMicrotask(() => {
+            if (navFocus.current === prior) navFocus.current = null;
+          });
+        }}
+      >
         <div
           data-reveal={collapsed(id) && !st.archived ? id : undefined}
           {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
@@ -1224,6 +1273,7 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn square streamToggle"
+            data-nav-key="toggle"
             aria-expanded={!collapsed(id)}
             aria-label={"Toggle " + st.name}
             onClick={() => toggle(folded, fold, id)}
@@ -1233,21 +1283,25 @@ export function Workspace({
           <button
             type="button"
             className="wb-btn streamLink"
+            data-nav-key="stream"
             onClick={() => visit(id)}
             draggable={shared && !locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
             onDragStart={(e) => {
               if (!e.currentTarget.draggable || currentRevision === undefined) return e.preventDefault();
               const token = crypto.randomUUID();
               sourceRow.current = e.currentTarget;
-              ordering.current = { id, revision: currentRevision, token, completed: complete(id) };
+              ordering.current = { id, revision: currentRevision, token, settled: settled(id) };
               e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData(streamType, token);
             }}
             onDragEnd={stopDrag}
           >
-            {st.name}
+            <span>
+              {st.name}
+              <small className="planNote">{plan(id).label}</small>
+            </span>
           </button>
-          {scope(id).some(needsOwner) && (
+          {plan(id).decisions > 0 && (
             <span className="attentionDot" role="img" aria-label="Task decision needed" title="Task decision needed in this workstream" />
           )}
         </div>
@@ -1427,12 +1481,12 @@ export function Workspace({
                   <I name="alert" />
                   Task decisions
                   <span className="count" title="Tasks requiring your decision across all projects">
-                    {tasks.filter(needsOwner).length}
+                    {decisions.length}
                   </span>
                 </>,
                 <>
                   <small>All projects · The top bar counts sessions waiting for your input.</small>
-                  {tasks.filter(needsOwner).map((q) => (
+                  {decisions.map((q) => (
                     <button type="button" key={q.id} className="wb-btn" onClick={() => pick(q, undefined, "Plan")}>
                       {q.title}
                     </button>
@@ -1495,12 +1549,19 @@ export function Workspace({
                       }}
                     >
                       <I name="folder" size={17} />
-                      {p.name}
+                      <span>
+                        {p.name}
+                        {projectRuns(p.id).length > 0 && (
+                          <small className="planNote">
+                            {projectRuns(p.id).length} open Team {projectRuns(p.id).length === 1 ? "run" : "runs"}
+                          </small>
+                        )}
+                      </span>
                     </button>
                   </div>
                   {!collapsed(p.id) && (
                     <>
-                      {streams.filter((x) => x.project === p.id && !x.archived && !complete(x.id)).map((x) => navStream(x.id))}
+                      {streams.filter((x) => x.project === p.id && !x.archived && !settled(x.id)).map((x) => navStream(x.id))}
                       {navGeneral(p.id)}
                     </>
                   )}
@@ -1519,9 +1580,9 @@ export function Workspace({
                 {disclosure(
                   "completed",
                   <>
-                    <I name="check" /> Completed work
+                    <I name="layers" /> Closed work
                   </>,
-                  streams.filter((x) => !x.archived && complete(x.id)).map((x) => navStream(x.id)),
+                  streams.filter((x) => !x.archived && settled(x.id)).map((x) => navStream(x.id)),
                 )}
                 {streams.some((x) => x.archived) &&
                   disclosure(
@@ -1591,8 +1652,8 @@ export function Workspace({
         <I name="link" size={14} />
         <span>
           {q.id} · {q.title}
+          <small className="planNote">{planStatus(q) || status(q)}</small>
         </span>
-        <small>{status(q)}</small>
       </button>
     );
   }
@@ -1617,7 +1678,26 @@ export function Workspace({
     );
   }
 
-  function plan() {
+  function openTeam() {
+    return (
+      onTeam &&
+      teamShown(board.projects.find((p) => p.project === project.id)) && (
+        <Actions>
+          <Button
+            size="sm"
+            icon={<TeamIcon />}
+            onClick={() => {
+              rememberTeamProject(project.id);
+              onTeam();
+            }}
+          >
+            Open Team
+          </Button>
+        </Actions>
+      )
+    );
+  }
+  function renderPlan() {
     if (!list.length)
       return (
         <div className="emptyPlan">
@@ -1645,30 +1725,38 @@ export function Workspace({
           </div>
         )}
         {[...new Set(selected.map((q) => q.milestone))].map((m) => {
-          const rows = selected.filter((q) => q.milestone === m),
-            all = list.filter((q) => q.milestone === m);
+          const rows = selected.filter((q) => q.milestone === m);
+          const summary = plan(stream.id).milestones.get(m)!;
+          const key = milestoneKey(stream.id, m);
+          const hidden = milestoneFolds[key] ?? (summary.settled && filter === "All tasks" && t?.milestone !== m);
           return (
             <section className="milestone" key={m}>
               <button
                 type="button"
                 className="wb-btn milestoneName"
-                aria-expanded={!folded.includes(JSON.stringify([stream.id, m]))}
-                onClick={() => toggle(folded, fold, JSON.stringify([stream.id, m]))}
+                aria-expanded={!hidden}
+                onClick={() => setMilestoneFolds((old) => ({ ...old, [key]: !hidden }))}
               >
                 <I name="next" size={15} />
-                {m}
-                <small>
-                  {done(all)} / {all.length}
-                </small>
+                <span>{m}</span>
+                <small>{summary.label}</small>
               </button>
-              {!folded.includes(JSON.stringify([stream.id, m])) && (
-                <div className="taskList">
+              {!hidden && (
+                <div
+                  className="taskList"
+                  onFocusCapture={() => {
+                    // A refresh may finish the last task while its button has focus.
+                    if (milestoneFolds[key] !== false) setMilestoneFolds((old) => ({ ...old, [key]: false }));
+                  }}
+                >
                   {rows.map((q) => {
                     const owner = ownerOf(q),
                       review = latestReview(q);
                     const canExpand = q.participants.length > 0 || related(q).length > 0;
                     const blockedOn = q.column === "blocked" && q.claim?.blockedOn && taskById(q.claim.blockedOn) && q.claim.blockedOn;
                     const dependencies = props.includes("Dependencies") ? q.dependencies : q.waitingOn;
+                    const indicator = indicatorStatus({ task: q });
+                    const note = planStatus(q, indicator.moving);
                     return (
                       <div id={q.id} className={"taskItem " + (t === q ? "chosen" : "")} key={q.id}>
                         <div className="taskRow">
@@ -1693,10 +1781,10 @@ export function Workspace({
                               onClick={() => pick(q)}
                               title={q.id + " · " + status(q) + " · " + q.title}
                             >
-                              <StatusIndicator {...indicatorStatus({ task: q })} />
+                              <StatusIndicator {...indicator} />
                               <span className="taskName">
                                 {q.title}
-                                {q.column === "blocked" && !blockedOn && <small className="error">Blocked</small>}
+                                {note && <small className={planBlocked(q) ? "planNote error" : "planNote"}>{note}</small>}
                               </span>
                               {props.includes("Task IDs") && <small className="taskKey">{q.id}</small>}
                             </button>
@@ -1727,6 +1815,7 @@ export function Workspace({
                                       onClick={() => pick(dep)}
                                     >
                                       {id}
+                                      {dep.column === "cancelled" && " · Cancelled"}
                                     </button>
                                   );
                                 })}
@@ -1753,9 +1842,7 @@ export function Workspace({
                                 <span>{titleOf(owner)}</span>
                               </button>
                             ) : (
-                              <small className="ownerCol">
-                                {q.reservedFor ? "Reserved" : q.offers.some((o) => o.state === "held") ? "First contact" : "Unassigned"}
-                              </small>
+                              <small className="ownerCol">{q.assignee ?? (q.reservedFor || q.planWork?.work.reserved ? "Reserved" : "—")}</small>
                             )
                           ) : (
                             <span className="participantMarks">
@@ -1982,24 +2069,15 @@ export function Workspace({
       );
     if (loc.project !== undefined) {
       // Team has its own destination. Where the owner turned it on for this project, its page says so and leads there.
-      const teamOn = teamShown(board.projects.find((p) => p.project === project.id));
       return (
         <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
           <h1>{project.name}</h1>
-          {teamOn && onTeam && (
-            <Actions>
-              <Button
-                size="sm"
-                icon={<TeamIcon />}
-                onClick={() => {
-                  rememberTeamProject(project.id);
-                  onTeam();
-                }}
-              >
-                Open Team
-              </Button>
-            </Actions>
-          )}
+          {projectRuns(project.id)
+            .filter((r) => !r.stream || !streams.some((s) => s.id === r.stream && s.project === project.id))
+            .map((r) => (
+              <p key={r.id}>{runLabel(r)}</p>
+            ))}
+          {openTeam()}
           <p>Workstreams</p>
           {streams
             .filter((x) => x.project === project.id)
@@ -2009,9 +2087,9 @@ export function Workspace({
                 <span>
                   <b>{x.name}</b>
                   <small>
-                    {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
+                    {plan(x.id).decisions} decisions{x.archived && " · Archived"}
                   </small>
-                  <Meter list={scope(x.id)} />
+                  <Meter progress={plan(x.id)} />
                 </span>
                 <I name="next" />
               </button>
@@ -2026,7 +2104,7 @@ export function Workspace({
           <div className="titleLine">
             <h1>{stream.name}</h1>
             {stream.archived && <span className="wb-tag">Archived</span>}
-            <Meter list={list} />
+            <Meter progress={plan(stream.id)} />
           </div>
           <div className="viewBar">
             {views.map((v) => (
@@ -2040,7 +2118,7 @@ export function Workspace({
         </div>
         <section className="content" aria-label={loc.view} ref={scroller} onKeyDown={byArrows} onScroll={remember(scrollKey)} key={loc.stream + loc.view}>
           {loc.view === "Plan" ? (
-            plan()
+            renderPlan()
           ) : loc.view === "Activity" ? (
             timeline()
           ) : (
@@ -2153,9 +2231,11 @@ export function Workspace({
               {currentTask(id) === q ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
             </button>
           ))
-        ) : (
-          <p>{q.reservedFor ? "Reserved · no claim yet" : "Unassigned"}</p>
-        )}
+        ) : q.assignee ? (
+          <p>Assignee · {q.assignee}</p>
+        ) : null}
+        {planStatus(q) && <p>{planStatus(q)}</p>}
+        {q.planWork && (q.planWork.run.state !== "ended" || q.planWork.decision) && openTeam()}
         {selected && (
           <p className="contextNote">
             {selected.kind} · {date(selected.at)}
@@ -2254,7 +2334,9 @@ export function Workspace({
         {q.proposal && (
           <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
             <b>
-              {q.proposal.confirmationNeeds === null ? (
+              {q.planWork && !needsOwner(q) ? (
+                planStatus(q)
+              ) : q.proposal.confirmationNeeds === null ? (
                 <>
                   <I name="alert" size={15} /> Owner decision needed
                 </>
@@ -2263,11 +2345,15 @@ export function Workspace({
               )}
             </b>
             <p>
-              {q.proposal.confirmationNeeds !== null
-                ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
-                : q.proposal.onTeamPage
-                  ? ON_TEAM_PAGE
-                  : "Confirm completion or decline proposal " + q.proposal.id + "."}
+              {q.planWork?.work.verdict === "changes-requested" && !q.reviewDisagreement
+                ? "The proposal is back with its worker."
+                : q.planWork && !needsOwner(q) && q.planWork.run.state !== "ended"
+                  ? "Team is handling this proposal."
+                  : q.proposal.confirmationNeeds !== null
+                    ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
+                    : q.proposal.onTeamPage
+                      ? ON_TEAM_PAGE
+                      : "Confirm completion or decline proposal " + q.proposal.id + "."}
             </p>
             <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />
@@ -2497,16 +2583,17 @@ export function Workspace({
       <>
         <h2>{stream.name}</h2>
         <p>{list.length === 1 ? list[0].objective : project.name}</p>
+        {(plan(stream.id).active.length > 0 || list.some((q) => q.planWork?.decision)) && openTeam()}
         <section>
           <h3>Task decisions in this workstream</h3>
-          {list.some(needsOwner) ? list.filter(needsOwner).map(taskLink) : "No pending decisions"}
+          {plan(stream.id).decisions ? [...list.filter(needsOwner), ...plan(stream.id).moved].map(taskLink) : "No pending decisions"}
         </section>
         <section>
           <h3>Blockers</h3>
-          {list.some((q) => q.blocker) ? list.filter((q) => q.blocker).map(taskLink) : "None reported"}
+          {list.some(planBlocked) ? list.filter(planBlocked).map(taskLink) : "None reported"}
         </section>
         <Responsibilities
-          key={stream.id}
+          key={"responsibilities:" + stream.id}
           board={board}
           project={stream.project}
           tasks={list}
@@ -2547,7 +2634,7 @@ export function Workspace({
             org={org}
             snapshot={snapshot}
             stream={kept}
-            beside={(id) => complete(id) === complete(kept.id)}
+            beside={(id) => settled(id) === settled(kept.id)}
             locked={locked}
             run={regroup}
             say={notify}

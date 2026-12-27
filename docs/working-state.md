@@ -4,6 +4,27 @@ The first increment of Stage 9's Shared Working State, brought forward by the ow
 [Memory delivery](memory-delivery-recommendation.md) It stays useful on its own and doesn't depend on any memory
 experiment.
 
+## Progress in Workbench
+
+Plan counts include every task in the workstream or milestone except cancellations. Filters change which
+rows you see. For example, three finished tasks, two open tasks and two cancellations show **3 of 5 done ·
+2 cancelled**. Choose **Cancelled** to inspect the history. A cancelled prerequisite still prevents a
+dependent task from proceeding.
+
+**Closed work** groups completed plans, plans closed with some cancellations and fully cancelled plans.
+An empty workstream stays available for planning. A pending review, a decision for you or an open Team
+run keeps the workstream visible even when every remaining plan task is done. The same rule controls
+the initial selection, milestone folding and which workstreams can move next to each other.
+
+Team tracks the approved run separately. A cancelled, moved or edited task may still prevent the run
+from ending. Open Team to inspect it. The task list uses the engine's recorded reasons for a stall
+and shows an owner hold separately. A claim without a reported active turn tells you only who holds
+the task. Activity can be unavailable or concern another task.
+
+These are read-only display rules. The owner's board with `context=workbench` includes optional
+`planRuns` summaries. Older boards still supply planning counts and task decisions, but cannot show
+run-only signals. Agent task lists, assignments, permissions and execution rules are unchanged.
+
 ## What it holds
 
 A **task record** (`task/1`) has:

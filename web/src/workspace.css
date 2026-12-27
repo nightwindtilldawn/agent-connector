@@ -480,11 +480,29 @@
   gap: 9px;
   color: var(--quiet);
   font-size: 12px;
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+.wb .planNote, .wb .refBtn .planNote {
+  display: block;
+  color: var(--secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-regular);
+  margin-top: var(--space-0-5);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wb .streamLink > span, .wb .projectNav .line > button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .wbMeter progress {
   appearance: none;
+  flex: none;
   width: 80px;
   height: 6px;
   border: 0;
@@ -1109,6 +1127,9 @@
 }
 .milestoneName {
   width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 16px;
   letter-spacing: -0.25px;
   font-weight: 640;
@@ -1447,6 +1468,9 @@
   .listPlan .participantMarks,
   .listPlan .ownerCol {
     display: none;
+  }
+  .listPlan:not(.showWho) .taskRow:not(:has(> .verdict)) {
+    --review: 0px;
   }
   .gridTitles,
   .taskRow {

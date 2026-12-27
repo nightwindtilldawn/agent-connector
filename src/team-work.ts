@@ -1599,6 +1599,21 @@ export class TeamWork {
     });
   }
 
+  /** Workbench only. After a stop the board can report another disagreement on the same
+   * claim. Match its newest reviewed proposal to the exact verdict the owner cleared.
+   * Use ledger order as in WorkReviews.disagreement, independent of display history limits. */
+  clearedDisagreement(t: Pick<TeamTask, "task" | "run">, claim: string): boolean {
+    const accepted = parsed<string[]>(this.work(t).accepted, []);
+    if (!accepted.some((key) => key.startsWith("disagreement:"))) return false;
+    const last = this.db
+      .prepare(
+        `SELECT v.id FROM work_proposals p JOIN work_reviews v ON v.proposal = p.id
+         WHERE p.claim = ? AND v.verdict_seq IS NOT NULL ORDER BY p.rowid DESC, v.verdict_seq DESC LIMIT 1`,
+      )
+      .get(claim) as { id: string } | undefined;
+    return !!last && accepted.includes(`disagreement:${last.id}`);
+  }
+
   /** The owner decided a plan (TeamPlans tells this in its transaction): a cause for the leader. What follows from it is `advance`'s. */
   planDecided(decision: { run: string; plan: string; at: number }): void {
     this.host.causes?.arise({ reason: "plan-decided", subject: decision.plan, task: null }, null, decision.run, { now: decision.at });

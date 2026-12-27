@@ -13,6 +13,7 @@ import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, ty
 import { api } from "../web/src/api.ts";
 import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
+import { workspace, planStatus, planBlocked, needsOwner as planNeedsOwner } from "../web/src/workspace.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
@@ -154,9 +155,9 @@ async function started(
       },
     });
   };
-  const review = async (key: string, verdict: "approved" | "changes-requested") => {
+  const review = async (key: string, verdict: "approved" | "changes-requested", proposal?: string) => {
     const designation = (await world.call("docs", "list_tasks")).designations[0].id;
-    const taken = await world.call("docs", "review_task", { designation, proposal: (await page()).taskStates![id(key)].proposal!.id });
+    const taken = await world.call("docs", "review_task", { designation, proposal: proposal ?? (await page()).taskStates![id(key)].proposal!.id });
     const findings = verdict === "approved" ? [] : [{ blocking: true, criterion: 0, text: "It fails for an old account." }];
     await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary: "Looked." });
   };
@@ -193,6 +194,9 @@ test("a plan's tasks are offered, held, reviewed and completed by the engine, an
     data = await s.page();
     // A review that is on its way is not the owner's to do.
     assert.deepEqual([s.label(data, "reset"), whyYours(data, s.task(data, "reset")), needs(data, null)], ["In review", [], []]);
+    const waiting = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planNeedsOwner(waiting), false, "the option to confirm does not transfer a named review to the owner");
+    assert.equal(planStatus(waiting), "Awaiting review");
     await s.world.turn("auth", before, "finished", [{ path: "src/reset.ts", status: "M" }]);
     await s.review("reset", "approved");
     data = await s.page();
@@ -504,6 +508,9 @@ test("two change requests in a row are the owner's to settle, and the page says 
     await s.press(data, "reset", "clear-mark:disagreement");
     const after = await s.page();
     assert.deepEqual([s.label(after, "reset"), needs(after, null)], ["Changes requested", []]);
+    const card = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planStatus(card), "Changes requested");
+    assert.equal(planNeedsOwner(card), false, "earlier requests do not revive the cleared decision");
   } finally {
     await s.world.stop();
   }
@@ -1164,6 +1171,8 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
     await s.world.housekeeping();
     let data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Nobody is acting on it", ["stopped"]]);
+    const note = async (key: string) => planStatus(workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id(key)));
+    assert.equal(await note("reset"), "Nobody is acting on it");
     // It names nobody, so there is no offer to make again: the page offers naming a session instead.
     assert.deepEqual(
       taskActs(data, s.task(data, "reset")).map((a) => a.act),
@@ -1179,6 +1188,7 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
       data = await s.page();
       const now = data.taskStates![s.id("stay")].listed;
       assert.deepEqual([now?.reason, now?.last], listed);
+      assert.equal(await note("stay"), "Changed after Team approval");
       assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Changed after approval", ["changed"]], "one card for one thing");
       await s.world.housekeeping();
     }
@@ -1577,6 +1587,61 @@ test("work a review sent back is its session's in a run that ended too: letting 
     const its = inEarlier(await s.page(), s.run.id);
     assert.deepEqual(await act(taskActs(its, s.task(its, "reset")).find((a) => a.act === "clear-mark:disagreement")!.action, ""), { ok: true });
     assert.deepEqual(await kinds(), []);
+    const returned = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("reset"));
+    assert.equal(planNeedsOwner(returned), false, "a stop cannot revive a cleared disagreement");
+    assert.equal(planStatus(returned), "Changes requested");
+    assert.deepEqual(await act({ to: "proposal", proposal: returned.proposal!.id, decision: "decline" }, ""), { ok: true });
+    const board = await s.board();
+    const raw = board.tasks.find((t) => t.id === s.id("reset"))!;
+    assert.ok(raw.claim && !raw.proposal && raw.reviewDisagreement, "the surviving claim still has both historical verdicts");
+    const continuing = workspace(board, [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(continuing), false, "declining a proposal does not restore the cleared Team mark");
+    assert.equal(planStatus(continuing), "Claimed");
+    assert.deepEqual(await kinds(), []);
+    // The run can no longer create marks. A later disagreement on the same claim
+    // belongs to Shared Working State and is distinct from the one just cleared.
+    for (let i = 0; i < 2; i++) {
+      await s.propose("auth", "reset", claim);
+      const proposal = (await s.board()).tasks.find((t) => t.id === raw.id)!.proposal!.id;
+      await s.review("reset", "changes-requested", proposal);
+    }
+    const latest = await s.board();
+    const current = latest.tasks.find((t) => t.id === raw.id)!;
+    assert.ok(current.reviewDisagreement && current.proposal);
+    assert.ok(current.proposal.reviews.some((r) => r.counts && r.state === "changes-requested"));
+    const fresh = workspace(latest, [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(fresh), true, "a cleared Team mark cannot hide a new disagreement after stop");
+    assert.equal(planStatus(fresh), "Review disagreement");
+    assert.deepEqual(await act({ to: "proposal", proposal: current.proposal.id, decision: "decline" }, ""), { ok: true });
+    const declined = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(raw.id);
+    assert.equal(planNeedsOwner(declined), true, "declining the proposal must leave the new owner decision visible");
+    assert.equal(planStatus(declined), "Review disagreement");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("after a stop a fresh review on the same proposal counts for the owner independently of the Team rule", async () => {
+  const s = await started("review-after-stop", one());
+  try {
+    const { world } = s;
+    world.claims.setSettings(world.project, { reviewTrust: "routing" });
+    const { designation } = await world.claims.designate(world.project, world.keyOf("mobile"), ROLE.review);
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.review("reset", "changes-requested");
+    world.runs.stop(s.run.id);
+    const read = async () => workspace(await s.board(), [], [], world.streams.snapshot()).taskById(s.id("reset"));
+    const returned = await read();
+    assert.equal(planNeedsOwner(returned), false);
+    const proposal = returned.proposal!.id;
+    const { review } = await world.call("mobile", "review_task", { designation, proposal });
+    await world.call("mobile", "review_task", { review, verdict: "approved", findings: [], summary: "The link works." });
+    const approved = await read();
+    assert.equal(approved.proposal?.id, proposal);
+    assert.equal(approved.proposal?.confirmationNeeds, null);
+    assert.equal(approved.planWork?.work.verdict, "approved");
+    assert.equal(planStatus(approved), "Awaiting confirmation");
+    assert.equal(planNeedsOwner(approved), true);
   } finally {
     await s.world.stop();
   }
@@ -1872,11 +1937,29 @@ test("a task the owner set aside keeps its run open: the page says what they did
       const acts = () => taskActs(data, s.task(data, "reset")).map((a) => a.act);
       assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset"), acts()], [label, ["aside"], ["stop-run"]], label);
       assert.match(asideAs(data, s.task(data, "reset"))!.says, says);
+      const board = await s.board();
+      assert.equal(s.world.claims.board().planRuns, undefined, "only the owner's workspace requests this context");
+      const view = workspace(board, [], [], s.world.streams.snapshot());
+      const scope = board.planRuns!.find((r) => r.id === s.run.id)!.stream!;
+      assert.equal(view.plan(scope).active.length, 1, "the original run stays visible even after moving the task");
+      assert.equal(view.settled(scope), false);
+      if (label === "Moved out of this project") {
+        assert.equal(view.plan(scope).decisions, 1);
+        assert.equal(view.plan(scope).total, 0);
+        const moved = view.taskById(s.id("reset"));
+        assert.equal(view.plan(scope).moved[0], moved);
+        assert.equal(view.plan(moved.stream).active.length, 0);
+        assert.match(planStatus(moved), /Original Team run still open/);
+      }
       assert.equal(stoppedAs(data, s.task(data, "reset")), null);
       if (label === "Cancelled") {
+        assert.equal(view.plan(scope).total, 0);
+        assert.equal(view.plan(scope).cancelled, 1);
+        assert.match(planStatus(view.taskById(s.id("reset"))), /Team still needs/);
         const stop = taskActs(data, s.task(data, "reset"))[0];
         assert.ok(stop.danger && /can't be started again/.test(stop.question ?? ""), "asked first");
         assert.deepEqual(await s.press(data, "reset", "stop-run"), [posted(RUNS, { action: "stop", run: s.run.id })]);
+        assert.equal(workspace(await s.board(), [], [], s.world.streams.snapshot()).settled(scope), true);
         data = await s.page();
         assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
       } else {
@@ -1925,6 +2008,13 @@ test("a finished task that was edited holds its run open until the owner approve
       if (key === "reset") edit(s, key, { title: "Fix the reset email, everywhere" });
     }
     let data = await s.page();
+    const view = workspace(await s.board(), [], [], s.world.streams.snapshot());
+    const progress = view.plan(view.taskById(s.id("reset")).stream);
+    assert.deepEqual(
+      [progress.done, progress.total, progress.settled, progress.decisions],
+      [2, 2, false, 1],
+      "a full plan still shows the unresolved approval",
+    );
     assert.deepEqual(
       [data.run?.state, s.label(data, "stay"), s.label(data, "reset"), s.needsOf(data, "reset"), s.needsOf(data, "stay")],
       ["running", "Done, after its review", "Done, changed after approval", ["changed"], []],
@@ -2941,6 +3031,9 @@ test('a task that comes after a cancelled one outside the run is under "Needs yo
     for (let i = 0; i < 3; i++) await s.world.housekeeping();
     const data = await s.page();
     assert.deepEqual([data.run?.state, s.label(data, "stay"), s.needsOf(data, "stay")], ["running", "Comes after a cancelled task", ["stopped"]]);
+    const waiting = workspace(await s.board(), [], [], s.world.streams.snapshot()).taskById(s.id("stay"));
+    assert.equal(planBlocked(waiting), true);
+    assert.match(planStatus(waiting), /cancelled task/);
     assert.notEqual(pageState(data), "nothing", JSON.stringify(notices(data).map((n) => n.text)));
     assert.equal(needs(data, null).length, 1);
     // The engine names its record as what settles it, and the owner set nothing aside there.
@@ -3298,6 +3391,10 @@ test("accepting a late change says what is left of the task as it stands: done, 
     assert.equal(await leaves(), "the task stays cancelled.");
     s.world.runs.stop(s.run.id);
     assert.equal(await leaves(), "the task stays cancelled.");
+    const view = workspace(await s.board(), [], [], s.world.streams.snapshot());
+    const cancelled = view.taskById(s.id("reset"));
+    assert.ok(planNeedsOwner(cancelled));
+    assert.equal(view.settled(cancelled.stream), false, "an ended run's late change survives cancellation");
   } finally {
     await s.world.stop();
   }
