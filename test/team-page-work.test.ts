@@ -1607,7 +1607,8 @@ test("work a review sent back is its session's in a run that ended too: letting 
     }
     const latest = await s.board();
     const current = latest.tasks.find((t) => t.id === raw.id)!;
-    assert.ok(current.reviewDisagreement && current.proposal?.reviews.some((r) => r.counts && r.state === "changes-requested"));
+    assert.ok(current.reviewDisagreement && current.proposal);
+    assert.ok(current.proposal.reviews.some((r) => r.counts && r.state === "changes-requested"));
     const fresh = workspace(latest, [], [], s.world.streams.snapshot()).taskById(raw.id);
     assert.equal(planNeedsOwner(fresh), true, "a cleared Team mark cannot hide a new disagreement after stop");
     assert.equal(planStatus(fresh), "Review disagreement");
