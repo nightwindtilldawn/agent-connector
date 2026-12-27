@@ -1,3 +1,5 @@
+import { DetailRow } from "./PolicyRow.tsx";
+import { ProjectAssignment } from "./ProjectAssignment.tsx";
 // The owner's designations in one project (docs/working-state-teams.md §2): which session holds which role, when it
 // was last seen, and whether it can act yet. A designation is a grant of fixed working-state actions to that one
 // session; it gives no other access and never passes to another session. Everything shown, role names included, is
@@ -13,7 +15,7 @@ import { afterGrant, changeRole, CHECKED_WHEN_NAMED, otherSessions, roleSession,
 import { providerName } from "./settingsParts.tsx";
 import { shortIds } from "./short-ids.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Button, Notice, Select, TextField } from "./ui/index.ts";
+import { Button, InfoHelp, Dialog, Notice, Select, TextField } from "./ui/index.ts";
 
 /** Why a live designation can't be used yet, as far as the engine has seen; null when it can, or nothing needs saying. */
 function cantActNote(d: DesignationView): string | null {
@@ -59,6 +61,7 @@ export function BoardRoles({
   board,
   sessions,
   changes,
+  openSession,
 }: {
   project: string;
   mode: AgentWriteMode;
@@ -66,6 +69,7 @@ export function BoardRoles({
   /** The workbench's session list: names the sessions that hold a role, and is the picker's second group. */
   sessions: Session[];
   changes: EventTarget;
+  openSession?: (key: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   /** The session chosen from the list, or the key entered by hand: one or the other. */
@@ -74,18 +78,6 @@ export function BoardRoles({
   const [pending, setPending] = useState<string>();
   const writing = useRef(false);
   const [feedback, report] = useState<{ removal?: string; title: string; result: RoleResult }>();
-  const heading = useRef<HTMLElement>(null);
-  const form = useRef<HTMLFormElement>(null);
-  const outcome = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    // Keep a refusal next to the action even when it was at the bottom of the scrolled inspector.
-    const target = outcome.current;
-    if (!feedback || !target || !open) return;
-    const active = document.activeElement;
-    if (!active || !heading.current?.parentElement?.contains(active)) return;
-    target.scrollIntoView({ block: "nearest" });
-    active.scrollIntoView({ block: "nearest" });
-  }, [feedback, open]);
   /** The sessions the engine places in this project now; null until it has answered. */
   const [candidates, setCandidates] = useState<DesignationCandidate[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -136,172 +128,280 @@ export function BoardRoles({
   // and close whichever dialog happened to be open by the time the engine answered.
   const give = { project: draft.project, session, role };
   const ready = chosenRole && session && offering && draft.project === project;
+  const [assign, setAssign] = useState(false);
+  const [review, inspect] = useState<string>();
+  const [removing, target] = useState<DesignationView>();
+  const cancel = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const assignButton = useRef<HTMLButtonElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<number | null>(null);
+  const signature = (d: DesignationView) => JSON.stringify([d.project, d.id, d.session, d.role, d.label, d.actions.map((a) => a.action).sort()]);
+  const exact = removing && live.some((d) => signature(d) === signature(removing));
+  const grant = JSON.stringify([give, mode, chosenRole, placed.has(session), replaced.map(signature).sort()]);
+  const canGive = ready && review === grant;
+  useLayoutEffect(() => {
+    if (!open || removing || focusNext.current === null) return;
+    const buttons = list.current?.querySelectorAll<HTMLButtonElement>(".assignment-more:not(:disabled)");
+    const nearby = buttons?.[Math.min(buttons.length - 1, focusNext.current)];
+    focusNext.current = null;
+    (nearby ?? (mode === "off" ? done : assignButton).current)?.focus();
+  }, [open, removing, mode]);
+  function dismiss() {
+    if (writing.current) return;
+    if (!exact) focusNext.current = 0;
+    target(undefined);
+    report(undefined);
+  }
   async function save(remove?: DesignationView) {
-    if (writing.current || (!remove && !ready)) return;
+    if (writing.current || (remove ? !exact || remove !== removing : !canGive)) return;
     writing.current = true;
     setPending(remove?.id ?? "give");
     report(undefined);
+    const index = remove ? live.findIndex((d) => d.id === remove.id) : 0;
     const result = remove
       ? await changeRole("ended", () => api.removeDesignation(remove.id))
       : await changeRole("live", () => api.designate(give.project, give.session, give.role));
-    const label = remove?.label ?? chosenRole?.label ?? role;
-    const key = remove?.session ?? session;
-    const name = providerName(key.split(":")[0]) + " · " + short(key);
-    if (remove) {
-      if (result.applied && (document.activeElement === document.body || document.activeElement?.getAttribute("data-removing") === remove.id))
-        heading.current?.focus();
-    } else {
-      if (result.applied && document.activeElement === form.current?.querySelector("[type=submit]"))
-        form.current?.querySelector<HTMLElement>("[name=role]")?.focus();
-      edit((current) => afterGrant(current, draft, result));
+    if (result.applied) {
+      if (remove) {
+        focusNext.current = index;
+        target(undefined);
+      } else {
+        edit((current) => afterGrant(current, draft, result));
+        setAssign(false);
+        inspect(undefined);
+      }
     }
     const message = remove ? (result.applied ? "removed from" : "not removed from") : result.applied ? "given to" : "not given to";
-    report({ title: label + " " + message + " " + name, result, removal: remove?.id });
+    report({ title: (remove?.label ?? chosenRole?.label ?? role) + " " + message + " " + holderName(remove?.session ?? session), result, removal: remove?.id });
     setPending(undefined);
     writing.current = false;
     changes.dispatchEvent(new Event("change"));
   }
   const notice = feedback && (
-    <div ref={outcome} className="roleOutcome">
+    <div className="roleOutcome">
       <Notice title={feedback.title} tone={feedback.result.applied ? "success" : "danger"}>
         {!feedback.result.applied && feedback.result.reason}
       </Notice>
     </div>
   );
-  const refusedRemoval = feedback?.removal && !feedback.result.applied && live.some((d) => d.id === feedback.removal) ? feedback.removal : null;
+  const back = () => {
+    if (!writing.current) {
+      report(undefined);
+      if (review) inspect(undefined);
+      else setAssign(false);
+    }
+  };
   return (
-    <details className="board-roles" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary ref={heading}>
-        Project roles <span className="muted">{live.length} live</span>
-      </summary>
-      {feedback && !refusedRemoval && (feedback.removal || mode === "off") && notice}
-      <p className="board-meta muted">
-        A role grants its session specific task actions across this project. It belongs to that one session and never passes to another.
-      </p>
-      {live.length === 0 && <p className="board-meta">No session has a role here.</p>}
-      <ul className="board-reported">
-        {live.map((d) => {
-          const note = cantActNote(d);
-          return (
-            <li key={d.id}>
-              <strong>{d.label}</strong>: <span title={d.session}>{holderName(d.session)}</span>
-              <span className="muted">
-                {" "}
-                · designated {timeAgo(d.createdAt)}
-                {d.lastSeenAt !== null && ` · last seen ${timeAgo(d.lastSeenAt)}`}
-              </span>
-              {note && <div className="board-role-note">{note}</div>}
-              <div className="board-actions">
-                <Button
-                  size="sm"
-                  variant="danger-quiet"
-                  subject={JSON.stringify(["remove", project, d.id])}
-                  data-removing={d.id}
-                  busy={pending === d.id}
-                  disabled={!!pending && pending !== d.id}
-                  onClick={() => void save(d)}
-                >
+    <>
+      <DetailRow label="Project roles" value={live.length + " assigned"} open={() => setOpen(true)} />
+      <Dialog
+        stepEscape
+        open={open}
+        title="Project roles"
+        className="decision-sheet project-roles"
+        titleHelp={
+          <InfoHelp label="About project roles">
+            A role grants specific task actions across this project to one session. It never passes to another session.
+          </InfoHelp>
+        }
+        onClose={() => {
+          if (!writing.current) setOpen(false);
+        }}
+        footer={
+          <div className="decision-pair">
+            <Button ref={done} onClick={() => setOpen(false)}>
+              Done
+            </Button>
+            <Button
+              ref={assignButton}
+              wrap
+              variant="primary"
+              disabled={mode === "off" || !!pending}
+              onClick={() => {
+                report(undefined);
+                setAssign(true);
+              }}
+            >
+              Assign role
+            </Button>
+          </div>
+        }
+      >
+        {!removing && !assign && notice}
+        {mode === "off" && <Notice>Set Agent claims to Ask or Allow before assigning a role.</Notice>}
+        <div className="assignment-list" ref={list}>
+          {!live.length && <p>No session has a role here.</p>}
+          {live.map((d) => (
+            <ProjectAssignment
+              key={signature(d)}
+              role={d}
+              session={byKey.get(d.session)}
+              description={holderName(d.session)}
+              disabled={!!pending || !!(feedback?.result.applied && feedback.removal === d.id)}
+              warning={cantActNote(d)}
+              open={
+                openSession && byKey.has(d.session)
+                  ? () => {
+                      setOpen(false);
+                      openSession(d.session);
+                    }
+                  : undefined
+              }
+              remove={() => {
+                report(undefined);
+                target(d);
+              }}
+            />
+          ))}
+        </div>
+        {ended.length > 0 && (
+          <details>
+            <summary>Earlier roles ({ended.length})</summary>
+            <ul className="board-reported">
+              {ended.map((d) => (
+                <li key={d.id}>
+                  {d.label}: <span title={d.session}>{holderName(d.session)}</span>
+                  <span className="muted">
+                    {" "}
+                    · ended ({(d.reason ?? "").replace("-", " ")}) {timeAgo(d.endedAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+
+        {removing && (
+          <Dialog
+            stepEscape
+            open
+            title={"Remove " + removing.label.toLowerCase() + " role?"}
+            onClose={dismiss}
+            initialFocus={cancel}
+            className="decision-sheet"
+            footer={
+              <div className="decision-pair">
+                <Button ref={cancel} disabled={!!pending} onClick={dismiss}>
+                  Cancel
+                </Button>
+                <Button wrap variant="danger" busy={!!pending} disabled={!exact} subject={signature(removing)} onClick={() => void save(removing)}>
                   Remove role
                 </Button>
               </div>
-              {refusedRemoval === d.id && notice}
-            </li>
-          );
-        })}
-      </ul>
-      {mode === "off" ? (
-        <p className="board-meta">Agents are Off in this project. Set it to Ask or Allow before you give a session a role.</p>
-      ) : (
-        <form
-          ref={form}
-          className="board-role-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save();
-          }}
+            }
+          >
+            <strong>{holderName(removing.session)}</strong>
+            <code>{removing.session}</code>
+            <span className="decision-context">{project}</span>
+            <p>
+              This session loses the actions granted by its {removing.label} role across this project ({removing.actions.map((a) => a.action).join(", ")}).
+              Other grants are unchanged.
+            </p>
+            {!exact && <Notice tone="warning">This assignment changed or ended. Close this dialog and check the current roles.</Notice>}
+            {notice}
+          </Dialog>
+        )}
+        <Dialog
+          stepEscape
+          open={assign}
+          title={review ? "Review assignment" : "Assign project role"}
+          className="decision-sheet"
+          onClose={back}
+          footer={
+            <div className="decision-pair">
+              <Button disabled={!!pending} onClick={back}>
+                {review ? "Back" : "Cancel"}
+              </Button>
+              {review ? (
+                <Button key="give" wrap variant="primary" disabled={!canGive} busy={!!pending} subject={grant} onClick={() => void save()}>
+                  Assign role
+                </Button>
+              ) : (
+                <Button key="review" wrap variant="primary" disabled={!ready} subject={grant} onClick={() => inspect(grant)}>
+                  Review assignment
+                </Button>
+              )}
+            </div>
+          }
         >
-          <Select label="Session" name="session" value={stillOffered ? picked : ""} onChange={(e) => edit({ ...draft, picked: e.target.value, typed: "" })}>
-            <option value="">Choose a session…</option>
-            <CandidateOptions
-              candidates={candidates}
-              // The name the rest of the panel uses. The engine's own only for a session the workbench doesn't list.
-              named={(key, title, agent) => named(key, byKey.get(key)?.title || title, agent)}
-              failed={failed}
-            />
-            {others.length > 0 && (
-              <optgroup label="Other sessions (checked when you give the role)">
-                {others.map((s) => (
-                  <option key={s.key} value={s.key} title={s.key}>
-                    {named(s.key, s.title, s.agent)}
+          <span className="decision-context">{project}</span>
+          {review ? (
+            canGive ? (
+              <>
+                <strong>
+                  {chosenRole?.label} · {holderName(session)}
+                </strong>
+                <code>{session}</code>
+              </>
+            ) : (
+              <Notice tone="warning">The session or role changed. Go back and review the assignment again.</Notice>
+            )
+          ) : (
+            <div className="board-role-form">
+              <Select label="Session" name="session" value={stillOffered ? picked : ""} onChange={(e) => edit({ ...draft, picked: e.target.value, typed: "" })}>
+                <option value="">Choose a session…</option>
+                <CandidateOptions
+                  candidates={candidates}
+                  // The name the rest of the panel uses. The engine's own only for a session the workbench doesn't list.
+                  named={(key, title, agent) => named(key, byKey.get(key)?.title || title, agent)}
+                  failed={failed}
+                />
+                {others.length > 0 && (
+                  <optgroup label="Other sessions (checked when you give the role)">
+                    {others.map((s) => (
+                      <option key={s.key} value={s.key} title={s.key}>
+                        {named(s.key, s.title, s.agent)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </Select>
+              <TextField
+                label="Or its key"
+                name="sessionKey"
+                value={typed}
+                error={typed.trim() && !session ? "Enter the key as agent:session id, for example claude:0a1b2c3d." : undefined}
+                onChange={(e) => edit({ ...draft, typed: e.target.value, picked: "" })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.repeat || e.nativeEvent.isComposing)) e.preventDefault();
+                }}
+                placeholder="agent:session id"
+                spellCheck={false}
+              />
+              <Select label="Role" name="role" value={chosenRole?.id ?? ""} onChange={(e) => edit({ ...draft, role: e.target.value })}>
+                <option value="">Choose a role…</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id} title={r.summary}>
+                    {r.label}
                   </option>
                 ))}
-              </optgroup>
-            )}
-          </Select>
-          <TextField
-            label="Or its key"
-            name="sessionKey"
-            value={typed}
-            error={typed.trim() && !session ? "Enter the key as agent:session id, for example claude:0a1b2c3d." : undefined}
-            onChange={(e) => edit({ ...draft, typed: e.target.value, picked: "" })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.repeat || e.nativeEvent.isComposing)) e.preventDefault();
-            }}
-            placeholder="agent:session id"
-            spellCheck={false}
-          />
-          <Select label="Role" name="role" value={chosenRole?.id ?? ""} onChange={(e) => edit({ ...draft, role: e.target.value })}>
-            <option value="">Choose a role…</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id} title={r.summary}>
-                {r.label}
-              </option>
-            ))}
-          </Select>
-          <Button
-            type="submit"
-            variant="primary"
-            subject={JSON.stringify(["give", give, replaced.map((d) => d.id)])}
-            busy={pending === "give"}
-            disabled={!ready || (!!pending && pending !== "give")}
-          >
-            Give role
-          </Button>
-          {!feedback?.removal && notice}
-          {session && !placed.has(session) && (
-            <span className="board-meta">Agent Connector checks this session when you give the role: {CHECKED_WHEN_NAMED}</span>
+              </Select>
+            </div>
           )}
-          {chosenRole && (
-            <span className="board-meta muted">
-              {chosenRole.summary}
-              {replaced.length > 0 && " This ends: "}
-              {replaced.map((d, i) => (
-                <span key={d.id} title={d.session}>
-                  {i > 0 && "; "}
-                  {d.label}, held by {holderName(d.session)}
+          {(!review || canGive) && (
+            <>
+              {session && !placed.has(session) && (
+                <span className="board-meta">Agent Connector checks this session when you give the role: {CHECKED_WHEN_NAMED}</span>
+              )}
+              {chosenRole && (
+                <span className="board-meta muted">
+                  {chosenRole.summary}
+                  {replaced.length > 0 && " This ends: "}
+                  {replaced.map((d, i) => (
+                    <span key={d.id} title={d.session}>
+                      {i > 0 && "; "}
+                      {d.label}, held by {holderName(d.session)}
+                    </span>
+                  ))}
+                  {replaced.length > 0 && "."}
                 </span>
-              ))}
-              {replaced.length > 0 && "."}
-            </span>
+              )}
+            </>
           )}
-        </form>
-      )}
-      {ended.length > 0 && (
-        <details>
-          <summary>Earlier roles ({ended.length})</summary>
-          <ul className="board-reported">
-            {ended.map((d) => (
-              <li key={d.id}>
-                {d.label}: <span title={d.session}>{holderName(d.session)}</span>
-                <span className="muted">
-                  {" "}
-                  · ended ({(d.reason ?? "").replace("-", " ")}) {timeAgo(d.endedAt)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </details>
+          {assign && notice}
+        </Dialog>
+      </Dialog>
+    </>
   );
 }

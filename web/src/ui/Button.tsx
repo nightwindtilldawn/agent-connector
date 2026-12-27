@@ -96,6 +96,7 @@ export function Button({
 }
 
 export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "aria-label" | "title"> {
+  ref?: Ref<HTMLButtonElement>;
   /** The accessible name, also shown as the tooltip. */
   label: string;
   icon: ReactNode;

@@ -69,7 +69,7 @@ test("checkout navigation includes inactive bindings first, and omits retired an
   const rows = checkoutRows(snapshot, stream);
   assert.equal(rows.summary, "1 inactive · 1 suggested");
   const html = renderToStaticMarkup(createElement(Checkouts, { stream, rows, locked: false, ask() {} }));
-  assert.match(html, /Inactive.*Rebind.*Unbind.*Suggested.*C:\/b\/repo.*Bind another/);
+  assert.match(html, /Add checkout.*Inactive.*Rebind.*Unbind.*Suggested.*C:\/b\/repo.*Copy path.*Bind/);
   assert.doesNotMatch(html, /foreign|data-binding="c"/);
   assert.equal(checkoutRows(snapshot, { ...stream, state: "archived" }).suggested.length, 0);
 });

@@ -144,15 +144,14 @@ test("a project's settings, guidelines and roles are the board's own controls, a
     const props = { id, name: "Storefront", board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, act() {} };
     return renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
   };
-  const picker = (html: string, label: string) => html.match(new RegExp(`<label class="board-project">${label}<select[^>]*>`))?.[0];
-  const LABELS = ["offers by", "done needs", "reviewed by", "reviews count from"];
-
+  const picker = (html: string, label: string) => html.match(new RegExp("<button([^>]*)><span>" + label + "</span>"))?.[1];
+  const LABELS = ["Task offers", "Reviewer", "Review trust", "Completion"];
   const now = render({ projects: [current], designations: [], roles: [role] });
   for (const label of ["Agent claims", ...LABELS]) assert.doesNotMatch(picker(now, label) ?? "disabled", /disabled/, label);
-  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines · none saved"]) assert.ok(now.includes(text), text);
+  for (const text of ["Agent claims", "Project roles", "None saved", "Review &amp; completion"]) assert.ok(now.includes(text), text);
   assert.match(
     now,
-    /Storefront<\/h2>.*Full project directory.*Collaboration.*Allow.*Owner \+ designated.*Another session.*Corroborated.*Edit policies.*Project roles.*Guidelines/,
+    /Storefront<\/h2>.*Full project directory.*Collaboration.*Allow.*Owner \+ designated.*Project roles.*Guidelines.*Another session.*Corroborated/,
   );
   assert.ok(now.includes(project));
   const strict = render({
@@ -160,7 +159,8 @@ test("a project's settings, guidelines and roles are the board's own controls, a
     designations: [],
     roles: [],
   });
-  assert.match(strict, /Owner \+ review.*Another integration.*Routing or higher.*approving review that counts/);
+  assert.match(strict, /Another integration.*Routing or higher.*Owner \+ review/);
+  assert.doesNotMatch(strict, /Edit policies|<select/);
   assert.doesNotMatch(now, /Manage on planning board/i);
   assert.doesNotMatch(now, /data-mode-change/, "nothing is about to change");
 
@@ -168,12 +168,12 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   const off = render({ projects: [{ ...current, mode: "off" }], designations: [], roles: [role] });
   assert.doesNotMatch(picker(off, "Agent claims")!, /disabled/);
   for (const label of LABELS) assert.match(picker(off, label)!, /disabled/, label);
-  assert.match(off, /set Ask or Allow to change the rest/);
+  assert.match(off, /Set Ask or Allow to change offers/);
   assert.doesNotMatch(off, /Give role/);
 
   // An engine from before offers, reviews, roles and guidelines: its one setting, and what needs a restart.
   const older = render({ projects: [{ project, mode: "ask" }] }, { list: null, problem: "unavailable" });
-  assert.match(picker(older, "Agent claims")!, /<select/);
+  assert.ok(picker(older, "Agent claims"));
   for (const label of LABELS) assert.equal(picker(older, label), undefined, label);
   assert.match(older, /Task offers.*Unavailable.*Review settings.*Unavailable/);
   assert.match(older, /Restart Agent Connector to give roles/);
@@ -184,13 +184,13 @@ test("a project's settings, guidelines and roles are the board's own controls, a
 });
 
 test("the role picker offers a role that is part of Team only in a project the board names for it", async () => {
-  const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
+  const { rolesFor } = await import("../web/src/roles-view.ts");
   const settings = { mode: "allow", offers: "designated", acceptance: "owner", reviewSeparation: "session", reviewTrust: "corroborated" };
   const off = "C:\\synthetic\\alpha";
   const on = "C:\\synthetic\\beta";
   const roles = [
     { id: "lead", label: "Leader", summary: "Offers.", actions: ["offer"], exclusive: true },
-    { id: "lead-of-team", label: "Team leader", summary: "Leads a run.", actions: ["offer", "oversee"], exclusive: true, team: true },
+    { id: "lead-of-team", label: "Team leader", summary: "Leads a run.", actions: ["offer", "oversee"], exclusive: true, team: true as const },
     { id: "check", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false },
   ];
   const board = {
@@ -203,20 +203,7 @@ test("the role picker offers a role that is part of Team only in a project the b
     ],
     teamRoles: { [on]: ["lead-of-team"] },
   };
-  const options = (id: string) => {
-    const props = {
-      id,
-      name: "Storefront",
-      board,
-      input: [],
-      changes: new EventTarget(),
-      guidelines: { list: { schema: "guidelines/1", projects: [] }, problem: null },
-      act() {},
-    };
-    const html = renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
-    const picker = html.match(/<select[^>]* name="role"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
-    return [...picker.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  };
+  const options = (id: string) => rolesFor(board, id).map((r) => r.id);
   // Team is off in the first project: the engine would refuse the Team role there, so it isn't offered.
   assert.deepEqual(options(off), ["lead", "check"]);
   assert.deepEqual(options(on), ["lead", "lead-of-team", "check"]);

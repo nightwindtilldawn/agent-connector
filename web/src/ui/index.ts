@@ -44,3 +44,5 @@ export { Avatar, ListRow, ProgressBar, ProgressRing } from "./list.tsx";
 export { Dialog, Menu, type MenuItem } from "./overlay.tsx";
 export { Badge, Identity, Notice, StatusDot, StatusItem, StatusList, type DotTone, type Tone } from "./status.tsx";
 export { tooltipOpen, useTooltip } from "./Tooltip.tsx";
+
+export { InfoHelp, RadioChoices } from "./Choices.tsx";

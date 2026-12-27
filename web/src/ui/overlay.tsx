@@ -14,6 +14,9 @@ const cls = (...names: Array<string | false | undefined>) => names.filter(Boolea
 
 interface DialogProps {
   title: string;
+  titleHelp?: ReactNode;
+  /** Intercept Escape before Chromium can cancel multiple nested dialogs in the same close group. */
+  stepEscape?: boolean;
   onClose: () => void;
   /** true and "right" open at the right edge. */
   side?: boolean | "left" | "right";
@@ -107,7 +110,22 @@ function focusDocked(host: HTMLElement, retained: HTMLElement | null) {
   target.focus();
 }
 
-function OpenDialog({ title, onClose, side = false, docked, panel, suspended, initialFocus, returnFocus, className, wide, footer, children }: DialogProps) {
+function OpenDialog({
+  title,
+  titleHelp,
+  stepEscape,
+  onClose,
+  side = false,
+  docked,
+  panel,
+  suspended,
+  initialFocus,
+  returnFocus,
+  className,
+  wide,
+  footer,
+  children,
+}: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -172,12 +190,18 @@ function OpenDialog({ title, onClose, side = false, docked, panel, suspended, in
     <>
       {host && <div className="ui-dialog-host" ref={dock} />}
       {host && createPortal(children, host)}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes a dialog natively; the click is on its backdrop only */}
       <dialog
         ref={ref}
         className={cls("ui-dialog", side && "ui-dialog--side", side === "left" && "ui-dialog--left", wide && "ui-dialog--wide", className)}
         aria-label={panel ? title : undefined}
         aria-labelledby={panel ? undefined : heading}
+        onKeyDown={(e) => {
+          if (stepEscape && e.key === "Escape" && !e.defaultPrevented && (e.target as Element).closest("dialog") === e.currentTarget) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) onClose();
+          }
+        }}
         onCancel={(e) => {
           if (e.target !== e.currentTarget) return;
           e.preventDefault();
@@ -192,7 +216,14 @@ function OpenDialog({ title, onClose, side = false, docked, panel, suspended, in
         ) : (
           <div className="ui-dialog-box">
             <header className="ui-dialog-head">
-              <h2 id={heading}>{title}</h2>
+              {titleHelp ? (
+                <div className="ui-topic">
+                  <h2 id={heading}>{title}</h2>
+                  {titleHelp}
+                </div>
+              ) : (
+                <h2 id={heading}>{title}</h2>
+              )}
               <IconButton label="Close" icon={<CloseIcon />} onClick={onClose} />
             </header>
             <div className="ui-dialog-body" ref={body}>
@@ -228,6 +259,7 @@ export interface MenuItem<T extends string> {
   disabled?: boolean;
   /** A heading above this item, starting a group. */
   group?: string;
+  destructive?: boolean;
 }
 
 /** One row of a menu: a button that follows its press, by pointer, touch, Space or Enter, like the shared Button. */
@@ -239,7 +271,7 @@ function MenuRow<T extends string>({ item, onChoose }: { item: MenuItem<T>; onCh
       {...(item.checked === undefined ? { role: "menuitem" } : { role: "menuitemradio", "aria-checked": item.checked })}
       tabIndex={-1}
       disabled={item.disabled}
-      className="ui-menu-item"
+      className={cls("ui-menu-item", item.destructive && "ui-menu-item--danger")}
       title={item.title}
       {...pressed}
     >
@@ -268,6 +300,7 @@ export function Menu<T extends string>({
   children,
   align = "start",
   up = false,
+  contextual = false,
   footer,
   ...button
 }: {
@@ -279,6 +312,8 @@ export function Menu<T extends string>({
   children: ReactNode;
   align?: "start" | "end";
   up?: boolean;
+  /** Icon-only administrative menu, anchored above scroll containers. */
+  contextual?: boolean;
   /**
    * A last row under the items: one more action, as a button. Receives what closes the menu. Give the button
    * `role="menuitem"` and `tabIndex={-1}`: the arrow keys then reach it as they reach the items.
@@ -312,6 +347,14 @@ export function Menu<T extends string>({
   const fit = () => {
     const el = list.current;
     if (!el) return;
+    if (contextual && trigger.current) {
+      if (!el.matches(":popover-open")) el.showPopover();
+      const b = trigger.current.getBoundingClientRect();
+      el.style.left = Math.max(6, Math.min(b.right - el.offsetWidth, innerWidth - el.offsetWidth - 6)) + "px";
+      const top = b.bottom + 4 + el.offsetHeight <= innerHeight - 6 ? b.bottom + 4 : b.top - 4 - el.offsetHeight;
+      el.style.top = Math.max(6, Math.min(top, innerHeight - el.offsetHeight - 6)) + "px";
+      return;
+    }
     el.style.translate = "";
     const box = el.getBoundingClientRect();
     const by = Math.round(shiftInto(box.left, box.right, document.documentElement.clientWidth));
@@ -324,8 +367,12 @@ export function Menu<T extends string>({
   useEffect(() => {
     if (!open) return;
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [open]);
+    if (contextual) document.addEventListener("scroll", fit, true);
+    return () => {
+      window.removeEventListener("resize", fit);
+      document.removeEventListener("scroll", fit, true);
+    };
+  }, [open, contextual]);
   const keys = (e: KeyboardEvent) => {
     const rows = [...(list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not(:disabled)") ?? [])];
     const at = rows.indexOf(document.activeElement as HTMLElement);
@@ -341,13 +388,21 @@ export function Menu<T extends string>({
   };
   return (
     <div className="ui-menu" ref={root}>
-      <Button ref={trigger} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} {...button}>
+      <Button
+        ref={trigger}
+        aria-label={contextual ? label : undefined}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        {...button}
+      >
         {children}
-        <ChevronDownIcon className="ui-menu-caret" />
+        {!contextual && <ChevronDownIcon className="ui-menu-caret" />}
       </Button>
       {open && (
         <div
           ref={list}
+          popover={contextual ? "manual" : undefined}
           role="menu"
           aria-label={label}
           className={cls("ui-menu-list", align === "end" && "ui-menu-list--end", up && "ui-menu-list--up")}

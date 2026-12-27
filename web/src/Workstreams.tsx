@@ -1,3 +1,4 @@
+import { CheckoutFolders } from "./CheckoutFolders.tsx";
 // The owner's controls for the shared grouping (docs/workbench-workstreams-and-board-transition.md): making, naming,
 // ordering, archiving and restoring workstreams, binding checkouts to them, and choosing where top sessions are shown.
 // Every change goes through Organization (organization.ts), at the revision shown. They only change navigation.
@@ -19,6 +20,7 @@ import {
   ChevronDownIcon,
   MoveIcon,
   ArchiveIcon,
+  InfoHelp,
   PlusIcon,
   Disclosure,
   CopyField,
@@ -680,65 +682,58 @@ export function Checkouts({
   if (!stream.project) return <small>A checkout belongs to a project, and this workstream has none.</small>;
   const { bound, suggested } = rows;
   const labels = folderLabels([...bound, ...suggested].map((row) => row.root));
-  const path = (root: string) => {
-    const { name, parent } = labels.get(root)!;
-    return (
-      <Disclosure
-        summary={
-          <>
-            <strong>{name}</strong>
-            {parent && <small>{parent}</small>}
-          </>
-        }
-      >
-        <CopyField label="Full path" value={root} />
-      </Disclosure>
-    );
-  };
   const bind = (path: string) => ask({ action: "bind", workstream: stream.id, path });
   return (
     <div className="stream-checkouts">
-      {!!bound.length && <h3>Bindings · {bound.length}</h3>}
-      {bound.map((b) => (
-        <div key={b.id} data-binding={b.id} data-state={b.state}>
-          {path(b.root)}
-          <small>{b.state === "active" ? "Bound · New verified sessions appear here." : "Inactive · " + (b.reason ? INACTIVE[b.reason] : "unknown")}</small>
-          <div className="actions">
-            <Button size="sm" disabled={locked} aria-label={"Rebind " + b.root} onClick={() => ask({ action: "rebind", binding: b.id, workstream: stream.id })}>
-              Rebind
-            </Button>
-            <Button size="sm" disabled={locked} aria-label={"Unbind " + b.root} onClick={() => ask({ action: "unbind", binding: b.id })}>
-              Unbind
-            </Button>
-          </div>
-        </div>
-      ))}
-      {!!suggested.length && (
-        <>
-          <h3>Suggested · {suggested.length}</h3>
-          <small>A recent session works in each of these unbound checkouts.</small>
-        </>
-      )}
-      {suggested.map((s) => (
-        <div key={s.root} data-suggestion={s.root}>
-          {path(s.root)}
-          <Button size="sm" disabled={locked} aria-label={"Bind " + s.root} onClick={() => bind(s.root)}>
-            Bind
-          </Button>
-        </div>
-      ))}
-      {!bound.length && !suggested.length && <small>No checkouts bound</small>}
       {stream.state === "active" && (
-        <Button wrap variant="quiet" icon={<PlusIcon />} disabled={locked} onClick={() => bind("")}>
-          Bind another checkout
+        <Button wrap className="checkout-add" variant="quiet" icon={<PlusIcon />} aria-label="Add checkout" disabled={locked} onClick={() => bind("")}>
+          Add
         </Button>
       )}
+      {!!bound.length && <h3>Bindings · {bound.length}</h3>}
+      {bound.map((b) => {
+        const root = b.root;
+        const { name, parent } = labels.get(root)!;
+        return (
+          <div key={b.id} data-binding={b.id} data-state={b.state}>
+            <Disclosure
+              chevron="end"
+              summary={
+                <>
+                  <strong>{name}</strong>
+                  {parent && <small>{parent}</small>}
+                </>
+              }
+            >
+              <CopyField label="Full path" value={root} />
+
+              <div className="decision-pair">
+                <Button
+                  size="sm"
+                  disabled={locked}
+                  aria-label={"Rebind " + b.root}
+                  onClick={() => ask({ action: "rebind", binding: b.id, workstream: stream.id })}
+                >
+                  Rebind
+                </Button>
+                <Button size="sm" disabled={locked} aria-label={"Unbind " + b.root} onClick={() => ask({ action: "unbind", binding: b.id })}>
+                  Unbind
+                </Button>
+              </div>
+            </Disclosure>
+            <small>{b.state === "active" ? "Bound · New verified sessions appear here." : "Inactive · " + (b.reason ? INACTIVE[b.reason] : "unknown")}</small>
+          </div>
+        );
+      })}
+      <CheckoutFolders suggested={suggested} locked={locked} bind={bind} />
+      {!bound.length && !suggested.length && <small>No checkouts bound</small>}
     </div>
   );
 }
 
 /** One change to a checkout's binding: previewed by the engine, then confirmed exactly as it was shown. */
 export function CheckoutChange({
+  close,
   org,
   snapshot,
   view,
@@ -751,6 +746,7 @@ export function CheckoutChange({
   snapshot: WorkstreamsSnapshot;
   view: View;
   ask: CheckoutRequest;
+  close: () => void;
   locked: boolean;
   run: Run;
   /** Opens the separate move of earlier matches, with the place offered first. */
@@ -766,7 +762,7 @@ export function CheckoutChange({
   const preview = previewed?.request === request ? previewed : undefined;
   const current = preview?.revision === snapshot.revision;
   const verb = { bind: "Bind", rebind: "Rebind", unbind: "Unbind" }[request.action];
-  const valid = request.action === "bind" ? !!request.path : request.action === "unbind" || targets.some((w) => w.id === request.workstream);
+  const valid = request.action === "bind" ? !!request.path.trim() : request.action === "unbind" || targets.some((w) => w.id === request.workstream);
   async function confirm(shown: CheckoutPreview) {
     try {
       finish(await org.confirmCheckout(shown));
@@ -824,7 +820,7 @@ export function CheckoutChange({
   }
   return (
     <form
-      className="orgForm"
+      className="orgForm checkout-form"
       data-step={preview ? (current ? "ready" : "stale") : "ask"}
       onSubmit={(e) => {
         e.preventDefault();
@@ -833,14 +829,21 @@ export function CheckoutChange({
     >
       {request.action === "bind" ? (
         <>
-          <p>New sessions the engine verifies in this checkout will show in “{workstream?.name}”, unless you place them yourself.</p>
+          <div className="ui-topic">
+            Checkout folder<InfoHelp label="About checkout folders">Use the checkout’s root folder. The engine checks the path before binding.</InfoHelp>
+          </div>
           <TextField
-            label="The checkout’s root folder"
+            aria-label="Checkout folder"
+            placeholder="Paste the root folder path"
             name="path"
             required
             value={request.path}
             onChange={(e) => edit({ ...request, path: e.target.value })}
           />
+          <div className="checkout-destination">
+            <small>Workstream</small>
+            <strong>{workstream?.name ?? "Unavailable"}</strong>
+          </div>
         </>
       ) : (
         <p>
@@ -871,6 +874,7 @@ export function CheckoutChange({
           <p role="status">
             {current ? "This is what it does now. Nothing changes until you confirm." : "The shared grouping changed since this preview. Preview it again."}
           </p>
+          {request.action !== "unbind" && <p>New verified sessions go to “{workstream?.name}”. Manual placements take precedence.</p>}
           {request.action !== "unbind" &&
             sessions("placed", "New matches", "Sessions in this checkout with no place of their own. They will show in the workstream.", preview.placed)}
           {request.action !== "bind" &&
@@ -882,14 +886,25 @@ export function CheckoutChange({
             )}
         </>
       )}
-      <div className="actions">
-        <Button type="submit" variant={current ? "secondary" : "primary"} aria-disabled={locked || !valid || undefined}>
+      <div className="decision-pair">
+        {!preview && (
+          <Button disabled={locked} onClick={close}>
+            Cancel
+          </Button>
+        )}
+        <Button type="submit" variant={current ? "secondary" : "primary"} disabled={locked || !valid}>
           {preview ? "Preview again" : "Preview"}
         </Button>
         {preview && (
-          <Action primary off={locked || !current} act={() => void run(() => confirm(preview))}>
+          <Button
+            wrap
+            variant="primary"
+            disabled={locked || !current}
+            subject={JSON.stringify([preview.request, preview.revision])}
+            onClick={() => void run(() => confirm(preview))}
+          >
             {verb} checkout
-          </Action>
+          </Button>
         )}
       </div>
     </form>
