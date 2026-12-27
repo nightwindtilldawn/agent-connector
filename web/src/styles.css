@@ -877,7 +877,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .composer .send.stop { background: var(--send-on); color: var(--send-on-fg); cursor: pointer; margin-right: 6px; }
 .composer .send.stop:hover { opacity: 0.86; }
 .composer .send.stop:active { opacity: 0.75; transform: scale(0.94); }
-.composer .send.stop:disabled { background: var(--send-off); color: var(--text); }
+.composer .send.stop[aria-disabled="true"] { background: var(--send-off); color: var(--text); }
 .composer .send.stop:has(+ .hidden-send) { margin-right: 0; }
 .composer .send.hidden-send { display: none; }
 .send-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
@@ -911,6 +911,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .bar-action.quiet { color: var(--muted); }
 .bar-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .state-detail { padding: 0 8px 10px 18px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.state-detail .composer-note { white-space: normal; overflow-wrap: anywhere; }
 .state-detail code, .state-code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--code); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; user-select: all; }
 
 /* Settings: stacked controls */

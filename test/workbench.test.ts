@@ -361,6 +361,20 @@ test("the workbench reads every integration Stop result, including older replies
   }
 });
 
+test("an active session can be stopped independently of whether it accepts replies", () => {
+  for (const kind of ["composer", "readonly", "offline"]) {
+    for (const working of [false, true]) {
+      for (const canStop of [false, true]) {
+        const session = { key: "fixture:s", agent: "fixture", canStop, reply: { kind, title: "No replies" } };
+        const html = renderToStaticMarkup(createElement(SessionFooter, { session, working }));
+        assert.equal(html.includes("Stop fixture&#x27;s turn"), working && canStop);
+        assert.equal(html.includes("<textarea"), kind === "composer");
+        assert.equal(html.includes("No replies"), kind !== "composer");
+      }
+    }
+  }
+});
+
 test("the reply footer blocks unverifiable composers while retaining offline notes and supported controls", async () => {
   const { openDb } = await import("../src/db.ts");
   const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");

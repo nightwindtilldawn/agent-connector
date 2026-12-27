@@ -10,6 +10,7 @@ import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./
 import { CopyButton } from "./markdown.tsx";
 import { OpenInApp } from "./OpenInApp.tsx";
 import { replyDrafts } from "./reply-drafts.ts";
+import { IconButton } from "./ui/index.ts";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
   waiting: "Sent. Waiting for the session to pick it up…",
@@ -85,6 +86,7 @@ function fitField(el: HTMLTextAreaElement) {
  * "Open in …" action. That line keeps its height, so nothing jumps.
  */
 export function ReplyBox({ session, working }: { session: Session; working?: boolean }) {
+  const composing = session.reply?.kind === "composer" || (!session.reply && session.reachable);
   const current = () => drafts.get(session.key);
   const draft = useSyncExternalStore(drafts.subscribe, current, current);
   const { text, busy } = draft;
@@ -96,11 +98,11 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   // sidebar, column width), the window's height (the cap) and the font.
   // biome-ignore lint/correctness/useExhaustiveDependencies: text isn't read here; a new draft is the cue to measure the field again
   useLayoutEffect(() => {
-    if (field.current) fitField(field.current);
-  }, [text]);
+    if (composing && field.current) fitField(field.current);
+  }, [text, composing]);
   useEffect(() => {
     const el = field.current;
-    if (!el) return;
+    if (!composing || !el) return;
     // The surface's width, not the field's: the field's own scrollbar (past the cap)
     // changes the field's width and would set this off again.
     const surface = el.parentElement ?? el;
@@ -121,7 +123,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
       observer.disconnect();
       window.removeEventListener("resize", refit);
     };
-  }, []);
+  }, [composing]);
 
   // "Delivered" says so briefly, then the line goes back to the session's state.
   useEffect(() => {
@@ -229,6 +231,19 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
       {stop.state === "stopped" ? "Stopped." : stop.state === "refused" ? `Couldn't stop${stop.reason ? `: ${stop.reason}` : "."}` : "Stopping…"}
     </span>
   ) : null;
+  // Interrupt and reply are independent engine decisions. Keep tracking the
+  // same Stop request across a change to or from a read-only footer.
+  const stopButton = canStop && (
+    <IconButton
+      className={composing ? "send stop" : undefined}
+      label={`Stop ${short}'s turn`}
+      subject={session.key}
+      busy={stop?.state === "asking" || stop?.state === "waiting"}
+      icon={<StopMark />}
+      onClick={askStop}
+    />
+  );
+  if (!composing) return <Unavailable session={session} stopButton={stopButton} stopNote={stopNote} />;
   const status =
     stopNote ??
     (error ? (
@@ -278,18 +293,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
             }
           }}
         />
-        {canStop && (
-          <button
-            type="button"
-            className="send stop"
-            disabled={stop?.state === "asking" || stop?.state === "waiting"}
-            onClick={askStop}
-            aria-label={`Stop ${short}'s turn`}
-            title={`Stop ${short}`}
-          >
-            {stop?.state === "asking" || stop?.state === "waiting" ? <span className="send-spinner" aria-hidden="true" /> : <StopMark />}
-          </button>
-        )}
+        {stopButton}
         <button
           type="button"
           className={`send ${canStop && !text.trim() ? "hidden-send" : ""}`}
@@ -319,12 +323,14 @@ const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 function StateBar({
   tone,
   title,
+  status,
   children,
   detail,
   detailLabel,
 }: {
   tone: "ended" | "offline" | "readonly";
   title: string;
+  status?: ReactNode;
   children?: ReactNode;
   detail?: ReactNode;
   detailLabel?: string;
@@ -344,6 +350,7 @@ function StateBar({
           )}
         </span>
       </div>
+      {status && <div className="state-detail">{status}</div>}
       {open && detail && <div className="state-detail">{detail}</div>}
     </div>
   );
@@ -351,12 +358,15 @@ function StateBar({
 
 /** Under every conversation: the composer when the session takes words now, else one line saying why not and what to do. */
 export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
-  const reply = session.reply;
-  if (reply?.kind === "composer" || (!reply && session.reachable)) return <ReplyBox key={session.key} session={session} working={working} />;
+  return <ReplyBox key={session.key} session={session} working={working} />;
+}
+
+function Unavailable({ session, stopButton, stopNote }: { session: Session; stopButton: ReactNode; stopNote: ReactNode }) {
+  const reply = session.reply?.kind === "composer" ? undefined : session.reply;
   if (reply?.kind === "ended") {
     const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${reply.resumeCli} --resume ${session.sessionId}`;
     return (
-      <StateBar tone="ended" title={reply.title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
+      <StateBar tone="ended" title={reply.title} status={stopNote} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
         <CopyButton text={resume} label="Copy resume command" className="bar-action" />
       </StateBar>
     );
@@ -370,9 +380,11 @@ export function SessionFooter({ session, working }: { session: Session; working?
     <StateBar
       tone={reply?.kind ?? "readonly"}
       title={reply?.title ?? `Read-only session · ${AGENTS[session.agent]?.name ?? session.agent}`}
+      status={stopNote}
       detailLabel="How to connect"
       detail={help}
     >
+      {stopButton}
       {!help && session.openIn && <OpenInApp session={session} />}
     </StateBar>
   );
