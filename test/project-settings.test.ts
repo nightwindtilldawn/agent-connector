@@ -8,7 +8,7 @@ import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
-import { modeEffects, offersEffect, openRunOf, teamEffects } from "../web/src/project-settings.ts";
+import { expectedRuns, modeEffects, modePreview, offersEffect, openRunOf, teamEffects } from "../web/src/project-settings.ts";
 import type { TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { workspace } from "../web/src/workspace.ts";
 
@@ -24,7 +24,7 @@ const board = (mode: string, tasks: object[], more: object = {}) =>
 
 const busy = [
   task("auto", { claim: claim("allow-corroborated"), proposal: { id: "p", confirmationNeeds: null } }),
-  task("auto-2", { claim: claim("allow-corroborated") }),
+  task("auto-2", { claim: { ...claim("allow-corroborated"), id: "c-second" } }),
   task("approved", { claim: claim("owner-approved") }),
   task("asked", { requests: [{ id: "r", revision: 1 }] }),
   task("offered", { offers: [{ id: "o", from: "owner" }] }),
@@ -61,6 +61,54 @@ test("turning agents or Team off names the team run it ends, and never says that
   const run = (goal: string, state: string) => ({ goal, state }) as unknown as TeamRunsAnswer["runs"][number];
   assert.equal(openRunOf({ runs: [run("Second.", "ended"), run("First.", "ended")] }), null);
   assert.deepEqual(openRunOf({ runs: [run("Third.", "paused"), run("Second.", "ended")] }), { goal: "Third." });
+});
+
+test("a confirmation names the exact affected claims and distinguishes unread, empty and single-run previews", () => {
+  const now = board("allow", busy, { projects: [{ project: P, mode: "allow", team: "ask" }] });
+  assert.deepEqual(modePreview(now, P, "ask", null).expectedClaims, ["c-allow-corroborated", "c-second"]);
+  const read = openRunOf({ runs: [{ id: "r1", goal: "Ship", state: "paused" } as TeamRunsAnswer["runs"][number]] });
+  assert.deepEqual(modePreview(now, P, "off", read), {
+    expectedMode: "allow",
+    expectedTeam: "ask",
+    expectedClaims: ["c-allow-corroborated", "c-second", "c-owner-approved"],
+    expectedRuns: ["r1"],
+  });
+  assert.deepEqual(expectedRuns(null), []);
+  assert.equal(expectedRuns("unread"), undefined);
+});
+
+test("the owner's settings confirmation cannot end a newer claim, even when the mode still matches", () => {
+  const db = openDb(":memory:");
+  try {
+    const ws = new WorkingState(db);
+    const claims = new WorkClaims(db, ws, {
+      access: new AgentAccess(db),
+      projectOf: () => P,
+      sessionNow: async () => ({ workspace: P }),
+      scopeIdentity: () => "synthetic",
+    });
+    ws.create([{ id: "first", title: "First", objective: "Do it.", acceptance: ["It works"], project: P }]);
+    const principal = { kind: "agent-session" as const, agent: "claude", sessionId: "one", workspace: P, evidence: [], trust: "corroborated" as const };
+    const shown = { mode: claims.settings(P).mode };
+    claims.setSettings(P, { mode: "allow" });
+    const read = { mode: "allow", claims: [] };
+    assert.equal(claims.claim({ principal, request: "take", integration: "claude" }, "first").ok, true);
+    const claim = claims.board().tasks[0].claim!;
+    const decisions = () => db.prepare("SELECT count(*) AS n FROM work_policy_decisions").get();
+    const before = decisions();
+    for (const preview of [shown, read, { mode: "allow", claims: ["different"] }]) {
+      assert.throws(() => claims.setSettings(P, { mode: "ask", shown: preview }), { code: "stale" });
+      assert.equal(claims.settings(P).mode, "allow");
+      assert.equal(claims.board().tasks[0].claim?.id, claim.id);
+      assert.deepEqual(decisions(), before);
+    }
+    claims.setSettings(P, { reviewTrust: "corroborated" });
+    const saved = claims.setSettings(P, { mode: "ask", shown: { mode: "allow", claims: [claim.id] } });
+    assert.deepEqual([saved.mode, saved.reviewTrust], ["ask", "corroborated"]);
+    assert.equal(claims.board().tasks[0].claim, null);
+  } finally {
+    db.close();
+  }
 });
 
 test("a request whose task moved since is the project's it was made in: Off says so in both projects, and closes it only there", () => {

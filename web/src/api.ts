@@ -1,4 +1,6 @@
 import type {
+  AgentWriteMode,
+  TeamMode,
   Decision,
   DesignationCandidate,
   HeldMessageView as HeldMessage,
@@ -331,11 +333,14 @@ export const api = {
   changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
     post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
-  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode, expectedRuns?: string[]) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, expectedRuns }),
+  setProjectMode: (
+    project: string,
+    mode: AgentWriteMode,
+    expected: { expectedMode: AgentWriteMode; expectedTeam?: TeamMode; expectedRuns?: string[]; expectedClaims?: string[] },
+  ) => post<{ ok: true }>("/api/v1/working-state/projects", { project, mode, ...expected }),
   /** Team for a project: off, or ask (docs/team.md). */
-  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode, expectedRuns?: string[]) =>
-    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedRuns }),
+  setProjectTeam: (project: string, team: TeamMode, expectedTeam: TeamMode, expectedRuns?: string[]) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, team, expectedTeam, expectedRuns }),
   /** Whether a project's sessions are placed by themselves (docs/adr/0008-session-organization.md). */
   setProjectOrganize: (project: string, organize: import("../../src/api-types.ts").OrganizeMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, organize }),

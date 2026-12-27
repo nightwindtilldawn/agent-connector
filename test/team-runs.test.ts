@@ -461,6 +461,21 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
   assert.throws(() => s.db.prepare("DELETE FROM team_pause").run(), /kept/);
 });
 
+test("a single run started after the settings preview needs a new confirmation before either switch can end it", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const project = s.ids.P1;
+  const { mode, team } = s.claims.settings(project);
+  const shown = { mode, team, claims: [] };
+  for (const expectedRuns of [undefined, [], ["old"]])
+    for (const change of [{ mode: "off" }, { team: "off" }]) {
+      assert.throws(() => s.claims.setSettings(project, { ...change, expectedRuns, shown }), { code: "stale" });
+      assert.equal(s.runs.run(run.id)?.state, "running");
+    }
+  s.claims.setSettings(project, { team: "off", expectedRuns: [run.id], shown });
+  assert.equal(s.runs.run(run.id)?.state, "ended");
+});
+
 test("a run ends in the settings decision that turns Team or agent claims off, and storage ends it however the setting is written", async () => {
   const s = setup();
   const { run, leader } = await s.started();

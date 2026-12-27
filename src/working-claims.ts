@@ -977,6 +977,8 @@ export class WorkClaims {
       reviewSeparation?: unknown;
       reviewTrust?: unknown;
       team?: unknown;
+      /** The page's preview, always supplied by the owner route, even for older pages with no expectations. */
+      shown?: { mode?: unknown; team?: unknown; claims?: unknown };
       expectedRuns?: unknown;
       organize?: unknown;
       limits?: unknown;
@@ -1001,11 +1003,39 @@ export class WorkClaims {
       if (!(REVIEW_TRUSTS as readonly unknown[]).includes(reviewTrust))
         throw new ClaimError("invalid", `reviewTrust must be one of ${REVIEW_TRUSTS.join(", ")}.`);
       const team = change.team ?? current.team;
-      if (current.team !== "off" && current.mode !== "off" && (team === "off" || mode === "off") && executionMode(this.db, project) === "workstreams") {
-        const expected = change.expectedRuns;
+      // Compare inside the same transaction that records the decision. A reread before the POST isn't enough.
+      // An older page may still enable a setting, but cannot discard work it did not preview.
+      const { shown } = change;
+      const endsClaims = mode !== current.mode && (mode === "off" || current.mode === "allow");
+      const endsTeam = team === "off" && team !== current.team;
+      const matches = (expected: unknown, live: string[]) =>
+        Array.isArray(expected) &&
+        expected.length === live.length &&
+        expected.every((id) => typeof id === "string") &&
+        [...expected].sort().every((id, i) => id === live[i]);
+      if (shown) {
+        if (
+          ((endsClaims || shown.mode !== undefined) && shown.mode !== current.mode) ||
+          ((endsTeam || shown.team !== undefined) && shown.team !== current.team)
+        )
+          throw new ClaimError("stale", "Project settings changed or need a new confirmation. Review the current settings before saving.");
+        if (endsClaims) {
+          const live = this.rows<{ id: string }>(
+            "SELECT id FROM work_claims WHERE project=? AND state='active' AND (?='off' OR basis='allow-corroborated') ORDER BY id",
+            project,
+            mode as string,
+          ).map((r) => r.id);
+          if (!matches(shown.claims, live)) throw new ClaimError("stale", "The claims that would end changed. Review them before saving.");
+        }
+      }
+      if (
+        current.team !== "off" &&
+        current.mode !== "off" &&
+        (team === "off" || mode === "off") &&
+        (shown || change.expectedRuns !== undefined || executionMode(this.db, project) === "workstreams")
+      ) {
         const live = this.rows<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND state<>'ended' ORDER BY id", project).map((r) => r.id);
-        if (!Array.isArray(expected) || !expected.every((id) => typeof id === "string") || JSON.stringify([...expected].sort()) !== JSON.stringify(live))
-          throw new ClaimError("stale", "The set of open runs changed. Review all runs before turning this off.");
+        if (!matches(change.expectedRuns, live)) throw new ClaimError("stale", "The set of open runs changed. Review all runs before turning this off.");
       }
       if (!(TEAM_MODES as readonly unknown[]).includes(team)) throw new ClaimError("invalid", `team must be one of ${TEAM_MODES.join(", ")}.`);
       if (team === "auto" && current.team !== "auto")
