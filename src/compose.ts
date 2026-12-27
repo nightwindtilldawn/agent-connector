@@ -28,6 +28,8 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
+import { TeamAutonomy } from "./team-autonomy.ts";
+import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
@@ -355,6 +357,37 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
+  // Team autonomy (docs/team-autonomy.md): what the owner allowed a run's leader and the engine to do without asking.
+  // With no policy written it reads one row and does nothing, and its tool is in no list.
+  const teamAutonomy = new TeamAutonomy(db, {
+    runs: teamRuns,
+    claims: workClaims,
+    wakes: teamWakes,
+    // Its integration's own verdict that the session isn't there. "Couldn't tell now" is no verdict: nobody is replaced on it.
+    gone: async (session) => {
+      const split = session.indexOf(":");
+      const principal = {
+        kind: "agent-session" as const,
+        agent: session.slice(0, split),
+        sessionId: session.slice(split + 1),
+        workspace: null,
+        evidence: [],
+        trust: "routing" as const,
+      };
+      if (!access.check(principal, principal.agent).ok) return true;
+      const sessions = integrations.get(principal.agent)?.sessions;
+      if (!sessions) return false;
+      try {
+        const eligible = await sessions.eligibility(principal.sessionId);
+        return !eligible.ok && !isUnavailable(eligible);
+      } catch {
+        return false;
+      }
+    },
+    provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamRunTool(teamAutonomy));
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -375,7 +408,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       logOnce("organize:tick", "[organize] couldn't look at the projects' sessions: tried again at the next housekeeping pass", error);
     }
     // A reservation holds only while its session could still claim: each pass reads that from the integrations.
-    return workClaims.sweepOffers();
+    const swept = await workClaims.sweepOffers();
+    // After everything due was settled: what the owner allowed beforehand for what now waits (src/team-autonomy.ts).
+    await teamAutonomy.pass();
+    return swept;
   };
   let agentKey = ensureAgentKey(dataDir);
   const messaging = {
@@ -430,6 +466,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamRuns,
     teamPlans,
     teamWakes,
+    teamAutonomy,
     turnLogs,
     snapshots,
     teamBaselines,

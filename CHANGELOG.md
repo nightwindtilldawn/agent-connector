@@ -11,6 +11,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Team autonomy (in development, off until an owner writes a policy).** For one run the owner can allow, beforehand and inside bounds: the leader raising the turn limit up to a ceiling with a recorded reason, a stand-in for a worker that is gone, a reviewer for a proposal that has none or whose reviewer can't review (another provider's first), and a standby leader taking over. Each act goes through the path the owner's own button uses, is recorded with its reason and the policy revision, and names the engine in every history. Nothing here spends anything or grants access. See [docs/team-autonomy.md](docs/team-autonomy.md) and the checklist in [docs/team-next-gen.md](docs/team-next-gen.md). Ledger schema 51.
+- Leaders of a run with a policy get the `team_run` tool: `status` and `raise-limit`. It is in no list while no run has a policy.
+
 ### Removed
 
 - The Legacy Planning Board and its Settings link have retired. Both `?view=board` and

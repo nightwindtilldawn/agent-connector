@@ -53,6 +53,21 @@ import { ClaimError } from "./working-errors.ts";
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
 export const TURN_LIMIT_MAX = 1000;
 
+/**
+ * What allowed an act the owner didn't make themselves: the revision of the run's autonomy policy, and the reason
+ * recorded with it (src/team-autonomy.ts). An act with it is the engine's in every history, never the owner's.
+ */
+export interface Allowed {
+  policy: number;
+  reason: string;
+  /** The session whose own call asked for it, where one did. */
+  by?: string;
+}
+
+/** The actor of such an act, in the working state's history and in the audit log. */
+const AUTONOMY = { kind: "engine", component: "team-autonomy" } as const;
+const AUTONOMY_PRINCIPAL = { kind: "system", component: "team-autonomy" } as const;
+
 /** The most turns that didn't finish listed of one run in one answer. The rest are counted. */
 const UNFINISHED_SHOWN = 20;
 
@@ -101,7 +116,7 @@ export interface TeamRunsDeps {
    * name and the review cutoff (the number of the change's event in work_events) are recorded: what follows from it (milestone 5 ends the reviews the change ends).
    * A throw undoes the change.
    */
-  reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
+  reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number; delegated?: true }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
   agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) => void;
   /**
@@ -607,8 +622,12 @@ export class TeamRuns {
     });
   }
 
-  /** The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted. */
-  setLimit(run: unknown, turnLimit: unknown): TeamRun {
+  /**
+   * The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted.
+   * With `allowed`, it is set under the owner's autonomy policy instead (src/team-autonomy.ts, which checks the
+   * policy in this transaction): the history then names the engine, with what allowed it.
+   */
+  setLimit(run: unknown, turnLimit: unknown, allowed?: Allowed): TeamRun {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
@@ -617,14 +636,17 @@ export class TeamRuns {
         throw new ClaimError("invalid", `The turn limit must be a whole number from ${least} to ${TURN_LIMIT_MAX}: ${r.turns_used} turns are used.`);
       if (turnLimit !== Number(r.turn_limit)) {
         this.db.prepare("UPDATE team_runs SET turn_limit = ? WHERE id = ?").run(turnLimit as number, r.id);
-        this.event(r.id, "limit", "owner", { from: Number(r.turn_limit), to: turnLimit }, at);
+        this.event(r.id, "limit", allowed ? "engine" : "owner", { from: Number(r.turn_limit), to: turnLimit, ...allowed }, at);
       }
       return this.must(r.id);
     });
   }
 
-  /** The owner names the designation that leads a run: live, in the run's project and of the scope the run was started under. */
-  setLeader(run: unknown, designation: unknown): TeamRun {
+  /**
+   * The owner names the designation that leads a run: live, in the run's project and of the scope the run was started
+   * under. With `allowed`, it is named under the owner's autonomy policy (a leader's failover).
+   */
+  setLeader(run: unknown, designation: unknown, allowed?: Allowed): TeamRun {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
@@ -653,7 +675,7 @@ export class TeamRuns {
           )
           .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
-        this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
+        this.event(r.id, "set-leader", allowed ? "engine" : "owner", { from: r.leader, to: leader.id, ...allowed }, at);
         this.deps.acted?.(r.id);
       }
       return this.must(r.id);
@@ -720,20 +742,20 @@ export class TeamRuns {
    * sequence of events, never a time, and only moves forward. Naming the session it already names changes nothing. It ends no review and touches
    * no verdict itself: `reviewerChanged` runs what follows inside this transaction. Joins a caller's transaction.
    */
-  setReviewer(task: unknown, reviewer: unknown): TeamRunTask {
+  setReviewer(task: unknown, reviewer: unknown, allowed?: Allowed): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to, revision } = this.naming(task, reviewer);
-      if (to && to === row.agent && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose an independent reviewer.");
+      if (to && to === row.agent && (allowed || this.parallelTask(row.run))) throw new ClaimError("independent-review", "Choose an independent reviewer.");
       if (to !== row.reviewer) {
         const written = this.db
           .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision) VALUES (?, 'set-reviewer', ?, ?, ?, ?)")
-          .run(at, to === null ? "cleared" : "named", JSON.stringify({ kind: "owner" }), row.task, revision);
+          .run(at, to === null ? "cleared" : "named", JSON.stringify(allowed ? AUTONOMY : { kind: "owner" }), row.task, revision);
         const cutoff = Number(written.lastInsertRowid);
-        this.audit.record({ kind: "user" }, "work-set-reviewer", row.task, to === null ? "cleared" : "named", null, at);
+        this.audit.record(allowed ? AUTONOMY_PRINCIPAL : { kind: "user" }, "work-set-reviewer", row.task, to === null ? "cleared" : "named", null, at);
         this.db.prepare("UPDATE team_run_tasks SET reviewer = ?, review_cutoff = ? WHERE task = ?").run(to, cutoff, row.task);
-        this.event(row.run, "set-reviewer", "owner", { task: row.task, from: row.reviewer, to, cutoff }, at);
-        this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff });
+        this.event(row.run, "set-reviewer", allowed ? "engine" : "owner", { task: row.task, from: row.reviewer, to, cutoff, ...allowed }, at);
+        this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff, ...(allowed && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });
@@ -743,7 +765,7 @@ export class TeamRuns {
    * The owner names another session to do one of a run's tasks, or none: with none the task is released, reserved
    * for nobody. It ends no claim or offer itself: `agentChanged` runs what follows inside this transaction.
    */
-  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string }): TeamRunTask {
+  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string } | Allowed): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to } = this.naming(task, agent);
@@ -786,11 +808,11 @@ export class TeamRuns {
    * end (storage leaves a run without a leader in the statement that ends its designation); the answer hands each
    * run they led to the new designation, when it can lead.
    */
-  replacing(designations: readonly string[]): (by: string, at: number) => void {
+  replacing(designations: readonly string[]): (by: string, at: number, allowed?: Allowed) => void {
     const led = designations.flatMap(
       (d) => this.db.prepare("SELECT id, leader FROM team_runs WHERE leader = ? AND state <> 'ended'").all(d) as Array<{ id: string; leader: string }>,
     );
-    return (by, at) => {
+    return (by, at, allowed) => {
       const next = leaderOf(this.db, by);
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
@@ -798,7 +820,7 @@ export class TeamRuns {
         // One that could never give the run its plan isn't given the run: the owner is asked who leads it.
         if (!this.planApproved(r.id) && this.planless(next.session)) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
-        this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
+        this.event(r.id, "set-leader", allowed ? "engine" : "owner", { from: run.leader, to: next.id, replaced: true, ...allowed }, at);
       }
     };
   }

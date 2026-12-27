@@ -188,6 +188,8 @@ export interface ServerOptions {
   teamWakes?: TeamWakes;
   /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
   teamPlans?: TeamPlans;
+  /** What the owner allowed a run without asking (docs/team-autonomy.md); without it, its routes are off. */
+  teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -244,6 +246,7 @@ export function startServer({
   teamRuns,
   teamWakes,
   teamPlans,
+  teamAutonomy,
   workGuidelines,
   workstreams,
   organizer,
@@ -845,7 +848,15 @@ export function startServer({
               if (body?.action === "approve-task" || body?.action === "set-agent")
                 await workClaims?.readForTask(body.task, body.action === "set-agent" ? body.agent : undefined);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
-              if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
+              // With `autonomy`, the goal and what the run may do without asking are one decision (docs/team-autonomy.md).
+              if (body?.action === "start" && body.autonomy !== undefined) {
+                if (!teamAutonomy) return json(res, 400, { error: "This engine has no Team autonomy." });
+                if (!desktopOwner) return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+                result = teamAutonomy.start(
+                  () => teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit }),
+                  body.autonomy,
+                );
+              } else if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
               else if (body?.action === "resume") result = teamRuns.resume(body.run);
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
@@ -864,6 +875,25 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Team autonomy (docs/team-autonomy.md): the owner reads what a run is allowed without asking and what was
+          // done under it, and writes or withdraws that policy. Writing one is new standing authority, so only the
+          // desktop app's owner can: a browser page can read it and withdraw it.
+          if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
+            const run = url.searchParams.get("run");
+            if (!run) return json(res, 400, { error: "Name a run." });
+            return json(res, 200, teamAutonomy.view(run));
+          }
+          if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action !== "withdraw" && !desktopOwner)
+                return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+              return json(res, 200, { ok: true, result: teamAutonomy.owner(body) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
           }

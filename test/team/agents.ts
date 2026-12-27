@@ -36,6 +36,8 @@ export const TEST_AGENT_TOOLS = [
   "get_guidelines",
   // Team's own (docs/team.md): the engine offers it only while a project has Team on.
   "propose_plan",
+  // Team autonomy's (docs/team-autonomy.md): offered only while a run has a policy that stands.
+  "team_run",
   // Session organization's (docs/session-organization.md): offered only while a project has it on.
   "organize_sessions",
   "team_overview",

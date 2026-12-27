@@ -1323,8 +1323,8 @@ export class TeamWork {
    * transaction, after it recorded the cutoff). An active review of the task by any other session ends, as a review
    * the owner ends. A proposal still pending is ready for the newly named reviewer, which is a cause for it.
    */
-  reviewerChanged(change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }, at: number): void {
-    this.host.reviews.endWhere("task = ? AND session <> ?", [change.task, change.to ?? ""], "ended", "reviewer-changed", OWNER, at);
+  reviewerChanged(change: { run: string; task: string; from: string | null; to: string | null; cutoff: number; delegated?: true }, at: number): void {
+    this.host.reviews.endWhere("task = ? AND session <> ?", [change.task, change.to ?? ""], "ended", "reviewer-changed", change.delegated ? ENGINE : OWNER, at);
     this.ask(change.run, change.task, at);
   }
 

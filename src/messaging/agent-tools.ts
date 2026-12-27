@@ -26,6 +26,7 @@ export const WORKBENCH_TOOLS = [
   "publish_plan",
   ...WORKING_STATE_TOOLS,
   "team_workers",
+  "team_run",
   "team_overview",
   "organize_sessions",
   "get_guidelines",

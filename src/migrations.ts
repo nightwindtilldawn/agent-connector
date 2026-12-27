@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
+import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -3406,6 +3407,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;
       `);
     },
+  },
+  {
+    version: 51,
+    description: "Team: a run's autonomy policy and the record of what was done under it",
+    up: teamAutonomySchema,
   },
 ];
 

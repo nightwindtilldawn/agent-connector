@@ -152,6 +152,30 @@ export function reviewer(): Script {
  */
 const proposal = (run: LeaderRunView, plan: PlanProposal) => ({ run: run.id, designation: run.designation, plan });
 
+/** How a leader looks after its run's turns: with fewer than `keep` left it asks for `add` more, in these words. */
+export interface Budget {
+  keep: number;
+  add: number;
+  reason: string;
+}
+
+/**
+ * The leader's own judgement of its run's turns (docs/team-autonomy.md): it reads what is left and what the owner
+ * allowed, and asks for more before they run out. It asks for no more than it is told it may have.
+ */
+async function keepTurns(turn: TurnContext, run: LeaderRunView, budget: Budget) {
+  const status = await turn.call("team_run", { action: "status", run: run.id, designation: run.designation });
+  const turns = status.ok && status.result?.ok === true ? (status.result.turns as { used: number; limit: number; mayRaiseTo: number | null }) : null;
+  if (!turns || turns.mayRaiseTo === null || turns.limit - turns.used >= budget.keep || turns.mayRaiseTo <= turns.limit) return;
+  await turn.call("team_run", {
+    action: "raise-limit",
+    run: run.id,
+    designation: run.designation,
+    turnLimit: Math.min(turns.mayRaiseTo, turns.limit + budget.add),
+    reason: budget.reason,
+  });
+}
+
 /**
  * A leader. While its view shows a run that needs a plan, it proposes the one it makes of the owner's goal, once a
  * turn. When its view shows sessions of the run waiting on each other, it writes to each of them to go on. With
@@ -159,10 +183,11 @@ const proposal = (run: LeaderRunView, plan: PlanProposal) => ({ run: run.id, des
  * after the owner's approval (offers, wake-ups, completion) is the engine's own work under
  * docs/adr/0007-team-coordination-loop.md, so its other turns only read.
  */
-export function leader(options: { plan: (goal: string) => PlanProposal; answer?: string }): Script {
+export function leader(options: { plan: (goal: string) => PlanProposal; answer?: string; budget?: Budget }): Script {
   return async (turn) => {
     const view = await listed(turn);
     if (view?.run?.needsPlan) await turn.call("propose_plan", proposal(view.run, options.plan(view.run.goal)));
+    if (view?.run && options.budget) await keepTurns(turn, view.run, options.budget);
     for (const { session, task } of (view?.waitingLoops ?? []).flatMap((loop) => loop.steps))
       if (session) await turn.call("send_message", { to: session, text: `You and another session wait on each other. Go on with ${task} without waiting.` });
     if (!options.answer) return;

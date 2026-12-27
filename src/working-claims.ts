@@ -77,7 +77,7 @@ import {
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
-import { approvedRunTaskOf } from "./team-runs.ts";
+import { type Allowed, approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
 import { runUpdates, updatesOf } from "./team-updates.ts";
 import {
@@ -229,9 +229,9 @@ export interface ClaimDeps {
    */
   team?: {
     matchesTarget?(target: ExecutionTarget, session: string): boolean;
-    replacing(designations: readonly string[]): (by: string, at: number) => void;
+    replacing(designations: readonly string[]): (by: string, at: number, allowed?: Allowed) => void;
     /** The owner names a run's leader. Refuses one the run can't take. Joins this module's transaction. */
-    setLeader(run: unknown, designation: string): unknown;
+    setLeader(run: unknown, designation: string, allowed?: Allowed): unknown;
   };
   /**
    * Team work (src/team-work.ts): what the engine does by itself for the tasks an approved plan created, inside this
@@ -2233,18 +2233,23 @@ export class WorkClaims {
     return this.revokeClaim(claimId);
   }
 
-  /** Ends an active claim at the owner's word. */
-  revokeClaim(claimId: unknown): { state: string } {
+  /**
+   * Ends an active claim at the owner's word. With `allowed`, under the policy the owner wrote for the claim's run
+   * (src/team-autonomy.ts): the history names the engine for it, and `still` is asked inside the transaction.
+   */
+  revokeClaim(claimId: unknown, allowed?: { still: () => boolean }): { state: string } {
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
       const claim = typeof claimId === "string" ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", claimId) : undefined;
       if (!claim) throw new ClaimError("unknown", "There's no such claim.");
-      if (claim.state !== "active") {
-        this.event({ kind: "owner" }, { action: "revoke", outcome: "not-applied", reason: `claim-${claim.state}`, task: claim.task, claim: claim.id }, at);
+      const actor: Actor = allowed ? { kind: "engine", component: "team-autonomy" } : { kind: "owner" };
+      if (claim.state !== "active" || (allowed && !allowed.still())) {
+        // What the engine left alone is no event of the owner's, and none at all.
+        if (!allowed) this.event(actor, { action: "revoke", outcome: "not-applied", reason: `claim-${claim.state}`, task: claim.task, claim: claim.id }, at);
         return { state: claim.state };
       }
-      this.endClaim(claim, "revoked", "owner-revoked", { kind: "owner" }, at);
+      this.endClaim(claim, "revoked", allowed ? "worker-gone" : "owner-revoked", actor, at);
       return { state: "revoked" };
     });
   }
@@ -2488,6 +2493,12 @@ export class WorkClaims {
     scoped?: { scope: string; verify: () => string | null | undefined },
     /** The run the new designation is to lead: one decision, so a run that can't take it leaves everything as it was. */
     leads?: { id: unknown },
+    /**
+     * Made under the owner's autonomy policy for that run, and not by the owner's own hand (src/team-autonomy.ts, a
+     * leader's failover): every record of it names the engine. `still` is asked inside the transaction, after what is
+     * due was settled: a throw leaves everything as it was.
+     */
+    allowed?: Allowed & { still: () => void },
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -2499,8 +2510,12 @@ export class WorkClaims {
     const integration = principal.agent;
     const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, integration) : { unavailable: true };
     const at = this.clock();
+    const { still, ...under } = allowed ?? {};
+    const by = allowed ? (under as Allowed) : undefined;
+    const actor: Actor = by ? { kind: "engine", component: "team-autonomy" } : { kind: "owner" };
     return this.tx(() => {
       this.settleDue(at);
+      still?.();
       if (this.settings(project).mode === "off")
         throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you designate a session.");
       // Before anything is read or ended: with Team off, designating is exactly what it was.
@@ -2547,7 +2562,7 @@ export class WorkClaims {
       // A run one of them leads is read before they end, and handed to the new designation once it is made.
       const handOver = ending.length ? this.deps.team?.replacing(ending.map((d) => d.id)) : undefined;
       for (const d of ending) {
-        this.endDesignation(d, "replaced", { kind: "owner" }, at);
+        this.endDesignation(d, "replaced", actor, at);
         replaced.push(d.id);
       }
       const id = randomUUID();
@@ -2570,11 +2585,11 @@ export class WorkClaims {
           scope,
           evidence,
         );
-      this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
-      handOver?.(id, at);
+      this.event(actor, { action: "designate", outcome: "live", designation: id, ...(by && { reason: "failover" }) }, at);
+      handOver?.(id, at, by);
       if (leads) {
         if (!this.deps.team) throw new ClaimError("unknown", "There's no such run.");
-        this.deps.team.setLeader(leads.id, id);
+        this.deps.team.setLeader(leads.id, id, by);
       }
       return { state: "live", designation: id, replaced };
     });
@@ -3411,7 +3426,7 @@ export class WorkClaims {
   }
 
   /** Inside the transaction in which the owner named another reviewer for a run's task (TeamRunsDeps.reviewerChanged). */
-  reviewerChanged(change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) {
+  reviewerChanged(change: { run: string; task: string; from: string | null; to: string | null; cutoff: number; delegated?: true }) {
     const at = this.clock();
     this.settleDue(at);
     this.team.reviewerChanged(change, at);
