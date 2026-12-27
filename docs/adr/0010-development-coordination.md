@@ -30,7 +30,7 @@ timestamp of a loose object the project already has, instead of storing it a sec
 **3. Evidence is tied to exact commits.** Merging two fixed commits always gives the same answer, so that answer is kept by the pair and never goes
 stale. What goes stale is its use: a finding, an integration or a check counts only while the commits it names are still the current ones. That is
 compared where a result is used or shown, with what the last look found, whoever looked. Waiting for a pass to mark it outdated would show the old one meanwhile.
-What a look found, the target's commit included, is in the ledger, so the next engine knows it too.
+What a look found, the target's commit included, is in the ledger, so the next engine knows it too. A result for a branch that Settings no longer name as the target is out of date at once, without a look.
 
 **4. An overlap is not a conflict.** *Overlap*: both sides touched something in common, and Git merges it. *Conflict*: Git's own merge
 of these two fails, and the paths and reasons are Git's. An overlap never interrupts anybody. Two branches are compared as each would be integrated, on the target as
@@ -68,18 +68,21 @@ cut leaves the gate closed. This version shows the words, which name the command
 |---|---|---|
 | `prepare` | Installs the packages in a folder beside, if they change | Undone |
 | `stop` | Ends the engine, and closes the gate. Then what was approved is checked again: the versions, the settings files and the checkpoint | Undone |
-| `checkpoint` | Copies the ledger, the settings, the keys and the clients' helpers, and names the digest of each | Undone |
+| `checkpoint` | Copies the ledger, the settings, the keys and the clients' helpers, and names the digest of each. Records what the live files that this run goes by are | Undone |
 | `stage` | Restoration with data: prepares the ledger to go back to, beside the present one, has the version open a copy of it, and counts the loss again | Undone |
-| `upgrade` | Deployment to another schema: tries the upgrade again on a copy of the stopped ledger. If it removes or rewrites something the plan didn't say, the owner is asked again | Undone |
+| `upgrade` | The ledger stays: tries the version again on a copy of the stopped ledger, also where the plan's try changed nothing. If it removes or rewrites something the plan didn't say, the owner is asked again | Undone |
 | `packages`, `code` | Two renames, and Git's own checkout | Undone |
 | `data` | Restoration with data: replaces the ledger in one rename, then the settings that were asked for | Undone before the rename, finished after it |
-| `start` | Opens the gate and starts the version. It is recorded first | Finished |
+| `start` | Compares everything once more, opens the gate and starts the version. It is recorded first | Undone before the gate is open, unless the ledger was replaced. Finished after it |
 | `verify` | Looks at the version, the schema, the ledger and that it answers | Finished |
 
 - Each step is recorded before and after it. The next command reads where the last one came to. For each point it is known which version, which files, which ledger and which settings can be there: the former, the approved
   one, or files that are partly either while Git is at it. That is compared before anything is put back, before anything is finished, and before the gate opens. If anything else is there, somebody changed something: then
   nothing is started or reset, and the owner looks first (`recover --as-it-is`). A file that nobody here wrote is never overwritten or removed.
-- A restoration replaces a file only where it is the one that was there after the stop, by its digest, each time it goes on. Once somebody has moved a file of theirs out of the data folder, the next command finishes.
+- The gate keeps engines out, and no other program. While the owner is asked again, which can take any time, somebody can write the ledger or a settings file with another tool. So everything after the stop goes by the checkpoint made there: what is
+  asked, what is tried and what is prepared. The live files it goes by (the ledger, `kept-records.db` and the settings that go back) are compared by their digests after every wait, before each is replaced, and right before the gate is opened. The installation is looked at too. Where one
+  was written, everything is put back but theirs. Where the ledger is replaced already, it stops: once they have moved their file out of the data folder, the next command finishes.
+- What remains is the moment between the last comparison and the rename or the opening, a few milliseconds.
 - A plan is for one installation, and only that one carries it out. The engine that answers afterwards must be of that installation: its command line says so, or else the record of its own start.
 - What is recorded between the plan and the stop would be lost too. After the stop nothing writes any more, so the loss is counted once more. If it is another one, the owner is asked again about exactly that. Without a yes, everything goes back to how it was.
 - A deployment whose checks fail afterwards stays as it is and offers the restoration, which needs its own approval. Nothing is ever restored by itself.
@@ -89,7 +92,7 @@ by kind of record, and names what is read again by itself. "Read again" is said 
 the file it replaces, and one that was changed since isn't replaced. Keys never go back: an earlier one would let in who was shut out since.
 
 An upgrade can lose records too. A plan of a deployment upgrades a copy of the real ledger, compares every row before and after, and says which kinds of record the upgrade removes or rewrites.
-The approval is for exactly those rows, by a digest of them. The try is made again after the stop, and if it is other rows, the owner is asked again and shown the new try.
+The approval is for exactly those rows, by a digest of them. The try is always made again after the stop, also for a version with the same schema, and if it is other rows, the owner is asked again and shown the new try.
 
 Agents at work add turns and usage all the time. Asking again about each would never end, so for these the plan says that whatever comes until the stop is part of it, also where nothing has come yet.
 

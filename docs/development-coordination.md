@@ -62,28 +62,29 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 
 | Feature | Code | Status |
 |---|---|---|
-| Conflict detection | `src/development/git.ts`, `branches.ts` | built. The findings of three reviews corrected, fourth look next |
-| Integration manager | `src/development/integration.ts` | the same |
-| CI monitoring | `src/development/ci.ts`, `ci-rules.ts`, `ci-github.ts` | the same |
-| Deployment history | `src/deployment/history.ts`, `engine.ts` | the same |
-| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `reconcile.ts`, `kept.ts`, `gate.ts`, `run.ts` | the same |
-| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | the same |
-| Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | built. Pictures in `docs/screenshots/development-*.png` |
-| Acceptance rehearsal | `test/development-rehearsal.test.ts` | built. 17 steps, with the engine started again after each |
+| Conflict detection | `src/development/git.ts`, `branches.ts` | reviewed at `499bbbe1` |
+| Integration manager | `src/development/integration.ts` | reviewed at `499bbbe1`. One correction since: a target named anew in Settings |
+| CI monitoring | `src/development/ci.ts`, `ci-rules.ts`, `ci-github.ts` | reviewed at `499bbbe1` |
+| Deployment history | `src/deployment/history.ts`, `engine.ts` | reviewed at `499bbbe1` |
+| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `reconcile.ts`, `kept.ts`, `gate.ts`, `run.ts` | built. The findings of four reviews corrected, fifth look next |
+| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | reviewed at `499bbbe1` |
+| Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | reviewed at `499bbbe1`. Pictures in `docs/screenshots/development-*.png` |
+| Acceptance rehearsal | `test/development-rehearsal.test.ts` | reviewed at `499bbbe1`. 17 steps, with the engine started again after each |
 
 ## Reviews and checks
 
-As of 27 December 2026, 15:45 EST. **The code as a whole has no approval yet.** All reviews are by one Codex session, read-only.
+As of 27 December 2026, 16:40 EST. **The code as a whole has no approval yet.** All reviews are by one Codex session, read-only.
 
 | Reviewed commit | Verdict | What followed |
 |---|---|---|
 | `dce795be` | Changes needed, 18 findings | Corrected by `9db65c21` |
 | `b41f297f`, all parts but the page and the rehearsal | Changes needed: B1, B2, C1 to C4, D1 (high), E1 to E3 (medium). It would not close all 18 earlier ones because of these | Corrected in `ca68fd84` to `201b56da`, each with a test or a repeated experiment |
 | `201b56da`, with the page and the rehearsal | Approved: the engine's wiring, the earlier corrections of the experiments, and the rehearsal, which it ran itself. Changes needed: 5 high, 2 medium and 2 on the experiments' descriptions | Corrected in `22ef8fe3`, each with a test or a repeated experiment |
+| `499bbbe1`, with main at `68099aad` | Approved one by one: conflicts, integration, CI monitoring, deployment history, wiring, page, rehearsal, and the experiments' methods. Changes needed: 3 high in recovery, all about what is written between the stop and the start, and 2 numbers in this document | Corrected in `6f5976e1` and `11df6b64`, with 8 tests and the experiment `rollback.ts meanwhile` |
 | The final combined commit, by a session that hasn't seen it before | Not asked for yet | |
 
-- **Hosted CI at `b8af0998`,** the corrected code with main at `68099aad`: the source checks and all 8 parts of the tests passed. Only documents, pictures and results of experiments follow it.
-- **Here, on the same code:** all 5,205 tests, both type checks, the format check and the web build pass.
+- **Hosted CI at `334fbbcb`,** the corrected code with main at `68099aad`: the source checks and all 8 parts of the tests passed. Only documents and results of experiments follow it.
+- **Here, on the same code:** 5,213 of 5,214 tests pass, and both type checks, the format check and the web build. One test of the Antigravity sidecar, which this work doesn't touch, ran out of its 2 seconds on the busy machine. It passes alone and in hosted CI.
 
 ## Experiments
 
@@ -143,13 +144,15 @@ It now counts what each notice said. Of the 19 with a flaky test, 8 failed of it
 | Question | Baseline | Result |
 |---|---|---|
 | Killed at each of 122 points of a deployment and a restoration. Then somebody starts the application | Copying files by hand: 2 of 10 interrupted restorations started on parts that don't belong together | None did. The lock refused 84 starts, 30 times a whole version was running already, and 8 starts got a whole one. After one `recover` each was exactly the former commit or the approved one, with its ledger, settings and packages |
-| Killed at 54 moments with a 45 MB ledger: 42 random ones, and 12 fixed offsets after the step that moves the files began | | The same: 42 refused, 10 running, 2 started on a whole one. Of the 12, 7 came before any file had moved, 1 while some had, and 4 after all had. The first of these runs had one fault, see below |
+| Nothing is killed, and somebody else writes the ledger, `kept-records.db` or the settings file at one of the points from the stop to the opening of the gate, or while the owner is asked again: 83 cases | The code of the fourth review: their write was lost in 8, and in 40 a version was started on files that weren't the ones put aside and tried (`rollback-meanwhile-before.json`) | None of either. 51 were put back with theirs untouched, and 16 stopped and named the file, because the ledger was replaced or about to be. In 16 it came before the checkpoint, so it was part of what was asked and tried |
+| Killed at 54 moments with a 45 MB ledger: 30 random ones, 12 fixed offsets after the gate was opened, and 12 after the step that moves the files began | | The same: 42 refused, 10 running, 2 started on a whole one. Of the last 12, 7 came before any file had moved, and 5 after all had. Which files a kill finds half moved is chance: the repetition before this one had 1 of 12. The first of these runs had one fault, see below |
 | A restoration killed at each of 25 points, and then somebody else writes the ledger or the settings file it is about: 50 cases | The code before the third review: their file was replaced in 4 cases, the version was started with it in place of the approved one in 5, and in 7 even moving it away didn't help (`rollback-foreign-before.json`) | None of these. 27 were put back with their file untouched, 11 refused by name and finished exactly as approved once the file was moved away, and in 12 the gate was already open, so the version could have written the file itself |
-| What a restoration loses, on a 121 MB ledger with 153 tables | A copy of `ledger.db` alone missed the last 100 records each time | The preview names exactly the rows an independent count finds. No used approval, revoked permission or sent message comes back |
-| Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.4 s and 3.7 s: since the third review a restoration also tries the prepared ledger while the engine is down |
+| What a restoration loses, on a 121 MB ledger with 154 tables | A copy of `ledger.db` alone missed the last 100 records each time | The preview names exactly the rows an independent count finds. No used approval, revoked permission or sent message comes back |
+| Main's real engine to this branch's, back, and to this branch's again | | Schema 50 to 52, back to 50 and to 52 again. A retry that was used under 52 was still used the third time, although 50 has no table for it. Down 3.7 s each way, with the try of the stopped ledger that both make while the engine is down |
 
 **The fault the random kills found:** a killed command had started an engine that was still opening its ledger. The next command started a second one, saw that one end, and recorded a failure, although the first came up. It now waits for whichever engine has the
-folder. `results/rollback-random-before.json` keeps that run. The baseline is a plain copy of files, not the way this application was really deployed until now.
+folder. `results/rollback-random-before.json` keeps that run. A repetition after the fourth review found another: the Git of the killed command was still at work or had just been ended, and the next command failed on its lock with Git's own words. It did no harm, and a later try would have settled it.
+Now it waits for that Git, or for its lock to be at rest. The baseline is a plain copy of files, not the way this application was really deployed until now.
 
 ## Limits
 
@@ -163,6 +166,7 @@ folder. `results/rollback-random-before.json` keeps that run. The baseline is a 
 - The page works a plan out and gives the command. It doesn't start it: whatever replaces the engine can't be the engine's own child.
 - After an escalation nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it.
 - A version from before 5 December 2026 doesn't know the lock, so nothing goes back to one.
+- After the stop, other programs than engines can still write. Such a write is found by comparing right before anything is replaced or started, and not in the few milliseconds after that.
 - A restoration with data takes tasks, messages and memory made since the checkpoint away. The preview counts them, and the ledger as it was is kept in a checkpoint of its own.
 - Team is paused after a restoration with data.
 - Checkpoints are on the same disk. They protect from a bad version, not from a dead disk. None is ever deleted by itself.

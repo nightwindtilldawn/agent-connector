@@ -17,7 +17,7 @@
           0
         ],
         "Messages between agents": [
-          297,
+          305,
           0,
           0
         ],
@@ -42,17 +42,17 @@
           0
         ],
         "Sessions and usage": [
-          5908,
-          5786,
-          5908
+          5891,
+          5771,
+          5891
         ],
         "Workstreams": [
           54,
-          25,
+          24,
           29
         ],
         "Shared Memory": [
-          30,
+          31,
           0,
           0
         ],
@@ -68,11 +68,11 @@
         ],
         "Turns and what they changed": [
           53,
-          136,
+          137,
           147
         ],
         "Team runs": [
-          101,
+          98,
           0,
           0
         ],
@@ -110,7 +110,7 @@
     "said": [
       {
         "what": "Messages between agents",
-        "added": 297,
+        "added": 305,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -119,14 +119,14 @@
       {
         "what": "Turns and what they changed",
         "added": 53,
-        "changed": 136,
+        "changed": 137,
         "removed": 147,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 101,
+        "added": 98,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -135,13 +135,13 @@
       {
         "what": "Workstreams",
         "added": 54,
-        "changed": 25,
+        "changed": 24,
         "removed": 29,
         "again": false,
         "ongoing": false
       },
       {
-        "what": "Tasks, claims and reviews",
+        "what": "Shared Memory",
         "added": 31,
         "changed": 0,
         "removed": 0,
@@ -149,8 +149,8 @@
         "ongoing": false
       },
       {
-        "what": "Shared Memory",
-        "added": 30,
+        "what": "Tasks, claims and reviews",
+        "added": 31,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -174,16 +174,16 @@
       },
       {
         "what": "Sessions and usage",
-        "added": 5908,
-        "changed": 5786,
-        "removed": 5908,
+        "added": 5891,
+        "changed": 5771,
+        "removed": 5891,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2956,
-    "checkpointMs": 214,
-    "previewMs": 1352,
-    "longestPauseMs": 16.1
+    "carriedOver": 2948,
+    "checkpointMs": 294,
+    "previewMs": 1555,
+    "longestPauseMs": 16
   }
 }
