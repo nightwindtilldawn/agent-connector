@@ -363,9 +363,9 @@ test("workstreams show progress and how many items need the owner", () => {
   assert.deepEqual(
     rows.map((r) => [r.id, r.name, r.note, r.needs]),
     [
-      [null, "All workstreams", "1 of 7 done, 1 blocked, 3 in review", 7],
+      [null, "All workstreams", "1 of 7 done, 1 blocked, 3 in review, 1 changed after approval", 7],
       ["ws-login", "Login fixes", "0 of 3 done, 2 in review", 3],
-      ["ws-mobile", "Mobile app", "0 of 3 done, 1 blocked, 1 in review", 4],
+      ["ws-mobile", "Mobile app", "0 of 3 done, 1 blocked, 1 in review, 1 changed after approval", 4],
       ["ws-docs", "Docs cleanup", "1 of 1 done", 0],
     ],
   );

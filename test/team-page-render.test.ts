@@ -641,7 +641,7 @@ test("the whole room: who is in the team, the one conversation with its composer
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
-      /Progress \| Tasks done \| 1 of 7 \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns used \| /,
+      /Progress \| Tasks done \| 1 of 7 \| 1 changed after approval\.[^|]* \| Login fixes \| 0 of 3 \| Fix the reset email bug \| In review \| Open \| .*Docs cleanup \| 1 of 1 \| Check the setup guide \| Done, after its review \| Open \| Run status \| Agent turns used \| /,
       /Run status \| Agent turns used \| 14 of 30 \| .*Set limit \| Pause this run \| Stop run \| /,
     ])
       assert.match(run, each);

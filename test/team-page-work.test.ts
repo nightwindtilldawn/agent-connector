@@ -15,6 +15,8 @@ import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
 import { pressStep } from "../web/src/ui/press-state.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
+import { assignments } from "../web/src/team-activity.ts";
+import { rosterInput } from "../web/src/team-room.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
 import {
@@ -1871,6 +1873,12 @@ test("a task the owner set aside keeps its run open: the page says what they did
       let data = await s.page();
       const acts = () => taskActs(data, s.task(data, "reset")).map((a) => a.act);
       assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset"), acts()], [label, ["aside"], ["stop-run"]], label);
+      const progress = () => streamRows(data).map((row) => row.note);
+      assert.equal(progress()[0], "0 of 1 done, 1 set aside");
+      assert.ok(progress().every((note) => note === progress()[0]));
+      assert.equal(rosterInput(data).all.note, progress()[0]);
+      assert.equal(assignments(data, []).says, "1 set aside");
+      assert.deepEqual(assignments(data, []).open, []);
       assert.match(asideAs(data, s.task(data, "reset"))!.says, says);
       assert.equal(stoppedAs(data, s.task(data, "reset")), null);
       if (label === "Cancelled") {
@@ -1879,6 +1887,10 @@ test("a task the owner set aside keeps its run open: the page says what they did
         assert.deepEqual(await s.press(data, "reset", "stop-run"), [posted(RUNS, { action: "stop", run: s.run.id })]);
         data = await s.page();
         assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
+        assert.equal(progress()[0], "0 of 1 done, 1 set aside");
+        next(s);
+        data = await s.page();
+        assert.equal(progress()[0], "No tasks yet", "a later run starts with its own plan");
       } else {
         // Set back as it was: it is another revision, so what is left is to approve it.
         edit(s, "reset", { status: "open", blocker: null, project: s.world.project });
@@ -1888,6 +1900,10 @@ test("a task the owner set aside keeps its run open: the page says what they did
           ["Changed after approval", ["changed"], true],
           label,
         );
+        assert.equal(progress()[0], "0 of 1 done, 1 changed after approval");
+        await s.press(data, "reset", "approve-task");
+        data = await s.page();
+        assert.equal(progress()[0], "0 of 1 done");
       }
     } finally {
       await s.world.stop();
@@ -1930,9 +1946,19 @@ test("a finished task that was edited holds its run open until the owner approve
       ["running", "Done, after its review", "Done, changed after approval", ["changed"], []],
     );
     assert.match(changedText(data, s.task(data, "reset")), /It is done, but the run can't end until you approve it as it now stands\.$/);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["1 of 2 done, 1 changed after approval", "1 of 2 done, 1 changed after approval"],
+    );
+    assert.equal(rosterInput(data).workstreams.find((w) => w.tasks.total)?.tasks.done, 1);
+    assert.equal(assignments(data, []).says, "1 done but changed after approval, 1 complete");
     await s.press(data, "reset", "approve-task");
     data = await s.page();
     assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+    assert.deepEqual(
+      streamRows(data).map((r) => r.note),
+      ["2 of 2 done", "2 of 2 done"],
+    );
   } finally {
     await s.world.stop();
   }

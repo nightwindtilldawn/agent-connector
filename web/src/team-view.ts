@@ -1485,11 +1485,33 @@ export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
 
 // ---- workstreams ----
 
+/** Cancelled or moved, or put on hold by its owner (no session holds it).
+ * These are still members of the run, even though nobody is working on them. */
+const setAside = (t: TeamTask) => t.moved || t.column === "cancelled" || (!t.holder && (t.column === "blocked" || t.column === "in_progress"));
+
+/** As in TeamRuns.endIfComplete, the run counts a task only at the approved
+ * revision in its project. The board can show it as Done before then. */
+export function runProgress(tasks: readonly TeamTask[]) {
+  const total = tasks.length;
+  const active = tasks.filter((t) => !setAside(t));
+  const aside = total - active.length;
+  const open = active.filter((t) => t.column !== "done");
+  const changed = active.filter(changedAfterApproval);
+  const changedDone = changed.filter((t) => t.column === "done").length;
+  const done = active.filter((t) => t.column === "done" && !changedAfterApproval(t)).length;
+  const blocked = open.filter((t) => t.column === "blocked").length;
+  const review = open.filter((t) => t.proposal).length;
+  const exceptions = [aside ? `${aside} set aside` : "", changed.length ? `${changed.length} changed after approval` : ""].filter(Boolean).join(", ");
+  const note = [`${done} of ${total} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : "", exceptions].filter(Boolean).join(", ");
+  return { done, total, blocked, review, aside, changedDone, open, exceptions, note };
+}
+
 export interface StreamRow {
   id: Filter;
   name: string;
   /** "3 of 5 done", with what stands out after it. */
   note: string;
+  exceptions: string;
   done: number;
   total: number;
   needs: number;
@@ -1500,16 +1522,9 @@ export function streamRows(data: TeamPageData): StreamRow[] {
   const waiting = data.card ? planStream(data.card.plan) : null;
   const planned = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   const row = (id: Filter, name: string): StreamRow => {
-    const tasks = data.tasks.filter((t) => !t.moved && t.column !== "cancelled" && (id === null || t.workstream === id));
-    const done = tasks.filter((t) => t.column === "done").length;
-    const blocked = tasks.filter((t) => t.column === "blocked").length;
-    const review = tasks.filter((t) => t.proposal && t.column !== "done").length;
-    const note = !tasks.length
-      ? id !== null && !planned.has(id)
-        ? "No tasks in this run"
-        : "No tasks yet"
-      : [`${done} of ${tasks.length} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : ""].filter(Boolean).join(", ");
-    return { id, name, note, done, total: tasks.length, needs: needs(data, id).length };
+    const progress = runProgress(tasksIn(data, id));
+    const note = !progress.total ? (id !== null && !planned.has(id) ? "No tasks in this run" : "No tasks yet") : progress.note;
+    return { id, name, note, done: progress.done, total: progress.total, exceptions: progress.exceptions, needs: needs(data, id).length };
   };
   const used = new Set<Filter>([...planned, ...needs(data, null).map((n) => n.workstream)]);
   return [row(null, "All workstreams"), ...data.workstreams.filter((w) => used.has(w.id)).map((w) => row(w.id, w.name))];
@@ -1547,7 +1562,7 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
   const aside = runOpen(data) ? asideAs(data, task) : null;
   if (aside) return { label: aside.label, tone: "warning" };
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
-  if (task.column === "done" && toApprove(data, task)) return { label: "Done, changed after approval", tone: "warning" };
+  if (task.column === "done" && changedAfterApproval(task)) return { label: "Done, changed after approval", tone: "warning" };
   const work = workOf(data, task);
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
