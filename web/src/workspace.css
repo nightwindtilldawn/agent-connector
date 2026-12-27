@@ -1469,6 +1469,9 @@
   .listPlan .ownerCol {
     display: none;
   }
+  .listPlan:not(.showWho) .taskRow:not(:has(> .verdict)) {
+    --review: 0px;
+  }
   .gridTitles,
   .taskRow {
     gap: 3px;

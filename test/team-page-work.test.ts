@@ -1621,6 +1621,32 @@ test("work a review sent back is its session's in a run that ended too: letting 
   }
 });
 
+test("after a stop a fresh review on the same proposal counts for the owner independently of the Team rule", async () => {
+  const s = await started("review-after-stop", one());
+  try {
+    const { world } = s;
+    world.claims.setSettings(world.project, { reviewTrust: "routing" });
+    const { designation } = await world.claims.designate(world.project, world.keyOf("mobile"), ROLE.review);
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.review("reset", "changes-requested");
+    world.runs.stop(s.run.id);
+    const read = async () => workspace(await s.board(), [], [], world.streams.snapshot()).taskById(s.id("reset"));
+    const returned = await read();
+    assert.equal(planNeedsOwner(returned), false);
+    const proposal = returned.proposal!.id;
+    const { review } = await world.call("mobile", "review_task", { designation, proposal });
+    await world.call("mobile", "review_task", { review, verdict: "approved", findings: [], summary: "The link works." });
+    const approved = await read();
+    assert.equal(approved.proposal?.id, proposal);
+    assert.equal(approved.proposal?.confirmationNeeds, null);
+    assert.equal(approved.planWork?.work.verdict, "approved");
+    assert.equal(planStatus(approved), "Awaiting confirmation");
+    assert.equal(planNeedsOwner(approved), true);
+  } finally {
+    await s.world.stop();
+  }
+});
+
 test("a run with something that waits is answered however many runs came after it", async () => {
   const s = await started("earlier-many", one());
   try {

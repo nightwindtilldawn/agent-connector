@@ -1353,7 +1353,7 @@ export interface PlanRun {
     task: string;
     reserved: boolean;
     queued: boolean;
-    /** Team's counting verdict on the pending proposal, including after a stop. */
+    /** Latest verdict counting for Team while open, or for the owner after a stop. */
     verdict?: string;
     /** The owner cleared the precise verdict behind the board's disagreement. */
     disagreementCleared?: true;

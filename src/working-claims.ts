@@ -3452,7 +3452,9 @@ export class WorkClaims {
           // available actions here too, without exposing a button or token.
           const edit = t.can.includes("stop-run") ? (t.applies ? "task-" + t.status : "task-moved") : t.can.includes("approve-task") ? "task-edited" : null;
           const listed = !open ? null : edit ? { reason: edit, last: null } : t.listed ? { reason: t.listed.reason, last: t.listed.last } : null;
-          const verdict = pending && t.reviews.findLast((r) => r.counts)?.verdict;
+          // An ended run cannot complete a proposal. A subsequent review can still
+          // count for the owner's confirmation, independently of the former run rule.
+          const verdict = pending && t.reviews.findLast((r) => (open ? r.counts : r.countsForOwner))?.verdict;
           return [
             {
               task: t.task,
