@@ -5,6 +5,7 @@ import { basename, join, sep } from "node:path";
 import { config } from "../config.ts";
 import { PlanReader, planInputs, type PlanAdapter } from "../run-plan.ts";
 import { findFiles } from "../files.ts";
+import { backgroundEvent } from "./claude-notification.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem } from "./types.ts";
 
 /** A copy of what Claude Code sent to the model: never a prompt or a call. */
@@ -244,7 +245,8 @@ export const claude: Agent = {
       if (text.startsWith("<local-command-")) return [];
       if (claudePrompt(v)) {
         const words = interrupted(v) ? "(interrupted)" : promptWords(v);
-        if (words) rows.push({ id, role: "user", at, text: words });
+        const background = continuation(v) && words && !interrupted(v) ? { background: backgroundEvent(words) } : {};
+        if (words) rows.push({ id, role: "user", at, text: words, ...background });
         return rows;
       }
       if (Array.isArray(content)) {

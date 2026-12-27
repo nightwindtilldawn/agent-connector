@@ -160,11 +160,13 @@ export function leaderTalk(
     // Even a framed, empty or undated user turn ends the previous thread.
     if (item.role === "user") {
       close();
-      const { workstream } = framed(item.text ?? "") ? {} : readThread(item.text ?? "", threads);
+      const { workstream } = item.background || framed(item.text ?? "") ? {} : readThread(item.text ?? "", threads);
       asked = item.at !== undefined && workstream ? { at: item.at, workstream } : null;
     }
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
-    if (item.role === "user") {
+    if (item.background) {
+      out.push({ kind: "background", id: `talk:${session}:${item.id}`, at: item.at, session, event: item.background, text: item.text });
+    } else if (item.role === "user") {
       if (framed(item.text)) continue;
       out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, ...readThread(item.text, threads), session });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent) {

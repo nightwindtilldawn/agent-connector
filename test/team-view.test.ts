@@ -653,12 +653,14 @@ test("in a short room the conversation keeps its least, and nothing that stands 
       .split("}")
       .find((r) => r.split("{")[0].trim() === selector)
       ?.split("{")[1] ?? "";
-  // The button that goes to the end lies on the feed, 36px of it, and has room under the least. In a short room it
+  // The button that goes to the end has a row of its own under the feed, 32px of it, inside the least. In a short room it
   // stands beside the words, in a margin that is always kept for it, so nothing is laid out anew when it comes.
+  assert.match(rule(".team-latest"), /flex: none;/);
+  assert.doesNotMatch(rule(".team-latest"), /position:/, "it lies over nothing");
   assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team-scroll-wrap"))?.[1]) >= 156, "the least, and the button under it");
   assert.ok(Number(/min-height: (\d+)px/.exec(rule(".team[data-short] .team-scroll-wrap"))?.[1]) >= 120, "the least in a short room");
   assert.match(rule(".team[data-short] .team-scroll"), /padding-inline-end: calc\(var\(--space-8\) \+ var\(--space-2\)\);/);
-  assert.match(rule(".team[data-short] .team-latest"), /left: auto;/);
+  assert.match(rule(".team[data-short] .team-latest"), /position: absolute; right: 18px;/);
   // The page keeps the conversation where it is in the window itself (useShort), and the browser doesn't do it as well.
   assert.match(rule(".team-main"), /overflow-anchor: none;/);
   // What experiments/team-page/short.cjs measures on the page rests on these: the least of the feed is its frame's,

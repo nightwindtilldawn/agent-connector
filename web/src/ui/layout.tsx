@@ -74,12 +74,14 @@ const toneClass: Record<Tone, string> = { neutral: "", info: "", success: "ok", 
 
 /**
  * More on request: a summary that opens what most people don't need every time. `meta` is a short current
- * value shown after the title (6 turns · 30 min). `section` makes the title read as a part of a card.
+ * value shown after the title (6 turns · 30 min). `section` makes the title read as a part of a card. `chevron="end"`
+ * is for a line that begins with something of its own (an icon, a time) and reads as a line first.
  */
 export function Disclosure({
   summary,
   meta,
   section,
+  chevron = "start",
   open,
   className,
   children,
@@ -87,6 +89,7 @@ export function Disclosure({
   summary: ReactNode;
   meta?: ReactNode;
   section?: boolean;
+  chevron?: "start" | "end";
   open?: boolean;
   className?: string;
   children: ReactNode;
@@ -94,9 +97,10 @@ export function Disclosure({
   return (
     <details className={cls("ui-disclosure", section && "ui-disclosure--section", className)} open={open}>
       <summary>
-        <ChevronRightIcon className="ui-disclosure-icon" />
+        {chevron === "start" && <ChevronRightIcon className="ui-disclosure-icon" />}
         <span>{summary}</span>
         {meta && <span className="ui-disclosure-meta">{meta}</span>}
+        {chevron === "end" && <ChevronRightIcon className="ui-disclosure-icon ui-disclosure-icon--end" />}
       </summary>
       <div className="ui-disclosure-body">{children}</div>
     </details>

@@ -120,8 +120,8 @@ export function teamWorld(
   /** What a session's agent says it does, where a test sets it: else it is told from how recent its log is. */
   const does = new Map<Player, "running" | "idle">();
   let said = 0;
-  const write = (p: Player, by: "user" | "assistant", content: unknown, at: number) => {
-    const line = { type: by, uuid: `said-${++said}`, timestamp: new Date(at).toISOString(), message: { role: by, content } };
+  const write = (p: Player, by: "user" | "assistant", content: unknown, at: number, more: Record<string, unknown> = {}) => {
+    const line = { type: by, uuid: `said-${++said}`, timestamp: new Date(at).toISOString(), message: { role: by, content }, ...more };
     appendFileSync(log(p), `${JSON.stringify(line)}\n`);
   };
   const say = (p: Player, by: "owner" | "agent", text: string, at = Date.now()) =>
@@ -473,6 +473,16 @@ export function teamWorld(
     ready: () => (http.listening ? Promise.resolve() : new Promise<void>((done) => http.once("listening", () => done()))),
     /** Adds one message to a session's own conversation, as its agent's log would hold it. */
     say,
+    /** The session's client (Claude Code's) tells it how something in the background went: the client's record, with its own marker. */
+    notify: (p: Player, text: string, at = Date.now()) => write(p, "user", text, at, { origin: { kind: "task-notification" } }),
+    /** The open run has used this many turns: one for each message, as the engine counts them. It never uses fewer again. */
+    useTurns(used: number) {
+      const run = runs.list(project).find((r) => r.state !== "ended");
+      if (!run) throw Error("No run is open.");
+      const turn = db.prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at, handed_at) VALUES (?, ?, ?, 'reserved', ?, ?)");
+      for (let n = run.turnsUsed + 1; n <= used; n++) turn.run(`turn-${run.id}-${n}`, run.id, folder, Date.now(), Date.now());
+      changed();
+    },
     /** The session closes: its agent no longer lists it. */
     close(p: Player) {
       closed.add(p);

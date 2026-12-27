@@ -109,7 +109,7 @@ app
     };
     /** From here on the page has the focus, as a window that is worked in does. A hidden one hasn't, and hears of no focus that comes or goes. */
     const focused = async () => {
-      w.webContents.debugger.attach();
+      if (!w.webContents.debugger.isAttached()) w.webContents.debugger.attach();
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
     };
     const zoom = async (factor) => {
@@ -161,7 +161,7 @@ app
         const mixed = [];
         const words = document.createTreeWalker(feed, NodeFilter.SHOW_TEXT);
         for (let n = words.nextNode(); n; n = words.nextNode()) {
-          if (!n.nodeValue.trim() || n.parentElement.closest(".sr-only")) continue;
+          if (!n.nodeValue.trim() || n.parentElement.closest(".sr-only, .ui-visually-hidden")) continue;
           const range = document.createRange();
           range.selectNodeContents(n);
           for (const r of range.getClientRects()) {
@@ -198,7 +198,9 @@ app
     /** Nothing in the window may be wider than it, at any size: no column, no row, no dialog. */
     const fits = async (name) => {
       const wide = await run(`(() => { const limit = document.documentElement.clientWidth + 1;
-        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]"); }).slice(0, 4).map((el) => String(el.className || el.tagName) + " in " + String(el.parentElement?.className || el.parentElement?.tagName));
+        // Code keeps its lines and scrolls in its own box: that box has to fit, and not what it holds.
+        const inside = (el) => { const pre = el.parentElement?.closest("pre"); return Boolean(pre) && /auto|scroll/.test(getComputedStyle(pre).overflowX); };
+        return [...document.querySelectorAll(".team *")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > limit && getComputedStyle(el).position !== "fixed" && !el.closest("[hidden]") && !inside(el); }).slice(0, 4).map((el) => String(el.className || el.tagName) + " in " + String(el.parentElement?.className || el.parentElement?.tagName));
       })()`);
       const scrolls = await run("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1");
       if (wide.length || scrolls) failures.push(`${name}: wider than the window: ${wide.join(", ") || "the page scrolls sideways"}`);
@@ -256,6 +258,13 @@ app
     }
     if (process.env.TEAM_PREVIEW_ROOM === "workstreams") {
       await require("./workstreams.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, item, radio, composer, sleep, THEMES });
+      return done();
+    }
+    // A run's turns, background tasks and long messages in the conversation (conversation.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "conversation") {
+      const parts = (process.env.TEAM_PREVIEW_STATES || "turns,background,messages").split(",");
+      const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);
+      await require("./conversation.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, tap, fits, click, type, button, says, composer, send: sends, pressable, scroller, sleep, THEMES, parts, pictures });
       return done();
     }
     // Between workstreams, each with a conversation of its own (threads.cjs).

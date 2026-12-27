@@ -1,4 +1,5 @@
 import type {
+  BackgroundEvent,
   Decision,
   DesignationCandidate,
   HeldMessageView as HeldMessage,
@@ -57,6 +58,8 @@ export interface ConversationItem {
   at?: number;
   text?: string;
   tool?: { name: string; input?: string };
+  /** The session's client reported something that ran in the background. Told by the record's own marker, never by `text`. */
+  background?: BackgroundEvent;
 }
 
 export interface ReplyStatus {

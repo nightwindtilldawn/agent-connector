@@ -1,5 +1,6 @@
 // Public session and request types for clients of the local API.
 import type { GroupingProblem } from "./browser-grouping.ts";
+export type { BackgroundEvent } from "./agents/types.ts";
 
 export type LiveState = "running" | "waiting" | "idle" | "closed";
 

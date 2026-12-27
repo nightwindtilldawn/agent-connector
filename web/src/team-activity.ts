@@ -153,7 +153,7 @@ export function lastSeen(items: readonly ConversationItem[], session: string): S
   const turn = known.findLastIndex((i) => i.role === "user");
   const seen = { session, at: last.at, now: null, after: turn < 0 ? null : `talk:${session}:${known[turn].id}` };
   if (last.planEvent) return { ...seen, was: "Updated its own plan" };
-  if (last.role === "user") return { ...seen, was: "Got a message" };
+  if (last.role === "user") return { ...seen, was: last.background ? "Heard back from a background task" : "Got a message" };
   if (last.role === "assistant" && !last.tool) return { ...seen, was: "Wrote a message" };
   const call = known.slice(turn + 1).findLast((i) => i.role === "assistant" && i.tool);
   // A result whose call isn't among this turn's lines.

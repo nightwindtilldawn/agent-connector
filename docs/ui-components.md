@@ -191,7 +191,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | --- | --- |
 | `TextField` | Short text |
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
-| `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. |
+| `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. `onStep` adds a button on each side, for a number that is often changed by a little: it is told +1 or -1, and the page decides what that makes. |
 | `TextArea` | Longer text |
 | `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `tools` go at the left of its foot (a `Menu` of prompts, who it goes to); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
@@ -208,7 +208,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `NavRow` | A row that opens a subpage, with a one-line summary |
 | `Card` | An agent, provider or launched session: logo `mark`, `title` and `status` in the head, then its parts. Every agent card has the same order: status list, notice, settings, what it can do, details. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |
-| `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
+| `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. `chevron="end"` puts the arrow after the title, for a line that reads as a sentence and opens to its details (a message's delivery, a background task). |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
 | `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
@@ -235,7 +235,7 @@ for what has no component of its own:
 | `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms. `note` adds a sentence under the line that wraps, for why a state is what it is. |
 | `Identity` | An agent or session: logo, title and metadata |
 | `Avatar` | An agent's mark in a list or beside what it said. `presence` adds a dot for a session's state (`running`, `open`, `closed`, `unknown`), always with the state in words nearby. `size`: `sm`, `md` (default), `lg`. |
-| `ProgressBar` | How much of a known total is done or used, with `label` as its accessible name. `tone="warning"` or `"danger"` when the amount itself is the concern (a limit nearly reached). |
+| `ProgressBar` | How much of a known total is done or used, with `label` as its accessible name. `tone="warning"` or `"danger"` when the amount itself is the concern (a limit nearly reached). `segments` divides it, for a total of a few dozen things that are counted one by one (a run's turns). |
 | `ProgressRing` | The same, in the space of an icon, as a row's mark. The row says the numbers in words. |
 
 Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
