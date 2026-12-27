@@ -14,17 +14,17 @@
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messaging/git-project.ts";
 
 const MAX_FILES = 20_000;
 /** How long one git command of a snapshot may take. */
 export const SNAPSHOT_MS = 30_000;
 /**
- * How long the lock on a store's index must have stood untouched before it can be taken for a leftover: twice what
- * one git command of a snapshot may take, so the lock of a command that is within its time is never looked at.
+ * How long the lock on a store's index must have been seen, unchanged, before it can be taken for a leftover: twice
+ * what one git command of a snapshot may take, so the lock of a command that is within its time is never moved.
  */
 export const STALE_LOCK_MS = 2 * SNAPSHOT_MS;
 /** How long git may take to say which worktrees a repository has. Past that a snapshot is taken as before, with none left out. */
@@ -203,23 +203,25 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
  * of time. Every later snapshot of that folder then fails, since git won't write beside a lock.
  * - `none`: there is no lock.
  * - `removed`: it was a leftover and is gone.
- * - `recent`: it was written less than the time a leftover must have stood (`STALE_LOCK_MS`). A command may be at work.
- * - `held`: a program has it open. That is a git command still at work, whoever started it.
- * - `unconfirmed`: it can't be told whether it is in use. It isn't a plain file, it couldn't be read, or the system
- *   is one that lets a file be moved while a program has it open, so that moving it proves nothing.
+ * - `recent`: this very lock was first seen less than the time a leftover must have stood (`STALE_LOCK_MS`) ago.
+ * - `running`: a git program that was running when the lock was first seen still runs. It may be the one that wrote it.
+ * - `held`: a program has it open: the system refused to move it.
+ * - `unconfirmed`: it can't be told whether it is in use. It isn't a plain file, it couldn't be read or moved, the
+ *   programs that run couldn't be listed, or the system is one on which none of that proves anything.
  */
-export type IndexLock = "none" | "removed" | "recent" | "held" | "unconfirmed";
+export type IndexLock = "none" | "removed" | "recent" | "running" | "held" | "unconfirmed";
 
 /** A snapshot that wasn't taken: the store's index is locked, and the lock couldn't be taken for a leftover. */
 export class SnapshotLocked extends Error {
   readonly lock: Exclude<IndexLock, "none" | "removed">;
   constructor(lock: SnapshotLocked["lock"], staleMs: number) {
     super(
-      lock === "held"
-        ? "a git command is still at work in its snapshot store"
-        : lock === "recent"
-          ? `its snapshot store was locked less than ${Math.round(staleMs / 1000)} s ago, and the git command that locked it may still be at work`
-          : "its snapshot store is locked, and it can't be told whether the lock is still in use",
+      {
+        held: "its snapshot store is locked, and a program has the lock open: a git command is still at work there",
+        running: "its snapshot store is locked, and a git program that was running when the lock was found still runs: it may be the one that wrote it",
+        recent: `its snapshot store is locked, and the lock was found less than ${Math.round(staleMs / 1000)} s ago: the git command that wrote it may still be at work`,
+        unconfirmed: "its snapshot store is locked, and it can't be told whether the lock is still in use",
+      }[lock],
     );
     this.name = "SnapshotLocked";
     this.lock = lock;
@@ -227,38 +229,126 @@ export class SnapshotLocked extends Error {
 }
 
 /**
- * Takes a leftover lock off a store's index, and only one that is surely a leftover. Both must hold:
- * - nothing wrote it for `staleMs`, which is longer than a git command of a snapshot may run;
- * - no program has it open. Git keeps its lock open from the moment it writes it until it is done, and Windows moves
- *   no file that a program has open that way. So the lock is first moved aside, and one that can't be moved is in use
- *   and stays. Elsewhere a move says nothing, and no lock is ever removed.
- * Not exported, and called with a store's own index alone (`WorkspaceSnapshots.clearLeftoverLock`): the lock of a
- * project's own repository, or any other file, is never looked at.
+ * The git programs that run now, by their process ids, or null where that can't be told: the list failed, or a line
+ * of it couldn't be read. Windows alone: a lock is removed nowhere else. Whoever wrote a lock is one of them while
+ * it lives, whatever started it and whether or not it still has the lock open.
  */
-function clearIndexLock(index: string, staleMs: number, confirms: boolean, now = Date.now()): IndexLock {
+export function gitPrograms(): Promise<Set<number> | null> {
+  if (process.platform !== "win32") return Promise.resolve(null);
+  const tasklist = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tasklist.exe");
+  return new Promise((done) =>
+    execFile(tasklist, ["/FI", "IMAGENAME eq git.exe", "/FO", "CSV", "/NH"], { timeout: 10_000, windowsHide: true }, (error, out) => {
+      if (error) return done(null);
+      const ids = new Set<number>();
+      for (const line of out.split(/\r?\n/).map((l) => l.trim())) {
+        const row = /^"git\.exe","(\d+)",/i.exec(line);
+        if (row) ids.add(Number(row[1]));
+        // With none running it says so in a sentence. A row that reads otherwise is no answer at all.
+        else if (line.startsWith('"')) return done(null);
+      }
+      done(ids);
+    }),
+  );
+}
+
+/** A lock as it was first seen: which file it was, when (by a clock nobody sets), and the git programs that ran then. */
+interface LockSeen {
+  id: string;
+  at: number;
+  gits: Set<number> | null;
+}
+
+/**
+ * Takes a leftover lock off a store's index, and only one that is surely a leftover. All of these must hold:
+ * - It is the same file, unchanged, that was first seen `staleMs` ago or longer. That is longer than a git command
+ *   of a snapshot may run, and it is counted on this process's own clock, not on the times the file carries.
+ * - None of the git programs that ran when it was first seen still runs (`programs`). Whoever wrote the lock was
+ *   one of them. So its writer has ended, also one that outlived the command that started it and no longer has the
+ *   lock open because it is about to put it in the index's place.
+ * - No program has it open. Git keeps its lock open while it works, and Windows moves no file that is open that
+ *   way. So the lock is moved, into a folder made for it alone, where it can replace nothing. One that can't be
+ *   moved stays.
+ * - What was moved is the file that was watched. Anything else is put back, unless a lock is there again.
+ * Elsewhere than on Windows a move says nothing, and no lock is ever removed.
+ *
+ * Not exported, and called with a store's own index alone (`WorkspaceSnapshots.clearLeftoverLock`): the lock of a
+ * project's own repository, or any other file, is never looked at. `seen`: what it knows of each index's lock from
+ * the looks before. `dir`: the folder the stores are in.
+ */
+async function clearIndexLock(
+  index: string,
+  seen: Map<string, LockSeen>,
+  staleMs: number,
+  programs: (() => Promise<Set<number> | null>) | null,
+  dir: string,
+): Promise<IndexLock> {
   const lock = `${index}.lock`;
   const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
-  try {
-    const found = lstatSync(lock);
-    if (!found.isFile()) return "unconfirmed";
-    // A time in the future is no age at all.
-    if (!(now - found.mtimeMs >= staleMs)) return "recent";
-  } catch (error) {
-    return code(error) === "ENOENT" ? "none" : "unconfirmed";
+  /** Which file stands at a path, by what a move leaves as it is. Null: none. Undefined: no plain file, or unreadable. */
+  const fileAt = (path: string): string | null | undefined => {
+    try {
+      const found = lstatSync(path, { bigint: true });
+      return found.isFile() ? `${found.ino}:${found.size}:${found.mtimeNs}:${found.birthtimeNs}` : undefined;
+    } catch (error) {
+      return code(error) === "ENOENT" ? null : undefined;
+    }
+  };
+  const forget = <T>(said: T): T => {
+    seen.delete(index);
+    return said;
+  };
+  const id = fileAt(lock);
+  if (id === null) return forget("none");
+  if (id === undefined) return forget("unconfirmed");
+  const first = seen.get(index);
+  if (first?.id !== id) {
+    // Seen for the first time, or written again since: the time begins here, with the git programs that run now.
+    seen.set(index, { id, at: performance.now(), gits: programs ? await programs() : null });
+    return "recent";
   }
-  if (!confirms) return "unconfirmed";
-  const aside = `${lock}.leftover`;
+  if (performance.now() - first.at < staleMs) return "recent";
+  if (process.platform !== "win32" || !programs) return "unconfirmed";
+  // Without the list from when it was first seen nothing says who may have written it: the time begins anew.
+  if (!first.gits) return forget("unconfirmed");
+  const now = await programs();
+  if (!now) return "unconfirmed";
+  for (const pid of first.gits) if (now.has(pid)) return "running";
+  // Time passed while the programs were listed.
+  const still = fileAt(lock);
+  if (still !== id) return forget(still === null ? "none" : "recent");
+  let aside: string;
+  try {
+    aside = join(mkdtempSync(join(dir, "leftover-")), "index.lock");
+  } catch {
+    return "unconfirmed";
+  }
+  const tidy = () => {
+    try {
+      rmdirSync(dirname(aside));
+    } catch {}
+  };
   try {
     renameSync(lock, aside);
   } catch (error) {
-    if (code(error) === "ENOENT") return "none";
-    return ["EBUSY", "EPERM", "EACCES"].includes(code(error) ?? "") ? "held" : "unconfirmed";
+    tidy();
+    if (code(error) === "ENOENT") return forget("none");
+    return code(error) === "EBUSY" ? "held" : "unconfirmed";
   }
-  // The index is free from here on. What was moved aside is nobody's: if it can't be deleted now, the next one replaces it.
+  if (fileAt(aside) !== id) {
+    // Not the file that was watched: back where it was, by a link, which never replaces a lock that is there again.
+    try {
+      linkSync(aside, lock);
+      rmSync(aside);
+    } catch {}
+    tidy();
+    return forget("unconfirmed");
+  }
+  // The index is free from here on. What was moved is nobody's: where it can't be deleted now, it stays in its folder.
   try {
-    rmSync(aside, { force: true });
+    rmSync(aside);
   } catch {}
-  return "removed";
+  tidy();
+  return forget("removed");
 }
 
 /** A path named exactly, from the top of the folder. Where the system finds a file by any case, so does this. */
@@ -288,10 +378,12 @@ export class WorkspaceSnapshots {
   private tooLarge = new Map<string, string>();
   /** How many files a workspace may hold and still be tracked. A field so that a test needn't write that many. */
   private maxFiles = MAX_FILES;
-  /** How long a lock on a store's index must have stood untouched to be a leftover. A field so that a test needn't wait. */
+  /** How long a lock on a store's index must have been seen unchanged to be a leftover. A field so that a test needn't wait. */
   private staleLockMs = STALE_LOCK_MS;
-  /** Whether the system refuses to move a file that a program has open as git has its lock: only then can a leftover be told. */
-  private confirmsLocks = process.platform === "win32";
+  /** The git programs that run now (`gitPrograms`), or null where no lock can be told for a leftover. A field so that a test can say which run. */
+  private gitPrograms: (() => Promise<Set<number> | null>) | null = process.platform === "win32" ? gitPrograms : null;
+  /** Per store's index: the lock that was seen on it, and since when (`clearIndexLock`). */
+  private locksSeen = new Map<string, LockSeen>();
   private lastGc = new Map<string, number>();
   /** Per workspace: earlier states something still compares with (keep). */
   private kept = new Map<string, readonly string[]>();
@@ -326,8 +418,8 @@ export class WorkspaceSnapshots {
    * that one file in Agent Connector's data folder: never a lock of the project's repository, of another workspace's
    * store or inside the store's git folder. Call it where no git command of this workspace is under way (`serial`).
    */
-  private clearLeftoverLock(cwd: string): IndexLock {
-    const found = clearIndexLock(this.store(cwd).env.GIT_INDEX_FILE, this.staleLockMs, this.confirmsLocks);
+  private async clearLeftoverLock(cwd: string): Promise<IndexLock> {
+    const found = await clearIndexLock(this.store(cwd).env.GIT_INDEX_FILE, this.locksSeen, this.staleLockMs, this.gitPrograms, this.root);
     if (found === "removed") console.warn(`[snapshots] removed a leftover lock from the snapshot index of ${resolve(cwd)}`);
     return found;
   }
@@ -353,7 +445,7 @@ export class WorkspaceSnapshots {
         mkdirSync(join(gitDir, "info"), { recursive: true });
         writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
       }
-      const lock = this.clearLeftoverLock(cwd);
+      const lock = await this.clearLeftoverLock(cwd);
       if (whole && lock !== "none" && lock !== "removed") throw new SnapshotLocked(lock, this.staleLockMs);
       // Another checkout inside this one is left out: git would take it in as one entry that changes whenever
       // somebody commits there, and has to open each of them to do so. Named from the top (":(top)" alone is all of
