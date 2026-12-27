@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **A snapshot store that was left locked recovers by itself.** When git was ended in the middle of a snapshot, because the engine stopped or the command ran out of time, its lock stayed beside the store's index and every later snapshot of that folder failed until someone deleted the file by hand. A snapshot now takes such a leftover off first (`src/workspace-snapshots.ts`). It removes only the lock on the index of the folder's own store in Agent Connector's data folder, only after nothing wrote it for 60 seconds, and only when Windows confirms that no program has it open. A lock that a running git command holds stays, and so does every lock of the project's own repository. While a lock stays, the task's card says which case it is, and Team tries again by itself. See "Why a look at a folder fails" in [docs/team.md](docs/team.md).
+- The owner accepted the boundary for checkouts inside a folder on 27 December 2026: a look at a folder ends where a checkout of its own begins, and each checkout is looked at by itself. [docs/team.md](docs/team.md) records it.
 - Grok Build now uses the compact Agents card even while its offline helper is running. **Start with Agent Connector** stays visible. Release selection and session controls are under **Integration details**.
 - Document which session organization paths are active on main and which older placement records and tools still need compatibility support.
 

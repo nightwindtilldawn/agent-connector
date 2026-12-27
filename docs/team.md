@@ -1038,6 +1038,8 @@ A look holds no file of a checkout it passed by, so two looks never differ in on
 
 A session at work in the folder around a checkout can still write into that checkout. A look at the folder doesn't show that. A look at the checkout does, and one is made for every session that works there.
 
+The owner accepted this boundary on 27 December 2026: a folder's look ends where a checkout of its own begins, and each checkout is looked at by itself. A change that makes a folder's look read into the checkouts inside it, or that stops looking at a checkout on its own, needs the owner's decision again.
+
 #### Why a look at a folder fails
 
 The limits are as they were, and the time counts for every folder that is opened, also one that is then passed by: 100,000 files and folders and 10 seconds for the look through a folder, 30 seconds for each git command of its snapshot, and 5 seconds that an offer waits for a look. With the checkouts inside passed by, a main checkout with 285 worktrees and 217,000 files and folders in it reads as the 22,000 that are its own, in under 2 seconds, and its snapshot takes under a second where it took 12.
@@ -1054,6 +1056,14 @@ A look that fails says which it was. The task's state has it as `folder`, while 
 | `unplaced` | Which project the folder is in couldn't be read | Check that the folder is in one of the projects |
 
 Each names the folder that was looked at, since a session can be at work in more than one. The Team page says it in words on the task's card, in place of "Its folder can't be looked at".
+
+**A lock left on a snapshot store.** Git writes a lock beside the index of a folder's snapshot store while it changes it (`snapshots/<id>.index.lock` in Agent Connector's data folder), and takes it away when it is done. When git is ended in the middle, because the engine stopped or the command ran out of its 30 seconds, the lock stays, and git then refuses every later snapshot of that folder. A snapshot takes such a leftover off before it begins, and only what is surely one. All of these must hold:
+
+- It is the lock on the index of that folder's own store. No lock of the project's repository, of another folder's store or inside the store's Git folder is looked at.
+- Nothing wrote it for 60 seconds, twice what a git command of a snapshot may take.
+- No program has it open. Git keeps its lock open while it works, and Windows moves no file that is open that way, so the lock is moved aside first. One that can't be moved is in use and stays.
+
+On a system that moves open files, no lock is removed. A lock that stays is said as `snapshot-failed` with which it is: a git command still at work in the store, a lock written less than 60 seconds ago, or one of which it can't be told. Team tries again by itself, so a leftover clears at the first look after its 60 seconds. The engine's log has a line for each lock it removed.
 
 Where a session works in several folders, the task shows the one that waiting changes least: a folder that holds too much, then a look that failed otherwise, then one an offer only waited too long for.
 

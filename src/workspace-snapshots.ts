@@ -14,7 +14,7 @@
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messaging/git-project.ts";
@@ -22,6 +22,11 @@ import { linkedWorktreeOf, repositoryAt, repositoryOf, sameFile } from "./messag
 const MAX_FILES = 20_000;
 /** How long one git command of a snapshot may take. */
 export const SNAPSHOT_MS = 30_000;
+/**
+ * How long the lock on a store's index must have stood untouched before it can be taken for a leftover: twice what
+ * one git command of a snapshot may take, so the lock of a command that is within its time is never looked at.
+ */
+export const STALE_LOCK_MS = 2 * SNAPSHOT_MS;
 /** How long git may take to say which worktrees a repository has. Past that a snapshot is taken as before, with none left out. */
 const WORKTREES_MS = 5_000;
 /** Per file and in all, how much diff text a turn keeps for the page. */
@@ -192,6 +197,70 @@ export function nestedWorktrees(cwd: string, ms = WORKTREES_MS): Promise<string[
   );
 }
 
+/**
+ * What was found of the lock on a store's index. Git writes `<index>.lock` while it changes the index and takes it
+ * away when it is done. One stays behind when git is ended in the middle: the engine stopped, or the command ran out
+ * of time. Every later snapshot of that folder then fails, since git won't write beside a lock.
+ * - `none`: there is no lock.
+ * - `removed`: it was a leftover and is gone.
+ * - `recent`: it was written less than the time a leftover must have stood (`STALE_LOCK_MS`). A command may be at work.
+ * - `held`: a program has it open. That is a git command still at work, whoever started it.
+ * - `unconfirmed`: it can't be told whether it is in use. It isn't a plain file, it couldn't be read, or the system
+ *   is one that lets a file be moved while a program has it open, so that moving it proves nothing.
+ */
+export type IndexLock = "none" | "removed" | "recent" | "held" | "unconfirmed";
+
+/** A snapshot that wasn't taken: the store's index is locked, and the lock couldn't be taken for a leftover. */
+export class SnapshotLocked extends Error {
+  readonly lock: Exclude<IndexLock, "none" | "removed">;
+  constructor(lock: SnapshotLocked["lock"], staleMs: number) {
+    super(
+      lock === "held"
+        ? "a git command is still at work in its snapshot store"
+        : lock === "recent"
+          ? `its snapshot store was locked less than ${Math.round(staleMs / 1000)} s ago, and the git command that locked it may still be at work`
+          : "its snapshot store is locked, and it can't be told whether the lock is still in use",
+    );
+    this.name = "SnapshotLocked";
+    this.lock = lock;
+  }
+}
+
+/**
+ * Takes a leftover lock off a store's index, and only one that is surely a leftover. Both must hold:
+ * - nothing wrote it for `staleMs`, which is longer than a git command of a snapshot may run;
+ * - no program has it open. Git keeps its lock open from the moment it writes it until it is done, and Windows moves
+ *   no file that a program has open that way. So the lock is first moved aside, and one that can't be moved is in use
+ *   and stays. Elsewhere a move says nothing, and no lock is ever removed.
+ * Not exported, and called with a store's own index alone (`WorkspaceSnapshots.clearLeftoverLock`): the lock of a
+ * project's own repository, or any other file, is never looked at.
+ */
+function clearIndexLock(index: string, staleMs: number, confirms: boolean, now = Date.now()): IndexLock {
+  const lock = `${index}.lock`;
+  const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
+  try {
+    const found = lstatSync(lock);
+    if (!found.isFile()) return "unconfirmed";
+    // A time in the future is no age at all.
+    if (!(now - found.mtimeMs >= staleMs)) return "recent";
+  } catch (error) {
+    return code(error) === "ENOENT" ? "none" : "unconfirmed";
+  }
+  if (!confirms) return "unconfirmed";
+  const aside = `${lock}.leftover`;
+  try {
+    renameSync(lock, aside);
+  } catch (error) {
+    if (code(error) === "ENOENT") return "none";
+    return ["EBUSY", "EPERM", "EACCES"].includes(code(error) ?? "") ? "held" : "unconfirmed";
+  }
+  // The index is free from here on. What was moved aside is nobody's: if it can't be deleted now, the next one replaces it.
+  try {
+    rmSync(aside, { force: true });
+  } catch {}
+  return "removed";
+}
+
 /** A path named exactly, from the top of the folder. Where the system finds a file by any case, so does this. */
 const exactly = (path: string, how = "") => `:(top${how}${process.platform === "win32" || process.platform === "darwin" ? ",icase" : ""},literal)${path}`;
 
@@ -219,6 +288,10 @@ export class WorkspaceSnapshots {
   private tooLarge = new Map<string, string>();
   /** How many files a workspace may hold and still be tracked. A field so that a test needn't write that many. */
   private maxFiles = MAX_FILES;
+  /** How long a lock on a store's index must have stood untouched to be a leftover. A field so that a test needn't wait. */
+  private staleLockMs = STALE_LOCK_MS;
+  /** Whether the system refuses to move a file that a program has open as git has its lock: only then can a leftover be told. */
+  private confirmsLocks = process.platform === "win32";
   private lastGc = new Map<string, number>();
   /** Per workspace: earlier states something still compares with (keep). */
   private kept = new Map<string, readonly string[]>();
@@ -249,10 +322,25 @@ export class WorkspaceSnapshots {
   }
 
   /**
+   * Takes a leftover lock off the index of a workspace's own store (`clearIndexLock`), and says what was found. Only
+   * that one file in Agent Connector's data folder: never a lock of the project's repository, of another workspace's
+   * store or inside the store's git folder. Call it where no git command of this workspace is under way (`serial`).
+   */
+  private clearLeftoverLock(cwd: string): IndexLock {
+    const found = clearIndexLock(this.store(cwd).env.GIT_INDEX_FILE, this.staleLockMs, this.confirmsLocks);
+    if (found === "removed") console.warn(`[snapshots] removed a leftover lock from the snapshot index of ${resolve(cwd)}`);
+    return found;
+  }
+
+  /**
    * The workspace's files now, as a tree id in its shadow store. Files git can't take in (locked, or a nested
    * repository with no commit) stay as they were in the last one. `whole`: that is a failure instead, for whoever
    * may not take an unread file for an unchanged one. `trial`: a workspace that turns out to hold too many files
    * isn't noted as one that is skipped from then on: whoever only tries decides nothing for those who measure.
+   *
+   * A lock that an ended git command left on the store's index is taken off first (`clearLeftoverLock`). One that
+   * may be in use stays, and git then fails as it always did. `whole`: that is said as it is (`SnapshotLocked`),
+   * without asking git.
    */
   snapshot(cwd: string, { whole = false, trial = false } = {}): Promise<string> {
     return this.serial(cwd, async () => {
@@ -265,6 +353,8 @@ export class WorkspaceSnapshots {
         mkdirSync(join(gitDir, "info"), { recursive: true });
         writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
       }
+      const lock = this.clearLeftoverLock(cwd);
+      if (whole && lock !== "none" && lock !== "removed") throw new SnapshotLocked(lock, this.staleLockMs);
       // Another checkout inside this one is left out: git would take it in as one entry that changes whenever
       // somebody commits there, and has to open each of them to do so. Named from the top (":(top)" alone is all of
       // the folder), since git reads a path from wherever it was started, and that is not the folder.
