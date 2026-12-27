@@ -385,11 +385,12 @@ for (const failure of ["batch", "sync", "queue"])
     const f = fixture(t);
     const task = await f.finish();
     const open = await f.open();
+    if (failure === "batch") await f.requests.forward(attempt(open, "earlier"), current, send);
     async function interrupt(input: number) {
       const batch: Promise<unknown>[] = [];
       if (failure === "batch") {
-        f.db.exec("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON audit_log WHEN NEW.outcome='held' BEGIN SELECT RAISE(ROLLBACK,'offline'); END");
-        batch.push(f.requests.forward(attempt(open), current, send));
+        f.db.exec("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON audit_log WHEN NEW.outcome='reported' BEGIN SELECT RAISE(ROLLBACK,'offline'); END");
+        batch.push(f.requests.report(open, "earlier", usage(open)));
       } else if (failure === "sync") f.db.exec("PRAGMA synchronous=NORMAL");
       else for (let i = 0; i < 128; i++) batch.push(f.requests.report(task, "first", usage(task)));
       batch.push(f.requests.report(task, "first", usage(task, input)));
@@ -423,4 +424,49 @@ test("a failed sync check cannot wedge an unrelated month or forget a comparable
   assert.equal(f.state().blocked, true);
   assert.throws(() => f.statements.record({ ...s, cents: 2 }));
   assert.equal(f.statements.record(s), "paused");
+});
+
+for (const before of [true, false])
+  test("a late conflict vetoes completion even with a full queue and first report queued " + before, async (t) => {
+    const f = fixture(t);
+    const task = await f.open(),
+      other = await f.open();
+    await f.requests.forward(attempt(task), current, send);
+    const report = (input = 100) => f.requests.report(task, "first", usage(task, input));
+    const first = report();
+    if (!before) await first;
+    const closing = f.requests.complete(task, 1);
+    const pending = Array.from({ length: before ? 126 : 127 }, () => report());
+    assert.equal(await report(99), "unavailable");
+    assert.equal(await first, "counted");
+    assert.equal(await closing, "blocked");
+    await Promise.all(pending);
+    assert.equal(f.state().blocked, true);
+    assert.equal(await new Billing(f.db).requests.forward(attempt(other), current, send), "blocked");
+  });
+
+test("an exact retry during a full queue still permits a single measured settlement", async (t) => {
+  const f = fixture(t);
+  const task = await f.open();
+  await f.requests.forward(attempt(task), current, send);
+  const first = f.requests.report(task, "first", usage(task));
+  const closing = f.requests.complete(task, 1);
+  const pending = Array.from({ length: 127 }, () => f.requests.report(task, "first", usage(task)));
+  assert.equal(await pending.at(-1), "unavailable");
+  assert.equal(await first, "counted");
+  assert.equal(await closing, "provisional");
+  await Promise.all(pending);
+  assert.equal(f.state().blocked, false);
+});
+
+test("a conflict received before completion survives a failed sync check", async (t) => {
+  const f = fixture(t);
+  const task = await f.open();
+  await f.requests.forward(attempt(task), current, send);
+  await f.requests.report(task, "first", usage(task));
+  f.db.exec("PRAGMA synchronous=NORMAL");
+  assert.equal(await f.requests.report(task, "first", usage(task, 99)), "unavailable");
+  f.db.exec("PRAGMA synchronous=FULL");
+  assert.equal(await new Billing(f.db).requests.complete(task, 1), "blocked");
+  assert.ok("error" in (await f.run()));
 });

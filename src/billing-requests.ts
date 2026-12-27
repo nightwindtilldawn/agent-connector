@@ -32,6 +32,7 @@ const dispatches = new WeakMap<Db, Map<string, number>>();
 // wrapper until the monitor sees a committed stop or settlement. On restart, recovery stops
 // all unfinished prompts before the first admission, including any whose stop rolled back.
 const stops = new WeakMap<Db, Set<string>>();
+const reportedIntent = new WeakMap<Db, Map<string, string>>();
 // Completed tasks have no running monitor to retry a rolled-back dispute.
 // A normal stop or a new Billing wrapper must never clear that evidence.
 const disputes = new WeakMap<Db, Map<string, string>>();
@@ -309,6 +310,34 @@ export class BillingRequests {
       const details = tokens ? digest(evidence, tokens.tariff, String(tokens.input), String(tokens.output)) : digest(evidence);
       return { ref, details, priced };
     };
+    // Bind evidence to a committed, priced hold before queue admission.
+    // The writer can be full or roll back before this item runs. A conflicting
+    // delivery must also veto a completion queued behind the original report.
+    // Keep one digest per uncommitted hold. An identical retry can still commit.
+    let binding: string | undefined;
+    if (key(task) && key(attempt) && this.db.isOpen) {
+      const parent = this.parent(task);
+      if (parent?.tariff) {
+        const id = digest(attempt);
+        const prior = this.db.prepare("SELECT state,receipt,cents,evidence FROM billing_request_holds WHERE task=? AND attempt=?").get(task, id);
+        if (prior) {
+          const checked = validate(parent);
+          binding = digest(task, id);
+          const intent = reportedIntent.get(this.db) ?? new Map<string, string>();
+          reportedIntent.set(this.db, intent);
+          const signature = checked && digest(checked.ref, String(cents), checked.details);
+          const mismatch =
+            !checked ||
+            (prior.state === "reported"
+              ? prior.receipt !== checked.ref || prior.cents !== cents || prior.evidence !== checked.details
+              : intent.has(binding) && intent.get(binding) !== signature);
+          if (mismatch) {
+            if (parent.completed !== null) this.flagDispute(task, parent.provider);
+            else pendingStops(this.db).add(task);
+          } else if (prior.state !== "reported" && signature) intent.set(binding, signature);
+        }
+      }
+    }
     return enqueue<ReportResult>(this.db, () => {
       if (!key(task) || !key(attempt)) return "invalid";
       const id = digest(attempt);
@@ -349,18 +378,7 @@ export class BillingRequests {
         this.pause(task, "stop threshold");
       return "counted";
     }).then((result) => {
-      // A full queue, sync failure or another failed operation can prevent
-      // validation from running at all. Compare with the committed receipt
-      // before yielding back to the caller. An exact replay is harmless.
-      if (result === "unavailable" && key(task) && key(attempt) && this.db.isOpen) {
-        const parent = this.parent(task);
-        if (parent?.completed != null) {
-          const prior = this.db.prepare("SELECT receipt,cents,evidence FROM billing_request_holds WHERE task=? AND attempt=?").get(task, digest(attempt));
-          const checked = validate(parent);
-          if (prior && (!checked || prior.receipt !== checked.ref || prior.cents !== cents || prior.evidence !== checked.details))
-            this.flagDispute(task, parent.provider);
-        }
-      }
+      if (binding && (result === "counted" || result === "replay")) reportedIntent.get(this.db)?.delete(binding);
       if (
         (result === "conflict" || result === "invalid") &&
         disputes.get(this.db)?.has(task) &&
