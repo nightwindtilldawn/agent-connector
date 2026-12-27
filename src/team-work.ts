@@ -52,7 +52,7 @@ import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 import { named, type OfferRow, type WorkOffers } from "./working-offers.ts";
-import { completionReport, storedCompletionReport } from "./working-reports.ts";
+import { completionReport, failedAcceptance, storedCompletionReport } from "./working-reports.ts";
 import { type ReviewRow, storedReview, type WorkReviews } from "./working-reviews.ts";
 import { becameDone, evidenceWith, TASK_LIMITS } from "./working-state.ts";
 
@@ -1824,24 +1824,27 @@ export class TeamWork {
    */
   private ruleCannot(p: ProposalRow, task: TaskRecord, settings: ProjectWorkSettings): string | null {
     if (!storedCompletionReport(p.report)) return "needs-report";
-    if (!this.everyMet(p, task)) return "criterion-not-met";
+    const issue = this.reportIssue(p, task);
+    if (issue) return issue;
     const needs = this.host.reviews.ruleNeeds(p, settings);
     if (needs && needs !== "needs-approving-review" && needs !== "separation-unknown") return needs;
     return evidenceWith(task, p.evidence).length > TASK_LIMITS.evidence ? "evidence-full" : null;
   }
 
   /**
-   * Whether a proposal's stored report marks every criterion of the task met, each with its evidence. It is held to
+   * Why a stored report cannot support automatic completion. It is held to
    * every rule a report is held to when it is sent, against this proposal and these criteria, and isn't taken at its
    * word: one written for another revision, or that points to evidence the proposal doesn't have, says nothing.
    */
-  private everyMet(p: ProposalRow, task: TaskRecord): boolean {
+  private reportIssue(p: ProposalRow, task: TaskRecord): string | null {
     try {
       const { schema: _schema, ...said } = JSON.parse(p.report ?? "null") as Record<string, unknown>;
       const report = completionReport(said, { revision: Number(p.revision), evidence: JSON.parse(p.evidence) as TaskEvidence[] }, task.acceptance);
-      return report.criteria.every((c) => c.status === "met" && c.evidence.length > 0);
+      if (!report.criteria.every((c) => c.status === "met" && c.evidence.length > 0)) return "criterion-not-met";
+      // This decision belongs to the current proposal. A replacement goes through review again.
+      return failedAcceptance(report) ? "verification-failed" : null;
     } catch {
-      return false;
+      return "criterion-not-met";
     }
   }
 
@@ -2604,6 +2607,7 @@ export class TeamWork {
                 revision: Number(proposal.revision),
                 at: Number(proposal.at),
                 confirmNeeds,
+                ...(report && { verification: report.verification ?? null }),
                 ...(confirmNeeds === "changes-unread" && openTurn && { openTurn }),
                 shown: this.shown(proposal) as string,
               }
@@ -2631,6 +2635,7 @@ export class TeamWork {
             verdict: v.state,
             counts: counts(v),
             countsForOwner: trusted(v),
+            ...(fits && { summary: storedReview(v.review)?.summary ?? null }),
             beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),

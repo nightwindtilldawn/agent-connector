@@ -12,7 +12,7 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { onFolded, onGrew } from "./rich/grew.ts";
-import { composeTeam, type TeamContext } from "./team-compose.ts";
+import { composeTeam, standingVerdict, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
@@ -132,7 +132,8 @@ import {
   workOf,
 } from "./team-view.ts";
 import { messageKey, unsaved, usedDraft } from "./team-unsaved.ts";
-import { ReportView } from "./ReportView.tsx";
+import { ReportedChecks, ReportView } from "./ReportView.tsx";
+import { verificationLines } from "./report-view.ts";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
 import { TeamNow } from "./TeamNow.tsx";
 import {
@@ -2150,6 +2151,27 @@ const Found = ({ lines }: { lines: FoundLine[] }) =>
     </li>
   ));
 
+function ProposalChecks({ data, task }: { data: TeamPageData; task: TeamTask }) {
+  const work = workOf(data, task);
+  const proposal = work?.proposal;
+  if (task.settling || !work || !proposal || (proposal.state !== "pending" && proposal.state !== "confirmed") || proposal.verification === undefined)
+    return null;
+  const review = standingVerdict(work);
+  const checks = verificationLines(proposal.verification ?? []);
+  return (
+    <div>
+      <h3>Worker verification</h3>
+      {checks.length ? <ReportedChecks lines={checks} /> : <p className="team-meta">No checks reported.</p>}
+      {review && (
+        <p className="team-meta">
+          {review.verdict === "approved" ? "Reviewer approved the proposal." : "Reviewer requested changes."}{" "}
+          {review.summary ? <MarkdownLine text={review.summary} /> : "No review summary provided."}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function TaskRow({
   task,
   open,
@@ -2268,6 +2290,7 @@ function TaskRow({
       ) : (
         <p className="team-meta">No criteria.</p>
       )}
+      <ProposalChecks data={data} task={task} />
       {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
       {adrift && !stopped && !aside && <FieldMessage tone="warning">{adrift}</FieldMessage>}
       {reasons.length > 0 && (
@@ -2732,6 +2755,7 @@ export function NeedCard({
           <Found lines={found} />
         </ul>
       )}
+      {said.settles.includes("confirm") && <ProposalChecks data={data} task={task} />}
       {held && <FieldMessage tone="info">{held}</FieldMessage>}
       {notTold && <FieldMessage tone="info">{notTold}</FieldMessage>}
       {settling}

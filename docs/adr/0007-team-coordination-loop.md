@@ -97,7 +97,7 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
   1. the four conditions above;
   2. the proposal is pending, its claim live, and the proposal made for the task's approved revision;
   3. every dependency is done;
-  4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge: the rule completes nothing, and the owner confirms or declines as today;
+  4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge. A failed verification on this proposal prevents automatic completion even after approval, unless explicitly reported as exploratory and unrelated to acceptance. See [verification scope](../working-state-teams.md#verification-scope).
   5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting, counted under it when they were given, and were recorded after the task's review cutoff, and for a task that names a reviewer only those by that reviewer, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
   6. the task is not marked as needing the owner;
   7. the change assessment for the task is complete and found nothing that needs the owner (below).

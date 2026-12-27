@@ -656,6 +656,8 @@ const ASIDE: Record<string, { label: string; says: string }> = {
 };
 /** Why a review that approved the work doesn't complete it, and never will as things stand, by the engine's code for it. */
 const RULE_CANNOT: Record<string, string> = {
+  "verification-failed":
+    "The reviewer approved this proposal, but the worker reported a failed check. Confirm it, or decline it and ask for a corrected proposal.",
   "needs-report": "A review approved it, but its worker proposed it without a completion report, so the review doesn't complete it. Confirm it, or decline it.",
   "criterion-not-met":
     "A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.",
