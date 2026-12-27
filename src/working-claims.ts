@@ -76,6 +76,8 @@ import {
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
+import { beginWait, endWait, openWait, WAIT_KINDS, WAIT_LIMITS, type WaitKind, waitsOf } from "./team-waits.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { type Allowed, approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -340,6 +342,8 @@ export interface AgentTask {
         blockedOnTaskOutsideView?: true;
         /** In a team run, while it is still reported blocked: who acted on that since, so the session can go on. */
         blockerAnsweredBy?: "run-leader" | "owner" | "task-done" | "new-revision";
+        /** In a team run: what the caller itself reported it waits on in the background, and whether that time has come. */
+        waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean };
         /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
         proposal?: OwnProposal;
       }
@@ -357,6 +361,13 @@ export interface AgentTask {
   /** The task has a pending offer to another session: only that session's claim can be created meanwhile. */
   reservedForAnotherSession?: true;
   /**
+   * In a team run, for the session that holds the task or is offered it: what reviews found on earlier proposals of
+   * it, the caller's own or those of a session that held the task before it (src/team-review-history.ts). So a
+   * session that corrects its work, or takes the task over, starts from what was found. Reviewer-reported text.
+   * Nobody is named. The verdicts on the caller's own pending proposal are in `claim.proposal`, not here.
+   */
+  earlierReviews?: ReviewHistory;
+  /**
    * For a caller whose designation lets it review, a task it could review now: the completion proposal waiting, with
    * its evidence links and report as the holder sent them (agent-reported text), the caller's own active review of
    * it, or that another session is reviewing it. It never says who holds the task.
@@ -369,6 +380,11 @@ export interface AgentTask {
     myVerdict?: Review["verdict"];
     /** In a team run: the owner named the task's reviewer since this session's verdict, so that one no longer counts and another is due. */
     dueAgain?: true;
+    /**
+     * In a team run, when this task's work was reviewed before: the earlier rounds, the caller's own and other
+     * reviewers', and what differs since by the holder's account (src/team-review-history.ts). Data, not a verdict.
+     */
+    history?: ReviewHistory;
   };
   /**
    * For the session of the designation that leads a team run, on one of that run's tasks its designation covers
@@ -1227,6 +1243,7 @@ export class WorkClaims {
                   ...(claim.blocked_on !== null &&
                     (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
                   ...(answered && { blockerAnsweredBy: answered }),
+                  ...this.ownWait(claim.id),
                   ...this.ownProposal(claim.id),
                 }
               : { heldByAnotherSession: true },
@@ -1244,6 +1261,7 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const }
             : t.status === "open" && (planned.get(t.id) ?? session) !== session && { reservedForAnotherSession: true as const }),
+          ...((claim?.session === session || offer?.session === session) && this.earlierReviews(t.id, claim?.session === session ? claim.id : null, me)),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
           ...(led &&
             overseen && {
@@ -1588,12 +1606,13 @@ export class WorkClaims {
   /**
    * Whether the caller leads its project's Team, for the whole of it: one of its own live designations here grants
    * overseeing at this call's trust, by the check every designated call gets. Whether a run is open doesn't matter.
+   * Never by a designation the engine made for one run (a standby that took the run over): that one leads its run.
    */
   leadsProject(caller: AgentCaller, project: string): boolean {
     return (
       this.settings(project).team !== "off" &&
       this.rows<{ id: string }>(
-        "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live' AND scope = ''",
+        "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live' AND scope = '' AND id NOT IN (SELECT designation FROM team_autonomy_standbys)",
         project,
         sessionKey(caller.principal),
       ).some((d) => this.usable(caller, project, d.id, "oversee"))
@@ -1632,6 +1651,16 @@ export class WorkClaims {
    */
   teamAnywhere(): boolean {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE team <> 'off' AND mode <> 'off' LIMIT 1");
+  }
+
+  /** The same of one project, as its owner has it set now. */
+  teamIn(project: string): boolean {
+    return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE project = ? AND team <> 'off' AND mode <> 'off'", project);
+  }
+
+  /** Whether a task is one of a team run's now: Team on in its project and the run not ended (src/team-work.ts). A plain read. */
+  inTeamRun(task: string): boolean {
+    return this.team.named(task) !== null;
   }
 
   /**
@@ -1960,7 +1989,16 @@ export class WorkClaims {
    */
   report(
     caller: AgentCaller,
-    args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; blockedOn?: unknown; proposal?: unknown; report?: unknown },
+    args: {
+      claim?: unknown;
+      note?: unknown;
+      progress?: unknown;
+      blocker?: unknown;
+      blockedOn?: unknown;
+      proposal?: unknown;
+      report?: unknown;
+      waitingOn?: unknown;
+    },
   ): AgentOutcome {
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
@@ -1986,7 +2024,15 @@ export class WorkClaims {
       if (waitsOn === task.id) throw new ClaimError("invalid", "A task can't wait on itself. Name another task, or leave blockedOn out.");
       const proposal = args.proposal === undefined || args.proposal === null ? null : this.proposalInput(args.proposal, limits.evidencePerProposal);
       const reported = args.report === undefined || args.report === null ? null : args.report;
-      if (note === null && progress === null && proposal === null && reported === null)
+      // Something the holder started that finishes by itself (src/team-waits.ts): only for a task of a team run, and
+      // never with a proposal or a blocker, which each say the opposite.
+      const waiting = args.waitingOn === undefined || args.waitingOn === null ? null : this.waitInput(args.waitingOn, limits.noteChars);
+      if (waiting && (proposal !== null || progress === "blocked"))
+        throw new ClaimError("invalid", "A wait goes with in_progress or a note: not with a completion proposal, and not with blocked progress.");
+      if (waiting && this.team.named(task.id) === null) throw new ClaimError("invalid", "Only a task of a team run takes waitingOn. Leave it out.");
+      if (waiting && waitsOf(this.db, claim.id) >= WAIT_LIMITS.perClaim)
+        throw new ClaimError("wait-limit", `A claim reports at most ${WAIT_LIMITS.perClaim} waits. Report what you have, or what blocks you.`);
+      if (note === null && progress === null && proposal === null && reported === null && waiting === null)
         throw new ClaimError("invalid", "Report a note, a progress change, a progress report or a completion proposal.");
       if (progress !== null && task.status !== "open")
         throw new ClaimError(
@@ -2041,11 +2087,16 @@ export class WorkClaims {
         if (this.team.active()) this.soon("completions");
       }
       if (progress === "blocked") this.team.blocked(task.id, at);
+      // Any report is the holder back at its task: the wait it reported before is over. A new one takes its place.
+      const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting }, at) : null;
+      if (!wait) endWait(this.db, claim.id, "reported", at);
+      if (wait) this.team.waitsInBackground(task.id, at);
       return {
         ok: true,
         claim: claim.id,
         note: seq,
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
+        ...(wait && { waitingUntil: iso(wait.until) }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)
@@ -3716,7 +3767,11 @@ export class WorkClaims {
 
   private covers(task: string, grant?: string, integration?: string) {
     const t = this.delegation(task);
-    return !!t && !t.suspended && this.coversPart(t.scope ? (this.state.task(task)?.project ?? null) : null, t, grant, integration);
+    if (!t || t.suspended || !this.coversPart(t.scope ? (this.state.task(task)?.project ?? null) : null, t, grant, integration)) return false;
+    // A designation the engine made for one run (a standby that took the run over, src/team-autonomy.ts) reaches
+    // that run's tasks and no other task of the project.
+    const only = grant ? this.row<{ run: string }>("SELECT run FROM team_autonomy_standbys WHERE designation = ?", grant) : undefined;
+    return !only || !!this.row("SELECT 1 FROM team_run_tasks WHERE run = ? AND task = ?", only.run, task);
   }
 
   /**
@@ -4327,6 +4382,19 @@ export class WorkClaims {
     return { claim, task, settings };
   }
 
+  /** A background wait as sent: what kind of thing was started, for about how many minutes, and a line on it. */
+  private waitInput(raw: unknown, noteChars: number): { kind: WaitKind; minutes: number; note: string } {
+    const shape = `waitingOn has a kind (${WAIT_KINDS.join(", ")}), minutes from ${WAIT_LIMITS.minutes.min} to ${WAIT_LIMITS.minutes.max}, and optionally a one-line note.`;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ClaimError("invalid", shape);
+    const { kind, minutes, note, ...rest } = raw as Record<string, unknown>;
+    if (Object.keys(rest).length || !WAIT_KINDS.includes(kind as WaitKind)) throw new ClaimError("invalid", shape);
+    if (!Number.isSafeInteger(minutes) || (minutes as number) < WAIT_LIMITS.minutes.min || (minutes as number) > WAIT_LIMITS.minutes.max)
+      throw new ClaimError("invalid", shape);
+    const line = note === undefined || note === null ? "" : agentText(note, Math.min(noteChars, WAIT_LIMITS.noteChars), true);
+    if (line === null) throw new ClaimError("invalid", shape);
+    return { kind: kind as WaitKind, minutes: minutes as number, note: line };
+  }
+
   /** A proposal as sent: its revision and evidence links, checked here, and its completion report, checked by `report`. */
   private proposalInput(raw: unknown, max: number): { revision: number; evidence: TaskEvidence[]; report: unknown } {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ClaimError("invalid", "A proposal has the task revision you read and evidence links.");
@@ -4876,6 +4944,12 @@ export class WorkClaims {
     };
   }
 
+  /** The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due. */
+  private ownWait(claim: string): { waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean } } {
+    const wait = openWait(this.db, claim);
+    return wait ? { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due: this.clock() >= wait.until } } : {};
+  }
+
   /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */
   private ownProposal(claim: string): { proposal?: OwnProposal } {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
@@ -4888,6 +4962,20 @@ export class WorkClaims {
     return { proposal: { id: p.id, revision: p.revision, ...(this.reviews.activeOn(p.id) && { underReview: true as const }), verdicts } };
   }
 
+  /**
+   * For the session that holds a team run's task (`claim`) or is offered it (null): what reviews found on earlier
+   * proposals of it, so a session that corrects its own work, or takes the task over from another, starts from what
+   * was found. Its pending proposal's own verdicts are in `claim.proposal`, and aren't repeated here.
+   */
+  private earlierReviews(task: string, claim: string | null, me: { session: string; integration: string }): { earlierReviews?: ReviewHistory } {
+    if (this.team.named(task) === null) return {};
+    const pending =
+      claim === null ? null : (this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending'", claim)?.id ?? null);
+    const history = reviewHistory(this.db, task, pending, me);
+    const rounds = history?.rounds.filter((r) => !r.onCurrent) ?? [];
+    return history && rounds.length ? { earlierReviews: { rounds, earlier: history.earlier, note: history.note } } : {};
+  }
+
   /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */
   private reviewableBy(me: { session: string; integration: string }, project: string, task: TaskRecord, claim: ClaimRow): Pick<AgentTask, "review"> {
     const found = this.reviews.reviewable(me, project, task, claim);
@@ -4898,6 +4986,8 @@ export class WorkClaims {
     // Of a run's task whose reviewer the owner named since, only what was said after that counts: another is due.
     const last = this.reviews.standing(p.id).filter(its).at(-1);
     const mine = last && storedReview(last.review);
+    // In a team run only: a reviewer of any other task is shown what it always was.
+    const history = this.team.named(task.id) === null ? null : reviewHistory(this.db, task.id, p.id, me);
     return {
       review: {
         proposal: { id: p.id, revision: p.revision, evidence: JSON.parse(p.evidence) as TaskEvidence[], report: storedCompletionReport(p.report) },
@@ -4905,6 +4995,7 @@ export class WorkClaims {
         ...(found.underReview && { underReview: true as const }),
         ...(mine && mine.verdict === last?.state && { myVerdict: mine.verdict }),
         ...(!last && given.length && { dueAgain: true as const }),
+        ...(history && { history }),
       },
     };
   }

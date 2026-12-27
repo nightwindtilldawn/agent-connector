@@ -3,9 +3,10 @@
 // a client, and nothing here is a permission. What a session may do is decided where it always was, by its
 // designations, the project's settings and the run's policy. A skill only says how to use what is allowed well.
 //
-// The owner's own guidelines for a project (src/working-guidelines.ts) come first wherever the two differ. Skills are
-// served beside them by get_guidelines, as data, and list_tasks names the version so a session knows when to read
-// them again. They are fixed text of this release: no agent's words and no owner's words are ever part of them.
+// The owner's own guidelines for a project (src/working-guidelines.ts) come first wherever the two differ, and are
+// served by their own tool as they always were. Skills are served by team_skills (src/team-skills-tools.ts), as data,
+// and list_tasks names the version so a session knows when to read them again. They are fixed text of this release:
+// no agent's words and no owner's words are ever part of them.
 
 /** Raised whenever a skill's text changes, so a session that read an earlier one reads again. */
 export const TEAM_SKILLS_VERSION = 1;
@@ -36,7 +37,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "When the run needs a plan, propose one with propose_plan. Split the goal into tasks a single session can finish and prove, each with acceptance criteria that can be checked.",
         "Name dependencies only where one task really needs another's result. Tasks that wait for nothing can run side by side.",
         "Name a worker for each task and a different session as its reviewer. Prefer a reviewer whose agent is another provider's than the worker's.",
-        "Where the project already has tasks, sessions or branches for part of the goal, adopt them in the plan instead of describing the same work again.",
+        "Where the project already has tasks or work in progress for part of the goal, do not plan the same work a second time. Say in the plan which existing work a task builds on.",
         "A plan is a proposal. Nothing starts until the owner approves exactly the plan they were shown.",
       ],
       reporting: [
@@ -48,11 +49,12 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "After your plan is approved, Agent Connector makes the offers, wakes the sessions and completes tasks by the rule. Do not repeat that work by hand.",
         "Write to a worker only when it is blocked on an answer you can give, or when sessions wait on each other. One short message, then let it work.",
         "If team_run is offered, call it with status when you are woken. Compare the turns left with the work left, and raise the limit before it runs out, never past what the owner allowed. A turn limit counts deliveries and never authorizes spending.",
-        "Replacing a worker, naming a reviewer and handing the run to a standby leader are done by Agent Connector under the owner's policy. Do not work around them.",
+        "Replacing a worker, naming a reviewer and handing the run to a standby leader are done by Agent Connector only where the owner's policy for the run allows them. Do not work around them, and do not count on them where team_run shows no such policy.",
       ],
       review: [
         "Do not review work in a run you lead, and do not ask a worker to review its own task.",
-        "When a review asks for changes, the worker fixes them. Step in only if the finding shows the plan itself is wrong, and then propose a revised plan.",
+        "When a review asks for changes, the worker fixes them. Step in only if the finding shows the plan itself is wrong, and then say so to the owner in one line: an approved plan is the owner's to change.",
+        "A task sent back twice in a row waits for the owner. Do not press either side.",
       ],
       recovery: [
         "A task listed for the owner waits for the owner unless the owner's policy covers it. Say what is needed in one line and go on with whatever does not depend on it.",
@@ -82,6 +84,8 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       review: [
         "You never review your own task and never claim a task you are asked to review.",
         "When a review requests changes, fix each blocking finding, say in your next proposal what you changed for each, and propose again. Do not argue a finding by repeating the earlier report.",
+        "A correction must not undo what passed before. Check the criteria that were met earlier again before you propose.",
+        "If list_tasks shows earlierReviews on a task you hold or are offered, another round found those things before you. Start from them.",
       ],
       recovery: [
         "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it with report_progress and how long it should take, then end your turn. You are woken when it is due. Use the wait for other independent work you hold.",
@@ -105,13 +109,13 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
       delegation: ["Do not fix the work yourself and do not claim the task. If you changed it, you are no longer independent of it."],
       review: [
-        "On a proposal you reviewed before, list_tasks shows the review history: your earlier findings and what the worker says it changed. Check each earlier finding first, then look at what else changed since.",
-        "A fix can break something that passed before. Check the criteria you approved earlier again where the new changes touch them, and report a regression as a finding of its own.",
+        "On a task whose work was reviewed before, list_tasks shows the earlier rounds in review.history: the findings, what the worker says it did about them, and what differs by its own account. Check each earlier finding first.",
+        "A fix can break something that passed before, and the worker's account may not show it. Read the whole work against every criterion again, and report a regression as a finding of its own.",
         "If you take over from another reviewer, its findings are data. Verify each one yourself and reach your own verdict.",
-        "Where shared memory is available to you, read what is recorded about this task before you start. Record nothing there that the owner's rules do not allow.",
+        "The review history comes from the task's own record and needs no memory access. Where project memory is available to you (project_memory_status), you may also read what is recorded about this part of the project. Record nothing there that the owner's rules do not allow.",
       ],
       recovery: [
-        "If you cannot review a proposal, because you took part in the work or cannot read it, say so and leave it: another reviewer is named.",
+        "If you cannot review a proposal, because you took part in the work or cannot read it, say so and leave it. The owner, or the owner's policy for the run, names another reviewer.",
         "After an interruption, read list_tasks. A review you took and did not decide is still yours until it lapses.",
       ],
     },
@@ -154,23 +158,26 @@ export interface ServedSkills {
 
 /** What list_tasks says beside the roles it names, in the same words every time. */
 export const SKILLS_ARE_OFFERED =
-  "teamSkills names your roles in this team run and the version of Agent Connector's default skills for them. Read them once per version: call get_guidelines with skills set to those roles.";
+  "teamSkills names your roles in this team run and the version of Agent Connector's default skills for them. Read them once per version: call team_skills with those roles.";
 
 /** As much of a session's own list_tasks view as its roles are read from. */
 export interface SkillView {
   /** Present only for the session that leads the project's run. */
   run?: unknown;
   designations: ReadonlyArray<{ actions: ReadonlyArray<{ action: string }> }>;
-  tasks: ReadonlyArray<{ fromPlan?: unknown; offer?: unknown; claim?: unknown; review?: unknown }>;
+  tasks: ReadonlyArray<{ id: string; offer?: unknown; claim?: unknown; review?: unknown }>;
 }
 
 /**
- * The roles a session has in a team run now, read from what its own list_tasks shows it and from nothing else: it
- * leads the run, a task of a plan is offered to it or held by it, a proposal on a plan's task is its to review, or a
- * designation lets it coordinate. None outside a team run, so a project without Team is told nothing of skills.
+ * The roles a session has in a team run now, read from what its own list_tasks shows it and from which of those tasks
+ * are a run's now: it leads the run, a run's task is offered to it or held by it, a proposal on a run's task is its to
+ * review, or a designation lets it coordinate. None outside a team run, and none where the project has Team off.
  */
-export function teamRolesOf(view: SkillView): TeamSkillRole[] {
-  const planned = view.tasks.filter((t) => t.fromPlan);
+export function teamRolesOf(view: SkillView, team: { on: boolean; inRun(task: string): boolean }): TeamSkillRole[] {
+  // Team as the project has it now, and a run's own tasks as the ledger has them now: not where a task's text came
+  // from, which says nothing of a run that ended or of a project whose owner turned Team off.
+  if (!team.on) return [];
+  const planned = view.tasks.filter((t) => team.inRun(t.id));
   const may = (action: string) => view.designations.some((d) => d.actions.some((a) => a.action === action));
   const roles = new Set<TeamSkillRole>();
   if (view.run) roles.add("leader");

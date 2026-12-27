@@ -1851,6 +1851,11 @@ export interface TeamTaskView {
    */
   waits: string | null;
   /**
+   * What its holder said it started that finishes by itself, and until about when (src/team-waits.ts): the holder's
+   * own words, agent-reported. While that time hasn't come `waits` is `background`. Absent with no such wait.
+   */
+  background?: { kind: string; note: string; until: number };
+  /**
    * While it waits for a look at its session's folders, or is listed for that (`folder-unread`): what stopped the last
    * look at one of them, with the folder. Null while that isn't so, or no look there has failed yet.
    */

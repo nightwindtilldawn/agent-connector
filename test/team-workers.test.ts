@@ -251,6 +251,27 @@ test("a delegation longer than an hour is given only for the time of the run's p
     .run(s.scope.run, s.status.now, until);
   s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 3").run(s.status.now, s.scope.run);
   assert.equal((await s.view()).grants.length, 1);
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+
+  // Eight hours asked for with 45 minutes of the policy left: the grant is cut to those 45 minutes, and is still the
+  // policy's. It ends when the policy is withdrawn, however short it came to be.
+  const soon = s.status.now + 45 * 60_000;
+  const policy = (revision: number, ends: number) =>
+    s.db
+      .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, ?, ?, ?, 600000, 40)")
+      .run(s.scope.run, revision, s.status.now, ends);
+  policy(4, soon);
+  s.status.window = soon;
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), soon);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 4").run(s.status.now, s.scope.run);
+  assert.deepEqual((await s.view()).grants, []);
+  // The same, ended by a revision that takes the policy's place and ends sooner than the grant does.
+  policy(5, soon);
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), soon);
+  policy(6, soon - 60_000);
+  assert.deepEqual((await s.view()).grants, []);
 });
 
 test("one durable receipt per identical request, no divergent replay, both launch caps and retirement", async () => {

@@ -4,6 +4,8 @@ import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SKILLS_ARE_ADVICE, skillsFor, TEAM_SKILL_ROLES, TEAM_SKILL_TOPICS, TEAM_SKILLS, TEAM_SKILLS_VERSION, teamRolesOf } from "../src/team-skills.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { TEAM_SKILLS_TOOL, teamSkillsTool } from "../src/team-skills-tools.ts";
 import { guidelinesTool } from "../src/working-guidelines-tools.ts";
 
 const rules = TEAM_SKILL_ROLES.flatMap((role) => TEAM_SKILL_TOPICS.flatMap((topic) => TEAM_SKILLS[role].topics[topic].map((rule) => ({ role, topic, rule }))));
@@ -41,46 +43,55 @@ test("no skill names a provider, a model or a client, and none speaks as a permi
 
 test("a session's roles are read from its own view of a team run, and outside one it has none", () => {
   const review = { action: "review" };
-  const plain = { designations: [{ actions: [review] }], tasks: [{ offer: { id: "o" } }, { claim: { id: "c" } }, { review: {} }] };
-  assert.deepEqual(teamRolesOf(plain), [], "tasks no plan made are no team run");
-  assert.deepEqual(teamRolesOf({ designations: [], tasks: [{ fromPlan: {}, offer: { id: "o" } }] }), ["worker"]);
-  assert.deepEqual(teamRolesOf({ designations: [], tasks: [{ fromPlan: {}, claim: { id: "c" } }] }), ["worker"]);
-  assert.deepEqual(teamRolesOf({ designations: [], tasks: [{ fromPlan: {}, claim: { heldByAnotherSession: true } }] }), []);
-  assert.deepEqual(teamRolesOf({ designations: [{ actions: [review] }], tasks: [{ fromPlan: {}, review: {} }] }), ["reviewer"]);
-  assert.deepEqual(teamRolesOf({ designations: [{ actions: [review] }], tasks: [{ fromPlan: {} }] }), [], "nothing of the plan is its to review now");
-  assert.deepEqual(teamRolesOf({ run: {}, designations: [], tasks: [] }), ["leader"]);
-  assert.deepEqual(teamRolesOf({ designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] }), ["coordinator"]);
+  // Task "r" is a run's now. Task "x" is not, whoever wrote its text.
+  const team = { on: true, inRun: (task: string) => task === "r" };
+  const roles = (view: Parameters<typeof teamRolesOf>[0], t = team) => teamRolesOf(view, t);
+  const plain = {
+    designations: [{ actions: [review] }],
+    tasks: [
+      { id: "x", offer: { id: "o" } },
+      { id: "x", claim: { id: "c" } },
+      { id: "x", review: {} },
+    ],
+  };
+  assert.deepEqual(roles(plain), [], "tasks of no run are no team run");
+  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", offer: { id: "o" } }] }), ["worker"]);
+  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", claim: { id: "c" } }] }), ["worker"]);
+  assert.deepEqual(roles({ designations: [], tasks: [{ id: "r", claim: { heldByAnotherSession: true } }] }), []);
+  assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r", review: {} }] }), ["reviewer"]);
+  assert.deepEqual(roles({ designations: [{ actions: [review] }], tasks: [{ id: "r" }] }), [], "nothing of the run is its to review now");
+  assert.deepEqual(roles({ run: {}, designations: [], tasks: [] }), ["leader"]);
+  assert.deepEqual(roles({ designations: [{ actions: [{ action: "coordinate" }] }], tasks: [] }), ["coordinator"]);
   // In the registry's order, each once.
-  assert.deepEqual(teamRolesOf({ run: {}, designations: [], tasks: [{ fromPlan: {}, review: {}, offer: {} }] }), ["leader", "worker", "reviewer"]);
+  const all = { run: {}, designations: [], tasks: [{ id: "r", review: {}, offer: {} }] };
+  assert.deepEqual(roles(all), ["leader", "worker", "reviewer"]);
+  // With Team off in the project there are none, whatever the view still holds.
+  assert.deepEqual(roles(all, { ...team, on: false }), []);
 });
 
-test("get_guidelines serves the skills asked for only while Team is on somewhere, beside the owner's guidelines", async () => {
-  const served = { schema: "guidelines/1", project: "p", version: 3, text: "The owner's words.", writtenAt: "2026-12-27T00:00:00.000Z" };
+test("team_skills is offered only while Team is on somewhere, serves the roles asked for, and leaves get_guidelines as it was", async () => {
   let team = false;
-  const tool = guidelinesTool({ serve: () => served } as never, () => team);
-  const call = (args: unknown) =>
-    tool.run({
-      args,
-      principal: { kind: "agent-session", agent: "a", sessionId: "s", workspace: null, evidence: [], trust: "routing" },
-      integration: "a",
-    } as never) as Promise<Record<string, unknown>>;
-
-  // With Team off everywhere the tool is what it always was, whatever a caller sends.
-  const before = { description: tool.description, schema: JSON.stringify(tool.inputSchema) };
-  assert.equal(before.schema, JSON.stringify({ type: "object", properties: {}, additionalProperties: false }));
-  assert.doesNotMatch(before.description, /skills/i);
-  assert.deepEqual(Object.keys(await call({ skills: ["worker"] })), ["schema", "project", "version", "text", "writtenAt", "note"]);
-
+  const tools = new AgentTools().register(teamSkillsTool(() => team));
+  // With Team off everywhere it is in no list, and a call to it finds no tool.
+  assert.deepEqual([tools.list().length, tools.get(TEAM_SKILLS_TOOL)], [0, undefined]);
   team = true;
-  assert.match(tool.description, /teamSkills/);
-  assert.ok(tool.description.startsWith(before.description));
-  assert.deepEqual((tool.inputSchema.properties as { skills: { items: { enum: string[] } } }).skills.items.enum, [...TEAM_SKILL_ROLES]);
-  assert.deepEqual(Object.keys(await call({})), ["schema", "project", "version", "text", "writtenAt", "note"]);
-  const answer = await call({ skills: ["reviewer", "worker", "reviewer", "owner", 7] });
-  // The owner's text is untouched, and the skills are a field of their own with their own note.
-  assert.deepEqual([answer.text, answer.version], [served.text, 3]);
-  assert.deepEqual(answer.teamSkills, skillsFor(["worker", "reviewer"]));
-  const skills = answer.teamSkills as ReturnType<typeof skillsFor>;
-  assert.deepEqual([skills.version, skills.roles, skills.note], [TEAM_SKILLS_VERSION, ["worker", "reviewer"], SKILLS_ARE_ADVICE]);
-  assert.equal((await call({ skills: "worker" })).teamSkills, undefined);
+  const tool = tools.get(TEAM_SKILLS_TOOL);
+  assert.ok(tool);
+  assert.equal(tool.requiredTrust, "routing");
+  assert.match(tool.description, /advice, not permissions/);
+  assert.match(tool.description, /follow the owner's/);
+  const call = (args: unknown) => tool.run({ args } as never) as Promise<Record<string, unknown>>;
+  const answer = await call({ roles: ["reviewer", "worker", "reviewer", "owner", 7] });
+  assert.deepEqual(answer, { ok: true, ...skillsFor(["worker", "reviewer"]) });
+  assert.deepEqual([answer.version, answer.roles, answer.note], [TEAM_SKILLS_VERSION, ["worker", "reviewer"], SKILLS_ARE_ADVICE]);
+  for (const bad of [{}, { roles: "worker" }, { roles: [] }, { roles: ["owner"] }]) assert.equal((await call(bad)).code, "invalid");
+
+  // The owner's guidelines keep a tool of their own, to the letter what it was: no skills in it, and nothing of Team.
+  const served = { schema: "guidelines/1", project: "p", version: 3, text: "The owner's words.", writtenAt: "2026-12-27T00:00:00.000Z" };
+  const guidelines = guidelinesTool({ serve: () => served } as never);
+  assert.equal(JSON.stringify(guidelines.inputSchema), JSON.stringify({ type: "object", properties: {}, additionalProperties: false }));
+  assert.doesNotMatch(guidelines.description, /skill/i);
+  const principal = { kind: "agent-session", agent: "a", sessionId: "s", workspace: null, evidence: [], trust: "routing" };
+  const own = (await guidelines.run({ args: { skills: ["worker"] }, principal, integration: "a" } as never)) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(own), ["schema", "project", "version", "text", "writtenAt", "note"]);
 });

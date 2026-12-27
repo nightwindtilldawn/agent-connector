@@ -38,7 +38,7 @@ and withdraw it.
 
 A [worker delegation](team-workers.md) lasts at most an hour by itself. While a run has a policy, the owner can give
 one for longer, up to the policy's own end. It is still the same grant with the same limits on starts, and it ends
-with the policy. A restart still ends every delegation: the installation it was pinned to is lost, and nothing is
+with the policy, however short the policy's remaining time made it. A restart still ends every delegation: the installation it was pinned to is lost, and nothing is
 started again on a guess. After a restart a run goes on with the sessions it has and the stand-ins the policy
 lists. Creating new workers needs the owner again.
 
@@ -51,7 +51,7 @@ lists. Creating new workers needs the owner again.
 | `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
 | `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
-| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it | `WorkClaims.designate` |
+| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader | `WorkClaims.designate` |
 
 Each act goes through the code path the owner's own button uses, so every check that path makes still holds:
 
@@ -59,13 +59,19 @@ Each act goes through the code path the owner's own button uses, so every check 
   mid-task keeps the task until its claim ends by the project's own rule, which is a day by default. With it, the
   claim is ended as the owner's **End claim** button would end it. A proposal that waits for its review needs
   nothing of its worker, and its claim is left alone.
-- A reviewer stays separate from the worker and from every earlier holder. The engine never names the worker.
+- A reviewer stays separate from the worker and from every earlier holder. The engine never names the worker, and
+  never the run's own leader: it planned the work and handed it out. The owner can still name the leader.
 - A verdict from before a reviewer change no longer completes the task, exactly as when the owner changes it.
 - A reviewer that gave its verdict keeps it. A reviewer is replaced only while the proposal still asks it for one.
 - A failover keeps the run, its approved plan, its tasks, claims, reviews and history. A plan the earlier leader
   proposed and the owner hasn't decided goes stale, as with any change of leader.
-- A standby leads for that run only. Its designation ends in the statement that ends the run, so the policy leaves
-  no role in the project behind. To keep the session as leader, the owner designates it themselves.
+- A standby leads that run and nothing else. Its designation reaches the run's own tasks only: it can't offer any
+  other task of the project, and it doesn't count as leading the project for session organization. The designation
+  ends in the statement that ends the run, so the policy leaves no role in the project behind. What was still open
+  under it then (an offer, a request bound to one, a review) ends first, on record as the engine's act. To keep the
+  session as leader, the owner designates it themselves.
+- A leader that is also a worker or a reviewer keeps its run while only that other work waits for it. That task has
+  its own replacement rule.
 - A run nobody leads is left alone. The owner removed its leader or revoked its access, and the next leader is
   theirs to name.
 - A task the owner edited since approving it is left alone until they approve the edit.
@@ -81,13 +87,19 @@ revoked. "Couldn't tell right now" is no verdict: nobody is replaced on it, and 
 is named only when its integration lists it at that moment.
 
 The grace period is of the absence itself. It starts at the first pass that finds the session gone and holds only
-while every pass since finds it gone. How long a task waited before that doesn't count, and one pass that sees the
-session starts the count again. The count is kept in memory, so a restart starts it again too: a restart can delay
-a replacement and never hasten one.
+while every pass since finds it gone. How long a task waited before that doesn't count. One pass that sees the
+session, or can't tell, starts the count again: only time the session was seen to be gone through is counted. The
+count is kept in memory, so a restart starts it again too: a restart can delay a replacement and never hasten one.
+
+The engine asks several things before it acts, and they take time. So the session to be replaced and the one to
+take its place are both asked about once more after everything else, right before the act is written. A session
+that came back meanwhile keeps its task, and a stand-in that went is passed over.
 
 A reviewer "can never review" when its access is revoked, it has no role that reaches the task, it isn't separate
 from the task's holders, or its client has no review tool. Where separation can't be told right now, the reviewer
-stays.
+stays, whatever else the task is listed for. The time is counted for each reviewer by itself: one the owner names
+in another's place starts its own. A stand-in passes the same checks, the review tool included, before it is named
+and again in the transaction that names it.
 
 Cross-provider means the reviewer's agent bills to a different provider than the worker's
 (the integration's billing declaration, or the agent's id where it declares none).

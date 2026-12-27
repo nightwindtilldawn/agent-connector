@@ -359,6 +359,92 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
     assert.equal(Number(leading.n), 0);
   }));
 
+test("Team autonomy: a standby leads its own run and nothing else in the project", () =>
+  rehearse(async (h) => {
+    // The worker's first task waits on its tests for an hour, so the run is still going when it is looked at.
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { runsTests: { a: 60 } } });
+    h.owner.phase = "setup";
+    await h.owner.settings(team.project, { offers: "designated" });
+    await h.owner.createTasks([
+      { id: "elsewhere", title: "Another matter", objective: "Not this run's.", project: team.project, acceptance: ["Done"], evidence: [] },
+    ]);
+    h.owner.phase = "run";
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const caller = (session: string) => {
+      const [agent, sessionId] = session.split(":");
+      return { principal: { kind: "agent-session", agent, sessionId, workspace: h.project, evidence: [], trust: "corroborated" }, integration: agent } as never;
+    };
+    const leads = (session: string) => h.parts.workClaims.leadsProject(caller(session), team.project);
+    const covers = (task: string, grant?: string) => (h.parts.workClaims as unknown as { covers(task: string, grant?: string): boolean }).covers(task, grant);
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
+    await h.settle();
+    // The leader the owner named leads the project, and its designation reaches every task of it.
+    assert.deepEqual([leads(team.leader), leads(standby), covers("elsewhere", team.leads)], [true, false, true]);
+    h.agents.close(team.leader);
+    // The standby, once it leads, tries to offer the task that is no part of its run.
+    const tried: Array<ToolAnswer["result"]> = [];
+    const leading = leader({ plan: (goal) => teamPlan(goal, team) });
+    h.agents.script(standby, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      const mine = (view.designations as Array<{ id: string; role: string }>).find((d) => d.role === "leader-2");
+      const other = (view.tasks as Array<{ id: string; revision: number }>).find((t) => t.id === "elsewhere");
+      if (mine && other && !tried.length)
+        tried.push((await turn.call("assign_task", { designation: mine.id, task: other.id, revision: other.revision, to: team.worker })).result);
+      await leading(turn);
+    });
+    await approveNow(h, run);
+    for (let i = 0; i < 10 && !(await h.owner.autonomy(run.id)).acts.length; i++) await wait(h, 1);
+    const [act] = (await h.owner.autonomy(run.id)).acts;
+    assert.equal(act?.kind, "failover");
+    const made = String(act.detail.toDesignation);
+    const { db } = h.parts;
+    assert.deepEqual({ ...db.prepare("SELECT designation, run FROM team_autonomy_standbys").get() }, { designation: made, run: run.id });
+    // It leads the run: its designation reaches each of the run's tasks. It reaches no other task, and it doesn't lead the project.
+    const tasks = (db.prepare("SELECT task FROM team_run_tasks WHERE run = ?").all(run.id) as Array<{ task: string }>).map((r) => r.task);
+    assert.equal(tasks.length, 3);
+    assert.deepEqual(
+      tasks.map((t) => covers(t, made)),
+      [true, true, true],
+    );
+    assert.deepEqual([covers("elsewhere", made), covers("elsewhere"), leads(standby)], [false, true, false]);
+    await wait(h, 90);
+    // The run's own three tasks were finished under the standby. The other task is as the owner left it.
+    const end = await finish(h, team.project);
+    assert.deepEqual(end.tasks.map((t) => `${t.id.split("-").at(-1)}:${t.status}`).sort(), ["a:done", "b:done", "c:done", "elsewhere:open"]);
+    assert.equal(end.run?.state, "ended");
+    assert.deepEqual(
+      tried.map((a) => (a.ok ? "ok" : a.code)),
+      ["scope-unavailable"],
+      "its own call to offer a task outside its run is refused",
+    );
+    // What says whose run it was for is kept as it was written.
+    assert.throws(() => db.prepare("UPDATE team_autonomy_standbys SET run = 'x'").run(), /for the run it was made for/);
+    assert.throws(() => db.prepare("DELETE FROM team_autonomy_standbys").run(), /for the run it was made for/);
+  }));
+
+test("Team autonomy: a leader that also reviews keeps its run when only a review waits for it", () =>
+  rehearse(async (h) => {
+    // The worker's first task waits on its tests for an hour, so the run is still going all the while.
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { runsTests: { a: 60 } } });
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
+    await h.settle();
+    await approveNow(h, run);
+    // The leader is gone, and the one thing that waits for it is a review of another session's: no matter of the run's lead.
+    h.agents.close(team.leader);
+    const autonomy = h.parts.teamAutonomy as unknown as { deps: { wakes: { list(filter: unknown): Array<Record<string, unknown>> } } };
+    const real = autonomy.deps.wakes;
+    const held = (reason: string) => ({ recipient: team.leader, state: "waiting", hold: "closed", causes: [{ reason, task: "t" }] });
+    let reason = "review-ready";
+    autonomy.deps.wakes = { list: (filter) => [...real.list(filter).filter((w) => w.recipient !== team.leader), held(reason)] };
+    await wait(h, 5);
+    assert.deepEqual((await h.owner.autonomy(run.id)).acts, []);
+    // Something of the run's lead waits for it: now the run goes to the standby.
+    reason = "task-blocked";
+    await wait(h, 3);
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), ["failover"]);
+  }));
+
 // ---- the bounds, each tried from the side that would break it ----
 
 type Presence = "here" | "gone" | "unknown";
@@ -495,12 +581,30 @@ test("Team autonomy: nobody is replaced or named on what can't be told, and the 
     told[team.worker] = undefined;
     await wait(h, 2);
     assert.equal(await acts(), 0, "the count began again when it was seen");
+    // It can't be told of for a while, then is gone again: time nobody saw it gone through is not counted.
+    told[team.worker] = "unknown";
+    await wait(h, 6);
+    told[team.worker] = undefined;
+    await wait(h, 2);
+    assert.equal(await acts(), 0, "the count began again after what couldn't be told");
     // The one the owner listed can't be told of either: it isn't named on that.
     told[spare] = "unknown";
     await wait(h, 5);
     assert.equal(await acts(), 0);
+    // The worker comes back while the engine looks at who could take its place: it keeps its task.
     told[spare] = undefined;
+    let looked = 0;
+    presenceAs(h, (session) => {
+      if (session === spare && looked++ === 0) told[team.worker] = "here";
+      return undefined;
+    });
+    await wait(h, 1);
+    assert.deepEqual([looked > 0, await acts()], [true, 0], "it was there again when the lookups were done");
+    // Gone again, for the whole of the owner's time: now the spare is named.
+    told[team.worker] = undefined;
     await wait(h, 2);
+    assert.equal(await acts(), 0);
+    await wait(h, 3);
     assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts).slice(0, 1), ["replace-worker:a"]);
   }));
 

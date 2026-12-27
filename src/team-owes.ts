@@ -12,6 +12,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { actedOn, waitsOnBlocker } from "./team-blockers.ts";
 import { needsPlan } from "./team-plans.ts";
+import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
 import { ownersStep, type Stall, teamTask, type TeamWorkHost } from "./team-work.ts";
 
 /**
@@ -62,8 +63,9 @@ export type Asked = Pick<Owed, "reason" | "record" | "session" | "run" | "task">
 export function owes(host: TeamWorkHost, run: string, task?: string | null): Owed[] {
   const { db } = host;
   const out: Owed[] = [];
-  const add = (o: Omit<Owed, "stop" | "run" | "notBefore">, notBefore: number | null = null) =>
-    out.push({ ...o, run, notBefore, stop: host.refuses({ ...o, run }) });
+  /** `unless`: why it isn't asked for now where the tool itself would take the call. */
+  const add = (o: Omit<Owed, "stop" | "run" | "notBefore">, notBefore: number | null = null, unless: Stop | null = null) =>
+    out.push({ ...o, run, notBefore, stop: host.refuses({ ...o, run }) ?? unless });
   if (task == null) {
     const leader = db
       .prepare("SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = ? AND r.state <> 'ended'")
@@ -94,13 +96,26 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
     if (!claim) continue;
     const waits = waitsOnBlocker(db, t);
     const answered = actedOn(db, claim.id);
+    // Something its holder started that finishes by itself (src/team-waits.ts). The end of that wait is an event of
+    // its own: until then the work isn't asked for and no turn that ends without it is a stall, and from then on the
+    // holder is asked for it as for anything it is told of.
+    const background = openWait(db, claim.id);
     /** What its holder has to do, for the event `from` (null: none tells it of its own claim), or for what was done about its blocker since. */
     const holds = (reason: "work-open" | "changes-requested", record: string, from: number | null, since: number | null) => {
       if (waits) return;
       const anew = answered !== null && answered.seq > (from ?? 0) ? answered : null;
-      const subject = anew ? `${record}:${anew.name}` : record;
       // A message begins a turn of its own, also where it doesn't ask for the item anew.
       const later = answered?.message == null ? null : answered.message + TEAM_DEFAULTS.askAgainMs;
+      if (background) {
+        const waiting = host.clock() < background.until;
+        add(
+          { reason, record, subject: `${record}:wait-${background.id}`, session: claim.session, task: id, since: null },
+          Math.max(later ?? 0, background.until),
+          waiting ? { why: BACKGROUND_WAIT, how: "later" } : null,
+        );
+        return;
+      }
+      const subject = anew ? `${record}:${anew.name}` : record;
       add({ reason, record, subject, session: claim.session, task: id, since: anew ? null : since }, later);
     };
     const proposal = db.prepare("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending' AND revision = ?").get(claim.id, t.revision) as

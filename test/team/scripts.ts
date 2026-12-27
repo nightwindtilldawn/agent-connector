@@ -37,17 +37,31 @@ export const workFile = (task: string) => `work/${task}.md`;
 const workText = (task: AgentTask, upTo = task.acceptance.length) =>
   [`# ${task.title}`, "", ...task.acceptance.slice(0, upTo).map((criterion, i) => `- [x] ${i}: ${criterion}`), ""].join("\n");
 
+/** The line a worker's file ends with once it was corrected: how a worker that keeps nothing between turns knows it was. */
+const CORRECTED = "<!-- corrected -->";
+
 export interface WorkerOptions {
   /** Whether it claims a Ready task nobody offered it. A worker in a plan's run only accepts what it is offered. */
   claimsReady?: boolean;
   /** Tasks whose first attempt leaves out the last criterion, so a careful reviewer sends it back once. By id, or by key in a plan. */
   sloppyFirst?: readonly string[];
+  /**
+   * Tasks whose first correction covers what was sent back and drops the first criterion, which was there before: a
+   * regression that only a reviewer who reads the whole work again finds. Its report says all is met, as before. The
+   * correction after that is whole. By id, or by key in a plan.
+   */
+  breaksOnFix?: readonly string[];
   /** Tasks it first reports as blocked on another task, by id or key. Woken again, it does them. */
   blockedOn?: Readonly<Record<string, string>>;
   /** Tasks it reports as blocked on an answer of the leader's, once, by id or key. Woken again, it does them. */
   asksFirst?: readonly string[];
   /** Extra files it changes while doing a task, by id or key: for a task whose changes need the owner. */
   alsoChanges?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Tasks it first starts a test run for, by id or key, with the minutes that run takes: it reports the wait and ends
+   * its turn. A turn that comes while its view says the wait isn't due does nothing. Woken when it is due, it does them.
+   */
+  runsTests?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -58,11 +72,26 @@ export function worker(options: WorkerOptions = {}): Script {
   const told = <T>(by: Readonly<Record<string, T>> | undefined, task: AgentTask): T | undefined =>
     Object.entries(by ?? {}).find(([key]) => isTask(task, key))?.[1];
   const asked = new Set<string>();
+  const started = new Set<string>();
   return async (turn) => {
     const view = await listed(turn);
     if (!view) return;
     const work = async (task: AgentTask, claim: string, reportedBlocked = false) => {
       const waitsOn = told(options.blockedOn, task);
+      const minutes = told(options.runsTests, task);
+      const waiting = task.claim && "id" in task.claim ? task.claim.waitingOn : undefined;
+      // Its own wait, read back from its view: not due yet, so there is nothing to do on this task in this turn.
+      if (waiting && !waiting.due) return;
+      if (minutes !== undefined && !started.has(task.id)) {
+        const answer = await turn.call("report_progress", {
+          claim,
+          progress: "in_progress",
+          note: "Started the tests.",
+          waitingOn: { kind: "tests", minutes, note: "The task's test run." },
+        });
+        if (answer.ok && answer.result?.ok === true) started.add(task.id);
+        return;
+      }
       if (!asked.has(task.id) && !reportedBlocked && options.asksFirst?.some((key) => isTask(task, key))) {
         const answer = await turn.call("report_progress", { claim, progress: "blocked", blocker: "Which file is it?" });
         if (answer.ok) asked.add(task.id);
@@ -74,12 +103,28 @@ export function worker(options: WorkerOptions = {}): Script {
         return;
       }
       // A first attempt at a task named sloppy leaves the last criterion out of the file, and says so nowhere.
-      const first = turn.read(workFile(task.id)) === null;
+      const before = turn.read(workFile(task.id));
+      const first = before === null;
       const sloppy = first && (options.sloppyFirst ?? []).some((key) => isTask(task, key)) && task.acceptance.length > 1;
+      // Its first correction of a task named so: what was missing is there now, and the first criterion's line is gone.
+      const breaks = !first && !before.includes(CORRECTED) && (options.breaksOnFix ?? []).some((key) => isTask(task, key)) && task.acceptance.length > 1;
       await turn.call("report_progress", { claim, progress: "in_progress", note: first ? "Started." : "Fixing what the review found." });
-      turn.write(workFile(task.id), workText(task, sloppy ? task.acceptance.length - 1 : task.acceptance.length));
+      const whole = workText(task, sloppy ? task.acceptance.length - 1 : task.acceptance.length);
+      turn.write(
+        workFile(task.id),
+        first
+          ? whole
+          : `${
+              breaks
+                ? whole
+                    .split("\n")
+                    .filter((line) => !line.startsWith("- [x] 0: "))
+                    .join("\n")
+                : whole
+            }${CORRECTED}\n`,
+      );
       for (const path of told(options.alsoChanges, task) ?? []) turn.write(path, `changed for ${task.id}\n`);
-      const evidence = [{ label: first ? "file" : "file, fixed", ref: workFile(task.id) }];
+      const evidence = [{ label: first ? "file" : before.includes(CORRECTED) ? "file, fixed again" : "file, fixed", ref: workFile(task.id) }];
       await turn.call("report_progress", {
         claim,
         proposal: {

@@ -43,6 +43,7 @@ import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
+import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
@@ -1539,6 +1540,17 @@ export class TeamWork {
     this.ask(t.run, task, at);
   }
 
+  /**
+   * A holder just reported that it waits on something that finishes by itself (src/team-waits.ts): it is asked for
+   * the task when that time has come, and not before.
+   */
+  waitsInBackground(task: string, at: number): void {
+    const t = teamTask(this.db, task);
+    if (!t) return;
+    this.follow(t);
+    this.ask(t.run, task, at);
+  }
+
   /** A holder just reported its claim blocked: a cause for the run's leader, unless it has heard of that or it is the owner's. */
   blocked(task: string, at: number): void {
     const t = teamTask(this.db, task);
@@ -2551,7 +2563,8 @@ export class TeamWork {
       // What it waits for that nobody has to do anything about.
       const waits = (): string | null => {
         if (!running || !t?.approved || task.status !== "open") return null;
-        if (live) return attempt?.why ?? null;
+        // Its holder said it waits on something that finishes by itself, and that time hasn't come.
+        if (live) return attempt?.why ?? (owed.some((o) => o.stop?.why === BACKGROUND_WAIT) ? "background" : null);
         // Also with an offer pending: one that was done and was reopened keeps it from being accepted.
         if (unmet) return "dependency-not-done";
         if (this.host.offers.pending(row.task)) return null;
@@ -2559,6 +2572,7 @@ export class TeamWork {
         return place === "room" ? "room" : place === "offer" ? (this.lacks.get(row.task) ?? "session-unread") : null;
       };
       const waited = waits();
+      const background = live && claim ? openWait(this.db, claim.id) : null;
       const shown = withUntold(listed());
       const can: string[] = [];
       // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
@@ -2595,6 +2609,7 @@ export class TeamWork {
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live && !adrift,
           waits: waited,
+          ...(background && { background: { kind: background.kind, note: background.note, until: background.until } }),
           folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
           listed: shown,
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,

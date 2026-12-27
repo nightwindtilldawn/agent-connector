@@ -1098,7 +1098,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
     // A Team leader's own tools: its workers (src/team-worker-tools.ts) and what the owner allowed its run
     // (src/team-autonomy-tools.ts). Grok's lists are reviewed by themselves and declare neither.
-    const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers", "team_run");
+    const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers", "team_run", "team_skills");
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
     assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message", "publish_plan", ...work]);

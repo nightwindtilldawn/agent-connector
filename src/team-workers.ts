@@ -267,8 +267,8 @@ export class TeamWorkers {
       for (const item of leases) item.start.current();
       this.db.prepare("UPDATE team_worker_grants SET revoked=? WHERE task=? AND revoked IS NULL AND expires<=?").run(this.now(), input.task, this.now());
       this.db
-        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires,for_policy)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           id,
           input.run,
@@ -283,6 +283,8 @@ export class TeamWorkers {
           input.total,
           this.now(),
           expires,
+          // Given for the policy's time, however short what was left of it made the grant: it ends with that policy.
+          long ? 1 : 0,
         );
     });
     this.leases.set(id, leases);
@@ -540,6 +542,13 @@ export class TeamWorkers {
       .get(grant.id, worker) as { id: string } | undefined;
     if (!creation && !(JSON.parse(grant.reuse) as string[]).includes(worker)) return deny();
     if (!(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    if (creation) {
+      // A worker this run created is offered its first task only while it is still the blank conversation that was
+      // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
+      const made = JSON.parse(this.receipt(creation.id).payload);
+      const lease = this.leases.get(grant.id)?.find((l) => l.id === made.provider && l.model === made.model);
+      if (!lease || !(await lease.start.untouched(worker))) return deny("worker-not-ready");
+    }
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const answer = await this.deps.claims.assignTask(

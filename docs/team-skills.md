@@ -21,12 +21,13 @@ Agents provide the intelligence. A skill only says how to use well what Agent Co
 1. `list_tasks` adds `teamSkills` with the session's roles and the skills' version, only while the session's own
    view shows it in a team run: it leads the run, a task of a plan is offered to it or held by it, a proposal on a
    plan's task is its to review, or a designation lets it coordinate.
-2. The session calls `get_guidelines` with `skills` set to those roles. The answer has the owner's guidelines as
-   before and the skills in a field of their own, `teamSkills`.
+2. The session calls `team_skills` with those roles and gets the skills, with their version and a note that they
+   are advice.
 3. The version changes when any skill's text changes, so a session reads again only then.
 
-While no project has Team on, `get_guidelines` has the description and schema it always had, `list_tasks` adds
-nothing, and a `skills` argument is ignored.
+The skills have a tool of their own so that the owner's guidelines and Agent Connector's advice never share an
+answer. `get_guidelines` is unchanged. While no project has Team on, `team_skills` is in no tool list and
+`list_tasks` adds nothing.
 
 Skills are public text of the release. Any session may read any role's skill, so serving them reads nothing about
 the caller and records nothing.
@@ -42,12 +43,13 @@ the caller and records nothing.
 
 ## Limits
 
-- Skills reach a session only if it calls `get_guidelines`. A client that never does works as before.
+- Skills reach a session only if it calls `team_skills`. A client that never does works as before.
 - The relay's startup advice has a 1,000-character limit and doesn't mention skills. `list_tasks` does.
-- Two rules describe parts that are still being built: reporting a background wait, and the review history. See
-  the checklist in [team-next-gen.md](team-next-gen.md).
+- Grok's tool lists are reviewed by themselves and don't declare `team_skills`.
+- One rule describes a part that is still being built: the review history. See the checklist in
+  [team-next-gen.md](team-next-gen.md).
 
 ## Tests
 
 [test/team-skills.test.ts](../test/team-skills.test.ts): every role covers the five habits; no provider is named;
-roles come only from a team run; the tool is unchanged while Team is off.
+roles come only from a team run; the tool is offered only while Team is on; `get_guidelines` is unchanged.

@@ -550,8 +550,23 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
   world.checkedIn.add(launch.id);
   world.cwd.set(launch.id, join(root, ".."));
   assert.equal(await adapter.ready?.(launch.id, root), false, "another folder than the reviewed one");
+  // What the way to a first offer asks (WorkerStart.untouched): not before its folder is verified, and never in another.
+  assert.equal(await start.untouched(key), false, "in no verified folder yet");
   world.cwd.set(launch.id, root);
   assert.equal(await adapter.ready?.(launch.id, root), true);
+  assert.equal(await start.untouched(key), true);
+  // An id the adapter never made, another adapter's session, and another project are not its blank conversation.
+  assert.equal(await start.untouched(`sample:${randomUUID()}`), false);
+  assert.equal(await start.untouched(`other:${launch.id}`), false);
+  assert.equal(await adapter.untouched?.(launch.id, join(root, "..")), false);
+  // Somebody typed into the terminal first: its transcript is indexed, and it is an ordinary session from then on.
+  const used = await (await lease()).open("Worker used", () => {});
+  world.checkedIn.add(used.slice("sample:".length));
+  world.cwd.set(used.slice("sample:".length), root);
+  assert.equal(await adapter.ready?.(used.slice("sample:".length), root), true);
+  assert.equal(await start.untouched(used), true);
+  adapter.indexed?.(used.slice("sample:".length));
+  assert.equal(await start.untouched(used), false, "a conversation that was used is never offered work as a blank worker");
 
   // What changed since the owner's review refuses the launch before any terminal: the installation, billing, the lease's time.
   const stale = await lease();
@@ -583,7 +598,7 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
     }),
     LaunchRefusal,
   );
-  assert.equal(world.launches.length, 1);
+  assert.equal(world.launches.length, 2, "the two that were opened above, and none of the refused ones");
 });
 
 test("listing models needs a current preview and billing, and a failed read can be retried", async () => {

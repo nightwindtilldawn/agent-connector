@@ -1,5 +1,10 @@
 import type { Db } from "./db.ts";
 
+const ENGINE = `'{"kind":"engine","component":"team-autonomy"}'`;
+const SYSTEM = `'{"kind":"system","component":"team-autonomy"}'`;
+/** The designations the engine made for the run that just ended. */
+const STANDBYS = "SELECT s.designation FROM team_autonomy_standbys s WHERE s.run = NEW.id";
+
 /**
  * A run's autonomy policy (docs/team-autonomy.md): what the owner allowed the run's leader and the engine to do without
  * asking, until a time the owner chose. Each change is a new revision, so every act names the exact words it was
@@ -41,11 +46,13 @@ export function teamAutonomySchema(db: Db) {
     CREATE TRIGGER team_autonomy_next AFTER INSERT ON team_autonomy BEGIN
       UPDATE team_autonomy SET withdrawn_at = NEW.written_at WHERE run = NEW.run AND revision < NEW.revision AND withdrawn_at IS NULL;
     END;
-    -- A worker delegation longer than an hour is given for a policy's time (src/team-workers.ts). It ends with the
-    -- policy, unless the revision that takes its place lasts as long as the delegation does.
+    -- A worker delegation asked for longer than an hour is given for a policy's time (src/team-workers.ts), and says
+    -- so here: however short the policy's remaining time made it. It ends with the policy, unless the revision that
+    -- takes its place lasts as long as the delegation does.
+    ALTER TABLE team_worker_grants ADD COLUMN for_policy INTEGER NOT NULL DEFAULT 0 CHECK (for_policy IN (0, 1));
     CREATE TRIGGER team_autonomy_window AFTER UPDATE OF withdrawn_at ON team_autonomy WHEN NEW.withdrawn_at IS NOT NULL BEGIN
       UPDATE team_worker_grants SET revoked = NEW.withdrawn_at
-       WHERE run = NEW.run AND revoked IS NULL AND expires - created > 3600000
+       WHERE run = NEW.run AND revoked IS NULL AND for_policy = 1
          AND NOT EXISTS (SELECT 1 FROM team_autonomy p WHERE p.run = NEW.run AND p.withdrawn_at IS NULL AND p.until >= team_worker_grants.expires);
     END;
     CREATE TABLE team_autonomy_acts (
@@ -76,22 +83,58 @@ export function teamAutonomySchema(db: Db) {
            AND (SELECT paused FROM team_pause WHERE id = 1) = 0
            AND (SELECT count(*) FROM team_autonomy_acts a WHERE a.run = NEW.run AND a.revision = NEW.revision) < p.acts_max)
       BEGIN SELECT RAISE(ABORT, 'No policy allows this now.'); END;
-    -- A standby leads by a designation the engine made for one run (a 'failover' act names it). It ends with that run,
-    -- in the statement that ends the run, however that statement is made: what the owner allowed for a run leaves no
-    -- role in the project behind. The owner can give the session a role of its own at any time, by their own hand.
-    -- Its open offers and undecided reviews end with it, by the designations' own triggers.
+    -- A standby leads by a designation the engine made for one run, named here in the transaction that made it. Every
+    -- check of what a designation reaches reads this (WorkClaims.covers, leadsProject): such a designation reaches
+    -- that run's tasks and nothing else in the project.
+    CREATE TABLE team_autonomy_standbys (
+      designation TEXT PRIMARY KEY REFERENCES work_designations(id), run TEXT NOT NULL REFERENCES team_runs(id), made_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX team_autonomy_standbys_run ON team_autonomy_standbys(run);
+    CREATE TRIGGER team_autonomy_standbys_fixed BEFORE UPDATE ON team_autonomy_standbys
+      BEGIN SELECT RAISE(ABORT, 'A standby''s designation is for the run it was made for.'); END;
+    CREATE TRIGGER team_autonomy_standbys_kept BEFORE DELETE ON team_autonomy_standbys
+      BEGIN SELECT RAISE(ABORT, 'A standby''s designation is for the run it was made for.'); END;
+    -- It ends with that run, in the statement that ends the run, however that statement is made: what the owner
+    -- allowed for a run leaves no role in the project behind. The owner can give the session a role of its own at any
+    -- time, by their own hand. What was open under it ends first, as the engine's act and not the owner's: a request
+    -- bound to one of its offers, its offers, and the reviews taken under it. The designations' own triggers, which
+    -- record an owner's act, then find nothing left to end.
     CREATE TRIGGER team_autonomy_failover_ends AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
-      INSERT INTO work_events(at, action, outcome, reason, actor, designation)
-        SELECT max(NEW.ended_at, d.created_at), 'designation-end', 'ended', 'run-ended', '{"kind":"engine","component":"team-autonomy"}', d.id
-          FROM work_designations d WHERE d.state = 'live' AND d.id IN
-            (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+      INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, card, offer)
+        SELECT max(NEW.ended_at, o.created_at), 'claim-request-close', 'stale', 'offer-ended', ${ENGINE}, r.task, r.revision, r.id, o.id
+          FROM work_claim_requests r JOIN work_offers o ON o.id = r.offer
+         WHERE r.state = 'pending' AND o.state = 'pending' AND o.designation IN (${STANDBYS});
       INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
-        SELECT max(NEW.ended_at, d.created_at), '{"kind":"system","component":"team-autonomy"}', 'work-designation-end', d.id, 'ended', 'run-ended'
-          FROM work_designations d WHERE d.state = 'live' AND d.id IN
-            (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+        SELECT max(NEW.ended_at, o.created_at), ${SYSTEM}, 'work-claim-request-close', r.task, 'stale', 'offer-ended'
+          FROM work_claim_requests r JOIN work_offers o ON o.id = r.offer
+         WHERE r.state = 'pending' AND o.state = 'pending' AND o.designation IN (${STANDBYS});
+      UPDATE work_claim_requests SET state = 'stale', reason = 'offer-ended',
+          decided_at = (SELECT max(NEW.ended_at, o.created_at) FROM work_offers o WHERE o.id = work_claim_requests.offer)
+        WHERE state = 'pending' AND offer IN (SELECT o.id FROM work_offers o WHERE o.state = 'pending' AND o.designation IN (${STANDBYS}));
+      INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, offer, designation)
+        SELECT max(NEW.ended_at, o.created_at), 'offer-end', 'ended', 'run-ended', ${ENGINE}, o.task, o.revision, o.id, o.designation
+          FROM work_offers o WHERE o.state IN ('held', 'pending') AND o.designation IN (${STANDBYS});
+      INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+        SELECT max(NEW.ended_at, o.created_at), ${SYSTEM}, 'work-offer-end', o.task, 'ended', 'run-ended'
+          FROM work_offers o WHERE o.state IN ('held', 'pending') AND o.designation IN (${STANDBYS});
+      UPDATE work_offers SET state = 'ended', reason = 'run-ended', ended_at = max(NEW.ended_at, created_at)
+        WHERE state IN ('held', 'pending') AND designation IN (${STANDBYS});
+      INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, proposal, review, designation)
+        SELECT max(NEW.ended_at, r.taken_at), 'review-end', 'ended', 'run-ended', ${ENGINE}, r.task, r.revision, r.proposal, r.id, r.designation
+          FROM work_reviews r WHERE r.state = 'active' AND r.designation IN (${STANDBYS});
+      INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+        SELECT max(NEW.ended_at, r.taken_at), ${SYSTEM}, 'work-review-end', r.task, 'ended', 'run-ended'
+          FROM work_reviews r WHERE r.state = 'active' AND r.designation IN (${STANDBYS});
+      UPDATE work_reviews SET state = 'ended', reason = 'run-ended', ended_at = max(NEW.ended_at, taken_at)
+        WHERE state = 'active' AND designation IN (${STANDBYS});
+      INSERT INTO work_events(at, action, outcome, reason, actor, designation)
+        SELECT max(NEW.ended_at, d.created_at), 'designation-end', 'ended', 'run-ended', ${ENGINE}, d.id
+          FROM work_designations d WHERE d.state = 'live' AND d.id IN (${STANDBYS});
+      INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+        SELECT max(NEW.ended_at, d.created_at), ${SYSTEM}, 'work-designation-end', d.id, 'ended', 'run-ended'
+          FROM work_designations d WHERE d.state = 'live' AND d.id IN (${STANDBYS});
       UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = max(NEW.ended_at, created_at)
-       WHERE state = 'live' AND id IN
-         (SELECT json_extract(a.detail, '$.toDesignation') FROM team_autonomy_acts a WHERE a.run = NEW.id AND a.kind = 'failover');
+       WHERE state = 'live' AND id IN (${STANDBYS});
     END;
   `);
 }

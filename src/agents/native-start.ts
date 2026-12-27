@@ -410,6 +410,8 @@ export function claudeStart(
     // plugin has checked in (`ready`, and the worker's own readiness check). Its model: only one the pinned
     // installation offered, on the command line. No turn: the terminal is given no prompt. A native prompt the
     // client shows first waits for the owner in that terminal, and the session isn't ready until it is answered.
+    // Before a task is offered to it, `untouched` is asked: a terminal somebody typed into first is never a worker.
+    // Not verified here: the model the client really runs, which its records show only after a first turn.
     blankWorker: true,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
     unavailable: installed.unavailable,
@@ -470,5 +472,12 @@ export function claudeStart(
       );
     },
     indexed: forget,
+    // Still the conversation `open` made, in that folder, with nothing said in it: it is kept here only from its
+    // launch until its first transcript is indexed or its terminal ends, and no other id is ever kept. A terminal
+    // somebody used first, one opened elsewhere, and any id this adapter didn't make are all not this.
+    async untouched(id, root) {
+      const started = launched.get(id);
+      return !!started && fresh(started.at) && started.root === digest(root) && started.cwd === root;
+    },
   };
 }

@@ -21,10 +21,18 @@ export interface WorkerChoice {
 export interface WorkerStart {
   current(): void;
   open(name: string, authorize: () => void): Promise<string>;
+  /** Whether a session `open` returned is still the blank conversation it made, where its adapter can tell (NativeStart.untouched). */
+  untouched(session: string): Promise<boolean>;
 }
 export interface NativeStart {
   /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
   blankWorker?: true;
+  /**
+   * For a blank worker whose conversation the owner can reach before a task is offered to it (a terminal): whether
+   * the conversation `open` returned under this id is still the one it made, in that folder, with no turn in it. Asked
+   * on the way to every first offer. Absent: the client gives nobody a way into the conversation before then.
+   */
+  untouched?(id: string, root: string): Promise<boolean>;
   note: string;
   /** What the installed client offers now. Absent: the client's own default is the only choice. */
   models?(): Promise<NativeModels>;
@@ -218,6 +226,9 @@ export class NativeStarts {
     };
     return {
       current,
+      untouched: async (session) =>
+        session.startsWith(id + ":") &&
+        (!start.untouched || ((await start.untouched(session.slice(id.length + 1), project)) && start === provider.workbench?.nativeStart)),
       open: async (name, authorize) => {
         if (this.busy.has(id)) throw new LaunchRefusal("Another session is opening.");
         this.busy.add(id);

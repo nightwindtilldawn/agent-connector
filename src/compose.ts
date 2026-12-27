@@ -30,6 +30,7 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { teamSkillsTool } from "./team-skills-tools.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
@@ -321,7 +322,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
     );
-  tools.register(guidelinesTool(workGuidelines, () => workClaims.teamAnywhere()));
+  tools.register(guidelinesTool(workGuidelines));
+  // Agent Connector's own default advice by role in a team run. In no list while no project has Team on.
+  tools.register(teamSkillsTool(() => workClaims.teamAnywhere()));
   const sessionMemory = new SessionMemory(
     db,
     () => engine.emit("change"),
@@ -386,6 +389,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       }
     },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
+    reviews: (agent) => !!offered(agent, "review_task"),
     onChange: () => engine.emit("change"),
   });
   tools.register(teamRunTool(teamAutonomy));
