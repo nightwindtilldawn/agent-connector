@@ -1863,6 +1863,11 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
     const added: Record<string, [string, string]> = {
       "table turn_records": ["late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,"],
       "table team_turns": ["settled_at INTEGER,", "settled_at INTEGER, handed_at INTEGER,"],
+      // Migration 50 opts only new monitored API prompts into request holds.
+      "table billing_tasks": [
+        ") STRICT",
+        ", request_metered INTEGER NOT NULL DEFAULT 0\n          CHECK(request_metered=0 OR (request_metered=1 AND source='api' AND mode='monitored'))) STRICT",
+      ],
       // Session organization adds its setting, off, and the folder it was turned on for (migration 45).
       "table work_project_settings": [
         "CHECK (team IN ('off', 'ask', 'auto')))",
