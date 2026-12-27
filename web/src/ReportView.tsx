@@ -15,7 +15,8 @@ export function ReportedChecks({ lines }: { lines: Report["verification"] }) {
       {lines.map((v) => (
         <li key={v.position}>
           {v.scope && <span>{v.scope} · </span>}
-          <MarkdownLine text={v.what} /> ·{" "}
+          <MarkdownLine text={v.what} />
+          {v.scope ? " · " : ": "}
           {v.result === "failed" ? (
             <Badge tone="warning" icon>
               Failed
