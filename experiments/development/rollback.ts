@@ -335,18 +335,28 @@ async function between(from: string, of: (kind: Kind) => { do: string; files: re
 async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
   const out: T[] = [];
   let next = 0;
-  // Each takes about 300 MB with its engines, and the computer has other work.
-  const at = Math.max(1, Math.min(most, Math.floor(freemem() / 2 ** 20 / 400)));
+  // Each takes about 300 MB with its engines, and the computer has other work: half of what is free, and no new one while
+  // little is. One of them always goes on.
+  const free = () => freemem() / 2 ** 20;
+  const at = Math.max(1, Math.min(most, Math.floor(free() / 800)));
+  let working = 0;
   await Promise.all(
     Array.from({ length: at }, async () => {
-      for (let i = next++; i < jobs.length; i = next++) {
+      while (next < jobs.length) {
+        if (working && free() < 1500) {
+          await wait(500);
+          continue;
+        }
+        const i = next++;
+        working++;
         const child = fork(import.meta.filename, ["job", JSON.stringify(jobs[i])], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
         let said = "";
         child.stderr!.on("data", (d) => (said += d));
         let result: T | undefined;
         child.on("message", (m) => void (result = m as T));
-        await new Promise((done) => child.once("close", done));
-        if (result === undefined) throw new Error(`${JSON.stringify(jobs[i])}: ${said || "no answer"}`);
+        const how = await new Promise<string>((done) => child.once("close", (code, signal) => done(signal ? `ended by ${signal}` : `exit ${code}`)));
+        working--;
+        if (result === undefined) throw new Error(`${JSON.stringify(jobs[i])}: ${said || "no answer"} (${how})`);
         out[i] = result;
       }
     }),

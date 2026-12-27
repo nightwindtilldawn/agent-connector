@@ -13,8 +13,8 @@
       "measured": [
         "b1, a pass: merging -> interrupted, b1 moved on",
         "b1, a look: merging -> interrupted, b1 moved on",
-        "main, a pass: merging -> interrupted, main moved on",
-        "main, a look: merging -> interrupted, main moved on",
+        "main, a pass: checking -> passed, main moved on",
+        "main, a look: checking -> passed, main moved on",
         "b1, a pass, then a restart: merging -> interrupted, b1 moved on",
         "b1, a look, then a restart: merging -> interrupted, b1 moved on",
         "main, a pass, then a restart: merging -> interrupted, main moved on",
@@ -86,8 +86,8 @@
         "moved": "main",
         "seenBy": "a pass",
         "restarted": false,
-        "during": "merging",
-        "after": "interrupted",
+        "during": "checking",
+        "after": "passed",
         "stale": "main moved on",
         "wrong": 0,
         "left": 0
@@ -96,8 +96,8 @@
         "moved": "main",
         "seenBy": "a look",
         "restarted": false,
-        "during": "merging",
-        "after": "interrupted",
+        "during": "checking",
+        "after": "passed",
         "stale": "main moved on",
         "wrong": 0,
         "left": 0

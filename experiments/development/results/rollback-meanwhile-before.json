@@ -8,7 +8,7 @@
   },
   "verdicts": [
     {
-      "what": "what somebody else wrote after the checkpoint is there at the end, wherever it came",
+      "what": "what somebody else wrote, and the checkpoint doesn't have, is there at the end",
       "held": false,
       "measured": [
         "restoration, checkpoint: before it is recorded, ledger.db: done",
@@ -22,7 +22,7 @@
       ]
     },
     {
-      "what": "and no version is started on files that weren't what was put aside and tried",
+      "what": "and it is in no file that the gate is opened on for the approved version",
       "held": false,
       "measured": [
         "deployment, checkpoint: before it is recorded, ledger.db: done",
@@ -43,12 +43,6 @@
         "deployment, code: done, kept-records.db: done",
         "deployment, start: begun, ledger.db: done",
         "deployment, start: begun, kept-records.db: done",
-        "restoration, checkpoint: before it is recorded, ledger.db: done",
-        "restoration, checkpoint: before it is recorded, session-limits.json: done",
-        "restoration, checkpoint: done, ledger.db: done",
-        "restoration, checkpoint: done, session-limits.json: done",
-        "restoration, stage: begun, ledger.db: done",
-        "restoration, stage: begun, session-limits.json: done",
         "restoration, stage: before it is recorded, kept-records.db: done",
         "restoration, stage: done, kept-records.db: done",
         "restoration, code: begun, kept-records.db: done",
@@ -62,42 +56,40 @@
         "restoration, start: begun, ledger.db: done",
         "restoration, start: begun, session-limits.json: done",
         "restoration, start: begun, kept-records.db: done",
-        "restoration, the owner is asked again, ledger.db: done",
-        "restoration, the owner is asked again, session-limits.json: done",
         "restoration, the owner is asked again, kept-records.db: done"
       ]
     },
     {
-      "what": "what came before the checkpoint is in it",
+      "what": "what the checkpoint has was tried and asked about: the command is done, or what they wrote is still there",
       "held": true,
       "measured": []
     },
     {
-      "what": "it ends as approved, or puts everything back but theirs, or stops and says why",
+      "what": "it ends as approved, or with the version and the schema from before, or stops and says why",
       "held": true,
-      "measured": [
-        "restoration, stage: before it is recorded, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
-        "restoration, stage: done, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
-        "restoration, code: begun, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
-        "restoration, code: before it is recorded, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
-        "restoration, code: done, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a",
-        "restoration, data: begun, ledger.db: stopped: ledger.db was written by somebody else meanwhile, a"
-      ]
+      "measured": []
     }
   ],
   "results": {
     "cases": 83,
-    "done": 56,
-    "undone": 13,
-    "failed": 0,
-    "stopped": 14,
+    "inTheCheckpoint": 20,
+    "later": {
+      "of": 63,
+      "done": 40,
+      "undone": 9,
+      "failed": 0,
+      "stopped": 14
+    },
     "lost": 8,
+    "startedOnUntried": 32,
     "each": [
       {
         "kind": "deployment",
         "point": "stop: the engine has ended",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -106,6 +98,8 @@
         "point": "stop: the engine has ended",
         "file": "kept-records.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -114,6 +108,8 @@
         "point": "stop: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -122,6 +118,8 @@
         "point": "stop: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -130,6 +128,8 @@
         "point": "stop: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -138,6 +138,8 @@
         "point": "stop: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -146,6 +148,8 @@
         "point": "checkpoint: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -154,6 +158,8 @@
         "point": "checkpoint: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": true,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -162,6 +168,8 @@
         "point": "checkpoint: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -170,6 +178,8 @@
         "point": "checkpoint: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -178,6 +188,8 @@
         "point": "checkpoint: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -186,6 +198,8 @@
         "point": "checkpoint: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -194,6 +208,8 @@
         "point": "upgrade: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -202,6 +218,8 @@
         "point": "upgrade: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -210,6 +228,8 @@
         "point": "upgrade: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -218,6 +238,8 @@
         "point": "upgrade: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -226,6 +248,8 @@
         "point": "upgrade: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -234,6 +258,8 @@
         "point": "upgrade: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -242,6 +268,8 @@
         "point": "code: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -250,6 +278,8 @@
         "point": "code: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -258,6 +288,8 @@
         "point": "code: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -266,6 +298,8 @@
         "point": "code: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -274,6 +308,8 @@
         "point": "code: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -282,6 +318,8 @@
         "point": "code: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -290,6 +328,8 @@
         "point": "start: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -298,6 +338,8 @@
         "point": "start: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -306,6 +348,8 @@
         "point": "stop: the engine has ended",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -314,6 +358,8 @@
         "point": "stop: the engine has ended",
         "file": "session-limits.json",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -322,6 +368,8 @@
         "point": "stop: the engine has ended",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": true,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -330,6 +378,8 @@
         "point": "stop: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -338,6 +388,8 @@
         "point": "stop: before it is recorded",
         "file": "session-limits.json",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -346,6 +398,8 @@
         "point": "stop: before it is recorded",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": true,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -354,6 +408,8 @@
         "point": "stop: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -362,6 +418,8 @@
         "point": "stop: done",
         "file": "session-limits.json",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -370,6 +428,8 @@
         "point": "stop: done",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": true,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -378,6 +438,8 @@
         "point": "checkpoint: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -386,6 +448,8 @@
         "point": "checkpoint: begun",
         "file": "session-limits.json",
         "state": "done",
+        "aside": true,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -394,6 +458,8 @@
         "point": "checkpoint: begun",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": true,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -402,6 +468,8 @@
         "point": "checkpoint: before it is recorded",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -410,6 +478,8 @@
         "point": "checkpoint: before it is recorded",
         "file": "session-limits.json",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -418,6 +488,8 @@
         "point": "checkpoint: before it is recorded",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -426,6 +498,8 @@
         "point": "checkpoint: done",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -434,6 +508,8 @@
         "point": "checkpoint: done",
         "file": "session-limits.json",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -442,6 +518,8 @@
         "point": "checkpoint: done",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -450,6 +528,8 @@
         "point": "stage: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -458,6 +538,8 @@
         "point": "stage: begun",
         "file": "session-limits.json",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -466,6 +548,8 @@
         "point": "stage: begun",
         "file": "kept-records.db",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -474,6 +558,8 @@
         "point": "stage: before it is recorded",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -482,6 +568,8 @@
         "point": "stage: before it is recorded",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -490,6 +578,8 @@
         "point": "stage: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -498,6 +588,8 @@
         "point": "stage: done",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -506,6 +598,8 @@
         "point": "stage: done",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -514,6 +608,8 @@
         "point": "stage: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -522,6 +618,8 @@
         "point": "code: begun",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -530,6 +628,8 @@
         "point": "code: begun",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -538,6 +638,8 @@
         "point": "code: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -546,6 +648,8 @@
         "point": "code: before it is recorded",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -554,6 +658,8 @@
         "point": "code: before it is recorded",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -562,6 +668,8 @@
         "point": "code: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -570,6 +678,8 @@
         "point": "code: done",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -578,6 +688,8 @@
         "point": "code: done",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -586,6 +698,8 @@
         "point": "code: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -594,6 +708,8 @@
         "point": "data: begun",
         "file": "ledger.db",
         "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "neither"
       },
@@ -602,6 +718,8 @@
         "point": "data: begun",
         "file": "session-limits.json",
         "state": "undone",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "before"
       },
@@ -610,6 +728,8 @@
         "point": "data: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -618,6 +738,8 @@
         "point": "data: the ledger is replaced",
         "file": "ledger.db",
         "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -626,6 +748,8 @@
         "point": "data: the ledger is replaced",
         "file": "session-limits.json",
         "state": "stopped: session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -634,6 +758,8 @@
         "point": "data: the ledger is replaced",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -642,6 +768,8 @@
         "point": "data: a setting is replaced",
         "file": "ledger.db",
         "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -650,6 +778,8 @@
         "point": "data: a setting is replaced",
         "file": "session-limits.json",
         "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -658,6 +788,8 @@
         "point": "data: a setting is replaced",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -666,6 +798,8 @@
         "point": "data: before it is recorded",
         "file": "ledger.db",
         "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -674,6 +808,8 @@
         "point": "data: before it is recorded",
         "file": "session-limits.json",
         "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -682,6 +818,8 @@
         "point": "data: before it is recorded",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -690,6 +828,8 @@
         "point": "data: done",
         "file": "ledger.db",
         "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -698,6 +838,8 @@
         "point": "data: done",
         "file": "session-limits.json",
         "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
         "kept": true,
         "is": "approved"
       },
@@ -706,6 +848,8 @@
         "point": "data: done",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -714,6 +858,8 @@
         "point": "start: begun",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -722,6 +868,8 @@
         "point": "start: begun",
         "file": "session-limits.json",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -730,6 +878,8 @@
         "point": "start: begun",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       },
@@ -738,6 +888,8 @@
         "point": "the owner is asked again",
         "file": "ledger.db",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -746,6 +898,8 @@
         "point": "the owner is asked again",
         "file": "session-limits.json",
         "state": "done",
+        "aside": false,
+        "started": false,
         "kept": false,
         "is": "approved"
       },
@@ -754,6 +908,8 @@
         "point": "the owner is asked again",
         "file": "kept-records.db",
         "state": "done",
+        "aside": false,
+        "started": true,
         "kept": true,
         "is": "approved"
       }
