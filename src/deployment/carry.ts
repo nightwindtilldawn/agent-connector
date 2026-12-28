@@ -638,9 +638,9 @@ class Run {
     for (const end of BESIDE) if (existsSync(ledger + end)) throw new Error("Another program still has the ledger open.");
   }
 
-  /** Every file that says whether all of it belongs together. The gate is opened only while none of them is touched. */
+  /** Every file that says whether all of it belongs together. The gate is opened only while none is touched. The ledger is the last to be looked at. */
   private async seen(): Promise<string[]> {
-    const live = [LEDGER, KEPT, ...this.body.settings].map(this.places).flatMap(({ to, beside }) => [to, ...beside]);
+    const live = [...this.body.settings, KEPT, LEDGER].map(this.places).flatMap(({ to, beside }) => [to, ...beside]);
     return [...(await this.installation.files()), ...live];
   }
   /** The files of this run's own checkpoint. */
@@ -666,7 +666,7 @@ class Run {
           if (wrongBefore) throw new Error(wrongBefore);
         };
         if (this.opened) await look();
-        else await onSight([...(await this.seen()), ...this.inside()], look, () => gate.open(c.dataDir));
+        else await onSight([...this.inside(), ...(await this.seen())], look, () => gate.open(c.dataDir));
         whole = true;
         c.at?.("start: the gate is open");
         c.say("Starting it again.");
