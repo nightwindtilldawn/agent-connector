@@ -1,10 +1,10 @@
-# Settings → Agents
+# Settings → Integrations
 
 Choose an integration in the inner rail. At narrow widths it scrolls horizontally. Arrow keys move focus and Enter selects a pane. The original Settings tabs and refresh action stay available.
 
 ## Set up Antigravity CLI or Muse Code on Windows
 
-In the desktop app that started the engine, choose **Settings → Agents** and the provider. The model field, session type and usage panel remain available even before a subscription or review. The model picker needs a successful account read. Team is the initial preference only. An existing selection stays in place.
+In the desktop app that started the engine, choose **Settings → Integrations** and the provider. The model field, session type and usage panel remain available even before a subscription or review. The model picker needs a successful account read. Team is the initial preference only. An existing selection stays in place.
 
 1. Enter the full path of an existing workspace and choose **Check installation**. The app checks the registered CLI and its private copy. If neither is available, choose **Install verified CLI**. This fetches the publisher's Windows x64 build and checks its checksum, signature and staging integrity. It leaves PATH and other clients alone.
 2. Choose **Sign in** and complete the vendor's instructions yourself in the **Agent Connector - Sign in** console. For Muse, press Enter there if prompted. Close the window to cancel. If already signed in, skip directly to **Load models**. Choose **Load models** to open an empty session with that provider in your chosen workspace. A sign-in does not confirm an entitlement. If a model list cannot be verified, no test is sent.

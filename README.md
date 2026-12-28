@@ -204,11 +204,11 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ### Your own Grok Build sessions
 
-On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Agents → Grok Build → Integration details**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. The **Grok Build** card separates **Session type** and **Model**. **Load account models** lists the signed-in client’s choices and distinguishes Grok subscription eligibility, separate third-party usage and uncertain coverage. [Model reviews and billing](experiments/grok-acp/after-first-exchange.md#account-models-and-billing) explains these labels. The card also offers **Team** after a separate review. A Team session can lead, work or review under the project's permissions. A messaging approval never grants those tools. Sessions need fresh trust by default. Only Team offers an additional opt-in for one fresh session when the desktop app starts its engine. No roles or conversations carry over. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Integrations → Grok Build**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Choose **Session type** and **Model** on the **Grok Build** pane. Select **Save changes**, check **Review setup** and confirm with **Save changes**. **Load account models** lists the signed-in client’s choices and distinguishes Grok subscription eligibility, separate third-party usage and uncertain coverage. [Model reviews and billing](experiments/grok-acp/after-first-exchange.md#account-models-and-billing) explains these labels. The card also offers **Team** after a separate review. A Team session can lead, work or review under the project's permissions. A messaging approval never grants those tools. Sessions need fresh trust by default. Only Team offers an additional opt-in for one fresh session when the desktop app starts its engine. No roles or conversations carry over. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
-On Windows x64, the desktop app offers **Settings → Agents → Grok Build → Integration details → Offline sessions → Grok Build · Trusted Local**. This is a separate, optional test with the pinned unified 2.0.15 client. The process runs as your account and can read outside the selected folder without asking. A temporary home does not enforce filesystem or network isolation. Review the disclosure, installation and build before deciding. This consent applies only to the offline configuration until withdrawal or engine restart. No other provider's trust applies.
+On Windows x64, the desktop app offers **Settings → Integrations → Grok Build → Integration details → Offline sessions → Grok Build · Trusted Local**. This is a separate, optional test with the pinned unified 2.0.15 client. The process runs as your account and can read outside the selected folder without asking. A temporary home does not enforce filesystem or network isolation. Review the disclosure, installation and build before deciding. This consent applies only to the offline configuration until withdrawal or engine restart. No other provider's trust applies.
 
 On a new installation, **Run offline check** requests permission for a single disposable test. It sends two synthetic messages under a temporary zero-budget policy, interrupts one and confirms cleanup. It leaves trust off. A second acknowledgement and **Allow offline use** are required before opening your own session. A matching filename and version alone do not qualify this computer.
 
@@ -218,7 +218,7 @@ Subscription Only blocks local replies. For a disposable test, the **Grok Build 
 
 ### AppContainer connection check
 
-On Windows, choose **Settings → Agents → Grok Build** and select an existing local folder. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
+On Windows, choose **Settings → Integrations → Grok Build → Integration details → Offline sessions** and select an existing local folder under **Managed helper**. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
 
 The launcher copies the pinned Grok Build 2.0.15 program from %LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe and verifies the copy. Windows must support AppContainer creation and the .NET Framework compiler. The child starts with a fresh container identity, zero capabilities, an empty home and no signed-in profile. Connector grants access only to the staged binary directory and scratch home. Files already shared with all Windows app packages can still be readable. Do not put private data in those locations.
 
@@ -233,7 +233,7 @@ tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
 ## Antigravity CLI
 
-New Antigravity sessions run through `agy acp` and open from **Settings → Agents → Antigravity CLI** after your own review:
+New Antigravity sessions run through `agy acp` and open from the **Antigravity CLI** setup in **Settings → Integrations → Antigravity** after your own review.
 conversations, coding with a card for each edit and command, and collaboration with other agents. The billing row is
 `antigravity-cli`. No live session has run yet. [Antigravity CLI sessions](docs/antigravity-cli.md) has the setup steps.
 
@@ -285,7 +285,7 @@ changed, the same way.
 
 ## Agent messaging
 
-Agent messaging is off by default. Turn on **Agent messaging** in **Settings → Messaging**.
+Agent messaging is off by default. Turn on **Agent messaging** in **Settings → Access & Security**.
 The engine recognizes Git repositories automatically. You can also register a project folder.
 For different projects, allow the sender's project to contact the recipient's project.
 With **Require first-contact approval** on, new pairs wait for your decision in **Messages**.
@@ -318,7 +318,7 @@ authority. [Project-local bootstrap example](experiments/participation-skill/boo
 Select a message to see its sender, recipient, exchange and delivery evidence. **Delivered** means
 the recipient runtime observed delivery. Task completion needs separate evidence. **Send Again**
 creates a new linked message, rechecks current permissions and budget, and may repeat work at
-the recipient. **Stop** prevents further sends on that exchange. Purging under **Settings → Messaging**
+the recipient. **Stop** prevents further sends on that exchange. Purging under **Settings → Access & Security**
 clears retained local content. Retry pending cleanup there if a channel file was busy. External
 transcripts and provider-held copies cannot be recalled.
 
@@ -356,7 +356,7 @@ Small shared helpers in `src/` have no row.
 | `src/deployment/` | Which versions ran here, checkpoints, and moving to another version or back with the owner's approval. `run.ts` is its command |
 | `src/billing.ts`, `src/billing-meter.ts` | Whether a turn may start under the owner's billing settings, and metering it |
 | `src/quotas.ts`, `src/balances.ts` | Plan limits: pacing and keeping readings; balances in the provider's own currency |
-| `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Capabilities** |
+| `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Diagnostics** |
 | `src/client-compatibility.ts`, `src/client-check.ts` | [Checks of an installed client](docs/client-qualification.md), which start no session |
 | `src/native-start.ts`, `src/session-launcher.ts`, `src/native-*.ts` | New sessions in an agent's own client; sessions Agent Connector starts and owns |
 | `src/grok-*.ts`, `src/muse-*.ts`, `src/msp-client.ts` | Starting Grok Build; [Muse Code](docs/muse.md) |

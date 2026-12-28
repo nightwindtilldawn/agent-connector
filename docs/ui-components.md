@@ -345,6 +345,9 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 
 ## Adoption
 
+For every Settings migration, follow the [Settings design standard](design-system.md#settings-design-standard)
+for page layout, scope, ownership, guarded navigation and the evidence to include in review.
+
 Settings composes `./ui` for Appearance, Conversations, Waiting strip, Browser access, Agents, Usage & Billing, Capabilities, Messaging and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
 observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
@@ -388,6 +391,8 @@ the measures and `Segmented` for chart or table. The old `segmented` class is re
 4. Add a token only when a value has a purpose that the existing tokens don't cover. Document it here too.
 
 ## Review checklist
+
+For Settings and its replacement management views, include the [Settings review checklist](design-system.md#settings-review-checklist).
 
 Every change to the interface is reviewed with screenshots:
 

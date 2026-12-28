@@ -43,6 +43,65 @@ Use the standard 28 px control height, compact 24 px where space is constrained,
 
 Target [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/), especially keyboard access (2.1.1), focus order, visibility and non-obscuration (2.4.3, 2.4.7, 2.4.11), target size (2.5.8), name/role/value and status (4.1.2–3). Require 4.5:1 for ordinary text, 3:1 for qualifying large text and essential active control indicators (1.4.3, 1.4.11). Inactive controls have exceptions. Keep their reasons readable separately. Preserve content at 200% text resize and check [reflow at 320 CSS px](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html). Follow [WAI modal keyboard guidance](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/). Rendered samples and palette tests cannot certify full conformance. Inspect semantic reading order, zoom, assistive technology, forced colors, meaningful copy and task completion during feature review.
 
+## Settings design standard
+
+Apply this standard to every new or migrated Settings destination and to any management view that replaces one. Include the affected workflow in review. Existing pages can migrate incrementally. The [directory](../web/src/settings-routes.ts) finds sections and already focuses individual rows for General and Browser access. Require direct navigation to the relevant control as each page migrates.
+
+### Choose the destination and scope
+
+Give each decision one editor. Identify what changes, for whom, for how long, and who can change it. Show the effective value and its source elsewhere, with a link back to that editor. Use the same validation and authorization on every path.
+
+Keep durable preferences, provider configuration and governance in Settings. Keep running work, reports, records and troubleshooting where people use them. Leave a summary and a route to the relevant subject. Preserve existing shortcuts such as the allowance ring. Group navigation under visible headings without introducing another selection step. Keep the current title and **Browse all** reachable in compact layouts.
+
+Keep the seven Settings destinations under two headings. **Preferences** contains **General** and **Notifications**. **Management** contains **Integrations**, **Usage & Billing**, **Access & Security**, **Knowledge** and **Diagnostics**. Group setup by provider and project controls by workspace. Keep old names such as Agents and Capabilities searchable. Add a destination only for a distinct task that meets the [density rules](#settings-density-and-window-controls).
+
+| Decision | Authoritative destination | Keep separate |
+| --- | --- | --- |
+| Appearance, conversation display and width | General, with the actual browser or desktop scope shown | A session override and the inherited value |
+| Waiting strip, position and shortcut | Notifications | The shortcut remains available when the strip is off. |
+| Browser access | Access & Security, in one row | Confirm signing out all paired browsers. Keep cancellation safe. |
+| Connection, qualified installation and startup | Integrations, in the provider's setup | Filesystem trust, billing consent and launch are separate decisions. Selecting a release does not start it. |
+| Model for a new session | New session where supported | A model bound to a qualified installation, a model offered now and a model seen in past usage mean different things. |
+| Default spending rule or provider override | Usage & Billing, showing inheritance and the effective rule | Usage, allowance and outstanding reservations. Provider Managed requires explicit owner consent for each provider and does not impose a Connector spending ceiling. |
+| Messaging and knowledge access | Access & Security for directions, pairs and communication limits. Knowledge for enrollment and memory sharing. | Registering a project, enrolling it and granting access are distinct. Record inspection belongs with the records. |
+| What a Team run can do without asking | That run in Team | A run-specific decision must never become a project or account default through navigation. |
+
+### Choose a layout
+
+Compose the [shared components](ui-components.md) for the task. Reuse the existing page shell. A management detail can contain a policy form. A single subject can open directly.
+
+| Pattern | Reading and interaction order | Example |
+| --- | --- | --- |
+| Preference or policy form | Scope and current value → related rows → controls and relevant consequences → form actions if needed | Conversation width or a provider's billing override |
+| Management | Current status and blockers → list of subjects → selected detail → return to the originating row | Provider setup or approved session pairs. Offer filtering when the list warrants it. |
+| Report or diagnostics | Question and scope → time window or freshness → summary → relevant records and evidence → safe next step | Allowance with reset time, or a failed capability check with its reason. Provide a table alternative to a chart. Diagnostics need no chart. |
+
+Use one title and only the context needed to distinguish the subject. Put page actions in the [shared header](ui-components.md#page-refresh) and the decision's action beside its form or subject. Read-only pages need no primary action. Keep the shared page gutter and the existing 50rem form width target. A split workspace or report can use more room. Align title, groups and rows within each pane. Use `SettingsGroup` and `SettingRow` with the control on the right, stacking below the label for long choices or narrow containers. Use equal peer controls and the typography above. Check the available pane width even in a wide window.
+
+### Keep actions predictable
+
+- **Immediate or drafted.** Apply reversible local choices immediately and show their state. Explicit edits keep their existing save boundaries. Save commits the named draft only. Discard drops that draft. Stay cancels pending navigation. Cancel in a confirmation leaves the editor and its changes intact. Preserve separate drafts for messaging limits and retention, and for each billing rule. Retain input on errors, conflicts and unconfirmed saves. Show how to retry or review current values.
+- **Consequences.** Keep cost exposure, affected scope, blockers, destructive effects and recovery visible before the choice. Use `Disclosure` for optional technical detail, full paths and evidence. Separate destructive administration from routine choices within the affected subject. Keep urgent Stop and Revoke reachable. Name the exact target, focus the safe option and prevent duplicate submissions. Recheck identity, revision and authority at submission.
+- **Feedback.** Distinguish loading, empty, unavailable, restricted, stale and failed states in words. Pair status with its time and source where relevant. Use `PageRefresh` for page refresh, `EmptyState` for an empty list, `Notice` for page errors and `FieldMessage` for the relevant field. Preserve the last known state on failed refresh and mark it stale. Displaying a capability never grants it.
+- **Authority.** Preserve the existing desktop and paired-browser rules per action. For example, a paired browser may read and withdraw a Team run’s policy. Only the desktop owner can grant or replace it or change billing. Keep unavailable actions hidden where required. Never expose a protected subject or previous selection through a summary, history or search. Explain disabled actions where disclosure is allowed.
+
+### Find, leave and return
+
+1. Reuse the [section list](../web/src/settings-routes.ts) and [Browse all](../web/src/SettingsDirectory.tsx). Preserve IDs, previous names and meaningful aliases. Index public labels locally. Do not index account, project, evidence or session data. Searching must not launch a client, query a model catalogue or request credentials.
+2. For migrated destinations, distinguish ambiguous results by scope. Open the relevant nested view, reveal the setting and move focus after it loads, even when its section is already selected. For example, **Grok budget** should reveal the provider override in Usage & Billing, and **Session pairs** should open that subpage under Access & Security. Navigation must never submit, grant permission, trigger a diagnostic probe or replay a paid operation.
+3. Opening, searching or dismissing **Browse all** leaves a draft untouched. Route selection of a result, tab or subject changes, contextual links, Back and Close through the existing editor guards. Preserve the suspended caller. Escape dismisses the innermost layer first. Messaging blocks leaving while dirty. After saving or discarding, the user chooses again. Billing can defer a destination. Resume it exactly once after the last draft is resolved, unless the user chose Stay. Restore the originating subject, focused control and scroll position in the correct pane. If that subject vanished, return to the closest safe parent and explain why.
+4. From New session, keep the project and name when visiting setup. On return, refresh available choices and invalidate obsolete previews. If creation already succeeded, return to that session without creating another.
+
+### Settings review checklist
+
+Record these checks in each migration PR alongside the [UI review checklist](ui-components.md#review-checklist). Name the reason for any inapplicable case.
+
+- Map the old controls and entry points to their destinations. Identify each editor, scope, layout, inherited value, save behavior and permission boundary. Confirm no lost action or second editor.
+- Test visible labels, old names and ambiguous terms. Exercise direct entry and Back from another section and within the same section. Verify restored focus, scroll and drafts with delayed data. Include an unavailable or removed subject.
+- Exercise immediate, dirty, saving, failed, stale, denied, cancelled and successful paths as applicable. Check keyboard dismissal, repeated activation and a case where a paired browser can perform only some of the desktop actions. Verify no unintended writes, launches, paid retries or authority changes.
+- Use synthetic evidence in both themes, a narrow pane inside a wide window, 320 CSS px, 100–200% zoom, long labels and forced colors. Check accessible names, keyboard order, visible focus, state announcements and equal peer sizing. For provider lists include all supported providers, an unknown provider and a larger list. Preserve confirmation text and recovery controls at every size.
+- Include before and after captures, workflow results and independent source and visual review. Retain the previous entry points until the replacement passes these checks.
+
 ## Experiment record
 
 In a hidden Electron window with the production font and synthetic controls the natural buttons measured 64 and 144 px. Segments were 56 and 128 px. The wrapped heading moved help 11 px off the first line. In the proposed grid at 320 px the busy label wrapped, so equal columns alone left heights of 32 and 43 px. Stretching both axes produced two 136 by 43 px buttons. At 280 px both stack at 240 by 32. At 480 px both fit at 216 by 32. A 24 px first line puts the target within 1 px. The narrow sample grew from 229 to 321 px, the wide sample from 213 to 223. The extra space buys predictable targets without another click. Keep natural sizing for mixed toolbars. Compare the actual components again before adopting in any page.
