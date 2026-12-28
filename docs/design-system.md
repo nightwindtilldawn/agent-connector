@@ -45,7 +45,7 @@ Target [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/), especially keyboard access 
 
 ## Settings design standard
 
-Apply this standard to every new or migrated Settings destination and to any management view that replaces one. Include the affected workflow in review. Existing pages can migrate incrementally. The [current directory](../web/src/settings-routes.ts) finds **sections**. For a migrated page, the direct navigation test below also requires reaching the relevant setting.
+Apply this standard to every new or migrated Settings destination and to any management view that replaces one. Include the affected workflow in review. Existing pages can migrate incrementally. The [directory](../web/src/settings-routes.ts) finds sections and already focuses individual rows for General and Browser access. Require direct navigation to the relevant control as each page migrates.
 
 ### Choose the destination and scope
 
@@ -53,15 +53,17 @@ Give each decision one editor. Identify what changes, for whom, for how long, an
 
 Keep durable preferences, provider configuration and governance in Settings. Keep running work, reports, records and troubleshooting where people use them. Leave a summary and a route to the relevant subject. Preserve existing shortcuts such as the allowance ring. Group navigation under visible headings without introducing another selection step. Keep the current title and **Browse all** reachable in compact layouts.
 
-Use Preferences for local choices. Group setup by agent, project controls by workspace, and access or billing by the decision being made. Add a heading or destination only when it helps someone find a distinct task.
+Keep the seven Settings destinations under two headings. **Preferences** contains **General** and **Notifications**. **Management** contains **Integrations**, **Usage & Billing**, **Access & Security**, **Knowledge** and **Diagnostics**. Group setup by provider and project controls by workspace. Keep old names such as Agents and Capabilities searchable. Add a destination only for a distinct task that meets the [density rules](#settings-density-and-window-controls).
 
 | Decision | Authoritative destination | Keep separate |
 | --- | --- | --- |
-| Appearance, conversation display, waiting strip and shortcut | Preferences, with the actual browser or desktop scope shown | A session override and the inherited value |
-| Connection, qualified installation and startup | The provider's setup | Filesystem trust, billing consent and launch are separate decisions. Selecting a release does not start it. |
+| Appearance, conversation display and width | General, with the actual browser or desktop scope shown | A session override and the inherited value |
+| Waiting strip, position and shortcut | Notifications | The shortcut remains available when the strip is off. |
+| Browser access | Access & Security, in one row | Confirm signing out all paired browsers. Keep cancellation safe. |
+| Connection, qualified installation and startup | Integrations, in the provider's setup | Filesystem trust, billing consent and launch are separate decisions. Selecting a release does not start it. |
 | Model for a new session | New session where supported | A model bound to a qualified installation, a model offered now and a model seen in past usage mean different things. |
-| Default spending rule or provider override | Billing, showing inheritance and the effective rule | Usage, allowance and outstanding reservations. Provider Managed requires explicit owner consent for each provider and does not impose a Connector spending ceiling. |
-| Messaging and knowledge access | Messaging for directions, pairs and communication limits. Knowledge for enrollment and memory sharing. | Registering a project, enrolling it and granting access are distinct. Record inspection belongs with the records. |
+| Default spending rule or provider override | Usage & Billing, showing inheritance and the effective rule | Usage, allowance and outstanding reservations. Provider Managed requires explicit owner consent for each provider and does not impose a Connector spending ceiling. |
+| Messaging and knowledge access | Access & Security for directions, pairs and communication limits. Knowledge for enrollment and memory sharing. | Registering a project, enrolling it and granting access are distinct. Record inspection belongs with the records. |
 | What a Team run can do without asking | That run in Team | A run-specific decision must never become a project or account default through navigation. |
 
 ### Choose a layout
@@ -70,7 +72,7 @@ Compose the [shared components](ui-components.md) for the task. Reuse the existi
 
 | Pattern | Reading and interaction order | Example |
 | --- | --- | --- |
-| Preference or policy form | Scope and current value → related rows → controls and relevant consequences → form actions if needed | Theme preview or a provider's billing override |
+| Preference or policy form | Scope and current value → related rows → controls and relevant consequences → form actions if needed | Conversation width or a provider's billing override |
 | Management | Current status and blockers → list of subjects → selected detail → return to the originating row | Provider setup or approved session pairs. Offer filtering when the list warrants it. |
 | Report or diagnostics | Question and scope → time window or freshness → summary → relevant records and evidence → safe next step | Allowance with reset time, or a failed capability check with its reason. Provide a table alternative to a chart. Diagnostics need no chart. |
 
@@ -86,7 +88,7 @@ Use one title and only the context needed to distinguish the subject. Put page a
 ### Find, leave and return
 
 1. Reuse the [section list](../web/src/settings-routes.ts) and [Browse all](../web/src/SettingsDirectory.tsx). Preserve IDs, previous names and meaningful aliases. Index public labels locally. Do not index account, project, evidence or session data. Searching must not launch a client, query a model catalogue or request credentials.
-2. For migrated destinations, distinguish ambiguous results by scope. Open the relevant nested view, reveal the setting and move focus after it loads, even when its section is already selected. For example, **Grok budget** should reveal the provider override in Billing, and **Session pairs** should open the corresponding Messaging subpage. Navigation must never submit, grant permission, trigger a diagnostic probe or replay a paid operation.
+2. For migrated destinations, distinguish ambiguous results by scope. Open the relevant nested view, reveal the setting and move focus after it loads, even when its section is already selected. For example, **Grok budget** should reveal the provider override in Usage & Billing, and **Session pairs** should open that subpage under Access & Security. Navigation must never submit, grant permission, trigger a diagnostic probe or replay a paid operation.
 3. Opening, searching or dismissing **Browse all** leaves a draft untouched. Route selection of a result, tab or subject changes, contextual links, Back and Close through the existing editor guards. Preserve the suspended caller. Escape dismisses the innermost layer first. Messaging blocks leaving while dirty. After saving or discarding, the user chooses again. Billing can defer a destination. Resume it exactly once after the last draft is resolved, unless the user chose Stay. Restore the originating subject, focused control and scroll position in the correct pane. If that subject vanished, return to the closest safe parent and explain why.
 4. From New session, keep the project and name when visiting setup. On return, refresh available choices and invalidate obsolete previews. If creation already succeeded, return to that session without creating another.
 

@@ -7,7 +7,7 @@ Existing subscriptions and the Provider Managed queues keep their own rules.
 
 ## Try the offline example
 
-In Settings → Agents, expand Claude Agent to see the prerequisites. In Settings → Usage & Billing → API billing,
+In Settings → Integrations, expand Claude Agent to see the prerequisites. In Settings → Usage & Billing → API billing,
 expand Claude Agent and choose a sample. The example has no connection to a live provider. Its fields and results
 stay on the page and are discarded when you leave. A paired browser can read the status. New session shows a
 disabled option. No live launcher, account or billing override is registered.
