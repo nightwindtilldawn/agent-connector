@@ -1159,8 +1159,9 @@ export interface OfferView {
  * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
  */
 /**
- * How a browser is told of a session only the desktop app shows, where an answer about a run names one: its agent and
- * a number that tells it from another such session in the same answer. Never its id.
+ * How a browser is told of a session only the desktop app shows, where an answer about working state names one: its
+ * agent and a number that tells it from another such session, the same in every answer while the engine runs. Never
+ * its id.
  */
 export const DESKTOP_ONLY_SESSION = /^[\w-]{1,40}:desktop-only-(\d+)$/;
 

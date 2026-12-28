@@ -5062,7 +5062,9 @@ test("an answer for a browser names a session only the desktop app shows by a st
       },
     ],
   };
-  const told = withoutSessionsOf(answer, ["quiet", "silent"]);
+  // `quiet:abc` and `quiet:work-2` are named only inside sentences. The ledger knows both as sessions.
+  const untold = { agents: ["quiet", "silent"], known: (key: string) => ["quiet:abc", "quiet:work-2"].includes(key) };
+  const told = withoutSessionsOf(answer, untold);
   const text = JSON.stringify(told);
   // No id of such a session is left anywhere: in a field, in a sentence, or as a key.
   for (const id of ["lead-1", "work-1", "work-2", "abc"]) assert.equal(text.includes(id), false, id);
@@ -5077,7 +5079,33 @@ test("an answer for a browser names a session only the desktop app shows by a st
   assert.deepEqual(Object.keys(run.counts), [run.tasks[0].agent, "loud:rev-1"]);
   // Everything else is as it was: other agents' sessions, numbers, nulls, and words that only look alike.
   assert.deepEqual([run.tasks[0].reviewer, run.limit, run.ended, run.id, told.pausedAll], ["loud:rev-1", 30, null, "run-1", { paused: false, at: 0 }]);
-  assert.equal(withoutSessionsOf({ note: "Be quiet: nobody is here. unquiet:abc stays." }, ["quiet"]).note, "Be quiet: nobody is here. unquiet:abc stays.");
+  // The same session has the same stand-in in another answer, so a page can put the two side by side, and an answer
+  // that passes twice reads as it did after the first time.
+  const wakes = withoutSessionsOf({ wakes: [{ recipient: "quiet:work-1" }, { recipient: "quiet:other-9" }] }, untold);
+  assert.equal(wakes.wakes[0].recipient, run.tasks[0].agent);
+  assert.notEqual(wakes.wakes[1].recipient, run.tasks[0].agent);
+  assert.deepEqual(withoutSessionsOf(told, untold), told);
+
+  // Inside a sentence or a longer word, a session is taken out wherever its key is, whatever stands around it.
+  const prose = (note: string, known: string[] = ["quiet:abc"]) => withoutSessionsOf({ note }, { agents: ["quiet"], known: (key) => known.includes(key) }).note;
+  assert.match(
+    prose("See ref_quiet:abc and unquiet:abc, then quiet:abc."),
+    /^See ref_quiet:desktop-only-\d+ and unquiet:desktop-only-\d+, then quiet:desktop-only-\d+\.$/,
+  );
+  assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
+  // What only looks like one is left as it is: a host and its port, a word and a colon, a session nobody knows.
+  for (const plain of ["Open https://quiet:8080/status first.", "Be quiet: nobody is here.", "quiet:never-seen stays."]) assert.equal(prose(plain), plain);
+  // A session the answer itself names as one is known by that, with no ledger to ask.
+  const self = withoutSessionsOf({ worker: "quiet:w-7", note: "Ask ref_quiet:w-7 about https://quiet:8080." }, ["quiet"]);
+  assert.match(self.note, /^Ask ref_quiet:desktop-only-\d+ about https:\/\/quiet:8080\.$/);
+  assert.equal(self.note.includes(self.worker), true);
+
+  // For another reader: some sessions are shown all the same, and what stands in is that reader's.
+  const coordinators = withoutSessionsOf(
+    { leader: "quiet:lead-1", title: "Fix it (quiet:work-1 has it, quiet:lead-1 leads)." },
+    { agents: ["quiet"], known: () => true, shown: (key) => key === "quiet:lead-1", standIn: () => "a session" },
+  );
+  assert.deepEqual(coordinators, { leader: "quiet:lead-1", title: "Fix it (a session has it, quiet:lead-1 leads)." });
   // With no such agent the answer is the very same one.
   assert.equal(withoutSessionsOf(answer, []), answer);
 });

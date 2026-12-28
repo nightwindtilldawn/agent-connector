@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
+  DESKTOP_ONLY_SESSION,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   TEAM_DEFAULTS,
@@ -1492,22 +1493,88 @@ export interface WakeLimits {
 /** Free memory now, in megabytes, as the operating system reports it. */
 export const freeMemoryMb = () => Math.floor(freemem() / (1024 * 1024));
 
+/** Whose sessions a reader isn't told of, and how one is known for a session where a look alone can't tell. */
+export interface SessionsUntold {
+  /** The agents whose sessions are meant. */
+  agents: readonly string[];
+  /**
+   * Whether the ledger knows a session by this key. Inside a sentence, `agent:word` may be a session or a host and
+   * its port: only one that is known as a session, here or by being named as one elsewhere in the same answer, is
+   * taken out of it. Absent: only those the answer itself names as sessions.
+   */
+  known?: (key: string) => boolean;
+  /** Sessions the reader is told of all the same (a coordinator, of the leaders it writes to). */
+  shown?: (key: string) => boolean;
+  /** What stands in for one. Absent: the stand-in a browser's page knows (DESKTOP_ONLY_SESSION). */
+  standIn?: (key: string, agent: string) => string;
+}
+
+const sessionKeys = (agents: readonly string[]) => `(${agents.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):[\\w-]{1,128}`;
+const everyString = (v: unknown, each: (s: string) => void): void => {
+  if (typeof v === "string") each(v);
+  else if (Array.isArray(v)) for (const x of v) everyString(x, each);
+  else if (v && typeof v === "object")
+    for (const [k, x] of Object.entries(v)) {
+      each(k);
+      everyString(x, each);
+    }
+};
+
+/** Every session of these agents that an answer names as one: a value, or a key, that is a session's key and nothing else. */
+export function sessionsNamedIn(answer: unknown, agents: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  if (!agents.length) return out;
+  const whole = new RegExp(`^${sessionKeys(agents)}$`);
+  everyString(answer, (s) => void (whole.test(s) && out.add(s)));
+  return out;
+}
+
+// The stand-in of a session only the desktop app shows: its agent and a number. The same session has the same number
+// in every answer for as long as this engine runs, so a page that puts two answers side by side (a run's tasks and its
+// wake-ups) never takes two sessions for one. The number says only in which order sessions were first stood in for.
+const standInNumbers = new Map<string, number>();
+const desktopOnlyStandIn = (key: string, agent: string) => {
+  if (!standInNumbers.has(key)) standInNumbers.set(key, standInNumbers.size + 1);
+  return `${agent}:desktop-only-${standInNumbers.get(key)}`;
+};
+
 /**
- * An answer about a project's runs for a reader that isn't told of some agents' sessions (a browser, of those only the
- * desktop app shows): every such session is named by a stand-in, wherever in the answer it is named and also inside a
- * sentence, and never by its id. The stand-in says its agent and a number that tells it from another such session of
- * the same answer (DESKTOP_ONLY_SESSION), so two of them are still two. With no such agent the answer is as it was.
+ * An answer for a reader that isn't told of some agents' sessions (a browser, of those only the desktop app shows; a
+ * coordinator, of who works on and reviews what): every such session is named by a stand-in and never by its id.
+ *
+ * - Where the answer names it as a session (a value or a key that is its key and nothing else), always.
+ * - Inside a sentence or a longer word (a goal, a title, a note, `ref_<key>`), where it is known to be a session: the
+ *   answer names it as one somewhere, or the ledger knows it (`known`). Text that only looks like one, as a host and
+ *   its port, is left as it is.
+ *
+ * A stand-in is no session, so nothing can be done with it. With no such agent the answer is the very same one.
  */
-export function withoutSessionsOf<T>(answer: T, agents: readonly string[]): T {
+export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | SessionsUntold): T {
+  const {
+    agents,
+    known,
+    shown,
+    standIn = desktopOnlyStandIn,
+  }: SessionsUntold = Array.isArray(untold) ? { agents: untold as readonly string[] } : (untold as SessionsUntold);
   if (!agents.length) return answer;
-  const named = new RegExp(`(?<![\\w-])(${agents.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):[\\w-]{1,128}`, "g");
-  const standIns = new Map<string, string>();
-  const text = (s: string) =>
-    s.replace(named, (key, agent: string) => {
-      const known = standIns.get(key) ?? `${agent}:desktop-only-${standIns.size + 1}`;
-      standIns.set(key, known);
-      return known;
+  const whole = new RegExp(`^${sessionKeys(agents)}$`);
+  const inside = new RegExp(sessionKeys(agents), "g");
+  const named = sessionsNamedIn(answer, agents);
+  const session = (key: string) => named.has(key) || known?.(key) === true;
+  // What is a stand-in already stays the one it is: an answer may pass here twice, and reads the same after both.
+  const said = (key: string, agent: string) => (shown?.(key) || DESKTOP_ONLY_SESSION.test(key) ? key : standIn(key, agent));
+  const text = (s: string) => {
+    const one = whole.exec(s);
+    if (one) return said(s, one[1]);
+    // The longest start of what follows the agent's name that is a session: an id may be followed by more of a word.
+    return s.replace(inside, (found: string, agent: string) => {
+      for (let end = found.length; end > agent.length + 1; end--) {
+        const key = found.slice(0, end);
+        if (session(key)) return said(key, agent) + found.slice(end);
+      }
+      return found;
     });
+  };
   const told = (v: unknown): unknown => {
     if (typeof v === "string") return text(v);
     if (Array.isArray(v)) return v.map(told);

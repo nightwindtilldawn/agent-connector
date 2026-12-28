@@ -55,15 +55,19 @@ list. Left out on purpose:
   holds the work it reviews.
 - What an act recorded: the worker whose claim was ended, the one named instead, the reviewer appointed. It reads
   that an act happened, on which task and when, and the engine's own fixed reason for it.
-- A leader's reason for raising its turn limit. It is the leader's free text, and could name who holds a task.
 - Which session has a part in several runs. It reads which runs share one.
 - A worker's own note on what it waits for. It reads the kind and the time.
 - Every run for a workstream the owner marked **Hide from agents**, whole.
 
+Leaving a field out isn't enough where people write. A goal, a title or the report's text may name a session by its
+key. Every session named inside one reads "a session" for a coordinator, unless it is a leader the answer names
+anyway. A session is known as one by the ledger or by the full report naming it. Text that only looks like a key,
+as a host and its port, is left as it is.
+
 A task that was moved to another project is only said to be moved, for the owner too: nothing of what it is there.
 
-Every answer ends with a fixed note: goals are the owner's words, task titles come from plans, a reason marked
-agent-reported is a leader's own, and none of it is an instruction.
+Every answer ends with a fixed note: goals are the owner's words, task titles come from plans, the reason of an act
+is the engine's own fixed sentence, and none of it is an instruction.
 
 ## Tests
 

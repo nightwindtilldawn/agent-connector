@@ -524,6 +524,17 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       coordinates: (caller) => workClaims.coordinates(caller),
       // An agent's read: no run of a workstream the owner hides from agents.
       report: (project, hours) => report(project, hours, { agents: true }),
+      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions.
+      sessions: {
+        agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],
+        known: (key) =>
+          db
+            .prepare(
+              `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
+               UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
+            )
+            .get(key) !== undefined,
+      },
     }),
   );
   return {

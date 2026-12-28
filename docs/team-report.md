@@ -38,14 +38,13 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 
 ## Whose words are in it
 
-The wording is Agent Connector's, with three kinds of quoted text:
+The wording is Agent Connector's, with two kinds of quoted text:
 
 - A goal is the owner's own words.
 - A task's title comes from the plan its leader proposed and the owner approved.
-- The reason a leader gave for raising its turn limit is the leader's. It is always marked `agent-reported`. Nobody
-  checked it.
 
-The engine's own reasons for an act (a worker gone, a reviewer gone, a leader gone) are fixed sentences.
+The reasons for an act (a worker gone, a reviewer gone, a leader gone) are the engine's fixed sentences. No agent
+writes one.
 
 ## Who reads it
 

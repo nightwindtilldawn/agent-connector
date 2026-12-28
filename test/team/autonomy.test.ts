@@ -733,6 +733,42 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       assert.equal(JSON.stringify(inBrowser.body).includes(team.leader.split(":")[1]), false, "the browser was given the session's id");
       assert.match(inBrowser.body.runs[0].leaderSession, DESKTOP_ONLY_SESSION);
       assert.equal((await h.owner.runs(team.project))[0].leaderSession, team.leader);
+
+      // The same holds for everything else a browser reads about working state, and for what an action answers:
+      // the plan with who proposed it and whom it names, the wake-ups with whom they woke, the updates with who
+      // wrote them, the board, the project's sessions, the report.
+      const leaderId = team.leader.split(":")[1];
+      const at = encodeURIComponent(team.project);
+      const reads = [
+        `/api/v1/working-state/plans?run=${run.id}`,
+        `/api/v1/working-state/wakes?run=${run.id}`,
+        `/api/v1/working-state/runs/updates?run=${run.id}`,
+        `/api/v1/working-state/runs/updates?project=${at}`,
+        `/api/v1/working-state/report?project=${at}`,
+        `/api/v1/working-state/organization?project=${at}`,
+        `/api/v1/working-state/board`,
+        `${path}?run=${run.id}`,
+      ];
+      const named: string[] = [];
+      for (const read of reads) {
+        const answer = await browser("GET", read);
+        assert.equal(answer.status, 200, read);
+        assert.equal(JSON.stringify(answer.body).includes(leaderId), false, `the browser was given the session's id by ${read}`);
+        // The desktop app's own read of the same has it where the answer names the leader at all.
+        if (JSON.stringify((await h.workbench("GET", read)).body).includes(leaderId)) named.push(read.split("?")[0].split("/").at(-1) as string);
+      }
+      assert.deepEqual(
+        [...new Set(named)].sort(),
+        ["board", "organization", "plans", "report", "wakes"],
+        "which of these answers name the leader changed: check each is still read here",
+      );
+      // An action's answer: the owner sets the run's limit to what it is, and is answered the run with its leader.
+      const acted = await browser("POST", "/api/v1/working-state/runs", { action: "limit", run: run.id, turnLimit: 30 });
+      assert.equal(acted.status, 200, JSON.stringify(acted.body));
+      assert.match(acted.body.result.leaderSession, DESKTOP_ONLY_SESSION);
+      // One session, one stand-in, in every answer: a page that puts two of them side by side takes it for one.
+      assert.equal(acted.body.result.leaderSession, inBrowser.body.runs[0].leaderSession);
+      assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, inBrowser.body.runs[0].leaderSession);
     } finally {
       leads.workbench = before;
     }

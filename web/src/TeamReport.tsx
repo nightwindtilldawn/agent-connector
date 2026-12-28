@@ -32,7 +32,7 @@ export function TeamReport({ project }: { project: string }) {
       <Disclosure section summary="Report" meta={`Last ${REPORT_HOURS} hours`}>
         <CardHelp>
           What this project's team runs did, across its workstreams, with what waits for you first. Reading it changes nothing. It is put together from the
-          runs' records: a reason a leader gave is marked as the leader's own.
+          runs' records. Goals are your words and titles come from the plans. Everything else is the engine's wording.
         </CardHelp>
         <Actions>
           <Button busy={reading} size="sm" subject="report" onClick={read}>

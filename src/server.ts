@@ -76,9 +76,14 @@ const TYPES: Record<string, string> = {
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
+// What an answer passes through before it is sent, where its reader isn't told everything in it: set once for a
+// request, at the one place that knows who asks, so no route of that kind answers past it.
+const readers = new WeakMap<ServerResponse, (body: unknown) => unknown>();
+
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-  res.end(JSON.stringify(body));
+  const told = readers.get(res);
+  res.end(JSON.stringify(told ? told(body) : body));
 }
 
 class RequestBodyError extends Error {
@@ -301,6 +306,16 @@ export function startServer({
   };
   const desktopSession = (key: string) => integrations.get(key.split(":", 1)[0])?.workbench?.desktopOnly === true;
   const desktopOnlyAgents = () => integrations.all().flatMap((i) => (i.workbench?.desktopOnly === true ? [i.id] : []));
+  // A session the ledger knows: one it has read, or one that holds, held or reviewed work, or has a role.
+  // Asked only where a sentence in an answer reads like such a session's key.
+  const sessionKnown = (key: string) =>
+    db
+      .prepare(
+        `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
+         UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
+      )
+      .get(key) !== undefined;
+  const untoldInBrowser = () => ({ agents: desktopOnlyAgents(), known: sessionKnown });
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -460,6 +475,10 @@ export function startServer({
           const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
           desktopOwner = checked.via === "app";
+          // A browser is told of no session only the desktop app shows, in the list of sessions and in everything
+          // about working state: who leads, works on, reviews, proposed, was woken or wrote an update is named by a
+          // stand-in there, in a read and in what an action answers, in a field and inside a sentence.
+          if (!desktopOwner && path.startsWith("/api/v1/working-state/")) readers.set(res, (body) => withoutSessionsOf(body, untoldInBrowser()));
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
           if (method === "POST" && path === "/api/v1/workbench/pair-codes") {
@@ -823,9 +842,9 @@ export function startServer({
                 planStalled: workClaims?.planStalled(run.id) ?? null,
               })),
             };
-            // A browser isn't told of a session only the desktop app shows, here as in the list of sessions: who leads,
-            // works on and reviews a task is named by a stand-in where it is such a session.
-            return json(res, 200, desktopOwner ? answer : withoutSessionsOf(answer, desktopOnlyAgents()));
+            // For a browser, who leads, works on and reviews a task is named by a stand-in where it is a session only
+            // the desktop app shows: every working-state answer is put that way where it is sent (`readers`).
+            return json(res, 200, answer);
           }
           // A project's sessions and where each is shown (src/organize.ts), whether or not they are in a run; and the owner's
           // word on what waits or was placed. Placing by hand stays with the workstreams.
