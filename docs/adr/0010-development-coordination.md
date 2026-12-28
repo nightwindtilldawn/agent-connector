@@ -44,6 +44,7 @@ the owner's decision on a record, like accepting a proposal: all it allows is us
 What a session may do and see goes by what is its own now: the branches it has, and those of the tasks that its live leading role reaches. It sees an integration, what its checks said and a proposed resolution only if one
 of the branches in it is among those. It starts an integration of several branches if it leads all of them, or, where nobody leads any of them, if a finished branch of its own is one of them. Its own branch alone it can always check.
 Whatever takes a while, as Git does, is followed by the same questions where the answer is written: whether the session still works in this project, whose the branches are, who leads, and whether the commits are still the current ones.
+What an integration is made from and what its result is known by are read at one moment, after the last wait. Otherwise a dependency declared in between would be in the one and not in the other.
 Nothing one project found counts in another, not even with the same files: a check that passed there, or a finding that was told there.
 A finding can wait for hours before its session reads it. So whom it concerns is asked when it is written down, and again when it is counted, handed over or sent as a message, up to the last look before the message leaves.
 One that has become somebody else's is dropped unread, and whoever has the branch or leads by then finds it in `status`. Another project's integration is as unknown as one that doesn't exist.
