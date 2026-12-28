@@ -204,7 +204,7 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ### Your own Grok Build sessions
 
-On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Integrations → Grok Build → Integration details**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. The **Grok Build** card separates **Session type** and **Model**. **Load account models** lists the signed-in client’s choices and distinguishes Grok subscription eligibility, separate third-party usage and uncertain coverage. [Model reviews and billing](experiments/grok-acp/after-first-exchange.md#account-models-and-billing) explains these labels. The card also offers **Team** after a separate review. A Team session can lead, work or review under the project's permissions. A messaging approval never grants those tools. Sessions need fresh trust by default. Only Team offers an additional opt-in for one fresh session when the desktop app starts its engine. No roles or conversations carry over. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, selected the release under **Settings → Integrations → Grok Build**, set Grok to Provider Managed and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Choose **Session type** and **Model** on the **Grok Build** pane. Select **Save changes**, check **Review setup** and confirm with **Save changes**. **Load account models** lists the signed-in client’s choices and distinguishes Grok subscription eligibility, separate third-party usage and uncertain coverage. [Model reviews and billing](experiments/grok-acp/after-first-exchange.md#account-models-and-billing) explains these labels. The card also offers **Team** after a separate review. A Team session can lead, work or review under the project's permissions. A messaging approval never grants those tools. Sessions need fresh trust by default. Only Team offers an additional opt-in for one fresh session when the desktop app starts its engine. No roles or conversations carry over. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
@@ -218,7 +218,7 @@ Subscription Only blocks local replies. For a disposable test, the **Grok Build 
 
 ### AppContainer connection check
 
-On Windows, choose **Settings → Integrations → Grok Build** and select an existing local folder. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
+On Windows, choose **Settings → Integrations → Grok Build → Integration details → Offline sessions** and select an existing local folder under **Managed helper**. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
 
 The launcher copies the pinned Grok Build 2.0.15 program from %LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe and verifies the copy. Windows must support AppContainer creation and the .NET Framework compiler. The child starts with a fresh container identity, zero capabilities, an empty home and no signed-in profile. Connector grants access only to the staged binary directory and scratch home. Files already shared with all Windows app packages can still be readable. Do not put private data in those locations.
 
@@ -233,7 +233,7 @@ tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
 ## Antigravity CLI
 
-New Antigravity sessions run through `agy acp` and open from **Settings → Integrations → Antigravity CLI** after your own review:
+New Antigravity sessions run through `agy acp` and open from the **Antigravity CLI** setup in **Settings → Integrations → Antigravity** after your own review.
 conversations, coding with a card for each edit and command, and collaboration with other agents. The billing row is
 `antigravity-cli`. No live session has run yet. [Antigravity CLI sessions](docs/antigravity-cli.md) has the setup steps.
 
