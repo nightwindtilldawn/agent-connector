@@ -17,6 +17,7 @@ export interface AcpClient {
   environment(home: string, scratch: string, conversation?: NativeConversation): NodeJS.ProcessEnv;
   account?(executable: string, build: string, home: string, signal: AbortSignal, check: () => void): Promise<string | undefined>;
   arguments(scratch: string): string[];
+  privatePeerArguments?(scratch: string): string[];
 }
 type Options = Pick<NativeOptions, "db" | "registry" | "integrations" | "slot" | "changed"> & { access: AgentAccess; requests: Requests; dataDir: string };
 
@@ -33,6 +34,7 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
   const { identity, base } = policy.profile(release, conversation);
   const { home, workspace, installation, build, model } = release;
   const current = () => selected() && measured.valid() && reviewed();
+  const isolated = conversation === "team" || conversation === "collaboration" ? client.privatePeerArguments : undefined;
   const pipes = stagedPipes({
     executable: installation,
     build,
@@ -42,7 +44,8 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
       if (!current()) throw Error("Native launch authority changed.");
     },
     environment: (scratch) => client.environment(home, scratch, conversation),
-    arguments: client.arguments,
+    privateWorkspace: !!isolated,
+    arguments: isolated ?? client.arguments,
   });
   const adapter: NativeAdapter = {
     transport: "installed",
@@ -69,7 +72,7 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
           }
         : undefined;
       await verifyAccount?.();
-      const { input, output, child } = await pipes.open(context);
+      const { input, output, child, cwd } = await pipes.open(context);
       if (signal.aborted || !admitted()) throw Error("Native startup cancelled.");
       let session: string | undefined;
       const { integration } = await acpSession(client.dialect, {
@@ -91,7 +94,7 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
         disconnected,
         changed,
         ...(conversation !== "owner" && { requests }),
-        ...((conversation === "collaboration" || conversation === "team") && { relay: { child, dataDir } }),
+        ...((conversation === "collaboration" || conversation === "team") && { relay: { child, dataDir, ...(isolated && { cwd, integrations }) } }),
       });
       return integration;
     },
