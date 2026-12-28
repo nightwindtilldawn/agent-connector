@@ -30,6 +30,7 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { TeamRecipients } from "./team-recipient.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -254,6 +255,19 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamWakes.stands.register(reason, stands[reason]);
     teamWakes.shows.register(reason, shows[reason]);
   }
+  const openNow = (session: string) => {
+    const split = session.indexOf(":");
+    return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
+  };
+  const sessionsListed = async () => {
+    const listed = [];
+    for (const integration of integrations.all()) {
+      try {
+        for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
+      } catch {}
+    }
+    return listed;
+  };
   const workClaims = new WorkClaims(db, workingState, {
     organization: {
       answer: (caller, project, args, at) => organizer.answer(caller, project, args, at),
@@ -269,22 +283,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     sessionNow,
     // The one look a designation can make inside its write: whether the session's own source finds it open now. A
     // source with no reading that doesn't wait answers nothing, and that is not taken as open.
-    openNow: (session) => {
-      const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
-    },
+    openNow,
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
     // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
     // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
-    sessionsListed: async () => {
-      const listed = [];
-      for (const integration of integrations.all()) {
-        try {
-          for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
-        } catch {}
-      }
-      return listed;
-    },
+    sessionsListed,
     // For a leader's offer: messaging's own contact rules, read from messaging's records. Nothing is sent or approved.
     contact: new Contact({
       integrations,
@@ -422,6 +425,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   tools.register(teamRunTool(teamAutonomy));
+  // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
+  // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
+  const teamRecipients = new TeamRecipients(db, {
+    projectOf,
+    access: (principal, integration) => access.check(principal, integration).ok,
+    listed: sessionsListed,
+    openNow,
+  });
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -560,6 +571,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamRecipients,
     turnLogs,
     snapshots,
     teamBaselines,

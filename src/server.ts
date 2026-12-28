@@ -204,6 +204,8 @@ export interface ServerOptions {
   teamPlans?: TeamPlans;
   /** What the owner allowed a run without asking (docs/team-autonomy.md); without it, its routes are off. */
   teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
+  /** Who a message from the Team page is for (docs/team-conversation.md); without it, a message that names a recipient is refused. */
+  teamRecipients?: import("./team-recipient.ts").TeamRecipients;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -264,6 +266,7 @@ export function startServer({
   teamWakes,
   teamPlans,
   teamAutonomy,
+  teamRecipients,
   workGuidelines,
   workstreams,
   organizer,
@@ -1065,6 +1068,12 @@ export function startServer({
               throw error;
             }
           }
+          // The sessions the owner could write to from the Team page, each with the stamp a message to it names.
+          if (teamRecipients && path === "/api/v1/working-state/recipients" && method === "GET") {
+            const project = url.searchParams.get("project");
+            if (!project) return json(res, 400, { error: "A project is required." });
+            return json(res, 200, { project, recipients: await teamRecipients.list(project, toldOf(desktopOwner)) });
+          }
           // The sessions the owner could designate in a project now, by the engine's own placement of each.
           if (workClaims && path === "/api/v1/working-state/designations/candidates" && method === "GET") {
             try {
@@ -1422,6 +1431,11 @@ export function startServer({
           const conditional = Object.hasOwn(body, "leading");
           const { leading } = body;
           delete body.leading;
+          // The same for a session that is written to as itself and not as a leader (src/team-recipient.ts).
+          const direct = Object.hasOwn(body, "recipient");
+          const { recipient } = body;
+          delete body.recipient;
+          if (conditional && direct) return json(res, 400, { error: "A message names who it is for one way: `leading` or `recipient`." });
           const { text } = body;
           if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to reply in this session." });
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
@@ -1441,7 +1455,14 @@ export function startServer({
             )
               return json(res, 403, { error: "This request requires the exact desktop owner confirmation." });
           }
-          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error : undefined;
+          // Read once here, where an integration can be asked, and again without waiting at the channel's last step.
+          const held = !direct
+            ? null
+            : teamRecipients
+              ? await teamRecipients.hold(recipient, key)
+              : { refusal: { status: 409 as const, code: "recipient-gone", error: "This engine can't check who a message is for. Nothing was sent." } };
+          if (held && "refusal" in held) return json(res, held.refusal.status, { error: held.refusal.error, code: held.refusal.code });
+          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error : held ? () => held.check()?.error : undefined;
           const ownerCurrent =
             desktopOwner && desktopSession(key)
               ? (sessionId: string) => {
