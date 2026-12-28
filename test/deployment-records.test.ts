@@ -238,8 +238,8 @@ const DEVELOPMENT = `
   INSERT INTO development_reruns VALUES ('p', 'github', '7', 1, 'asked', 1);
   INSERT INTO development_failures (id, project, branch, source, name, first_commit, commit_id, run, attempt, class, why, corrections, state, opened_at, at)
     VALUES ('df-1', 'p', 'db-1', 'github', 'CI / tests', 'c', 'c', '7', 1, 'regression', 'w', 2, 'correcting', 1, 1);
-  INSERT INTO development_notices (id, project, session, kind, about, key, facts, state, at, settled_at)
-    VALUES ('dn-1', 'p', 'claude:1', 'ci-failed', 'df-1', 'k', '{}', 'seen', 1, 1);`;
+  INSERT INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at, settled_at)
+    VALUES ('dn-1', 'p', 'claude:1', 'ci-failed', 'df-1', 'k', '["one"]', '{}', 'seen', 1, 1);`;
 
 // Reported by the second independent review: a retry that was made could be made again after going back to a version
 // without the table for it, and forward again.

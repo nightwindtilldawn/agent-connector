@@ -29,11 +29,9 @@ function observer(db: Db, project: string, data: string) {
   const projects = new DevelopmentProjects(db);
   if (!projects.on().length) projects.save(project, { mode: "coordinate", target: "main" }, 0);
   const source = new GitRepository(project, data);
-  const notices = new Notices(db);
-  return {
-    source,
-    branches: new Branches(db, { projects, notices, source: () => source, access: { check: () => ({ ok: true }) as never }, projectOf: () => project }),
-  };
+  const notices: Notices = new Notices(db, (at, session) => branches.concerns(at, session));
+  const branches: Branches = new Branches(db, { projects, notices, source: () => source, access: { check: () => ({ ok: true }) as never }, projectOf: () => project });
+  return { source, branches };
 }
 
 /** Changes one line of a file in a checkout, if the file is there. */

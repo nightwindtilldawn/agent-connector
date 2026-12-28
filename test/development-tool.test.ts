@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { developmentTool } from "../src/development/tool.ts";
 import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
-import { lines } from "./development-repo.ts";
-import { development } from "./development-world.ts";
+import type { EngineSender } from "../src/messaging/messenger.ts";
+import { ending, lines, Repo } from "./development-repo.ts";
+import { development, engineOn } from "./development-world.ts";
+import { tempDir } from "./temp-dir.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
 
@@ -113,6 +115,157 @@ test("a session that leads a part of the project hears of that part, and combine
     (await call(LEAD, { action: "status" })).integrations.map((i: { branches: Array<{ branch: string }> }) => i.branches.map((b) => b.branch)),
     [["one"]],
   );
+});
+
+test("what waits for a session is told only while it still concerns it, whichever finding it is", async (t) => {
+  const whole = { id: "whole", label: "Whole", command: `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)"`, minutes: 1 };
+  const { w, call } = tools(t, { checks: [whole] });
+  const DELTA = "codex:delta";
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  w.repo.branch("three", { "broken.flag": "x\n" });
+  for (const [who, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+    [GAMMA, "three"],
+  ] as const) {
+    await call(who, { action: "register", branch });
+    await call(who, { action: "complete", branch, commit: w.repo.head(branch) });
+  }
+  w.leads(LEAD);
+  await w.look();
+  await w.integrations.start(w.repo.path);
+  await w.integrations.settled(w.repo.path);
+  await w.look();
+  const rows = (key: string, states: string) =>
+    w.db
+      .prepare(`SELECT kind FROM development_notices WHERE session = ? AND state IN (${states}) ORDER BY kind`)
+      .all(key)
+      .map((r) => r.kind);
+  const both = ["conflict", "integration-failed"];
+  assert.deepEqual(
+    [ALPHA, BETA, GAMMA, LEAD].map((key) => rows(key, "'waiting'")),
+    [both, both, ["ci-failed"], both],
+  );
+  // One gives its branch up, one gives it to another, and one leads no more. No look comes in between.
+  await call(BETA, { action: "release", branch: "two" });
+  await call(GAMMA, { action: "release", branch: "three" });
+  await call(DELTA, { action: "register", branch: "three" });
+  w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = 2 WHERE id = ?").run(`leads-${LEAD}`);
+  assert.deepEqual(
+    [ALPHA, BETA, GAMMA, LEAD].map((key) => w.development.asks(w.caller(key))!.news),
+    [2, 0, 0, 0],
+  );
+  for (const key of [BETA, GAMMA, LEAD]) {
+    const { leads, branches, meets, failures, integrations, news } = await call(key, { action: "status" });
+    assert.deepEqual([leads, branches, meets, failures, integrations, news], [false, [], [], [], [], []], key);
+  }
+  assert.deepEqual([rows(BETA, "'void'"), rows(GAMMA, "'void'"), rows(LEAD, "'void'")], [both, ["ci-failed"], both]);
+  const heard = async (key: string) => (await call(key, { action: "status" })).news.map((n: { kind: string }) => n.kind).sort();
+  assert.deepEqual(await heard(ALPHA), both);
+  // Whoever has it now is told at the next look.
+  await w.look();
+  assert.deepEqual([await heard(DELTA), await heard(GAMMA)], [["ci-failed"], []]);
+});
+
+test("whoever leads a part of the project is told of what waits only while it is in that part", async (t) => {
+  let task = "its-task";
+  const { w, call } = tools(t, {}, (designation, of) => designation === `leads-${LEAD}` && of === task);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  w.db.prepare("UPDATE development_branches SET task = 'its-task' WHERE ref = 'one'").run();
+  w.leads(LEAD, "a workstream");
+  await w.look();
+  const news = () => w.development.asks(w.caller(LEAD))!.news;
+  assert.equal(news(), 1);
+  task = "another"; // its task went to another workstream
+  assert.equal(news(), 0);
+  assert.deepEqual((await call(LEAD, { action: "status" })).news, []);
+  // Nobody had read it to them. Once it is their part again, a look tells them after all.
+  task = "its-task";
+  await w.look();
+  assert.deepEqual(
+    (await call(LEAD, { action: "status" })).news.map((n: { kind: string }) => n.kind),
+    ["conflict"],
+  );
+});
+
+test("nobody is woken for what is somebody else's by then, up to the moment the message is handed over", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  w.leads(LEAD);
+  await w.look();
+  const went: Array<[string, string]> = [];
+  const send: EngineSender = async (notice) => {
+    const who = `${notice.to.agent}:${notice.to.sessionId}`;
+    const held = notice.before!();
+    if (held) {
+      went.push([who, held]);
+      return { heldBack: held, reason: held };
+    }
+    notice.accepted!(`m-${who}`);
+    // While the first is on its way another stops leading, and one gives its branch up while its own is.
+    if (who === ALPHA) w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = 2 WHERE id = ?").run(`leads-${LEAD}`);
+    if (who === BETA) await call(BETA, { action: "release", branch: "two" });
+    const last = notice.lastLook!({ folderNow: () => null });
+    went.push([who, last ?? "handed over"]);
+    return { id: `m-${who}`, state: last ? "failed" : "accepted" };
+  };
+  assert.equal(await w.notices.wake([w.repo.path], send), 1);
+  assert.deepEqual(went.sort(), [
+    [ALPHA, "handed over"],
+    [LEAD, "gone"],
+    [BETA, "The finding no longer holds, was read, or is somebody else's now."],
+  ]);
+  w.later(24 * 60 * 60_000);
+  went.length = 0;
+  await w.notices.wake([w.repo.path], send);
+  assert.deepEqual(went, [], "and what was held back then isn't tried again");
+  const states = w.db.prepare("SELECT session, state FROM development_notices ORDER BY session").all();
+  assert.deepEqual(
+    states.map((r) => [r.session, r.state]),
+    [
+      [ALPHA, "sent"],
+      [LEAD, "void"],
+      [BETA, "void"],
+    ],
+  );
+});
+
+test("another project's integration is as unknown as none, whatever became of it", async (t) => {
+  const { w, call } = tools(t);
+  w.leads(LEAD);
+  const scope = ending(t);
+  const other = new Repo(scope, { "src/a.txt": lines() });
+  const theirs = engineOn(w.db, other.path, tempDir(scope, "ac-dev-data-"));
+  theirs.projects.save(other.path, { mode: "coordinate" }, 0);
+  const at = other.branch("topic", { "src/a.txt": lines({ 5: "topic" }) });
+  const caller = { ...w.caller(BETA), principal: { ...w.caller(BETA).principal, workspace: other.path } } as never;
+  await theirs.branches.register(caller, { branch: "topic" });
+  await theirs.branches.complete(caller, "topic", other.head("topic"));
+  const { id } = await theirs.integrations.start(other.path);
+  await theirs.integrations.settled(other.path);
+  const said = async (integration: string, commit: unknown) =>
+    Promise.all([call(LEAD, { action: "resolve", integration, commit }), call(LEAD, { action: "result", integration })]);
+  const unknown = await said("di-none", null);
+  assert.deepEqual(
+    unknown.map((a) => [a.ok, a.code]),
+    [
+      [false, "unknown"],
+      [false, "unknown"],
+    ],
+  );
+  for (const state of [null, "topic moved on"]) {
+    assert.equal(theirs.integrations.view(id)!.stale, state);
+    for (const commit of [null, other.head("topic"), "x"]) assert.deepEqual(await said(id, commit), unknown);
+    other.commit({ "src/a.txt": lines({ 5: "later" }) }, "More", at);
+    await theirs.look();
+  }
 });
 
 test("a finished branch is integrated and its result read, and a refusal is answered and recorded", async (t) => {

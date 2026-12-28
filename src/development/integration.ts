@@ -570,12 +570,12 @@ export class IntegrationManager {
       // What only fails together is its workers' to divide. Where nobody knows whose it is, whoever leads finds out.
       const [whose, leaders] = [sessions(f.refs), leading(f.refs)];
       const told = f.cause === "together" || !leaders.length ? [...whose, ...leaders] : leaders;
-      this.deps.notices.tell(project, told, "integration-failed", id, `integration:${key}:${f.check}`, { integration: id, ...f });
+      this.deps.notices.tell(project, told, "integration-failed", id, `integration:${key}:${f.check}`, f.refs, { integration: id, ...f });
     }
     for (const i of inputs.filter((i) => i.outcome === "conflict")) {
       const both = [i.ref, ...(i.against ? [i.against] : [])];
       const facts = { integration: id, ref: i.ref, against: i.against, conflicts: i.conflicts.slice(0, 20) };
-      this.deps.notices.tell(project, [...sessions(both), ...leading(both)], "integration-failed", id, `integration:${key}:${i.ref}`, facts);
+      this.deps.notices.tell(project, [...sessions(both), ...leading(both)], "integration-failed", id, `integration:${key}:${i.ref}`, both, facts);
     }
   }
 
@@ -660,8 +660,9 @@ export class IntegrationManager {
   async resolve(caller: AgentCaller, integration: unknown, commit: unknown): Promise<ResolutionView> {
     const { project, session } = this.deps.branches.admitted(caller);
     const row = typeof integration === "string" ? this.row(integration) : undefined;
-    const inputs = row?.project === project ? (JSON.parse(row.inputs) as IntegrationInput[]) : [];
-    if (!row || !this.deps.branches.concerns(project, session)(inputs.map((i) => i.ref)))
+    const inputs = row ? (JSON.parse(row.inputs) as IntegrationInput[]) : [];
+    // Another project's, or one it has no part in, is as unknown as one that doesn't exist. Nothing else is said of it.
+    if (row?.project !== project || !this.deps.branches.concerns(project, session)(inputs.map((i) => i.ref)))
       throw new DevelopmentError("unknown", "There is no such integration here.");
     const current = () => {
       const { stale } = this.shown(this.row(row.id)!);

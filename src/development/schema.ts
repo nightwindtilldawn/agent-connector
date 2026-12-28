@@ -71,8 +71,9 @@ export function developmentSchema(db: Db): void {
     -- What a session or the owner is told. One key is told to one session once.
     CREATE TABLE development_notices (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, key TEXT NOT NULL,
+      branches TEXT NOT NULL CHECK (json_type(branches) = 'array'), -- the names of those it is about: whose they are is asked again when it is handed over
       facts TEXT NOT NULL CHECK (json_type(facts) = 'object'),
-      state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'void')), -- void: it no longer held before anyone read it
+      state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'void')), -- void: before anyone read it, it no longer held or was no longer for this session
       message TEXT, at INTEGER NOT NULL, sent_at INTEGER, settled_at INTEGER,
       UNIQUE (session, key), CHECK ((state IN ('waiting', 'sent')) = (settled_at IS NULL))
     ) WITHOUT ROWID;

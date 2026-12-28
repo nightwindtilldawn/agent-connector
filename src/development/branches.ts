@@ -555,7 +555,8 @@ export class Branches {
       const sessions = [s.session, t?.session ?? null];
       if (!tells) continue;
       const leaders = f.kind === "conflict" ? this.leaders(project, [s.task, t?.task ?? null]) : [];
-      this.deps.notices.tell(project, [...sessions, ...leaders], f.kind, id, `${f.kind}:${id}:${turn}`, all);
+      const about = refs.filter((ref) => ref !== null);
+      this.deps.notices.tell(project, [...sessions, ...leaders], f.kind, id, `${f.kind}:${id}:${turn}`, about, all);
     }
     for (const [name, row] of open)
       if (!still.has(name)) {

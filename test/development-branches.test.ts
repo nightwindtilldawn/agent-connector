@@ -30,7 +30,7 @@ function world(t: TestContext, files: Files = { "src/a.txt": lines(), "src/b.txt
   const clock = () => now;
   const projects = new DevelopmentProjects(db, clock);
   if (mode !== "off") projects.save(repo.path, { mode }, 0);
-  const notices = new Notices(db, clock);
+  const notices: Notices = new Notices(db, (project, session) => make().concerns(project, session), clock);
   let revoked = false;
   const make = () =>
     new Branches(db, {

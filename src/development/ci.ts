@@ -536,7 +536,7 @@ export class CiMonitor {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
     const about = { branch: branch.ref, commit: branch.commit_id, check: this.called(project, f), class: f.class, why: f.why };
     const facts = kind === "ci-verified" ? { ...about, ...more } : { ...about, step: f.step, evidence: JSON.parse(f.evidence), url: f.url, ...more };
-    this.deps.notices.tell(project, sessions, kind, f.id, key, facts);
+    this.deps.notices.tell(project, sessions, kind, f.id, key, [branch.ref], facts);
   }
 
   /** What a check is called now: one of the owner's own is known by its id. */

@@ -2,9 +2,13 @@
 // tool. Where the owner lets notices wake a session, one short fixed message goes through the messenger's own engine
 // sender: its guards, limiters (a team run's turn limit and the pauses), journal and billing gate all apply, and it never
 // carries a branch's name, a path or a run's output. Nothing here retries, schedules or opens a session.
+//
+// Whom it concerns is asked twice: when it is written, and when it is counted, handed over or sent. In between a session
+// can have given its branch away or stopped leading. Then it hears nothing of it any more.
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
 import type { EngineSender } from "../messaging/messenger.ts";
+import { writeTransaction } from "../transaction.ts";
 import type { NoticeView } from "./types.ts";
 
 export type NoticeKind = NoticeView["kind"];
@@ -23,33 +27,47 @@ interface Row {
   session: string;
   kind: NoticeKind;
   about: string;
+  branches: string;
   facts: string;
   at: number;
 }
+/** Which branches concern a session now, by their names (Branches.concerns). */
+type Concerns = (project: string, session: string) => (refs: readonly string[]) => boolean;
 
 export class Notices {
   private readonly db: Db;
+  private readonly concerns: Concerns;
   private readonly clock: () => number;
 
-  constructor(db: Db, clock: () => number = Date.now) {
+  constructor(db: Db, concerns: Concerns, clock: () => number = Date.now) {
     this.db = db;
+    this.concerns = concerns;
     this.clock = clock;
   }
 
   /**
    * Records it for each session, inside the caller's transaction. A session that was told this key before isn't told again.
-   * One that was withdrawn before anybody heard of it told nobody.
+   * One that was withdrawn before anybody heard of it told nobody. `branches`: the names of those it is about.
    */
-  tell(project: string, sessions: Iterable<string | null>, kind: NoticeKind, about: string, key: string, facts: Record<string, unknown>): number {
+  tell(
+    project: string,
+    sessions: Iterable<string | null>,
+    kind: NoticeKind,
+    about: string,
+    key: string,
+    branches: readonly string[],
+    facts: Record<string, unknown>,
+  ): number {
     let told = 0;
     const add = this.db.prepare(
-      "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, facts, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+      "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
     );
     const unheard = this.db.prepare("DELETE FROM development_notices WHERE session = ? AND key = ? AND state = 'void' AND message IS NULL");
     for (const session of new Set(sessions)) {
       if (!session) continue;
       unheard.run(session, key);
-      told += Number(add.run(`dn-${randomUUID().slice(0, 12)}`, project, session, kind, about, key, JSON.stringify(facts), this.clock()).changes);
+      const id = `dn-${randomUUID().slice(0, 12)}`;
+      told += Number(add.run(id, project, session, kind, about, key, JSON.stringify(branches), JSON.stringify(facts), this.clock()).changes);
     }
     return told;
   }
@@ -69,22 +87,38 @@ export class Notices {
       .run(this.clock(), about, ...(kinds ?? []));
   }
 
-  /** Hands a session what waits for it, once. */
-  take(project: string, session: string): NoticeView[] {
+  /** What waits for a session, and whether it still concerns it. */
+  private open(project: string, session: string): Array<Row & { its: boolean }> {
     const rows = this.db
-      .prepare(
-        "SELECT id, project, session, kind, about, facts, at FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id",
-      )
+      .prepare("SELECT * FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id")
       .all(project, session) as unknown as Row[];
-    const settle = this.db.prepare("UPDATE development_notices SET state = 'seen', settled_at = ? WHERE id = ?");
-    for (const r of rows) settle.run(this.clock(), r.id);
-    return rows.map((r) => ({ id: r.id, kind: r.kind, about: r.about, facts: JSON.parse(r.facts), at: Number(r.at) }));
+    if (!rows.length) return [];
+    const concerns = this.concerns(project, session);
+    return rows.map((r) => ({ ...r, its: concerns(JSON.parse(r.branches)) }));
+  }
+  private settle(id: string, state: "seen" | "void") {
+    this.db.prepare("UPDATE development_notices SET state = ?, settled_at = ? WHERE id = ?").run(state, this.clock(), id);
+  }
+
+  /** Hands a session what waits for it, once. What doesn't concern it any more is void, and it hears nothing of it. */
+  take(project: string, session: string): NoticeView[] {
+    return writeTransaction(this.db, () => {
+      const rows = this.open(project, session);
+      for (const r of rows) this.settle(r.id, r.its ? "seen" : "void");
+      return rows.flatMap((r) => (r.its ? [{ id: r.id, kind: r.kind, about: r.about, facts: JSON.parse(r.facts), at: Number(r.at) }] : []));
+    });
   }
 
   waiting(project: string, session: string): number {
-    return Number(
-      this.db.prepare("SELECT count(*) AS n FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL").get(project, session)?.n ?? 0,
-    );
+    return this.open(project, session).filter((r) => r.its).length;
+  }
+
+  /** What doesn't concern its session any more is void: nobody is woken for it, and it holds nothing else back. */
+  private retire(project: string): void {
+    writeTransaction(this.db, () => {
+      const sessions = this.db.prepare("SELECT DISTINCT session FROM development_notices WHERE project = ? AND settled_at IS NULL").all(project);
+      for (const { session } of sessions) for (const r of this.open(project, String(session))) if (!r.its) this.settle(r.id, "void");
+    });
   }
 
   /**
@@ -103,6 +137,7 @@ export class Notices {
       .run();
     let sent = 0;
     for (const project of projects) {
+      this.retire(project);
       const due = this.db
         .prepare(
           `SELECT min(n.id) AS id, n.session FROM development_notices n WHERE n.project = ? AND n.state = 'waiting' AND n.kind NOT IN (${QUIET.map(() => "?").join()})
@@ -112,22 +147,27 @@ export class Notices {
         .all(project, ...QUIET, now - WAKE_EVERY_MS, now - UNREAD_MS) as Array<{ id: string; session: string }>;
       for (const { id, session } of due) {
         const at = session.indexOf(":");
-        const still = this.db.prepare("SELECT message FROM development_notices WHERE id = ? AND state = ?");
-        const before = still.get(id, "waiting") as { message: string | null } | undefined;
+        const row = this.db.prepare("SELECT message, branches FROM development_notices WHERE id = ? AND state = ?");
+        /** Not read, withdrawn or somebody else's since. */
+        const still = (state: "waiting" | "sent") => {
+          const now = row.get(id, state) as Pick<Row, "branches"> | undefined;
+          return !!now && this.concerns(project, session)(JSON.parse(now.branches));
+        };
+        const before = row.get(id, "waiting") as { message: string | null } | undefined;
         if (!before) continue; // read since
         const result = await send(
           {
             key: `development:${id}:${before.message ?? "first"}`,
             to: { agent: session.slice(0, at), sessionId: session.slice(at + 1) },
             text: NOTICE_TEXT.replace("{id}", id),
-            before: () => (still.get(id, "waiting") ? null : "gone"),
+            before: () => (still("waiting") ? null : "gone"),
             accepted: (message) => {
               this.db
                 .prepare("UPDATE development_notices SET state = 'sent', message = ?, sent_at = ? WHERE id = ? AND state = 'waiting'")
                 .run(message, now, id);
               return undefined;
             },
-            lastLook: () => (still.get(id, "sent") ? undefined : "The finding no longer holds, or was read."),
+            lastLook: () => (still("sent") ? undefined : "The finding no longer holds, was read, or is somebody else's now."),
           },
           now,
         );

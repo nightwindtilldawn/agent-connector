@@ -67,7 +67,7 @@ export class Development {
     const { access, onChange, engine, taskNeeds, run = runCommand } = deps;
     this.folder = join(deps.dataDir, "development", "integrations");
     this.projects = new DevelopmentProjects(db, clock);
-    this.notices = new Notices(db, clock);
+    this.notices = new Notices(db, (project, session) => this.branches.concerns(project, session), clock);
     const { projects, notices, folder } = this;
     const source = (project: string): SourceControl => this.repository(project);
     const branches: Branches = new Branches(db, {
