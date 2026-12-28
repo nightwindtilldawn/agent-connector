@@ -359,10 +359,23 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
     const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
     await h.settle();
     h.agents.close(team.leader);
+    // What the write reads of the standby without waiting is looked up afresh first, for this decision: the
+    // standby's own source is asked to look again, and only then is it read.
+    const order: string[] = [];
+    const source = h.parts.integrations.get(STEADY.id)?.sessions as { lookAgain?: (id: string) => Promise<void> };
+    source.lookAgain = async (id) => void order.push(`look ${STEADY.id}:${id}`);
+    const claims = h.parts.workClaims as unknown as { deps: { openNow: (session: string) => unknown } };
+    const read = claims.deps.openNow;
+    claims.deps.openNow = (session) => {
+      order.push(`read ${session}`);
+      return read(session);
+    };
     // From the approval on no page is connected: the hand-over and the rest of the run are the engine's own doing,
     // its first pass after the approval included.
     const asked = await approveNow(h, run);
     await wait(h, 30);
+    claims.deps.openNow = read;
+    assert.deepEqual(order, [`look ${standby}`, `read ${standby}`]);
     assert.deepEqual(
       [h.pageRequests.slice(asked), h.parts.teamRuns.run(run.id)?.state],
       [[], "ended"],

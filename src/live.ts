@@ -549,33 +549,47 @@ export function claudeFolderNow(session: string): string | null | undefined {
 }
 
 /**
- * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where its process
- * is gone or its number is another program's now, undefined where that can't be told from what is known already (no
- * fresh evidence of its process, no start time recorded for it, a registry that couldn't be read whole, two folders).
- * It goes by the evidence claudeSessionsVerified() waits for, as fresh as that asks, and looks nothing up: a check
- * that has to wait is that function's. So it is as sure as a strict check is and no surer: a process that ended and
- * whose number another program took inside that freshness reads as open until the evidence is looked up again.
+ * How old the evidence of a process may be for claudeOpenNow. The decision that asks looks it up afresh first
+ * (claudeLookAgain) and then reads it without waiting, so this is the longest that decision's own last steps may
+ * take, and no reading made for anything earlier is taken.
+ */
+export const OPEN_NOW_EVIDENCE_MS = 5_000;
+
+/**
+ * Looks up afresh, and waits for it, whose process each of a session's registered numbers is now: what
+ * claudeOpenNow then reads. Whatever was known before is not asked.
+ */
+export async function claudeLookAgain(session: string, evidence: ProcessEvidence = processEvidence): Promise<void> {
+  const pids = claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.pid] : []));
+  if (pids.length) await evidence.get(pids, 0);
+}
+
+/**
+ * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where it isn't
+ * registered or no process has its number, undefined wherever that can't be told for certain: a registry that
+ * couldn't be read whole, a row of the session with no start time recorded, or whose process wasn't looked up in the
+ * last OPEN_NOW_EVIDENCE_MS, or two folders. One row that can't be told makes the whole answer untold, whatever the
+ * others say. It looks nothing up: claudeLookAgain does, and a caller that decides on this asks that first. What is
+ * left is what any reading leaves: a process that ends, and whose number another program takes, between that lookup
+ * and this read.
  */
 export function claudeOpenNow(session: string, evidence: ProcessEvidence = processEvidence): { workspace: string | null } | false | undefined {
   // One reading of the registry says both whether it is open and where: never a second look's folder.
   const entries = claudeRegistry();
+  // A file that couldn't be read may be another row of this session, in another folder.
+  if (entries.incomplete) return undefined;
   const own = entries.filter((v) => v.sessionId === session);
-  if (!own.length) return entries.incomplete ? undefined : false;
-  let untold = false;
   const open: Array<string | null> = [];
   for (const v of own) {
     if (!evidence.runs(v.pid)) continue; // no process has that number now
     // A number alone doesn't say whose process it is. Without a start time the registry recorded as one, that
-    // can't be told, and what can't be told is never taken as open.
-    if (typeof v.procStart !== "string" || !/^\d+$/.test(v.procStart)) {
-      untold = true;
-      continue;
-    }
-    const e = evidence.peek(v.pid, STRICT_EVIDENCE_MS);
-    if (e?.kind === "start" && sameStart(v.procStart, e.start)) open.push(v.cwd ?? null);
-    else if (e === undefined || e.kind === "unavailable") untold = true;
+    // can't be told, and what can't be told is never taken as open: not for this row, and not for the session.
+    if (typeof v.procStart !== "string" || !/^\d+$/.test(v.procStart)) return undefined;
+    const e = evidence.peek(v.pid, OPEN_NOW_EVIDENCE_MS);
+    if (e === undefined || e.kind === "unavailable") return undefined;
+    if (e.kind === "start" && sameStart(v.procStart, e.start)) open.push(v.cwd ?? null);
   }
-  if (!open.length) return untold ? undefined : false;
+  if (!open.length) return false;
   // Two names of one folder, as its short 8.3 name and its long one, are one. Two folders are no answer.
   const one = new Set(open).size === 1 || new Set(open.map((f) => canonicalPath(f) ?? f)).size === 1;
   return one ? { workspace: open[0] } : undefined;

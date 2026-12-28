@@ -118,6 +118,12 @@ export interface SessionSource {
    * say without waiting leaves it out, and such a decision is then not made for its sessions.
    */
   openNow?(sessionId: string): { workspace: string | null } | false | undefined;
+  /**
+   * Looks up afresh, and waits for it, whatever `openNow` reads for the session, so that its next answer is of now
+   * and not of an earlier check. Asked as one of the last things before the write that decides on `openNow`. A
+   * source whose `openNow` reads nothing kept from earlier leaves it out.
+   */
+  lookAgain?(sessionId: string): Promise<void>;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }

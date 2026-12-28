@@ -136,6 +136,12 @@ export interface TeamAutonomyDeps {
    * `unknown`, and nobody is named on it.
    */
   presence: (session: string) => Promise<Presence>;
+  /**
+   * Has the session's own source look up afresh what it reads without waiting inside a designation's write
+   * (SessionSource.lookAgain), so a standby is given a run on a reading made for that decision. Without it, or for a
+   * source that has none, nothing more is looked up.
+   */
+  lookAgain?: (session: string) => Promise<void>;
   /** Whose service a session's agent runs on, for "another provider's first". Default: the agent's id. */
   provider?: (agent: string) => string;
   /** Whether an agent's client is offered the review tool now. Without it, nobody is passed over for that. */
@@ -849,6 +855,8 @@ export class TeamAutonomy {
             // after it, the leader is asked for once more: one that came back meanwhile keeps its run, whatever
             // still waits for it.
             last: async () => {
+              // First the standby's own source looks up afresh what the write will read of it without waiting.
+              await this.deps.lookAgain?.(to);
               if ((await this.goneFor(run.id, "leading", was)) === null) throw new ClaimError("stale", "The leader is there again.");
             },
             // Inside the designation's own transaction, before it reads anything else.

@@ -404,6 +404,14 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         return "unknown";
       }
     },
+    // A failure to look up changes nothing: the write then reads nothing fresh of the session, and names nobody on it.
+    lookAgain: async (session) => {
+      const split = session.indexOf(":");
+      await integrations
+        .get(session.slice(0, split))
+        ?.sessions?.lookAgain?.(session.slice(split + 1))
+        .catch(() => {});
+    },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
     reviews: (agent) => !!offered(agent, "review_task"),
     onChange: () => engine.emit("change"),

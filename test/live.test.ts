@@ -9,7 +9,9 @@ process.env.CLAUDE_CONFIG_DIR = home;
 const {
   BackgroundCanon,
   claudeFolderNow,
+  claudeLookAgain,
   claudeOpenNow,
+  OPEN_NOW_EVIDENCE_MS,
   claudeProcesses,
   claudeSessionsVerified,
   grokSessionsPresent,
@@ -75,7 +77,7 @@ test("a session's folder is read from the registry as it is now, without waiting
   clearRegistry();
 });
 
-test("whether a session is open now is read without waiting, by the evidence a strict check waits for; what isn't known already is undefined", async () => {
+test("whether a session is open now is read without waiting, from a lookup made for the decision that asks; anything that can't be told is undefined", async () => {
   clearRegistry();
   let now = 1_000_000;
   const { lookUp, stats } = fakeLookUp((pids) => new Map(pids.map((p) => [p, START])));
@@ -87,14 +89,19 @@ test("whether a session is open now is read without waiting, by the evidence a s
   // Its file is there and some process has its number. Whether that is still Claude Code's isn't known yet, and
   // nothing is looked up to find out: the folder alone is no evidence that it is open.
   assert.deepEqual([claudeFolderNow("s1"), claudeOpenNow("s1", evidence), stats.calls], ["C:\\one", undefined, 0]);
-  // Once a strict check has waited for the evidence, the same reading answers at once.
-  await evidence.get([process.pid], STRICT_EVIDENCE_MS);
+  // Once it was looked up for the decision that asks, the same reading answers at once.
+  await claudeLookAgain("s1", evidence);
   assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 1]);
-  // Evidence older than a strict check takes is not known any more.
-  now += STRICT_EVIDENCE_MS + 1;
-  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [undefined, 1]);
-  // The process's number belongs to another program now: closed.
+  // That lookup is for that decision only. A little later it is not known any more, though a strict check would
+  // still take it, and a strict check's own waiting doesn't look it up again.
+  now += OPEN_NOW_EVIDENCE_MS + 1;
   await evidence.get([process.pid], STRICT_EVIDENCE_MS);
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [undefined, 1]);
+  // Looking again always looks up, whatever was known a moment before.
+  await claudeLookAgain("s1", evidence);
+  await claudeLookAgain("s1", evidence);
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 3]);
+  // The process's number belongs to another program now: closed.
   register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: "134404575024806555" });
   assert.equal(claudeOpenNow("s1", evidence), false);
   // No process has its number: closed, with nothing to look up.
@@ -113,10 +120,22 @@ test("whether a session is open now is read without waiting, by the evidence a s
   assert.deepEqual(claudeOpenNow("s1", evidence), { workspace: "C:\\one" });
   register("b", { pid: process.pid, sessionId: "s1", cwd: "C:\\elsewhere", procStart: START });
   assert.equal(claudeOpenNow("s1", evidence), undefined);
+  // One row that is open and one that can't be told are no answer either: the other may be the session, elsewhere.
+  // A row whose process wasn't looked up, and a row with no start time recorded. The registry lists only rows whose
+  // process runs, as the test runner's own does.
+  const other = process.ppid;
+  register("b", { pid: other, sessionId: "s1", cwd: "C:\\elsewhere", procStart: START });
+  assert.equal(claudeOpenNow("s1", evidence), undefined, "a second row whose process wasn't looked up");
+  register("b", { pid: other, sessionId: "s1", cwd: "C:\\elsewhere" });
+  await claudeLookAgain("s1", evidence);
+  assert.equal(claudeOpenNow("s1", evidence), undefined, "a second row with no start time");
   rmSync(join(home, "sessions", "b.json"));
-  // A registry that couldn't be read whole proves no session's absence.
+  assert.deepEqual(claudeOpenNow("s1", evidence), { workspace: "C:\\one" });
+  // A registry that couldn't be read whole proves no session's absence, and no session's one folder: the file that
+  // couldn't be read may be another row of it.
   writeFileSync(join(home, "sessions", `${process.pid}.json`), "{");
   assert.equal(claudeOpenNow("s2", evidence), undefined);
+  assert.equal(claudeOpenNow("s1", evidence), undefined);
   clearRegistry();
   assert.equal(claudeOpenNow("s1", evidence), undefined, "no registry at all");
 });
