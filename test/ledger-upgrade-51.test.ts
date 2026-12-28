@@ -1,13 +1,16 @@
-// Upgrading a ledger to schema 51 (Team autonomy, background waits, what a session's turns could do): from 50, which
-// is what main has, and from earlier versions a ledger may still be at. In-memory ledgers only. Nothing here opens a
-// ledger anybody keeps.
+// Upgrading a ledger through schema 51 (Team autonomy, background waits, what a session's turns could do): from 50,
+// which is what main had, from earlier versions a ledger may still be at, and from every version after 51 that this
+// tree knows, so the same checks hold whatever lands after it. In-memory ledgers only. Nothing here opens a ledger
+// anybody keeps.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Db, openDb } from "../src/db.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { noteAccess } from "../src/session-access.ts";
 
-const TARGET = 51;
+/** The version Team's part is. What this tree upgrades a ledger to is its newest, which later work moves on. */
+const TEAM = 51;
+const TARGET = MIGRATIONS.reduce((most, m) => Math.max(most, m.version), 0);
 const through = (version: number) => MIGRATIONS.filter((m) => m.version <= version);
 const version = (db: Db) => Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
 /** Every table, index and trigger the ledger has, by name, as it records them. */
@@ -31,16 +34,20 @@ function fill(db: Db) {
   session.run("claude:old-chat", "claude", "old-chat", "C:/work/one", "An earlier chat", null);
 }
 
-test("this branch adds schema 51 and nothing after it", () => {
-  assert.equal(MIGRATIONS.at(-1)?.version, TARGET);
+test("schema 51 is Team's, and every version from 50 on is there once, with none left out", () => {
+  assert.match(MIGRATIONS.find((m) => m.version === TEAM)?.description ?? "", /^Team: a run's autonomy policy/);
+  const later = MIGRATIONS.map((m) => m.version)
+    .filter((v) => v >= 50)
+    .sort((a, b) => a - b);
   assert.deepEqual(
-    MIGRATIONS.map((m) => m.version).filter((v) => v >= 49),
-    [49, 50, 51],
+    later,
+    Array.from({ length: TARGET - 49 }, (_, i) => 50 + i),
   );
 });
 
-for (const from of [35, 37, 45, 49, 50]) {
-  test(`a ledger at schema ${from} upgrades to 51: its records stay, the new parts are there, and it is the ledger a new one would be`, (t) => {
+const LATER = MIGRATIONS.map((m) => m.version).filter((v) => v >= TEAM && v < TARGET);
+for (const from of [35, 37, 45, 49, 50, ...LATER]) {
+  test(`a ledger at schema ${from} upgrades to the newest: its records stay, Team's parts are there, and it is the ledger a new one would be`, (t) => {
     const db = openDb(":memory:", through(from));
     t.after(() => db.close());
     assert.equal(version(db), from);
@@ -80,7 +87,7 @@ for (const from of [35, 37, 45, 49, 50]) {
       team_autonomy_standbys: 0,
       team_waits: 0,
     });
-    // The same ledger as one made new at 51, whatever version it came from.
+    // The same ledger as one made new, whatever version it came from.
     const fresh = openDb(":memory:");
     t.after(() => fresh.close());
     assert.deepEqual(schema(db), schema(fresh));
@@ -113,7 +120,7 @@ test("a session the ledger had before the upgrade is never read as one that coul
   assert.equal(Number((fresh.prepare("SELECT count(*) AS n FROM session_access").get() as { n: number }).n), 0);
 });
 
-test("a ledger at 51 is refused by an Agent Connector that knows only 50, and is left as it is", (t) => {
+test("a ledger with Team's parts is refused by an Agent Connector that knows only 50, and is left as it is", (t) => {
   const db = openDb(":memory:");
   t.after(() => db.close());
   assert.throws(() => migrate(db, through(50)), /newer than this Agent Connector/);
