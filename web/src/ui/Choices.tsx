@@ -62,6 +62,7 @@ export function RadioChoices<T extends string>({
   value,
   onChoose,
   disabled,
+  peers,
   stacked,
 }: {
   label: string;
@@ -69,11 +70,12 @@ export function RadioChoices<T extends string>({
   value: T | undefined;
   onChoose: (value: T) => void;
   disabled?: boolean;
+  peers?: boolean;
   stacked?: boolean;
 }) {
   const name = useId();
   return (
-    <div role="radiogroup" aria-label={label} className={stacked ? "ui-choices ui-choices--list" : "ui-choices"}>
+    <div role="radiogroup" aria-label={label} className={stacked ? "ui-choices ui-choices--list" : peers ? "ui-choices ui-peers" : "ui-choices"}>
       {options.map((o) => (
         <label key={o.value}>
           <input

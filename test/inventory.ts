@@ -23,6 +23,8 @@ const standalone = [
   "experiments/grok-acp/trial-environment.test.mjs",
   "experiments/provider-qualification/api-settlement.mjs",
   "experiments/provider-qualification/route-evidence.mjs",
+  // Pure parser fixtures. Run once with the gallery in the source job (npm run test:design).
+  "experiments/ui-components/audit.test.mjs",
 ];
 
 /** Compare the two file selections and require the CI matrix to run every part exactly once. */

@@ -34,7 +34,7 @@
 .decision-sheet.project-roles{width:min(615px,calc(100vw - var(--space-6)))}
 .project-assignment+.project-assignment{border-top:1px solid var(--color-border-subtle);margin-top:var(--step);padding-top:var(--step)}
 .assignment-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
-.assignment-head .assignment-more.ui-button{width:34px;min-width:34px;height:34px;padding:0;font-size:var(--font-size-xl)}
+.assignment-head .assignment-more.ui-button{width:var(--context-trigger);min-width:var(--context-trigger);height:var(--context-trigger);padding:0;font-size:var(--font-size-xl)}
 .assignment-info{padding-inline-start:var(--step);display:grid;gap:var(--space-1);margin-top:var(--space-1);min-width:0;grid-template-columns:minmax(0,1fr)}
 .assignment-meta.ui-disclosure{border:0;padding:0;margin-top:var(--space-1)}
 .assignment-meta.ui-disclosure > summary{padding-inline:0;justify-content:flex-start}
