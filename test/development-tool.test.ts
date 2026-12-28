@@ -333,6 +333,29 @@ test("a session that works in another project by now isn't woken for what it can
   assert.equal((await call(ALPHA, { action: "status" })).news.length, 1);
 });
 
+test("a session isn't handed what an integration said of commits that a look has found to be old, also before a pass", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const two = w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  for (const [key, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+  ] as const) {
+    await call(key, { action: "register", branch });
+    await call(key, { action: "complete", branch, commit: w.repo.head(branch) });
+  }
+  const integrate = async () => {
+    await call(ALPHA, { action: "integrate" });
+    await w.integrations.settled(w.repo.path);
+  };
+  const heard = async (key: string) => (await call(key, { action: "status" })).news.filter((n: { kind: string }) => n.kind === "integration-failed").length;
+  await integrate();
+  assert.equal(await heard(ALPHA), 1);
+  w.repo.commit({ "src/a.txt": lines({ 5: "two, again" }) }, "More", two);
+  await w.branches.observe(w.repo.path);
+  assert.equal(await heard(BETA), 0);
+});
+
 test("another project's integration is as unknown as none, whatever became of it", async (t) => {
   const { w, call } = tools(t);
   w.leads(LEAD);

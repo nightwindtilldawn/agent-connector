@@ -188,6 +188,12 @@ export class Branches {
     return look;
   }
 
+  /** A look that begins now: one that is under way may have read the branches before the caller's last commit. */
+  async observeNow(project: string): Promise<Look> {
+    await this.looking.get(project)?.catch(() => {});
+    return this.observe(project);
+  }
+
   private async look(project: string): Promise<Look> {
     const began = performance.now();
     const source = this.deps.source(project);
@@ -682,7 +688,7 @@ export class Branches {
     const { project, session } = this.admitted(caller);
     const head = typeof ref === "string" && BRANCH_NAME.test(ref) ? await this.deps.source(project).commit(`refs/heads/${ref}`) : null;
     // Reported right after its last commit: that one is looked at first.
-    if (head && commit === head.commit && this.row(project, String(ref))?.commit_id !== commit) await this.observe(project);
+    if (head && commit === head.commit && this.row(project, String(ref))?.commit_id !== commit) await this.observeNow(project);
     const row = writeTransaction(this.db, () => {
       this.still(caller, project);
       const row = this.row(project, String(ref));

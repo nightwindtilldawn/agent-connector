@@ -187,7 +187,10 @@ export class IntegrationManager {
       throw new DevelopmentError("invalid", "Name the branches to integrate.");
     by.allowed();
     // As they are now, not as the last look saw them. The target is the one this look compared with.
-    const { target } = await this.deps.branches.observe(project);
+    const { target } = await this.deps.branches.observeNow(project);
+    // What that look found counts at once. One that is running on something older ends now, and isn't waited for.
+    this.refresh(project);
+    if (this.running.get(project)?.stop.signal.aborted) await this.settled(project);
     const chosen = this.chosen(project, refs as string[] | null);
     if (!chosen.length) throw new DevelopmentError("refused", "No branch is reported complete.");
     if (chosen.length > MOST_INPUTS) throw new DevelopmentError("invalid", `An integration takes at most ${MOST_INPUTS} branches.`);
@@ -207,11 +210,12 @@ export class IntegrationManager {
       const order = this.order(project, target, refsOf, changes);
       const terms = this.terms(project, target, order.inputs);
       const made = { ...order, ...terms };
-      // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
+      // Made from the very same, it gives the same answer, which is there already. All that could make that one stale is in
+      // the key or was asked just now. Still, it is given only if it is shown as one that counts.
       const same = this.db
         .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
         .get(project, terms.key) as Row | undefined;
-      if (same) return { ...made, same };
+      if (same && !this.shown(same).stale) return { ...made, same };
       if (this.db.prepare("SELECT 1 FROM development_integrations WHERE project = ? AND ended_at IS NULL").get(project))
         throw new DevelopmentError("refused", "An integration is running in this project.");
       if (by.session !== null) this.room(project);
@@ -332,10 +336,11 @@ export class IntegrationManager {
   }
 
   /**
-   * What a result goes by, as it is now, and all of it as one key: the target, the commits in their order, what each is
-   * said to build on, the checks, and the resolutions the owner approved for them. What a commit contains follows from it.
+   * What a result goes by, as it is now, and all of it as one key: which branch is the target and its commit, the commits
+   * in their order and whether each is reported finished, what each is said to build on, the checks, and the resolutions
+   * the owner approved for them. What a commit contains follows from it. Whatever `moved` compares is in it too.
    */
-  private terms(project: string, target: { ref: string; commit: string }, inputs: ReadonlyArray<{ ref: string; commit: string }>) {
+  private terms(project: string, target: { ref: string; commit: string }, inputs: readonly Input[]) {
     const { checks, setup } = this.deps.projects.of(project);
     const at = new Map(inputs.map((i) => [i.ref, i.commit]));
     const approved = this.resolutions(project).filter((r) => r.state === "approved" && r.parts.every((p) => at.get(p.ref) === p.commit));
@@ -344,7 +349,8 @@ export class IntegrationManager {
       const row = rows.find((r) => r.ref === ref);
       return row ? this.said(row, rows, target.ref).sort() : [];
     });
-    const key = digest([target.commit, [...at], needs, checks, setup, approved.map((r) => r.commit).sort()]);
+    const from = inputs.map((i) => [i.ref, i.commit, i.complete]);
+    const key = digest([target.ref, target.commit, from, needs, checks, setup, approved.map((r) => r.commit).sort()]);
     return { checks, setup, approved, key };
   }
 
@@ -751,6 +757,8 @@ export class IntegrationManager {
 
   /** The owner's decision, on the exact commit they were shown. An approval starts the integration it was made for again. */
   async decide(id: unknown, approve: unknown, shown: unknown): Promise<ResolutionView> {
+    const about = this.db.prepare("SELECT project FROM development_resolutions WHERE id = ?").get(String(id));
+    if (about) this.refresh(String(about.project)); // one for commits that a branch has left can't be approved any more
     const row = writeTransaction(this.db, () => {
       const row = this.db.prepare("SELECT * FROM development_resolutions WHERE id = ?").get(String(id)) as ResolutionRow | undefined;
       if (!row) throw new DevelopmentError("unknown", "There is no such resolution.");

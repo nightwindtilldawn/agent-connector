@@ -298,6 +298,89 @@ test("a result is stale once a branch, the target or a check changes, and the sa
   assert.match(w.integrations.view(third.id)!.stale!, /checks/);
 });
 
+test("asked for right after something changed, before any pass, an integration is a new one and not the old result", async (t) => {
+  const w = await world(t);
+  const at = await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  w.repo.git(["branch", "release", "main"]);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  let last = await w.integrate(["one"]);
+  for (const [what, change, stale] of [
+    ["another target at the same commit", () => w.projects.save(w.repo.path, { ...settings, target: "release" }, 1), /^the target is release now$/],
+    ["opened again at the same commit", () => w.branches.complete(w.caller(ALPHA), "one", null), /^one was opened again$/],
+    ["finished again at the same commit", () => w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one")), null],
+  ] as const) {
+    await change();
+    const next = await w.integrate(["one"]);
+    assert.notEqual(next.id, last.id, what);
+    assert.deepEqual([next.state, next.stale, next.target.ref, next.inputs[0]!.complete], ["passed", null, "release", !/^opened/.test(what)], what);
+    const before = w.integrations.view(last.id)!.stale;
+    if (stale) assert.match(before!, stale, what);
+    else assert.equal(before, null, "it still says what is so");
+    assert.equal((await w.integrate(["one"])).id, next.id, `${what}: and that one is given again`);
+    last = next;
+  }
+  await t.test("one that is running on what has changed since is no reason to wait for the next pass", async () => {
+    const slow = check('node -e "setTimeout(() => {}, 60000)"');
+    w.projects.save(w.repo.path, { ...settings, target: "release", checks: [slow] }, w.projects.of(w.repo.path).revision);
+    const old = await w.integrations.start(w.repo.path, ["one"]);
+    while (!w.integrations.view(old.id)!.commit) await new Promise((r) => setTimeout(r, 20));
+    w.repo.commit({ "one.txt": "2\n" }, "More", at);
+    const next = await w.integrations.start(w.repo.path, ["one"]);
+    assert.deepEqual([w.integrations.view(old.id)!.state, w.integrations.view(old.id)!.stale], ["interrupted", "one moved on"]);
+    assert.deepEqual([next.inputs[0]!.commit, next.stale], [w.repo.head("one"), null]);
+    w.integrations.stop(w.repo.path);
+    await w.integrations.settled(w.repo.path);
+  });
+});
+
+test("a start and a report go by a look that began after them, also while an older one is still under way", async (t) => {
+  const w = await world(t);
+  const at = await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  let commits = 1;
+  /** A look by the timer has read the branches, and goes on until it is let go. Meanwhile the session commits once more. */
+  const during = async <T>(what: (commit: string) => Promise<T>) => {
+    let [read, go] = [() => {}, () => {}];
+    const reading = new Promise<void>((done) => (read = done));
+    const held = new Promise<void>((done) => (go = done));
+    const look = t.mock.method(w.source, "look", async (...of: Parameters<typeof w.source.look>) => {
+      look.mock.restore();
+      const seen = await w.source.look(...of);
+      read();
+      await held;
+      return seen;
+    });
+    const older = w.branches.observe(w.repo.path);
+    await reading;
+    const commit = w.repo.commit({ "one.txt": `${++commits}\n` }, "More", at);
+    const asked = what(commit);
+    asked.catch(() => {}); // looked at below
+    await new Promise((r) => setTimeout(r, 50));
+    go();
+    await older;
+    return [commit, await asked] as const;
+  };
+  const [commit, started] = await during(() => w.integrations.startAs(w.caller(ALPHA), ["one"]));
+  assert.equal(started.inputs[0]!.commit, commit);
+  await w.integrations.settled(w.repo.path);
+  const [last, reported] = await during((commit) => w.branches.complete(w.caller(ALPHA), "one", commit));
+  assert.deepEqual([reported.commit, reported.state], [last, "complete"]);
+});
+
+test("the owner can't approve a resolution for commits that a look has found to be old, also before a pass has settled it", async (t) => {
+  const w = await world(t);
+  await w.finished("one", { "src/a.txt": lines({ 5: "one" }) }, ALPHA);
+  const two = await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  const v = await w.integrate();
+  const at = w.repo.branch("settled", null, "one");
+  assert.throws(() => w.repo.git(["merge", "two"], at));
+  const commit = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }) }, "One and two", at);
+  const { id } = await w.integrations.resolve(w.caller(ALPHA), v.id, commit);
+  w.repo.commit({ "src/a.txt": lines({ 5: "two, again" }) }, "More", two);
+  await w.branches.observe(w.repo.path);
+  await assert.rejects(w.integrations.decide(id, true, commit), /is stale already/);
+  assert.equal(w.integrations.resolutions(w.repo.path)[0]!.state, "stale");
+});
+
 test("a look by anybody while a check runs, or after it, takes the result back before it is published or shown", async (t) => {
   // What happens during the check, by the time it answers that all is well.
   let meanwhile: () => Promise<unknown> = async () => {};
