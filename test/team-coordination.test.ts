@@ -372,7 +372,7 @@ test("the cap on acts and the authority's time end it by themselves, and removin
   w.runs.resumeAll();
   assert.equal((await move()).ok, true);
   // The owner withdraws it: final for that revision.
-  assert.equal(w.coordination.withdraw(w.project, w.coordination.view(w.project).authority!.revision).why, "withdrawn");
+  assert.equal(w.coordination.withdraw(w.project, w.coordination.view(w.project).version).why, "withdrawn");
   assert.equal(refusedAs(await move()), "no-authority");
   // The owner removes the coordinator: the authority is withdrawn with the designation, and every run is as it was.
   w.grant([a.scope, b.scope], { turns: {} });
@@ -747,6 +747,182 @@ test("many workstreams with separate leaders and budgets: the coordinator's read
 
 void codeOf;
 
+// ---- checkpoint 2 of the independent review: one test for each finding, as it was reproduced ----
+
+test("a form opened before a withdrawal can't put the authority back, and a fresh one can", async () => {
+  const { w, a } = await three({ turns: {} });
+  // Two windows read the same view.
+  const shown = w.coordination.view(w.project);
+  assert.deepEqual([shown.authority?.revision, shown.version, shown.stands], [1, 1, true]);
+  const form = { designation: shown.coordinator!.designation, objective: "Again.", scope: [a.scope], powers: { turns: {} }, minutes: 60 };
+  // One withdraws. The other then saves its form over what it was shown.
+  const withdrawn = w.coordination.withdraw(w.project, shown.version);
+  assert.deepEqual([withdrawn.why, withdrawn.authority?.revision, withdrawn.version], ["withdrawn", 1, 2]);
+  assert.equal(
+    code(() => w.coordination.grant(w.project, { ...form, expected: shown.version })),
+    "stale",
+  );
+  assert.deepEqual([w.coordination.view(w.project).stands, w.count("SELECT count(*) AS n FROM team_coordination")], [false, 1]);
+  // A withdrawal over a version that was withdrawn already is stale too: nothing is withdrawn twice.
+  assert.equal(
+    code(() => w.coordination.withdraw(w.project, shown.version)),
+    "stale",
+  );
+  // The owner reads it again and writes one on purpose.
+  const again = w.coordination.grant(w.project, { ...form, expected: w.coordination.view(w.project).version });
+  assert.deepEqual([again.stands, again.authority?.revision, again.version], [true, 2, 3]);
+});
+
+test("an act that is still being decided when the authority's time passes is undone whole, a named leader included", async () => {
+  const { w, a, b } = await three({ turns: {}, leaders: ALL.leaders });
+  w.grant([a.scope, b.scope], { turns: {}, leaders: ALL.leaders }, { minutes: 5 });
+  // The engine's time passes the authority's end while the act writes: after the debit of a move, and after a leader's grant.
+  w.db.function("time_passes", () => {
+    w.time.now += 10 * 60_000;
+    return 0;
+  });
+  w.db.exec("CREATE TEMP TRIGGER late_move AFTER UPDATE OF turn_limit ON main.team_runs BEGIN SELECT time_passes(); END");
+  const moved = await w.act("move-turns", { from: a.run.id, to: b.run.id, turns: 2, seen: { turns: w.runs.turnsRevision(w.project) } });
+  assert.equal(refusedAs(moved), "no-authority", JSON.stringify(moved));
+  assert.deepEqual(limits(w, a, b), [10, 10], "the debit was undone with the act");
+  assert.equal(w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project), 0);
+  w.db.exec("DROP TRIGGER late_move");
+  // A new authority, and the same for a leader named under it.
+  w.grant([a.scope, b.scope], { turns: {}, leaders: ALL.leaders }, { minutes: 5 });
+  const before = w.target(a.scope);
+  w.db.exec("CREATE TEMP TRIGGER late_leader AFTER INSERT ON main.work_designations BEGIN SELECT time_passes(); END");
+  const named = await w.act("name-leader", { workstream: a.scope, session: "beta:spare", seen: { epoch: before.epoch, ends: [before.designation] } });
+  assert.equal(refusedAs(named), "no-authority", JSON.stringify(named));
+  w.db.exec("DROP TRIGGER late_leader");
+  assert.deepEqual(w.target(a.scope), before, "the leader is who it was");
+  assert.equal(w.runs.run(a.run.id)!.leaderSession, "alpha:l1");
+  assert.equal(w.count("SELECT count(*) AS n FROM work_designations WHERE session = 'beta:spare'"), 0);
+});
+
+test("an authority that covers no workstream yet is still for one folder: what it creates and names later is refused elsewhere", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  await w.appoint();
+  w.grant([], { workstreams: {}, leaders: ALL.leaders });
+  assert.equal((w.db.prepare("SELECT identity FROM team_coordination WHERE project = ?").get(w.project) as { identity: string }).identity, "root-identity");
+  const created = await w.act("create-workstream", { name: "Search" });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  const search = created.workstream as string;
+  // The project's folder is another one now.
+  w.world.identity = "replacement";
+  assert.deepEqual([w.coordination.view(w.project).stands, w.coordination.view(w.project).why], [false, "folder-changed"]);
+  assert.equal(refusedAs(await w.act("create-workstream", { name: "Billing" })), "no-authority");
+  assert.equal(
+    refusedAs(await w.act("name-leader", { workstream: search, session: "beta:l4", seen: { epoch: w.target(search).epoch, ends: [] } })),
+    "no-authority",
+  );
+  assert.equal(w.count("SELECT count(*) AS n FROM workstreams WHERE name = 'Billing'"), 0);
+  assert.equal(w.target(search).session ?? null, null);
+  // Back in the folder it was written for, it stands again. Storage refuses an authority with no folder identity.
+  w.world.identity = "root-identity";
+  assert.equal(w.coordination.view(w.project).stands, true);
+  assert.throws(
+    () =>
+      w.db
+        .prepare(
+          `INSERT INTO team_coordination(project, revision, designation, objective, identity, scope, powers, written_at, until, acts_max)
+           SELECT project, revision + 1, designation, objective, '', scope, powers, written_at, until, acts_max FROM team_coordination`,
+        )
+        .run(),
+    /CHECK constraint failed/,
+  );
+  void a;
+});
+
+test("a dependency is only ever an edge between two runs: inside one run it is that run's plan, which the coordinator approves no edit of", async () => {
+  const { w, a } = await three({ dependencies: {} });
+  await w.propose("alpha:l1", a.run, a.scope, [planTask("parse"), planTask("store", { dependencies: ["parse"] })]);
+  w.plans.approve(w.waiting(a.run.id).id, 1);
+  const idOf = (key: string) => (w.db.prepare("SELECT task FROM team_run_tasks WHERE run = ? AND key = ?").get(a.run.id, key) as { task: string }).task;
+  const [parse, store] = [idOf("parse"), idOf("store")];
+  w.db.prepare("UPDATE work_offers SET state = 'withdrawn', reason = 'test', ended_at = ? WHERE state IN ('held', 'pending')").run(w.time.now);
+  const before = w.state.task(store)!;
+  assert.deepEqual(before.dependencies, [parse]);
+  const seen = () => ({ tasks: { [parse]: w.state.task(parse)!.revision, [store]: w.state.task(store)!.revision } });
+  // Removing the prerequisite the owner approved, and adding one the other way: both inside one run.
+  assert.equal(refusedAs(await w.act("dependency", { task: store, on: parse, change: "remove", seen: seen() })), "outside-authority");
+  assert.equal(refusedAs(await w.act("dependency", { task: parse, on: store, change: "add", seen: seen() })), "outside-authority");
+  assert.deepEqual(w.state.task(store), before, "the task is as the owner approved it");
+  assert.equal(w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project), 0);
+});
+
+test("a run is started only for a leader whose session is open now, and its donor keeps its turns otherwise", async () => {
+  const { w, a } = await three({ workstreams: {}, leaders: ALL.leaders, turns: {} });
+  const search = w.stream("Search");
+  w.grant([a.scope, search], { workstreams: {}, leaders: ALL.leaders, turns: {} });
+  const named = await w.act("name-leader", { workstream: search, session: "beta:l4", seen: { epoch: w.target(search).epoch, ends: [] } });
+  assert.equal(named.ok, true, JSON.stringify(named));
+  const start = () =>
+    w.act("start-run", {
+      workstream: search,
+      leader: w.target(search).designation,
+      goal: "Make search fast.",
+      from: a.run.id,
+      turns: 3,
+      seen: { turns: w.runs.turnsRevision(w.project), epoch: w.target(search).epoch },
+    });
+  const untouched = () => [limits(w, a), w.count("SELECT count(*) AS n FROM team_runs WHERE leader_scope = ?", search), w.runs.turnsAuthorized(w.project)];
+  const was = untouched();
+  // The leader's session closed after it was named.
+  w.world.closed.add("beta:l4");
+  assert.equal(refusedAs(await start()), "session-ineligible");
+  assert.deepEqual(untouched(), was);
+  // Open again, it leads the run, funded by exactly the turns named.
+  w.world.closed.delete("beta:l4");
+  const started = await start();
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.deepEqual([limits(w, a), w.runs.run(started.run as string)!.turnLimit, w.runs.turnsAuthorized(w.project)], [[7], 3, was[2]]);
+});
+
+test("who approved a workstream's plan is given no role for it afterwards, also when no run is open there", async () => {
+  const { w, a } = await three();
+  await w.propose("alpha:l1", a.run, a.scope);
+  const plan = w.waiting(a.run.id);
+  assert.equal((await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } })).ok, true);
+  // No run is open in Auth any more, so no run's own bar is asked.
+  w.runs.stop(a.run.id);
+  const before = w.target(a.scope);
+  await assert.rejects(
+    () => w.lead(a.scope, "alpha:coord"),
+    (error: Error) => error instanceof ClaimError && error.code === "apart",
+  );
+  assert.deepEqual(w.target(a.scope), before);
+  assert.equal(w.count("SELECT count(*) AS n FROM work_designations WHERE session = 'alpha:coord' AND scope = ?", a.scope), 0);
+  assert.throws(
+    () =>
+      w.db
+        .prepare(
+          `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+           SELECT 'by-hand', project, 'alpha:coord', integration, role, label, schema, actions, exclusive, 'ended', created_at, scope, scope_identity
+             FROM work_designations WHERE id = ?`,
+        )
+        .run(before.designation),
+    /takes no other part in that workstream/,
+  );
+});
+
+test("who has or had a role for a workstream can't approve its plan, also before any run of it was led", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const docs = w.stream("Docs");
+  await w.appoint();
+  // The owner made the coordinator the leader of Docs for a while, then somebody else. No run was open meanwhile.
+  await w.lead(docs, "alpha:coord");
+  await w.lead(docs, "beta:l3");
+  const run = w.begin(docs, 5);
+  w.grant([a.scope, docs], { plans: { claimsWithoutAsking: true } });
+  await w.propose("beta:l3", run, docs);
+  const plan = w.waiting(run.id);
+  assert.equal(((await w.reading()).plans as Array<Record<string, unknown>>).find((p) => p.plan === plan.id)?.mayDecide, false);
+  assert.equal(refusedAs(await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } })), "apart");
+  assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+});
+
 test("the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version", async (t) => {
   const { w, a, b } = await three({ turns: {} });
   w.coordination.withdraw(w.project, 1);
@@ -777,7 +953,7 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
   const browser = { cookie: pair.headers.get("set-cookie")!.split(";")[0]!, "x-workbench-bind": bind };
   const route = "/api/v1/working-state/coordination";
   const read = await send(`${route}?project=${encodeURIComponent(w.project)}`);
-  assert.deepEqual([read.status, read.body.stands, read.body.why, read.body.authority?.revision], [200, false, "withdrawn", 1]);
+  assert.deepEqual([read.status, read.body.stands, read.body.why, read.body.authority?.revision, read.body.version], [200, false, "withdrawn", 1, 2]);
   assert.equal((await send(route)).status, 400);
   const authority = {
     designation: read.body.coordinator.designation,
@@ -785,8 +961,11 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
     scope: [a.scope, b.scope],
     powers: { turns: {} },
     minutes: 30,
-    expected: 1,
+    expected: read.body.version,
   };
+  // The revision that was shown before its withdrawal is a version that no longer stands.
+  const early = await send(route, { action: "grant", project: w.project, authority: { ...authority, expected: 1 } });
+  assert.deepEqual([early.status, early.body.code, w.coordination.view(w.project).stands], [409, "stale", false]);
   // A browser page can't write one, whatever it sends. The desktop app can, once, over what it was shown.
   const refused = await send(route, { action: "grant", project: w.project, authority }, browser);
   assert.equal(refused.status, 403);
@@ -795,7 +974,7 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
   assert.deepEqual([granted.status, granted.body.result.stands, granted.body.result.authority.revision], [200, true, 2], JSON.stringify(granted.body));
   const again = await send(route, { action: "grant", project: w.project, authority });
   assert.deepEqual([again.status, again.body.code], [409, "stale"]);
-  assert.deepEqual([(await send(route, { action: "grant", project: w.project, authority: { ...authority, expected: 2, powers: {} } })).status], [400]);
+  assert.deepEqual([(await send(route, { action: "grant", project: w.project, authority: { ...authority, expected: 3, powers: {} } })).status], [400]);
   assert.equal((await send(route, { action: "anything", project: w.project })).status, 400);
   // A browser reads it, with a stand-in where a session is one it was never told of, and can take authority away.
   const seenInBrowser = await send(`${route}?project=${encodeURIComponent(w.project)}`, undefined, browser);
@@ -826,6 +1005,6 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
   assert.equal((await act({ action: "pause-project", project: w.project, runs: all })).status, 200);
   assert.ok(all.every((id) => w.runs.run(id)!.state === "paused"));
   assert.equal((await act({ action: "resume-project", project: w.project, runs: all })).status, 200);
-  const withdrawn = await send(route, { action: "withdraw", project: w.project, expected: 2 }, browser);
+  const withdrawn = await send(route, { action: "withdraw", project: w.project, expected: 3 }, browser);
   assert.deepEqual([withdrawn.status, w.coordination.view(w.project).why], [200, "withdrawn"], JSON.stringify(withdrawn.body));
 });

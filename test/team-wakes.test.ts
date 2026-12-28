@@ -3849,3 +3849,25 @@ test("an order exchanges places only among the workstreams it names, and every w
   r.order("CA");
   assert.equal(await r.take(8), "CABDCABD");
 });
+
+test("an order narrowed to one workstream and widened again ends no rotation early: each workstream still gets one slot in three", async () => {
+  // Checkpoint 2, finding 6: only the runs the order named decided when a rotation ended, so naming A alone ended it
+  // as soon as A was served, and A was served again before B and C had their slot (ABCABACABACA, 6 to 3 to 3).
+  const r = rotating();
+  let served = "";
+  for (let i = 0; i < 12; i++) {
+    r.order(i % 4 === 0 ? "A" : "ABC");
+    served += await r.slot();
+  }
+  assert.equal(served, "ABCABCABCABC");
+  assert.ok(r.s.count("SELECT revision AS n FROM team_priorities") >= 6, "the order really was edited");
+  // An order that names one workstream while another, unnamed one still waits unserved begins no rotation.
+  const one = rotating();
+  one.order("A");
+  assert.equal(await one.slot(), "A");
+  const began = one.rotation();
+  assert.equal(await one.take(2), "BC");
+  assert.equal(one.rotation(), began, "B and C waited unserved, so A being served ended nothing");
+  assert.equal(await one.take(3), "ABC");
+  assert.ok(one.rotation() > began);
+});

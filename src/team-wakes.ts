@@ -854,7 +854,8 @@ export class TeamWakes {
    * current rotation exchange places among themselves into that order. Nothing else moves: not a run already served
    * in this rotation, not a run the order doesn't name, not another project's run. So however often the order is
    * edited, no run gets a turn it hasn't earned: an edit never begins a rotation. The next one begins here, at the
-   * journal's position now, only when no named run both waits and is unserved. A run that waits and is held stays
+   * journal's position now, only when no run of the project both waits and is unserved, whether the order names it
+   * or not: which runs an order names decides places, never who is in the rotation. A run that waits and is held stays
    * unserved and keeps its place, and being served never refuses a run that could be admitted: the others go on in
    * turn. With no order recorded the list is returned as it came.
    */
@@ -871,14 +872,16 @@ export class TeamWakes {
     const out = [...queues];
     for (const order of orders) {
       const rank = new Map((JSON.parse(order.workstreams) as string[]).map((workstream, i) => [workstream, i]));
-      const named = out.flatMap((queue, at) => {
+      // Who is in a rotation doesn't depend on the order: every waiting run of the project is, named or not. So an
+      // order narrowed to one workstream and widened again can't end a rotation early and serve that one twice.
+      const waiting = out.flatMap((queue, at) => {
         const run = place.get(queue.run) as { project: string; leader_scope: string } | undefined;
-        const ranked = run?.project === order.project ? rank.get(run.leader_scope) : undefined;
-        return ranked === undefined ? [] : [{ at, queue, rank: ranked }];
+        return run?.project === order.project ? [{ at, queue, rank: rank.get(run.leader_scope) }] : [];
       });
+      const named = waiting.filter((n): n is { at: number; queue: Q; rank: number } => n.rank !== undefined);
       if (!named.length) continue;
       let from = Number(order.rotation_from);
-      if (named.every((n) => n.queue.last > from)) {
+      if (waiting.every((n) => n.queue.last > from)) {
         from = Number(this.db.prepare("SELECT coalesce(max(rowid), 0) AS position FROM agent_messages").get()?.position ?? 0);
         this.db.prepare("UPDATE team_priorities SET rotation_from = ? WHERE project = ? AND rotation_from < ?").run(from, order.project, from);
       }

@@ -34,7 +34,7 @@ One record per project and revision, `team_coordination`, written only by the ow
 
 - **For whom**: the coordinator's designation, by id.
 - **Objective**: the owner's words.
-- **Scope**: the workstreams it covers, each by id with the project's folder identity as verified at the decision. A workstream the owner creates later is outside until a new revision lists it. The only future scope is a workstream the coordinator itself creates under this revision, and only where the `workstreams` power is granted.
+- **Scope**: the workstreams it covers, each by id, and the project's folder identity as verified at the decision. The identity is recorded for every authority, also one that covers no workstream yet, so what the coordinator creates or names later is in that folder or refused. A workstream the owner creates later is outside until a new revision lists it. The only future scope is a workstream the coordinator itself creates under this revision, and only where the `workstreams` power is granted.
 - **Powers**, each granted by name with its own terms:
   - `workstreams`: create a workstream.
   - `leaders`: name a leader. Its terms: the role (the Team leader role, with the actions it had when the owner decided), the sessions it may name (at most 12), and whether a replacement may end the open offers and undecided reviews of the leader it replaces. Without that last term a leader with open offers or reviews is replaced only by the owner.
@@ -44,7 +44,9 @@ One record per project and revision, `team_coordination`, written only by the ow
   - `dependencies`: add or remove a dependency between tasks of two runs in scope.
 - **Until** (five minutes to a day, as for a run's policy) and a **cap on acts**.
 
-It stands while it is the newest revision, not withdrawn, its time not passed, its designation live, Team on, the project running its workstreams independently (ADR 0009) and nothing paused for every project. Each change is a new revision. Storage keeps every revision and refuses an act that is not written under the one that stands at the act's own time.
+It stands while it is the newest revision, not withdrawn, its time not passed, its designation live, Team on, the project running its workstreams independently (ADR 0009) and nothing paused for every project. Each change is a new revision. Storage keeps every revision and refuses an act that is not written under the one that stands at the act's own time. That time is read last, when the act's record is written: an authority that ended, was withdrawn or was replaced while the act was being decided refuses it there, and everything the act wrote is undone with it, a leader's grant included.
+
+The owner's own writes name a **version**: 0 before the first authority, then one step for each write and for each end of the newest revision (a withdrawal, or the coordinator's removal). A form opened before a withdrawal is stale after it, so it can't put the authority back. A fresh form can.
 
 ### One tool, exact readings
 
@@ -60,7 +62,7 @@ An act that has several consequences needs the power for each one.
 | --- | --- | --- |
 | Create a workstream | `workstreams` | The name is taken. The project's workstream limit is reached |
 | Name or replace the leader of a workstream in scope | `leaders` | Below, "Naming a leader" |
-| Start a run in a workstream in scope that has none: a leader, a goal, and turns taken from a named run | `workstreams`, `leaders` and `turns`, all three | Any one is missing. Any refusal of naming a leader or of moving turns. No giving run or amount is named: a run is never funded by default |
+| Start a run in a workstream in scope that has none: a leader, a goal, and turns taken from a named run | `workstreams`, `leaders` and `turns`, all three | Any one is missing. Any refusal of naming a leader or of moving turns. The leader's session isn't open in the project now: it is asked before the write, and the write starts the run only under the exact designation that was asked about. No giving run or amount is named: a run is never funded by default |
 | Move unused turns from one run in scope to another | `turns` | Below, "Turns" |
 | Approve the waiting plan of a run in scope, exactly the revision named | `plans` | The run is led for the whole project, not one workstream. The coordinator has or had a part in that workstream. The plan names it. The run is paused or ended. The plan's own conflicts |
 | Set the order of the workstreams in scope | `priority` | A workstream named isn't active or isn't in scope. The order's revision differs from what the caller read |
@@ -109,13 +111,13 @@ A coordinator that approved a workstream's plan is written down for that workstr
 - a reviewer of them;
 - the session an offer for them is made to.
 
-A task that names nobody is never offered to it or claimed by it. Before approving, the engine refuses a coordinator that leads or led a run of the workstream, is or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there. Both orders are closed: who took part can't approve, and who approved can't take part. The same record is what arbitration reads when it is built.
+A task that names nobody is never offered to it or claimed by it. Before approving, the engine refuses a coordinator that has or had a role for the workstream, leads or led a run of it, is or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there. Both orders are closed: who took part can't approve, and who approved can't take part. Who approved is given no role for the workstream afterwards either, whether or not a run is open there: storage refuses the designation itself. The same record is what arbitration reads when it is built.
 
 ### Priority
 
 A preference of order, never of share. Changing the order never gives a run a turn it hasn't earned, however often it is changed.
 
-- **A rotation.** `team_priorities` holds, per project, the order, its revision and where the current rotation began in the admission journal. A run in scope is *served* once it was admitted since then. The rotation ends, and the next begins at the journal's position then, only when no run in scope both waits and is unserved. Editing the order never begins a rotation.
+- **A rotation.** `team_priorities` holds, per project, the order, its revision and where the current rotation began in the admission journal. A run is *served* once it was admitted since then. The rotation ends, and the next begins at the journal's position then, only when no run of the project both waits and is unserved, whether the order names it or not: the order decides places, never who is in a rotation. So an order narrowed to one workstream and widened again ends nothing early. Editing the order never begins a rotation.
 - **What the order moves.** The wake-up pass makes its list as today: one queue a run, the run admitted longest ago first, rotating on each admission. Then the runs in scope that wait and are unserved exchange places among themselves into the coordinator's order. Nothing else moves: not a run already served in this rotation, not a run outside the scope, not another project's run.
 - **So service earned is kept.** With one free slot and A, B and C waiting, the order A, B, C admits A. Changing it to A, C, B before the next admission moves only C and B: A is served and stays behind both. Each run that waits and can be admitted is admitted once in a rotation, whatever the edits. A new order reaches a served run at the next rotation.
 - **The guarantee is per rotation.** Across a boundary a changed order can admit the run served last first in the next rotation: after A, B, C, the order C, B, A admits C twice in a row. C still has one admission in each rotation, and so have A and B. That buys no share.

@@ -31,7 +31,10 @@ export function teamCoordinationSchema(db: Db) {
       designation TEXT NOT NULL REFERENCES work_designations(id),
       -- The owner's words.
       objective TEXT NOT NULL CHECK (length(objective) BETWEEN 1 AND 2000),
-      -- The workstreams it covers, each with the folder identity verified at the decision: [{workstream, identity}].
+      -- The project's folder identity verified at the decision. It is kept for every authority, also one that covers
+      -- no workstream yet: what the coordinator creates or names later is in that folder or refused.
+      identity TEXT NOT NULL CHECK (length(identity) > 0),
+      -- The workstreams it covers: [{workstream}].
       scope TEXT NOT NULL CHECK (json_type(scope) = 'array'),
       -- Each power granted by name, with its own terms. What isn't written isn't allowed.
       powers TEXT NOT NULL CHECK (json_type(powers) = 'object'),
@@ -51,12 +54,11 @@ export function teamCoordinationSchema(db: Db) {
         -- Only workstreams of this project that are active.
         OR EXISTS (
           SELECT 1 FROM json_each(NEW.scope) s WHERE json_type(s.value) IS NOT 'object'
-             OR NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = json_extract(s.value, '$.workstream') AND w.project = NEW.project AND w.state = 'active')
-             OR coalesce(json_extract(s.value, '$.identity'), '') = '')
+             OR NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = json_extract(s.value, '$.workstream') AND w.project = NEW.project AND w.state = 'active'))
       BEGIN SELECT RAISE(ABORT, 'An authority is the next revision, for the project''s live coordinator, over its active workstreams.'); END;
     CREATE TRIGGER team_coordination_fixed BEFORE UPDATE ON team_coordination
       WHEN OLD.withdrawn_at IS NOT NULL OR NEW.withdrawn_at IS NULL OR NEW.project IS NOT OLD.project OR NEW.revision IS NOT OLD.revision
-        OR NEW.designation IS NOT OLD.designation OR NEW.objective IS NOT OLD.objective OR NEW.scope IS NOT OLD.scope
+        OR NEW.designation IS NOT OLD.designation OR NEW.objective IS NOT OLD.objective OR NEW.identity IS NOT OLD.identity OR NEW.scope IS NOT OLD.scope
         OR NEW.powers IS NOT OLD.powers OR NEW.written_at IS NOT OLD.written_at OR NEW.until IS NOT OLD.until OR NEW.acts_max IS NOT OLD.acts_max
       BEGIN SELECT RAISE(ABORT, 'An authority''s revision is only withdrawn, once.'); END;
     CREATE TRIGGER team_coordination_kept BEFORE DELETE ON team_coordination
@@ -112,10 +114,11 @@ export function teamCoordinationSchema(db: Db) {
       BEGIN SELECT RAISE(ABORT, 'An approval is kept as it was recorded.'); END;
     CREATE TRIGGER team_coordination_approvals_kept BEFORE DELETE ON team_coordination_approvals
       BEGIN SELECT RAISE(ABORT, 'An approval is kept as it was recorded.'); END;
-    -- Who took part can't approve: a session that leads or led a run of the workstream, is or was named on its
-    -- tasks, holds or held a claim or a review there, or has an offer waiting there.
+    -- Who took part can't approve: a session that has or had a role for the workstream, leads or led a run of it, is
+    -- or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there.
     CREATE TRIGGER team_coordination_approvals_apart BEFORE INSERT ON team_coordination_approvals
-      WHEN EXISTS (
+      WHEN EXISTS (SELECT 1 FROM work_designations d WHERE d.project = NEW.project AND d.scope = NEW.workstream AND d.session = NEW.session)
+        OR EXISTS (
           SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
            WHERE r.leader_scope = NEW.workstream AND r.project = NEW.project AND d.session = NEW.session)
         OR EXISTS (
@@ -133,7 +136,12 @@ export function teamCoordinationSchema(db: Db) {
           SELECT 1 FROM (${TASKS_OF("NEW.workstream", "NEW.project")}) t JOIN work_offers o ON o.task = t.task
            WHERE o.session = NEW.session AND o.state IN ('held', 'pending'))
       BEGIN SELECT RAISE(ABORT, '${APART}'); END;
-    -- Who approved can't take part: not as the leader of a run of the workstream.
+    -- Who approved can't take part: not with a role for the workstream, whether or not a run is open there.
+    CREATE TRIGGER team_coordination_apart_role BEFORE INSERT ON work_designations
+      WHEN NEW.scope <> '' AND EXISTS (
+        SELECT 1 FROM team_coordination_approvals a WHERE a.project = NEW.project AND a.workstream = NEW.scope AND a.session = NEW.session)
+      BEGIN SELECT RAISE(ABORT, '${APART}'); END;
+    -- Not as the leader of a run of the workstream.
     CREATE TRIGGER team_coordination_apart_run BEFORE INSERT ON team_runs
       WHEN EXISTS (
         SELECT 1 FROM team_coordination_approvals a JOIN work_designations d ON d.session = a.session

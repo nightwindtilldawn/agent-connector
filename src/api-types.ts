@@ -2406,6 +2406,11 @@ export interface CoordinationView {
   coordinator: { designation: string; session: string; label: string; directs: boolean } | null;
   /** The newest revision, standing or not, or null when none was ever written. */
   authority: CoordinationAuthority | null;
+  /**
+   * What the owner's own write or withdrawal names as `expected`: 0 before the first authority, then one step for
+   * each write and for each end of the newest revision. A form opened before a withdrawal is stale after it.
+   */
+  version: number;
   /** Whether it allows anything at this moment, and if not, the first reason why. */
   stands: boolean;
   why: CoordinationStop | null;

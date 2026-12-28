@@ -1729,6 +1729,30 @@ export class WorkClaims {
   }
 
   /**
+   * Whether a session is open in a folder of this project now, as a designation reads it: asked of its integration's
+   * listing, which can't be asked inside a transaction. "unknown" is not a verdict on the session. A plain read.
+   */
+  async openIn(session: string, project: string): Promise<"open" | "closed" | "unknown"> {
+    const named = SESSION_KEY.exec(session);
+    if (!named) return "closed";
+    const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "routing" };
+    const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, principal.agent) : { unavailable: true };
+    if (listed === null) return "closed";
+    if ("unavailable" in listed) return "unknown";
+    return this.deps.projectOf(listed.workspace) === project ? "open" : "closed";
+  }
+
+  /**
+   * The same without waiting, for a write to read last, where the session's own source can say (SessionSource.openNow).
+   * undefined: that source can't say without waiting, and the caller goes by what `openIn` answered before the write.
+   */
+  openNowIn(session: string, project: string): boolean | undefined {
+    const now = this.deps.openNow?.(session);
+    if (now === undefined) return undefined;
+    return now !== false && this.deps.projectOf(now.workspace) === project;
+  }
+
+  /**
    * A workstream's leader named under the project coordinator's authority (src/team-coordination.ts): the owner's own
    * scoped grant, by the same preview (`scopePreview`), decided in the write. A session list alone authorizes
    * nothing, so the write refuses unless the project's folder is the one the authority recorded, the designations the

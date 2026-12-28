@@ -96,6 +96,7 @@ interface AuthorityRow {
   revision: number;
   designation: string;
   objective: string;
+  identity: string;
   scope: string;
   powers: string;
   written_at: number;
@@ -175,7 +176,7 @@ interface Standing {
 }
 
 export interface CoordinationDeps {
-  claims: Pick<WorkClaims, "directs" | "grantUnder" | "grantedAnywhere" | "teamAnywhere" | "settings">;
+  claims: Pick<WorkClaims, "directs" | "grantUnder" | "grantedAnywhere" | "teamAnywhere" | "settings" | "openIn" | "openNowIn">;
   runs: Pick<TeamRuns, "start" | "moveTurns" | "setLimit" | "approveTask" | "turnsRevision" | "turnsAuthorized" | "pausedAll">;
   plans: Pick<TeamPlans, "approve">;
   state: Pick<WorkingState, "task" | "updateWithin">;
@@ -287,6 +288,13 @@ const escalationOf = (r: EscalationRow): CoordinationEscalation => ({
   decidedAt: r.decided_at === null ? null : Number(r.decided_at),
 });
 
+/**
+ * The version of what the owner decided about a project's authority, for the owner's own writes: 0 before the first,
+ * and one step for each write and for each end of the newest revision (the owner's withdrawal, or the coordinator's
+ * removal). A revision ends at most once, so the newest row alone says it.
+ */
+const versionOf = (row: AuthorityRow | undefined): number => (row ? 2 * Number(row.revision) - (row.withdrawn_at === null ? 1 : 0) : 0);
+
 export class TeamCoordination {
   private readonly db: Db;
   private readonly deps: CoordinationDeps;
@@ -303,9 +311,10 @@ export class TeamCoordination {
   // ---- the owner's decisions ----
 
   /**
-   * The owner writes an authority: the next revision, in place of the one before. `expected` is the revision the
-   * owner was shown (0 when none was), so two windows can't both write over what the other decided. It is for the
-   * project's live coordinator that may direct, over active workstreams of the project, whose folder is verified now.
+   * The owner writes an authority: the next revision, in place of the one before. `expected` is the version the owner
+   * was shown (`CoordinationView.version`, 0 when nothing was written), so two windows can't both write over what
+   * the other decided, and a form opened before a withdrawal doesn't put the authority back. It is for the project's
+   * live coordinator that may direct, over active workstreams of the project, whose folder is verified now.
    */
   grant(project: unknown, input: unknown): CoordinationView {
     if (typeof project !== "string" || !project) throw invalid("A project is required.");
@@ -332,7 +341,8 @@ export class TeamCoordination {
         throw new ClaimError("team-off", "Team is off in this project. Turn it on first. Nothing changed.");
       if (executionMode(this.db, project) !== "workstreams")
         throw new ClaimError("single-run", "This project doesn't run its workstreams independently, so there is nothing to coordinate. Nothing changed.");
-      if (expected !== (this.newest(project)?.revision ?? 0))
+      const before = this.newest(project);
+      if (expected !== versionOf(before))
         throw new ClaimError("stale", "The coordinator's authority changed since you opened this. Nothing changed. Review it again.");
       const identity = this.deps.identity(project);
       if (!identity)
@@ -344,18 +354,19 @@ export class TeamCoordination {
         if (!this.db.prepare("SELECT 1 FROM workstreams WHERE id = ? AND project = ? AND state = 'active'").get(id, project))
           throw invalid("Each workstream in scope is an active workstream of this project.");
       const powers = powersOf(input.powers, d.session);
-      const revision = expected + 1;
+      const revision = Number(before?.revision ?? 0) + 1;
       this.db
         .prepare(
-          `INSERT INTO team_coordination(project, revision, designation, objective, scope, powers, written_at, until, acts_max)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO team_coordination(project, revision, designation, objective, identity, scope, powers, written_at, until, acts_max)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           project,
           revision,
           d.id,
           objective,
-          JSON.stringify(workstreams.map((workstream) => ({ workstream, identity }))),
+          identity,
+          JSON.stringify(workstreams.map((workstream) => ({ workstream }))),
           JSON.stringify(powers),
           at,
           at + (minutes as number) * 60_000,
@@ -366,18 +377,19 @@ export class TeamCoordination {
     });
   }
 
-  /** The owner withdraws the authority that is the newest. Withdrawn is final: nothing it allowed is undone. */
+  /**
+   * The owner withdraws the authority that is the newest, as the version the owner was shown. Withdrawn is final:
+   * nothing it allowed is undone. It is a version of its own, so a form opened before it is stale after it.
+   */
   withdraw(project: unknown, expected: unknown): CoordinationView {
     if (typeof project !== "string" || !project) throw invalid("A project is required.");
     const shown = whole(expected, "expected");
     return this.write((at) => {
       const row = this.newest(project);
-      if (!row || row.revision !== shown)
+      if (!row || row.withdrawn_at !== null || versionOf(row) !== shown)
         throw new ClaimError("stale", "The coordinator's authority changed since you opened this. Nothing changed. Review it again.");
-      if (row.withdrawn_at === null) {
-        this.db.prepare("UPDATE team_coordination SET withdrawn_at = ? WHERE project = ? AND revision = ?").run(at, project, row.revision);
-        this.audit.record({ kind: "user" }, "team-coordination-withdraw", project, `revision ${row.revision}`, null, at);
-      }
+      this.db.prepare("UPDATE team_coordination SET withdrawn_at = ? WHERE project = ? AND revision = ?").run(at, project, row.revision);
+      this.audit.record({ kind: "user" }, "team-coordination-withdraw", project, `revision ${row.revision}`, null, at);
       return this.view(project, at);
     });
   }
@@ -433,6 +445,7 @@ export class TeamCoordination {
         ? { designation: coordinator.id, session: coordinator.session, label: coordinator.label, directs: !!grantedActions(coordinator)?.includes("direct") }
         : null,
       authority: row ? this.authorityOf(row) : null,
+      version: versionOf(row),
       stands: why === null,
       why,
       actsUsed: acts,
@@ -469,13 +482,16 @@ export class TeamCoordination {
       if (args.act === undefined) return this.reading(caller);
       const asked = this.asked(args);
       if (asked.kind === "name-leader") return await this.nameLeader(caller, asked);
+      // Whether the leader's session is open is asked of its integration, which can't be asked inside a write: it is
+      // asked first, and the write decides everything else from the ledger as it is after that wait.
+      const leaderOpen = asked.kind === "start-run" ? await this.leaderOpen(caller, asked) : null;
       return this.write((at) => {
         const s = this.admit(caller, asked, at);
         switch (asked.kind) {
           case "create-workstream":
             return this.createWorkstream(s, asked);
           case "start-run":
-            return this.startRun(s, asked);
+            return this.startRun(s, asked, leaderOpen);
           case "move-turns":
             return this.moveTurns(s, asked);
           case "approve-plan":
@@ -593,6 +609,19 @@ export class TeamCoordination {
     return r;
   }
 
+  /**
+   * The time of an act's own record, read last: everything the act wrote came before it, and the authority is read
+   * again as it stands then. One that ended, was withdrawn or was replaced while the act was decided refuses it here,
+   * so the whole transaction is undone. Storage checks the same time (team_coordination_acts_live).
+   */
+  private final(s: Standing): number {
+    const at = Math.max(s.at, this.clock());
+    const row = this.newest(s.row.project);
+    const why = !row || row.revision !== s.row.revision || row.designation !== s.who.designation ? "none" : this.stop(row, at);
+    if (why !== null) throw new ClaimError(why === "acts-used" ? "acts-used" : "no-authority", WHY[why]);
+    return at;
+  }
+
   /** Writes the act, under the revision that stands: storage refuses it otherwise, and past the cap. */
   private record(
     s: Standing,
@@ -600,6 +629,7 @@ export class TeamCoordination {
     detail: Record<string, unknown>,
     workstream: string | null = null,
   ): Extract<AgentOutcome, { ok: true }> & { act: number } {
+    const at = this.final(s);
     const { lastInsertRowid } = this.db
       .prepare(
         `INSERT INTO team_coordination_acts(project, revision, request, request_hash, kind, session, designation, workstream, detail, reason, at)
@@ -616,9 +646,9 @@ export class TeamCoordination {
         workstream,
         JSON.stringify(detail),
         asked.reason,
-        s.at,
+        at,
       );
-    this.audit.record({ kind: "system", component: COORDINATION }, `team-coordination-${asked.kind}`, s.row.project, `revision ${s.row.revision}`, null, s.at);
+    this.audit.record({ kind: "system", component: COORDINATION }, `team-coordination-${asked.kind}`, s.row.project, `revision ${s.row.revision}`, null, at);
     return {
       ok: true,
       act: Number(lastInsertRowid),
@@ -709,16 +739,28 @@ export class TeamCoordination {
   /** The project's folder as verified now: the one the authority recorded, or a refusal. */
   private folder(s: Standing): string {
     const now = this.deps.identity(s.row.project);
-    const written = (JSON.parse(s.row.scope) as Array<{ identity: string }>)[0]?.identity ?? null;
-    if (!now || (written !== null && now !== written)) throw new ClaimError("scope-unavailable", WHY["folder-changed"]);
+    if (!now || now !== s.row.identity) throw new ClaimError("scope-unavailable", WHY["folder-changed"]);
     return now;
+  }
+
+  /**
+   * Before a run is started: whether the session of the leader's designation is open in this project, asked for the
+   * coordinator only. The write that follows checks that the designation it starts under is the one asked about.
+   */
+  private async leaderOpen(caller: AgentCaller, asked: Asked) {
+    const who = this.deps.claims.directs(caller);
+    if (!who || typeof asked.args.leader !== "string") return null;
+    const leader = this.db
+      .prepare("SELECT id, session FROM work_designations WHERE id = ? AND project = ? AND state = 'live' AND scope <> ''")
+      .get(asked.args.leader, who.project) as { id: string; session: string } | undefined;
+    return leader ? { designation: leader.id, session: leader.session, open: await this.deps.claims.openIn(leader.session, who.project) } : null;
   }
 
   /**
    * Starts a run in a workstream in scope that has none, under the leader the workstream has, funded by a move from
    * a named run in the same transaction: three consequences, so three powers. A run is never funded by default.
    */
-  private startRun(s: Standing, asked: Asked): AgentOutcome {
+  private startRun(s: Standing, asked: Asked, looked: { designation: string; session: string; open: "open" | "closed" | "unknown" } | null): AgentOutcome {
     this.needs(s, "workstreams", "leaders", "turns");
     const workstream = this.inScope(s, asked.args.workstream);
     this.folder(s);
@@ -727,6 +769,14 @@ export class TeamCoordination {
       .get(ident(asked.args.leader, "the leader's designation"), s.row.project, workstream) as { id: string; session: string } | undefined;
     if (!leader) throw new ClaimError("run-leader", "Name the designation that leads this workstream now. Nothing changed.");
     this.leaderTerms(s, workstream, leader.session, null);
+    // The session that was asked about is this exact designation's, and it is read once more here where its source
+    // can say without waiting: a leader whose session closed gets no run, and its donor keeps its turns.
+    const now = this.deps.claims.openNowIn(leader.session, s.row.project);
+    const open = looked?.designation === leader.id && looked.session === leader.session ? looked.open : "unknown";
+    if (open === "closed" || now === false)
+      throw new ClaimError("session-ineligible", `That leader's session isn't open in this project now, so it can't lead a run. ${ESCALATE}`);
+    if (open === "unknown" && now !== true)
+      throw new ClaimError("session-unknown", "Agent Connector couldn't check the leader's session now. Nothing changed. Try again.");
     if (asked.args.from === undefined || asked.args.turns === undefined)
       throw invalid("Name the run that gives the turns and how many: a run is never funded by default.");
     const from = this.runInScope(s, asked.args.from, "the run that gives the turns");
@@ -778,8 +828,11 @@ export class TeamCoordination {
         const scope = this.db.prepare("SELECT leader_scope FROM team_runs WHERE id = ?").get(run.id)!.leader_scope as string;
         const recorded = this.record(s, asked, { run: run.id, plan, revision: asked.seen.plan, workstream: scope, placed: workstream, tasks });
         this.db
-          .prepare("INSERT INTO team_coordination_approvals(project, workstream, session, run, plan, act, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .run(s.row.project, scope, s.who.session, run.id, plan, recorded.act, s.at);
+          .prepare(
+            `INSERT INTO team_coordination_approvals(project, workstream, session, run, plan, act, at)
+             SELECT ?, ?, ?, ?, ?, seq, at FROM team_coordination_acts WHERE seq = ?`,
+          )
+          .run(s.row.project, scope, s.who.session, run.id, plan, recorded.act);
         answer = recorded;
       },
     });
@@ -799,12 +852,13 @@ export class TeamCoordination {
     return null;
   }
 
-  /** Whether a session leads or led a run of the workstream, is or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there. */
+  /** Whether a session has or had a role for the workstream, leads or led a run of it, is or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there. */
   private tookPart(project: string, workstream: string, session: string): boolean {
     const tasks = "SELECT t.task, t.agent, t.reviewer FROM team_run_tasks t JOIN team_runs r ON r.id = t.run WHERE r.leader_scope = ?1 AND r.project = ?2";
     return !!this.db
       .prepare(
-        `SELECT 1 WHERE EXISTS (
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM work_designations d WHERE d.scope = ?1 AND d.project = ?2 AND d.session = ?3)
+          OR EXISTS (
             SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader WHERE r.leader_scope = ?1 AND r.project = ?2 AND d.session = ?3)
           OR EXISTS (
             SELECT 1 FROM team_run_events e JOIN team_runs r ON r.id = e.run
@@ -892,6 +946,14 @@ export class TeamCoordination {
     };
     const current = read(task);
     read(on);
+    // Only an edge between two runs: what a task needs inside its own run is that run's plan, which this authority
+    // approves no edit of.
+    const runOf = this.db.prepare("SELECT run FROM team_run_tasks WHERE task = ?");
+    if (runOf.get(task)?.run === runOf.get(on)?.run)
+      throw new ClaimError(
+        "outside-authority",
+        `Both tasks are in one run. A dependency inside a run is part of its plan, which the owner approves. ${ESCALATE}`,
+      );
     const has = current.dependencies.includes(on);
     if (has === (change === "add"))
       throw new ClaimError(
@@ -926,6 +988,7 @@ export class TeamCoordination {
     if (open >= COORDINATION_LIMITS.escalations)
       throw new ClaimError("limit", `${COORDINATION_LIMITS.escalations} escalations wait for the owner already. Nothing changed. Wait for a decision.`);
     const id = randomUUID();
+    const at = this.final(s);
     this.db
       .prepare(
         `INSERT INTO team_escalations(id, project, revision, request, request_hash, session, designation, kind, run, seen_limit, asked_limit, words, state, created_at)
@@ -944,9 +1007,9 @@ export class TeamCoordination {
         turns?.seen ?? null,
         turns?.asked ?? null,
         words,
-        s.at,
+        at,
       );
-    this.audit.record({ kind: "system", component: COORDINATION }, "team-coordination-escalate", s.row.project, turns ? "turns" : "decision", null, s.at);
+    this.audit.record({ kind: "system", component: COORDINATION }, "team-coordination-escalate", s.row.project, turns ? "turns" : "decision", null, at);
     return { ok: true, escalation: id, state: "open" };
   }
 
@@ -1073,8 +1136,7 @@ export class TeamCoordination {
     if (settings.mode === "off" || settings.team === "off") return "team-off";
     if (executionMode(this.db, row.project) !== "workstreams") return "single-run";
     if (this.deps.runs.pausedAll().paused) return "paused";
-    const written = (JSON.parse(row.scope) as Array<{ identity: string }>)[0]?.identity;
-    if (written !== undefined && this.deps.identity(row.project) !== written) return "folder-changed";
+    if (this.deps.identity(row.project) !== row.identity) return "folder-changed";
     if (this.actsUnder(row.project, row.revision) >= Number(row.acts_max)) return "acts-used";
     return null;
   }
@@ -1105,14 +1167,16 @@ export class TeamCoordination {
 
   // ---- inside a write transaction ----
 
-  /** One immediate transaction. Every path it reuses joins it, so all of an act is written or none of it. */
+  /**
+   * One immediate transaction. Every path it reuses joins it, so all of an act is written or none of it. Its time is
+   * read once the write is held, never while waiting for it.
+   */
   private write<T>(fn: (at: number) => T): T {
     askFirst(this.db);
-    const at = this.clock();
     let out: T;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      out = fn(at);
+      out = fn(this.clock());
       this.db.exec("COMMIT");
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");

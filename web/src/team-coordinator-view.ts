@@ -217,7 +217,7 @@ export function authorityWrite(
         powers,
         minutes: hours * 60,
         actsMax: acts,
-        expected: view.authority?.revision ?? 0,
+        expected: view.version,
       },
     },
   };

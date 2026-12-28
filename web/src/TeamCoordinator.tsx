@@ -22,7 +22,8 @@ import {
   type TurnRun,
 } from "./team-coordinator-view.ts";
 import { clock, sessionName, sessionOf, streamName } from "./team-view.ts";
-import { confirmSends, PressButton, pressSends, Said, type Shared } from "./TeamParts.tsx";
+import { MOVED } from "./team-pick.ts";
+import { confirmSends, PressButton, pressSends, Said, type Shared, usePick } from "./TeamParts.tsx";
 import {
   Actions,
   Badge,
@@ -146,13 +147,7 @@ export function CoordinatorWho({ openSession, ...shared }: Shared & { openSessio
             </div>
             <p className="team-meta">{status.text}</p>
             <Actions peers={!!openSession}>
-              <PressButton
-                ref={manage}
-                size="sm"
-                icon={<GearIcon />}
-                subject={`${who.designation}:${view.authority?.revision ?? 0}`}
-                onPress={() => setSheet("authority")}
-              >
+              <PressButton ref={manage} size="sm" icon={<GearIcon />} subject={`${who.designation}:${view.version}`} onPress={() => setSheet("authority")}>
                 Manage authority
               </PressButton>
               {openSession && (
@@ -331,10 +326,10 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
   const view = data.coordination;
   const who = view?.coordinator ?? null;
   // A form opened over one revision is never saved over another: the engine refuses it, and the form says so first.
-  const [opened] = useState(view?.authority?.revision ?? 0);
+  const [opened] = useState(view?.version ?? 0);
   const [edited, edit] = useState<AuthorityDraft>();
   if (!view || !who) return null;
-  const moved = (view.authority?.revision ?? 0) !== opened;
+  const moved = view.version !== opened;
   const form = edited ?? authorityDraft(view);
   const change = (part: Partial<AuthorityDraft>) => edit({ ...form, ...part });
   const tick = <K extends "scope" | "powers" | "leaders">(list: K, value: AuthorityDraft[K][number], on: boolean) =>
@@ -477,7 +472,7 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
             disabled={state.disabled}
             {...confirmSends(shared, APPOINTMENT, {
               to: "coordination",
-              change: { action: "withdraw", project: data.project, expected: view.authority.revision },
+              change: { action: "withdraw", project: data.project, expected: view.version },
             })}
           />
         )}
@@ -501,7 +496,10 @@ function MoveTurnsDialog({ runs, revision, authorized, close, opener, ...shared 
   const richest = [...runs].sort((a, b) => spare(b) - spare(a))[0];
   const [from, setFrom] = useState(richest?.id ?? "");
   const [to, setTo] = useState(runs.find((r) => r.id !== richest?.id)?.id ?? "");
-  const [typed, type] = useState("");
+  // The amount is typed over the limits as they were shown: when any of the project's limits changed since, it is
+  // dropped and said to be, so a move is never sent with a version of the turns the owner didn't type it over.
+  const amount = usePick(`move:${revision}`, "", null);
+  const typed = amount.value;
   const said = moveSaid(runs, from, to, typed);
   const state = control("move-turns");
   const option = (r: TurnRun) => (
@@ -554,7 +552,8 @@ function MoveTurnsDialog({ runs, revision, authorized, close, opener, ...shared 
         min={1}
         max={Math.max(1, spare(runs.find((r) => r.id === from) ?? runs[0]))}
         value={typed}
-        onChange={(e) => type(e.target.value)}
+        help={amount.dropped ? MOVED : undefined}
+        onChange={(e) => amount.choose(e.target.value)}
       />
       <p className="team-limit-says" role="status">
         {"text" in said ? said.text : typed ? said.error : ""}

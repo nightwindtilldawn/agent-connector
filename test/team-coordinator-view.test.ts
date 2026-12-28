@@ -24,6 +24,8 @@ import {
   POWERS,
   spare,
 } from "../web/src/team-coordinator-view.ts";
+import { type Held, heldNow, pickOf } from "../web/src/team-pick.ts";
+import { limitReviewed } from "../web/src/turn-limit.ts";
 import { coordinationWorld, ROLE } from "./team-coordination-world.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-coordinator-view-"));
@@ -221,4 +223,29 @@ test("a move of turns is offered only within what the giving run can spare, as t
   assert.throws(() => w.runs.moveTurns({ project: w.project, from: a.run.id, to: b.run.id, amount: 7, revision }));
   const moved = w.runs.moveTurns({ project: w.project, from: a.run.id, to: b.run.id, amount: 6, revision });
   assert.deepEqual([moved.from.turnLimit, moved.to.turnLimit], [4, 16]);
+});
+
+test("a limit typed over one version of the project's turns is dropped when another run's limit changes, never sent with the newer version", async () => {
+  // Checkpoint 2, finding 8. A and B at 10. The owner types 15 for A. Another window raises B to 15 meanwhile. The
+  // draft was kept and sent with the newer version, so A's edit was taken over a total the owner never reviewed.
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const b = await w.workstream("Mobile", "alpha:l2", 10);
+  const shown = () => ({ run: w.runs.run(a.run.id)!, revision: w.runs.turnsRevision(w.project) });
+  const opened = shown();
+  const typed: Held = { about: limitReviewed(opened.run, opened.revision), value: "15", dropped: null };
+  assert.deepEqual(pickOf(heldNow(typed, limitReviewed(opened.run, opened.revision), "10", null), "10"), { value: "15", dropped: null });
+  w.runs.setLimit(b.run.id, 15, { limit: 10, revision: opened.revision });
+  const now = shown();
+  assert.equal(now.revision, opened.revision + 1);
+  assert.equal(now.run.turnLimit, 10, "A's own limit is as it was: only the project's version moved");
+  // The page as it is read again: what was typed is dropped and said to be, and the field shows the limit that stands.
+  const after = heldNow(typed, limitReviewed(now.run, now.revision), String(now.run.turnLimit), null);
+  assert.deepEqual(pickOf(after, String(now.run.turnLimit)), { value: "10", dropped: "moved" });
+  // The engine refuses the edit as it was reviewed, so nothing but dropping it is right. The total is what B's owner set.
+  assert.throws(() => w.runs.setLimit(a.run.id, 15, { limit: 10, revision: opened.revision }), /changed/);
+  assert.equal(w.runs.turnsAuthorized(w.project), 25);
+  // In a project with one run nothing moves, and the key has no version to change.
+  assert.equal(limitReviewed({ id: "r", turnLimit: 10 }, undefined), limitReviewed({ id: "r", turnLimit: 10 }, undefined));
+  assert.notEqual(limitReviewed({ id: "r", turnLimit: 10 }, 2), limitReviewed({ id: "r", turnLimit: 10 }, 3));
 });

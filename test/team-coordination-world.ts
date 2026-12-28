@@ -215,7 +215,7 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
       scope,
       powers,
       minutes: 60,
-      expected: view.authority?.revision ?? 0,
+      expected: view.version,
       ...more,
     });
   };
