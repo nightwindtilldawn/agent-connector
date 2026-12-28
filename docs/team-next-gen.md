@@ -220,6 +220,16 @@ Each guard was changed by hand so that it no longer held, its test was run, and 
 | Two overlapping sessions leave neither id (`withoutSessionsOf`) | the second is passed over | `test/team-runs.test.ts`, "an answer for a browser names a session only the desktop app shows by a stand-in…" |
 | Credit by the order of events at the run's end (`doneBy`, `team_run_ends`) | by the time alone | `test/team-work.test.ts`, "finished work is credited to a run only where it was confirmed while the run went on" |
 | Answers rewritten only where a stand-in sent back is refused (`src/server.ts`) | every browser answer rewritten | `test/team/autonomy.test.ts`, "a policy is the desktop owner's to write…": the messages read as on `main` |
+| A row the decision's lookup has no answer for makes Claude Code's answer untold (`claudeOpenNow`, `src/live.ts`) | the row is passed over | `test/live.test.ts`, "whether a session is open now…" |
+| A lookup that failed leaves nothing from the one before (`claudeLookAgain`) | the earlier result kept | the same test |
+| The decision's lookup counts for five seconds (`OPEN_NOW_EVIDENCE_MS`) | thirty | the same test |
+| A ledger without version 51's newest table is refused (`makes`, `src/migrations.ts`) | only the first table asked for | `test/ledger-upgrade-51.test.ts`, "a ledger a draft of version 51 made before the version had its last table…" |
+| Every registration is told to the engine's wiring (`Integrations.register`) | nobody told | `test/team-runs.test.ts`, "an agent that registered as desktop-only is written down…" |
+| The written-down agents count as left behind (`agentsLeftBehind`, `src/team-runs.ts`) | not read | the same test |
+| A run's history and a policy's lists count (`NAMED_BY_RUNS`) | not counted | `test/team/autonomy.test.ts`, "a policy is the desktop owner's to write…": the task taken from a never-read session |
+| A written-down agent's key inside a sentence is a session (`sessionInLedger`) | only where a record names it | `test/team-runs.test.ts`, the same test as two rows up |
+| The engine writes down an agent that registers later (`src/compose.ts`) | only those registered at the start | `test/team/autonomy.test.ts`, "a policy is the desktop owner's to write…": after the release |
+| A policy's lists leave out an untold session after its agent's release (`toldOf`, `src/server.ts`) | by registration only | the same rehearsal |
 
 Two guards of round 7 are gone with the cut-back of round 8 (every browser answer through its reader, and the stream): their rows were removed.
 
