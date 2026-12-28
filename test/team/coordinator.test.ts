@@ -100,11 +100,11 @@ test("Team coordinator: one session reads across the project's runs, and its rol
       "nothing of Billing's was offered to Search's worker",
     );
 
-    // The same again where everything a leader would need is there: Billing goes on, under an allowance that stands and
-    // would let its leader raise the limit to 60. Each tool is in the coordinator's list and answers it by name with
-    // its own refusal. Nothing here passes because a tool was missing.
+    // The same again where everything a leader would need is there: Billing goes on, under an allowance that stands.
+    // Each tool is in the coordinator's list and answers it by name with its own refusal. Nothing here passes because
+    // a tool was missing. More turns are nobody's to ask for: that call is no call at all.
     await owner.act("resume-run", "POST", "/api/v1/working-state/runs", { action: "resume", run: runB.id });
-    await owner.setAutonomy(runB.id, 0, { minutes: 600, turnCeiling: 90, turnStep: 30 });
+    await owner.setAutonomy(runB.id, 0, { minutes: 600, reviewers: "any" });
     assert.equal((await owner.autonomy(runB.id)).stands, true);
     for (const name of ["propose_plan", "assign_task", "team_run"]) assert.ok(h.parts.tools.get(name), `${name} is in no list`);
     const again = await ask(coordinator, async (turn, out) => {
@@ -124,7 +124,7 @@ test("Team coordinator: one session reads across the project's runs, and its rol
       {
         plan: [true, false, "no-plan-request"],
         offer: [true, false, "not-granted"],
-        raise: [true, false, "not-leading"],
+        raise: [true, false, "invalid"],
         status: [true, false, "not-leading"],
       },
     );

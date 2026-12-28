@@ -68,7 +68,7 @@ export function forCoordinator(report: TeamReport): Record<string, unknown> {
         listed: t.listed,
         ...(t.background && { background: { kind: t.background.kind, until: t.background.until } }),
       })),
-      acts: r.acts.map((a) => ({ kind: a.kind, by: a.by, task: a.task, reason: a.reason, at: a.at })),
+      acts: r.acts.map((a) => ({ kind: a.kind, task: a.task, reason: a.reason, at: a.at })),
       stalls: r.stalls,
     })),
     moreRuns: report.moreRuns,

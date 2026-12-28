@@ -85,18 +85,20 @@ Policy: doesn't stand (run-ended), 1 act used.
 …
 
 Done without asking, under your policy:
-- 08:02Z the leader raised the turn limit. Its reason (agent-reported): "The plan's tasks still need their turns."
+- 08:02Z the engine named a reviewer (A proposal waited for a review and the task named no reviewer.)
 ```
 
 ## Tests
 
 `test/team/overnight.test.ts` reads the report at the end of two rehearsed nights:
 
-- One goal and one approved plan. A worker waits on its tests, a review sends work back, the leader raises its turn
-  limit inside the owner's ceiling, the engine stops and starts, a wake-up is cut off in its hand-over, the worker and
-  then the reviewer go away and are replaced. The report shows the run ended, nothing waiting, and each act.
-- Two workstreams at once, one with a policy and one without. The one without stops at its turn limit and is listed
-  under `held`. After the owner raises its limit it finishes.
+- One goal and one approved plan, with one turn limit for the whole night. A worker waits on its tests, a review
+  sends work back, the leader reads what is left of the limit and finishes inside it, the engine stops and starts, a
+  wake-up is cut off in its hand-over, the worker and then the reviewer go away and are replaced. The report shows
+  the run ended, nothing waiting, the turns used of the limit, and each act.
+- Two workstreams at once, each on its own turn limit. One finishes inside its limit. The other's limit is too small:
+  its leader asks the tool for more in two ways and is refused, the run stops at 6 of 6 and is listed under `held`.
+  After the owner raises its limit it finishes.
 
 ## Limits
 

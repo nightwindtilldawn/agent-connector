@@ -160,7 +160,7 @@ import { type MessageActions, OwnerMessage } from "./TeamOwnerMessage.tsx";
 import { LIMIT_MAX } from "./turn-limit.ts";
 import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
 import type { ReviewerRule } from "../../src/api-types.ts";
-import { AUTONOMY_FORM, firstPolicy, NOTHING_ALLOWED, REVIEWER_RULE, writeOf } from "./team-autonomy-view.ts";
+import { type AllowedFor, allowedForStands, AUTONOMY_FORM, firstPolicy, NOTHING_ALLOWED, REVIEWER_RULE, writeOf } from "./team-autonomy-view.ts";
 import { TeamAutonomy } from "./TeamAutonomy.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
@@ -1417,7 +1417,7 @@ export function TeamPage({
         {data.run && data.run.state !== "ended" && !sample && (
           <TeamAutonomy
             key={data.run.id}
-            run={{ id: data.run.id, turnLimit: data.run.turnLimit }}
+            run={{ id: data.run.id }}
             // Whoever leads the run now isn't offered as its own stand-in.
             sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
             nameOf={nameOf}
@@ -2969,11 +2969,13 @@ export function StartRun({
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
   // What the run may do without asking, given with the goal as one decision (docs/team-autonomy.md). Off unless the
   // owner turns it on here. The engine takes it from the desktop app alone, and says so where it refuses.
-  const [unattended = false, setUnattended] = useUnsaved<boolean>(`start-unattended:${key}`);
+  // It is allowed for one goal and one leader: another goal put in this one's place, or another leader, starts with
+  // nothing allowed until the owner ticks it again (allowedForStands).
+  const [allowedFor, setAllowedFor] = useUnsaved<AllowedFor>(`start-unattended:${key}`);
+  const unattended = allowedForStands(allowedFor, goal, pick.value);
   const [hours = String(AUTONOMY_FORM.hours.default), setHours] = useUnsaved<string>(`start-hours:${key}`);
-  const [ceiling = "", setCeiling] = useUnsaved<string>(`start-ceiling:${key}`);
   const [reviewers = "prefer-cross-provider", setReviewers] = useUnsaved<ReviewerRule>(`start-reviewers:${key}`);
-  const allowed = unattended ? writeOf({ ...NOTHING_ALLOWED, hours, ceiling, reviewers }, { id: "", turnLimit: valid ? wanted : 0 }, 0) : null;
+  const allowed = unattended ? writeOf({ ...NOTHING_ALLOWED, hours, reviewers }, { id: "" }, 0) : null;
   const start: TeamAction | null = leader
     ? {
         to: "runs",
@@ -3000,7 +3002,11 @@ export function StartRun({
         value={goal}
         // A message can be longer than a goal: none of it is cut without the owner.
         error={over > 0 ? `This is ${over} characters over what a goal can have. Shorten it to start the run.` : undefined}
-        onChange={(e) => setGoal(e.target.value)}
+        onChange={(e) => {
+          // The owner's own edit of the goal keeps what they allowed for it. A goal put in its place doesn't.
+          if (unattended) setAllowedFor({ goal: e.target.value, leader: pick.value });
+          setGoal(e.target.value);
+        }}
       />
       {asked && (
         <FieldMessage tone="warning">
@@ -3062,11 +3068,14 @@ export function StartRun({
       <Disclosure summary="Without asking" meta={unattended ? `On, for ${hours} hours` : "Off"}>
         <Checkbox
           label="Let this run go on without asking"
-          help="For a set time, within what you choose here. You can change or withdraw it while the run goes on, in the desktop app. A higher turn limit allows more turns, never more spending."
+          help="For a set time, within what you choose here, for this goal and this leader. You can change or withdraw it while the run goes on, in the desktop app. The turn limit below is the most the whole run may use, and it never allows spending."
           checked={unattended}
           disabled={busy}
-          onChange={(e) => setUnattended(e.target.checked ? true : undefined)}
+          onChange={(e) => setAllowedFor(e.target.checked ? { goal, leader: pick.value } : undefined)}
         />
+        {allowedFor && !unattended && (
+          <FieldMessage tone="warning">You allowed this for another goal or leader. Tick it again to allow it for this one.</FieldMessage>
+        )}
         {unattended && (
           <>
             <NumberField
@@ -3077,16 +3086,6 @@ export function StartRun({
               value={hours}
               disabled={busy}
               onChange={(e) => setHours(e.target.value)}
-            />
-            <NumberField
-              label="The leader may raise the turn limit to"
-              help="Leave empty to allow no raise. The leader says why each time."
-              unit="turns"
-              min={(valid ? wanted : 1) + 1}
-              max={LIMIT_MAX}
-              value={ceiling}
-              disabled={busy}
-              onChange={(e) => setCeiling(e.target.value)}
             />
             <Select label="Reviewers appointed without asking" value={reviewers} disabled={busy} onChange={(e) => setReviewers(e.target.value as ReviewerRule)}>
               {Object.entries(REVIEWER_RULE).map(([rule, words]) => (
@@ -3114,9 +3113,8 @@ export function StartRun({
               setLimit(undefined);
               pick.forget();
               // What was allowed was for that run: the next one starts with nothing allowed.
-              setUnattended(undefined);
+              setAllowedFor(undefined);
               setHours(undefined);
-              setCeiling(undefined);
               setReviewers(undefined);
               setFrom(undefined);
               keepOnly(keptBeside(goal, keptGoals(key)));

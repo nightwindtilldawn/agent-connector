@@ -521,20 +521,23 @@ app
       }
       check(!(await run(says("Withdraw", ".team-side"))), "Nothing was allowed, and the section offers to withdraw it");
       await click(summary("Allow for a night"), "Allow for a night");
-      await type(field("The leader may raise the turn limit to", ".team-side"), "60", "the most the limit may be raised to");
+      // The run's turn limit is the owner's own, set on the run: nothing here is about it.
+      check(!(await run(says("raise the turn limit", ".team-side"))), "The form offers a raise of the turn limit");
       await show("Without asking");
       await inThemes("real-without-asking-form");
       await click(button("Allow", ".team-side"), "Allow");
       await wait(says("Allowed until", ".team-side"), "what was allowed, standing");
-      check(await run(says("The leader can raise the turn limit to 60 at most", ".team-side")), "What was allowed doesn't say how far the limit may be raised");
       check(await run(says("A worker that is gone isn't replaced.", ".team-side")), "What was allowed doesn't say what it leaves to the owner");
+      check(await run(says("A session counts as gone after 10 minutes. At most 40 steps are taken without asking.", ".team-side")), "What was allowed doesn't say its two limits");
+      // Changing it keeps the end it has unless the owner asks for a new one.
+      await click(summary("Change what is allowed"), "Change what is allowed");
+      check(await run(says("Leave empty to keep the end at", ".team-side")), "The form over what stands doesn't say that its end is kept");
       await show("Without asking");
       await inThemes("real-without-asking-allowed");
-      check(await run(says("A session counts as gone after 10 minutes. At most 40 steps are taken without asking.", ".team-side")), "What was allowed doesn't say its two limits");
       await click(button("Withdraw", ".team-side"), "Withdraw");
       await wait(says("You withdrew what you allowed.", ".team-side"), "what was allowed, withdrawn");
-      // What was withdrawn isn't offered back as chosen: the form allows nothing again.
-      check((await run(`${field("The leader may raise the turn limit to", ".team-side")}?.value`)) === "", "The form offers back a ceiling the owner withdrew");
+      // What was withdrawn isn't offered back: the form allows nothing again, and has no earlier end to keep.
+      check(!(await run(says("Leave empty to keep the end at", ".team-side"))), "The form offers to keep an end the owner withdrew");
       await click(summary("Without asking"), "Without asking, closed again");
       // The project's report is a section of its own, there whether or not a run is on.
       await click(summary("Report"), "Report, in the overview");

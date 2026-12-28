@@ -2238,7 +2238,7 @@ export interface HeadlessRuns {
 export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
 export type ReviewerRule = (typeof REVIEWER_RULES)[number];
 
-export const AUTONOMY_ACTS = ["raise-limit", "end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
+export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
 export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
 
 /** A run's policy at one revision, as the owner wrote it. */
@@ -2248,9 +2248,6 @@ export interface AutonomyPolicy {
   writtenAt: number;
   /** When it ends by itself. */
   until: number;
-  /** The most the leader may raise the run's turn limit to, and by how much at once. Null: the leader raises nothing. */
-  turnCeiling: number | null;
-  turnStep: number | null;
   /** The sessions that may be named in place of a worker that is gone, in the owner's order. Empty: none is. */
   workers: string[];
   reviewers: ReviewerRule;
@@ -2271,11 +2268,9 @@ export interface AutonomyAct {
   run: string;
   revision: number;
   kind: AutonomyActKind;
-  /** `engine`, or the session whose own call it was. */
-  actor: string;
   task: string | null;
   detail: Record<string, unknown>;
-  /** A leader's reason is its own words: agent-reported, shown as that and never followed. The engine's are fixed. */
+  /** Why, in one of the engine's fixed sentences. Every act is the engine's: no agent's text is a reason. */
   reason: string;
   at: number;
 }
@@ -2326,11 +2321,10 @@ export interface TeamReportRun {
   policy: { stands: boolean; why: string | null; until: number; actsUsed: number } | null;
   tasks: TeamReportTask[];
   /**
-   * What was done in the stretch without asking, under the run's policy. A leader's `reason` is agent-reported: free
-   * text, so it is null where the reader may not be told everything it could name (an agent's read, or a browser's
-   * where it names a session only the desktop app shows).
+   * What the engine did in the stretch without asking, under the run's policy. Each `reason` is one of the engine's
+   * fixed sentences, never an agent's text, so it names no session.
    */
-  acts: Array<{ kind: string; by: "engine" | "run-leader"; task: string | null; reason: string | null; detail: Record<string, unknown>; at: number }>;
+  acts: Array<{ kind: string; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
   stalls: number;
 }
 export interface TeamReport {

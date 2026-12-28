@@ -1,19 +1,21 @@
-// Team autonomy (docs/team-autonomy.md): what the owner allowed a run's leader and the engine to do without asking,
-// within bounds the owner set and until a time the owner chose.
+// Team autonomy (docs/team-autonomy.md): what the owner allowed the engine to do for a run without asking, within
+// bounds the owner set and until a time the owner chose.
 //
 // The owner writes one policy for a run. It is off until they do, each change is a new revision, and it ends by
 // itself: at its time, when the run ends, while the run or everything is paused, or when the owner withdraws it. Under
 // a policy that stands:
 //
-//   - the run's leader may raise the run's turn limit, up to the owner's ceiling and by no more than the owner's step
-//     at once, with a reason that is recorded;
 //   - the engine may name another worker for a task whose named worker is gone, from the sessions the owner listed;
 //   - the engine may name a reviewer for a proposal that has none, or whose named reviewer can't review or is gone,
 //     from the sessions the owner designated as reviewers, another provider's first;
 //   - the engine may hand a run whose leader is gone to a session the owner listed as its standby.
 //
+// A run's turn limit is the owner's alone: one ceiling for the whole run, set with the goal and changed only by the
+// owner. Its leader uses any number of turns up to it and is told how many are left (TeamAutonomy.leader). Nothing
+// here raises it.
+//
 // Agents provide the intelligence, and this provides the governance. Nothing here decides what work to do. Each act is
-// one the owner's own page offers, taken through the owner's own code path (TeamRuns.setLimit, setAgent, setReviewer,
+// one the owner's own page offers, taken through the owner's own code path (TeamRuns.setAgent, setReviewer,
 // WorkClaims.designate), so every check that path makes still holds: a live claim is never taken away, a reviewer
 // stays separate from every holder, a verdict from before the change no longer completes anything. Each act is
 // recorded with its reason and the revision that allowed it, and every history names the engine for it, never the
@@ -37,7 +39,7 @@ import {
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
-import { type Allowed, type TeamRuns, TURN_LIMIT_MAX } from "./team-runs.ts";
+import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
 import { BACKGROUND_WAIT } from "./team-waits.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
@@ -54,7 +56,6 @@ export const AUTONOMY_LIMITS = {
   standby: 4,
   /** The most acts under one revision. */
   acts: { max: 200, default: 40 },
-  reasonChars: 240,
 } as const;
 
 // What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
@@ -62,6 +63,7 @@ export { AUTONOMY_ACTS, type AutonomyAct, type AutonomyActKind, type AutonomyPol
 
 const session = z.string().regex(/^[\w-]{1,40}:[\w-]{1,128}$/);
 const key = z.string().min(1).max(128);
+const minutes = z.number().int().min(AUTONOMY_LIMITS.minutes.min).max(AUTONOMY_LIMITS.minutes.max);
 const written = z.strictObject({
   action: z.literal("set"),
   run: key,
@@ -73,9 +75,11 @@ const written = z.strictObject({
    * and the earlier one would put back everything that was withdrawn.
    */
   standing: z.boolean(),
-  minutes: z.number().int().min(AUTONOMY_LIMITS.minutes.min).max(AUTONOMY_LIMITS.minutes.max),
-  turnCeiling: z.number().int().min(1).max(TURN_LIMIT_MAX).nullable().default(null),
-  turnStep: z.number().int().min(1).max(TURN_LIMIT_MAX).nullable().default(null),
+  /**
+   * For how long from now. Null: the end stays where the policy that stands has it, so a change to anything else
+   * never lengthens what was allowed. A new end is only ever one the owner asked for.
+   */
+  minutes: minutes.nullable(),
   workers: z.array(session).max(AUTONOMY_LIMITS.workers).default([]),
   reviewers: z.enum(REVIEWER_RULES).default("off"),
   standby: z.array(session).max(AUTONOMY_LIMITS.standby).default([]),
@@ -84,20 +88,12 @@ const written = z.strictObject({
   actsMax: z.number().int().min(1).max(AUTONOMY_LIMITS.acts.max).default(AUTONOMY_LIMITS.acts.default),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
-/** A policy given with the goal, for a run that doesn't exist yet. */
-const first = written.omit({ action: true, run: true, revision: true, standing: true });
+/** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
+const first = written.omit({ action: true, run: true, revision: true, standing: true }).extend({ minutes });
 type Written = z.infer<typeof first>;
 
-/** What the leader's tool takes (src/team-autonomy-tools.ts). */
-export const leaderCommand = z.strictObject({
-  action: z.enum(["status", "raise-limit"]),
-  run: key,
-  designation: key,
-  /** With raise-limit: the new limit, why, and an id of the caller's own for this one raise. */
-  turnLimit: z.number().int().min(1).max(TURN_LIMIT_MAX).optional(),
-  reason: z.string().trim().min(1).max(AUTONOMY_LIMITS.reasonChars).optional(),
-  request: key.optional(),
-});
+/** What the leader's tool takes (src/team-autonomy-tools.ts). It reads, and changes nothing. */
+export const leaderCommand = z.strictObject({ action: z.literal("status"), run: key, designation: key });
 export type LeaderCommand = z.infer<typeof leaderCommand>;
 
 interface PolicyRow {
@@ -105,8 +101,6 @@ interface PolicyRow {
   revision: number;
   written_at: number;
   until: number;
-  turn_ceiling: number | null;
-  turn_step: number | null;
   workers: string;
   reviewers: ReviewerRule;
   standby: string;
@@ -121,8 +115,6 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   revision: Number(r.revision),
   writtenAt: Number(r.written_at),
   until: Number(r.until),
-  turnCeiling: r.turn_ceiling === null ? null : Number(r.turn_ceiling),
-  turnStep: r.turn_step === null ? null : Number(r.turn_step),
   workers: JSON.parse(r.workers) as string[],
   reviewers: r.reviewers,
   standby: JSON.parse(r.standby) as string[],
@@ -135,7 +127,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
 export type Presence = "here" | "gone" | "unknown";
 
 export interface TeamAutonomyDeps {
-  runs: Pick<TeamRuns, "run" | "setLimit" | "setAgent" | "setReviewer" | "pausedAll">;
+  runs: Pick<TeamRuns, "run" | "setAgent" | "setReviewer" | "pausedAll">;
   claims: Pick<WorkClaims, "runTasks" | "candidates" | "reviewerStop" | "readForTask" | "designate" | "checkDesignation" | "revokeClaim" | "owes">;
   wakes: { list(filter: { run?: string | null }): TeamWake[] };
   /**
@@ -159,33 +151,21 @@ const agentOf = (s: string) => s.slice(0, s.indexOf(":"));
 
 /**
  * A run's view for a reader that isn't told of every session (a browser, of one only the desktop app shows). Such a
- * session is in no list of the policy, in nothing an act recorded, and is no act's named actor. A leader's reason is
- * its own free text: one that names such a session, by its key or its id, is given as empty, and the page says where
- * to read it.
+ * session is in no list of the policy and in nothing an act recorded. Every act is the engine's and its reason is one
+ * of the engine's fixed sentences (ENGINE_REASONS), so no reason can name a session.
  */
 export function autonomyFor(view: AutonomyView, visible: (session: string) => boolean): AutonomyView {
   const hidden = (v: unknown): v is string => typeof v === "string" && v.includes(":") && !visible(v);
-  const unseen = [
-    ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
-    ...view.acts.flatMap((a) => [a.actor, ...Object.values(a.detail)]),
-  ].filter(hidden);
-  if (!unseen.length) return view;
-  const names = unseen.flatMap((s) => [s, s.slice(s.indexOf(":") + 1)]).filter((s) => s.length > 0);
+  const unseen = [...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []), ...view.acts.flatMap((a) => Object.values(a.detail))].some(hidden);
+  if (!unseen) return view;
   return {
     ...view,
     policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
-    acts: view.acts.map((a) => ({
-      ...a,
-      actor: hidden(a.actor) ? ACTOR_UNSEEN : a.actor,
-      detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])),
-      reason: a.actor !== "engine" && names.some((n) => a.reason.includes(n)) ? "" : a.reason,
-    })),
+    acts: view.acts.map((a) => ({ ...a, detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])) })),
   };
 }
-/** In place of an actor the reader isn't told of: still not the engine. */
-const ACTOR_UNSEEN = "session";
 
-/** The words the engine records for its own acts. Fixed: no agent's text is ever a reason of the engine's. */
+/** The words the engine records for its acts. Fixed: no agent's text is ever a reason, so a reason names no session. */
 const ENGINE_REASONS = {
   workerGone: "The named worker's session is gone, and the task waited for it.",
   holderGone: "The session that holds the task is gone, and the task waited for it.",
@@ -303,7 +283,7 @@ export class TeamAutonomy {
   /** The owner writes a run's policy, or withdraws the one that stands. Anything else is refused as invalid. */
   owner(input: unknown): AutonomyView {
     const parsed = ownerCommand.safeParse(input);
-    if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time, the turn ceiling and step, and the sessions it names.");
+    if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time and the sessions it names.");
     const command = parsed.data;
     const now = this.clock();
     askFirst(this.db);
@@ -325,7 +305,9 @@ export class TeamAutonomy {
           "stale",
           stands ? "The policy changed since the page showed it. Read it again." : "What was allowed has ended since the page showed it. Read it again.",
         );
-      this.write(run, command.revision + 1, command, now);
+      // The end the policy has is kept unless the owner asked for another. With none that stands there is none to keep.
+      if (command.minutes === null && !stands) return refuse("invalid", "Say for how long to allow it.");
+      this.write(run, command.revision + 1, command, now, command.minutes === null ? Number(current?.until) : now + command.minutes * 60_000);
     });
     this.deps.onChange?.();
     return this.view(command.run);
@@ -336,39 +318,33 @@ export class TeamAutonomy {
    * starts without the policy the owner gave with its goal, and a policy that can't be written starts no run.
    * `begin` starts the run (TeamRuns.start) and joins this transaction.
    */
-  start<R extends { id: string; turnLimit: number }>(begin: () => R, policy: unknown): R {
+  start<R extends { id: string }>(begin: () => R, policy: unknown): R {
     const parsed = first.safeParse(policy);
-    if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time, the turn ceiling and step, and the sessions it names.");
+    if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time and the sessions it names.");
     const now = this.clock();
     askFirst(this.db);
     const run = writeTransaction(this.db, () => {
       const started = begin();
-      this.write(started, 1, parsed.data, now);
+      this.write(started, 1, parsed.data, now, now + parsed.data.minutes * 60_000);
       return started;
     });
     this.deps.onChange?.();
     return run;
   }
 
-  private write(run: { id: string; turnLimit: number }, revision: number, command: Written, now: number) {
-    if ((command.turnCeiling === null) !== (command.turnStep === null))
-      return refuse("invalid", "Set both the turn ceiling and the most turns added at once, or neither.");
-    if (command.turnCeiling !== null && command.turnCeiling < run.turnLimit)
-      return refuse("invalid", `The turn ceiling can't be below the run's limit now (${run.turnLimit}).`);
+  private write(run: { id: string }, revision: number, command: Omit<Written, "minutes">, now: number, until: number) {
     if (new Set(command.workers).size !== command.workers.length || new Set(command.standby).size !== command.standby.length)
       return refuse("invalid", "Name each session once.");
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, turn_ceiling, turn_step, workers, reviewers, standby, end_claims, grace_ms, acts_max)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, end_claims, grace_ms, acts_max)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
         revision,
         now,
-        now + command.minutes * 60_000,
-        command.turnCeiling,
-        command.turnStep,
+        until,
         JSON.stringify(command.workers),
         command.reviewers,
         JSON.stringify(command.standby),
@@ -381,15 +357,16 @@ export class TeamAutonomy {
   // ---- the leader's part ----
 
   /**
-   * What the run's leader is told of its own run's allowance, and its one act: raising the turn limit. Refused with
-   * the same words whatever the reason, except where the reason is the caller's own to fix.
+   * What the run's leader is told of its own run: the turns used and left under the owner's limit, and what the
+   * policy allows until when. It reads and changes nothing: the limit is the owner's to set, once for the whole run,
+   * and a leader paces its work inside it. Refused with the same words whatever the reason.
    */
   leader(caller: AgentCaller, command: LeaderCommand): Record<string, unknown> {
     const me = sessionKey(caller.principal);
     askFirst(this.db);
     try {
-      const answer = writeTransaction(this.db, () => {
-        // The time of the decision itself: a call that waited for the ledger is decided by the policy as it stands then.
+      // One reading of the ledger, as the designation's own check asks for: it writes nothing.
+      return writeTransaction(this.db, () => {
         const now = this.clock();
         const run = this.deps.runs.run(command.run);
         if (
@@ -403,46 +380,20 @@ export class TeamAutonomy {
           return refuse("not-leading", "This is for the session that leads the run, under the designation it leads by. Call list_tasks.");
         this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
         const policy = this.standing(run.id, now);
-        const turns = {
-          used: run.turnsUsed,
-          limit: run.turnLimit,
-          // What a raise could reach now. Null: this leader raises nothing.
-          mayRaiseTo: policy?.turnCeiling != null && policy.turnStep != null ? Math.min(policy.turnCeiling, run.turnLimit + policy.turnStep) : null,
-        };
-        const allowance = policy && {
-          revision: policy.revision,
-          until: new Date(policy.until).toISOString(),
-          turnCeiling: policy.turnCeiling,
-          replacesWorkers: policy.workers.length > 0,
-          appointsReviewers: policy.reviewers !== "off",
-          failover: policy.standby.length > 0,
-        };
-        if (command.action === "status") return { ok: true, state: run.state, turns, allowance };
-        if (command.turnLimit === undefined || !command.reason || !command.request)
-          return refuse("invalid", "Name the new turn limit, the reason for it, and a request id of your own for this one raise.");
-        // The same call again, its answer lost on the way: answered from the record, and nothing is raised twice.
-        const done = this.db
-          .prepare("SELECT kind, detail, reason FROM team_autonomy_acts WHERE run = ? AND actor = ? AND request = ?")
-          .get(run.id, me, command.request) as { kind: string; detail: string; reason: string } | undefined;
-        if (done) {
-          const was = JSON.parse(done.detail) as { to?: number };
-          if (done.kind !== "raise-limit" || was.to !== command.turnLimit || done.reason !== command.reason)
-            return refuse("request-reused", "That request id was used for another raise. Use a new one for a new raise.");
-          return { ok: true, repeated: true, turns };
-        }
-        if (!policy || turns.mayRaiseTo === null) return refuse("not-allowed", "The owner hasn't allowed this run's leader to raise its turn limit now.");
-        if (command.turnLimit <= run.turnLimit) return refuse("invalid", `The run's limit is ${run.turnLimit} already.`);
-        if (command.turnLimit > turns.mayRaiseTo) return refuse("over-ceiling", `The most this limit can be raised to now is ${turns.mayRaiseTo}.`);
-        const allowed: Allowed = { policy: policy.revision, reason: command.reason, by: me };
-        this.deps.runs.setLimit(run.id, command.turnLimit, allowed);
-        this.record(run.id, policy.revision, "raise-limit", me, null, { from: run.turnLimit, to: command.turnLimit }, command.reason, now, command.request);
         return {
           ok: true,
-          turns: { ...turns, limit: command.turnLimit, mayRaiseTo: Math.min(policy.turnCeiling as number, command.turnLimit + (policy.turnStep as number)) },
+          state: run.state,
+          // The limit is the most this run may use, never a number to reach. Only the owner changes it.
+          turns: { used: run.turnsUsed, limit: run.turnLimit, left: Math.max(0, run.turnLimit - run.turnsUsed) },
+          allowance: policy && {
+            revision: policy.revision,
+            until: new Date(policy.until).toISOString(),
+            replacesWorkers: policy.workers.length > 0,
+            appointsReviewers: policy.reviewers !== "off",
+            failover: policy.standby.length > 0,
+          },
         };
       });
-      if (command.action !== "status") this.deps.onChange?.();
-      return answer;
     } catch (error) {
       if (error instanceof ClaimError) return { ok: false, code: error.code, refused: error.message };
       throw error;
@@ -451,20 +402,10 @@ export class TeamAutonomy {
 
   // ---- the engine's part ----
 
-  private record(
-    run: string,
-    revision: number,
-    kind: AutonomyActKind,
-    actor: string,
-    task: string | null,
-    detail: Record<string, unknown>,
-    reason: string,
-    at: number,
-    request: string | null = null,
-  ) {
+  private record(run: string, revision: number, kind: AutonomyActKind, task: string | null, detail: Record<string, unknown>, reason: string, at: number) {
     this.db
-      .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, actor, task, detail, reason, at, request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(run, revision, kind, actor, task, JSON.stringify(detail), reason, at, request);
+      .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, task, detail, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(run, revision, kind, task, JSON.stringify(detail), reason, at);
   }
 
   /** The runs whose newest revision may allow something now. Each is read again, in full, where an act is decided. */
@@ -648,16 +589,7 @@ export class TeamAutonomy {
           return (now) => {
             const reason = ENGINE_REASONS.workerGone;
             this.deps.runs.setAgent(shown.task, to, { policy: policy.revision, reason });
-            this.record(
-              run.id,
-              policy.revision,
-              "replace-worker",
-              "engine",
-              shown.task,
-              { from: named, to, listed: again.listed?.reason ?? null },
-              reason,
-              now,
-            );
+            this.record(run.id, policy.revision, "replace-worker", shown.task, { from: named, to, listed: again.listed?.reason ?? null }, reason, now);
           };
         }),
       );
@@ -701,16 +633,7 @@ export class TeamAutonomy {
           if (standing?.revision !== policy.revision || !unchanged(again, shown) || again.claim?.id !== claim.id || again.claim.state !== "active")
             return false;
           if (!waits(again, this.deps.wakes.list({ run: run.id }))) return false;
-          this.record(
-            run.id,
-            policy.revision,
-            "end-claim",
-            "engine",
-            shown.task,
-            { from: holder, claim: claim.id, listed: again.listed?.reason ?? null },
-            reason,
-            now,
-          );
+          this.record(run.id, policy.revision, "end-claim", shown.task, { from: holder, claim: claim.id, listed: again.listed?.reason ?? null }, reason, now);
           return true;
         },
       });
@@ -825,7 +748,6 @@ export class TeamAutonomy {
               run.id,
               policy.revision,
               named ? "replace-reviewer" : "appoint-reviewer",
-              "engine",
               shown.task,
               { from: named, to: next.session, crossProvider: next.cross, listed: again.listed?.reason ?? null },
               reason,
@@ -910,7 +832,7 @@ export class TeamAutonomy {
             made: (toDesignation) => {
               // For this run, and said so where every check of what a designation reaches reads it.
               this.db.prepare("INSERT INTO team_autonomy_standbys(designation, run, made_at) VALUES (?, ?, ?)").run(toDesignation, run.id, at);
-              this.record(run.id, policy.revision, "failover", "engine", null, { from: was, to, fromDesignation: run.leader, toDesignation }, reason, at);
+              this.record(run.id, policy.revision, "failover", null, { from: was, to, fromDesignation: run.leader, toDesignation }, reason, at);
             },
           },
         );

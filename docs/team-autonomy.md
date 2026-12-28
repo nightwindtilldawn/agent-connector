@@ -2,12 +2,24 @@
 
 **Status: in development on `claude/team-next-gen`. Not merged, not deployed, and off until an owner writes a policy.**
 
-A Team run stops and waits for the owner in a handful of well-known places: its turns run out, a worker's
-session is gone, nobody is asked to review a proposal, the named reviewer can't review, the leader is gone. Each
-has a button on the Team page. Team autonomy lets the owner press those buttons beforehand, for one run, inside
-bounds the owner sets and until a time the owner chooses.
+A Team run stops and waits for the owner in a handful of well-known places: a worker's session is gone, nobody is
+asked to review a proposal, the named reviewer can't review, the leader is gone. Each has a button on the Team page.
+Team autonomy lets the owner press those buttons beforehand, for one run, inside bounds the owner sets and until a
+time the owner chooses.
 
 Agents provide the intelligence. Agent Connector provides the governance. Nothing here decides what work to do.
+
+## The turn limit is the owner's
+
+A run has one turn limit: the most turns the whole run may use. The owner sets it with the goal and can change it at
+any time on the Team page. Nobody else can: no policy, no leader and no tool moves it. The leader uses any number of
+turns up to it, hands them out among the agents by what it asks of them, and finishes early when the work is done.
+The limit is a ceiling, never a number to reach. A run that reaches it stops and waits for the owner, as before. The
+policy's time and each provider's billing limits apply by themselves, whatever the turn limit says.
+
+An earlier version of this branch let the leader raise the limit in steps, inside a ceiling the owner gave. The owner
+decided against it on 27 December 2026 (decision 1A in [ADR 0010](adr/0010-team-autonomy-decisions.md)): one number,
+set once, is simpler to reason about, and a staged raise added an approval that protected nothing the ceiling didn't.
 
 ## The policy
 
@@ -15,8 +27,7 @@ One policy per run. The owner writes it with the goal, or later. It has:
 
 | Field | What it allows | Bounds |
 | --- | --- | --- |
-| `minutes` | How long the policy lasts | 5 minutes to 24 hours |
-| `turnCeiling`, `turnStep` | The leader may raise the run's turn limit up to the ceiling, by no more than the step at once | Up to 1000, both or neither |
+| `minutes` | How long the policy lasts, from the moment it is written. `null` on a change: the end stays where it is | 5 minutes to 24 hours |
 | `workers` | Sessions that may be named in place of a worker that is gone, in the owner's order | Up to 12 |
 | `reviewers` | `off`, `any`, `prefer-cross-provider` or `require-cross-provider` | Only sessions the owner already designated to review |
 | `standby` | Sessions that may take over leading, in the owner's order | Up to 4 |
@@ -31,6 +42,11 @@ withdraw it at any moment. Each change is a new revision, and the earlier one is
 A write names the revision the page showed and says whether that policy stood then (`standing`). Withdrawing and
 running out leave the revision as it was, so a form opened before either is refused as stale: it would have put back
 everything that ended.
+
+A change keeps the end the policy has. The page sends `minutes: null` unless the owner typed hours, so changing which
+reviewers may be appointed five minutes before the end leaves five minutes, however many times it is done. A new end
+is only ever one the owner asked for, counted from that moment. With no policy standing there is no end to keep, and
+`null` is refused.
 The ledger itself refuses an act under a revision that no longer stands
 ([src/team-autonomy-schema.ts](../src/team-autonomy-schema.ts)).
 
@@ -49,7 +65,6 @@ lists. Creating new workers needs the owner again.
 
 | Act | Who | When | Through |
 | --- | --- | --- | --- |
-| `raise-limit` | The run's leader, with `team_run` | Whenever it judges more turns are needed | `TeamRuns.setLimit` |
 | `end-claim` | The engine, only with `endGoneClaims` | The session that holds the task is gone for the grace period and the task's own work waits for it | `WorkClaims.revokeClaim` |
 | `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
@@ -82,8 +97,9 @@ Each act goes through the code path the owner's own button uses, so every check 
 Each act is decided again inside its own transaction, at that moment's time and from the ledger as it is then. A
 lookup that began before the policy's time was up never acts after it.
 
-Each act is recorded with its reason and the revision that allowed it. Every history names the engine for it, with
-the session whose call it was for a raise. None names the owner.
+Each act is the engine's own. It is recorded with the revision that allowed it and a reason that is one of the
+engine's fixed sentences: no agent's text is ever a reason, so a reason names no session. Every history names the
+engine for it. None names the owner.
 
 "Gone" is the session's own integration saying, as a verdict, that the session isn't there, or its access being
 revoked. "Couldn't tell right now" is no verdict: nobody is replaced on it, and nobody is named on it. A stand-in
@@ -121,6 +137,7 @@ Cross-provider means the reviewer's agent bills to a different provider than the
 
 - It never spends anything and never changes billing. A turn limit counts deliveries. Whether a delivery may cost
   anything is still billing's decision at each one, and Subscription Only still refuses what it refused.
+- It never changes a run's turn limit.
 - It grants no access to memory, files or tools.
 - It opens no session, and designates no session the owner didn't name in the policy.
 - It completes no task and approves no plan.
@@ -128,48 +145,48 @@ Cross-provider means the reviewer's agent bills to a different provider than the
 
 ## The leader's tool
 
-`team_run` is offered only while some run has a policy. It needs a corroborated identity.
+`team_run` is offered only while some run has a policy. It needs a corroborated identity. It has one action,
+`status`, which reads and changes nothing: the turns used, the limit, the turns left, and what the policy allows
+until when. Any other action, and any other argument, is refused as invalid.
 
-- `status`: the turns used, the limit, what a raise could reach now, and what the policy allows until when.
-- `raise-limit`: the new `turnLimit`, a short `reason` and a `request` id of the leader's own. The same call again
-  with the same id is answered from the record and raises nothing. The same id for a different raise is refused.
-
-A run at its limit wakes nobody, so a leader raises before the turns run out. It gets a turn whenever a plan is
-decided and whenever a task is done, which is when it checks.
+A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
+which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.
 
 ## Limits
 
-- A leader that isn't woken before its run reaches the limit can't raise it. The run then waits for the owner, as
-  it does today.
 - A run for one workstream (ADR 0009) has no failover: its leader holds a scoped grant, which the owner reviews in
   a preview of its own.
-- Grok's tool lists are reviewed by themselves and don't declare `team_run`. A Grok leader can't raise a limit.
+- Grok's tool lists are reviewed by themselves and don't declare `team_run`. A Grok leader isn't told its turns left.
+- A leader of a run without a policy isn't offered `team_run` either, so it isn't told its turns left.
 - The page's forms weren't driven in a browser test. Their rules are tested by themselves
   (`test/team-autonomy-view.test.ts`), and the routes they call are rehearsed.
 
 ## On the Team page
 
-- **With the goal.** The start form has a "Without asking" part, off by default: for how many hours, how far the
-  leader may raise the turn limit, and which reviewers may be appointed. It is sent with the goal as one decision.
+- **With the goal.** The start form has a "Without asking" part, off by default: for how many hours, and which
+  reviewers may be appointed. It is sent with the goal as one decision. It is allowed for that goal and that leader:
+  when another goal is put in its place (from another message, or an earlier goal put back) or another leader is
+  chosen, it is off again until the owner ticks it for that one, and the form says so. The owner's own edit of the
+  goal's words keeps it.
 - **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
-  what it allows, and each step taken under it with whose words the reason is: Agent Connector's own, or the
-  leader's. The owner can change it, name stand-ins for a worker and for the leader, or withdraw it.
+  what it allows, and each step taken under it with Agent Connector's reason. The owner can change it, name
+  stand-ins for a worker and for the leader, or withdraw it.
 - **Changing one thing changes nothing else.** The form shows everything the policy says, both of its limits
-  included (how long a session must be gone, and the most steps), and sends all of it back. Over a policy the owner
-  withdrew or whose time passed it opens with nothing allowed: what was withdrawn is never offered back as chosen.
-  A session the policy names that the page no longer lists is still shown, so it can be taken out.
+  included (how long a session must be gone, and the most steps), and sends all of it back. Its hours are empty,
+  which keeps the end the policy has: only hours the owner types set a new end. Over a policy the owner withdrew or
+  whose time passed it opens with nothing allowed: what was withdrawn is never offered back as chosen. A session the
+  policy names that the page no longer lists is still shown, so it can be taken out.
 - **The report.** A "Report" section of its own, beside it, shows the project's last 12 hours
   ([team-report.md](team-report.md)). It stays after the run has ended.
 
 Allowing and changing work in the desktop app only, as the engine says where it refuses. Withdrawing works anywhere.
-With a ceiling and no step, one raise may reach the ceiling.
 
 ## Where it is
 
 - [web/src/TeamAutonomy.tsx](../web/src/TeamAutonomy.tsx) and
   [web/src/team-autonomy-view.ts](../web/src/team-autonomy-view.ts): the page's section and its words.
 
-- [src/team-autonomy.ts](../src/team-autonomy.ts): the policy, the leader's part and the engine's pass.
+- [src/team-autonomy.ts](../src/team-autonomy.ts): the policy, the leader's read and the engine's pass.
 - [src/team-autonomy-schema.ts](../src/team-autonomy-schema.ts): the tables and the rules the ledger keeps.
 - [src/team-autonomy-tools.ts](../src/team-autonomy-tools.ts): `team_run`.
 - `GET` and `POST /api/v1/working-state/autonomy`, and `autonomy` on the run's `start` action.

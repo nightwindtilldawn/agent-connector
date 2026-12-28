@@ -2,7 +2,6 @@
 // starts every turn by calling list_tasks and acts only on what its own view shows, as a real agent is told to. It
 // keeps nothing between turns: what it did before is read back from the view and from its own folder.
 import "./homes.ts";
-import { randomUUID } from "node:crypto";
 import type { PlanProposal, WaitingLoop } from "../../src/api-types.ts";
 import type { LeaderRunView } from "../../src/team-plans.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";
@@ -198,29 +197,20 @@ export function reviewer(): Script {
  */
 const proposal = (run: LeaderRunView, plan: PlanProposal) => ({ run: run.id, designation: run.designation, plan });
 
-/** How a leader looks after its run's turns: with fewer than `keep` left it asks for `add` more, in these words. */
-export interface Budget {
-  keep: number;
-  add: number;
-  reason: string;
+/** What a leader is told of its run's turns: the owner's one limit for the whole run, and what is left of it. */
+export interface TurnsSeen {
+  used: number;
+  limit: number;
+  left: number;
 }
 
 /**
- * The leader's own judgement of its run's turns (docs/team-autonomy.md): it reads what is left and what the owner
- * allowed, and asks for more before they run out. It asks for no more than it is told it may have.
+ * The leader's look at its run's turns (docs/team-autonomy.md): it reads what is used and what is left under the
+ * owner's limit, where the tool is offered. It asks for nothing: the limit is the owner's.
  */
-async function keepTurns(turn: TurnContext, run: LeaderRunView, budget: Budget) {
+async function readTurns(turn: TurnContext, run: LeaderRunView, seen: (turns: TurnsSeen) => void) {
   const status = await turn.call("team_run", { action: "status", run: run.id, designation: run.designation });
-  const turns = status.ok && status.result?.ok === true ? (status.result.turns as { used: number; limit: number; mayRaiseTo: number | null }) : null;
-  if (!turns || turns.mayRaiseTo === null || turns.limit - turns.used >= budget.keep || turns.mayRaiseTo <= turns.limit) return;
-  await turn.call("team_run", {
-    action: "raise-limit",
-    run: run.id,
-    designation: run.designation,
-    turnLimit: Math.min(turns.mayRaiseTo, turns.limit + budget.add),
-    reason: budget.reason,
-    request: randomUUID(),
-  });
+  if (status.ok && status.result?.ok === true) seen(status.result.turns as TurnsSeen);
 }
 
 /**
@@ -230,11 +220,11 @@ async function keepTurns(turn: TurnContext, run: LeaderRunView, budget: Budget) 
  * after the owner's approval (offers, wake-ups, completion) is the engine's own work under
  * docs/adr/0007-team-coordination-loop.md, so its other turns only read.
  */
-export function leader(options: { plan: (goal: string) => PlanProposal; answer?: string; budget?: Budget }): Script {
+export function leader(options: { plan: (goal: string) => PlanProposal; answer?: string; turns?: (seen: TurnsSeen) => void }): Script {
   return async (turn) => {
     const view = await listed(turn);
     if (view?.run?.needsPlan) await turn.call("propose_plan", proposal(view.run, options.plan(view.run.goal)));
-    if (view?.run && options.budget) await keepTurns(turn, view.run, options.budget);
+    if (view?.run && options.turns) await readTurns(turn, view.run, options.turns);
     for (const { session, task } of (view?.waitingLoops ?? []).flatMap((loop) => loop.steps))
       if (session) await turn.call("send_message", { to: session, text: `You and another session wait on each other. Go on with ${task} without waiting.` });
     if (!options.answer) return;

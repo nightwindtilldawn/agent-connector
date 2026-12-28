@@ -7,7 +7,7 @@ import type { AutonomyAct } from "../../src/team-autonomy.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
 import { type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
-import { leader, reviewer, worker } from "./scripts.ts";
+import { leader, reviewer, type TurnsSeen, worker } from "./scripts.ts";
 import { approvePlan, finish, GOAL, problems, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
 const THIRD = "eeeeeeee-0000-4000-8000-000000000005";
@@ -59,38 +59,38 @@ async function wait(h: Harness, minutes: number) {
   }
 }
 
-test("Team autonomy: the leader raises its run's turn limit within the owner's ceiling, with its reason on record", () =>
+test("Team autonomy: the run's turn limit is the owner's one ceiling: the leader reads what is left, finishes inside it, and nothing moves it", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
-    const reason = "The plan's tasks each need a worker's and a reviewer's turn still.";
-    h.agents.script(team.leader, leader({ plan: (goal) => teamPlan(goal, team), budget: { keep: 5, add: 6, reason } }));
-    const run = await begin(h, team, { minutes: 600, turnCeiling: 40, turnStep: 6 }, 6);
+    const seen: TurnsSeen[] = [];
+    h.agents.script(team.leader, leader({ plan: (goal) => teamPlan(goal, team), turns: (turns) => seen.push(turns) }));
+    const run = await begin(h, team, { minutes: 600, reviewers: "any" }, 60);
     const end = await finish(h, team.project);
     assert.deepEqual(problems(end), []);
     assert.deepEqual(verdicts(h), VERDICTS);
     assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
 
+    // The leader was told the limit and what was left of it each time it looked, and the count only went one way.
+    assert.ok(seen.length >= 2, "the leader looked more than once");
+    for (const turns of seen) assert.deepEqual([turns.limit, turns.left], [60, 60 - turns.used]);
+    assert.deepEqual(
+      seen.map((t) => t.used),
+      [...seen.map((t) => t.used)].sort((a, b) => a - b),
+    );
+    // It finished early: the limit is the most the run may use, never a number to reach. Nobody moved it.
+    assert.ok((end.run?.turnsUsed ?? 60) < 60, `${end.run?.turnsUsed} of 60 turns were used`);
+    assert.equal(end.run?.turnLimit, 60);
+    assert.deepEqual(runEvents(h, run.id, "limit"), []);
     const view = await h.owner.autonomy(run.id);
-    assert.ok(view.acts.length >= 2, "more than one raise was needed");
-    assert.deepEqual([...new Set(view.acts.map((a) => `${a.kind} by ${a.actor}: ${a.reason}`))], [`raise-limit by ${team.leader}: ${reason}`]);
-    for (const act of view.acts) {
-      const { from, to } = act.detail as { from: number; to: number };
-      assert.ok(to > from && to - from <= 6 && to <= 40, `a raise from ${from} to ${to} is inside the owner's step and ceiling`);
-    }
-    assert.equal(end.run?.turnLimit, view.acts.at(-1)?.detail.to);
-    // The run's own history names the engine for each, with the session whose call it was. Never the owner.
-    const limits = runEvents(h, run.id, "limit");
-    assert.equal(limits.length, view.acts.length);
-    assert.deepEqual([...new Set(limits.map((e) => `${e.actor} ${e.by} policy ${e.policy}`))], [`engine ${team.leader} policy 1`]);
     // Once the run has ended the policy allows nothing more.
     assert.deepEqual([view.stands, view.why], [false, "run-ended"]);
   }));
 
-test("Team autonomy: a raise is refused past the ceiling, past the step, for anybody but the leader, and once the owner withdrew the policy", () =>
+test("Team autonomy: the leader's tool reads and changes nothing: no raise for anybody, and the owner's own change of the limit is what it reads next", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
     // The run waits for the owner's word on its plan throughout: nothing else happens in it.
-    const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, { minutes: 60, turnCeiling: 40, turnStep: 5 });
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, { minutes: 60, reviewers: "any" });
     await h.settle();
     const answers: ToolAnswer["result"][] = [];
     const ask = async (session: string, args: Record<string, unknown>) => {
@@ -102,45 +102,42 @@ test("Team autonomy: a raise is refused past the ceiling, past the step, for any
       await h.settle({ idleAdvances: 0 });
       return answers.at(-1);
     };
-    let calls = 0;
-    const raise = (session: string, turnLimit: number, request = `raise-${++calls}`, reason = "More work than planned.") =>
-      ask(session, { action: "raise-limit", turnLimit, reason, request });
     const limit = async () => (await shown(h, team)).run.turnLimit;
 
     const status = await ask(team.leader, { action: "status" });
     assert.equal(status?.ok, true, JSON.stringify(status));
-    assert.deepEqual([status.ok, status.turns.limit, status.turns.mayRaiseTo, status.allowance.turnCeiling], [true, 30, 35, 40]);
-    assert.equal((await raise(team.leader, 36)).code, "over-ceiling", "more than the step at once");
-    assert.equal((await raise(team.leader, 30)).code, "invalid", "not a raise");
+    assert.deepEqual([status.turns.limit, status.turns.left, status.turns.limit - status.turns.used], [30, status.turns.left, status.turns.left]);
+    assert.deepEqual(Object.keys(status.turns).sort(), ["left", "limit", "used"], "nothing says a raise is to be had");
+    assert.deepEqual(
+      [status.allowance.revision, status.allowance.appointsReviewers, status.allowance.replacesWorkers, status.allowance.failover],
+      [1, true, false, false],
+    );
+    // Asking for more is no call the tool has, in any words, for the leader or anybody else.
+    for (const tried of [
+      { action: "raise-limit", turnLimit: 40, reason: "More work than planned.", request: "r-1" },
+      { action: "status", turnLimit: 40 },
+      { action: "set-limit", turnLimit: 40 },
+    ])
+      assert.deepEqual([(await ask(team.leader, tried))?.ok, (await ask(team.leader, tried))?.code], [false, "invalid"], JSON.stringify(tried));
     // A session whose identity is only named in its call isn't let as far as the question of who leads.
-    assert.notEqual((await raise(team.worker, 32))?.ok, true);
-    assert.equal((await raise(team.reviewer, 32)).code, "not-leading");
+    assert.notEqual((await ask(team.worker, { action: "status" }))?.ok, true);
+    assert.equal((await ask(team.reviewer, { action: "status" })).code, "not-leading");
     assert.equal(await limit(), 30);
-    assert.equal((await raise(team.leader, 35)).ok, true);
-    assert.equal((await raise(team.leader, 40)).ok, true);
-    assert.equal((await raise(team.leader, 41)).code, "over-ceiling", "past the ceiling");
-    assert.equal(await limit(), 40);
 
-    // The owner's own change of the limit is the owner's, as before. It doesn't move the ceiling.
-    await h.owner.limitRun(run.id, 30);
-    // The raise from 30 to 35 again, under the id it was made with, as a call whose answer was lost is repeated: it
-    // is answered from the record. Nothing is raised a second time, and no act is used.
-    const again = await raise(team.leader, 35, "raise-5");
-    assert.deepEqual([again.ok, again.repeated, await limit()], [true, true, 30]);
-    assert.equal((await raise(team.leader, 34, "raise-5")).code, "request-reused", "the same id for another raise");
-    assert.equal((await ask(team.leader, { action: "raise-limit", turnLimit: 32, reason: "No id." })).code, "invalid");
-    assert.equal(await limit(), 30);
-    await h.owner.limitRun(run.id, 20);
-    assert.equal((await raise(team.leader, 25)).ok, true);
-    // Withdrawn: nothing is allowed any more, and with no policy anywhere the tool isn't offered at all.
+    // The owner's own change of the limit is the owner's, as before, and the leader reads it the next time it looks.
+    await h.owner.limitRun(run.id, 45);
+    const raised = await ask(team.leader, { action: "status" });
+    assert.deepEqual([raised.turns.limit, raised.turns.left], [45, 45 - raised.turns.used]);
+    await h.owner.limitRun(run.id, raised.turns.used);
+    assert.deepEqual((await ask(team.leader, { action: "status" })).turns.left, 0);
+    // Withdrawn: with no policy anywhere the tool isn't offered at all.
     await h.owner.withdrawAutonomy(run.id, 1);
-    const after = await raise(team.leader, 27);
-    assert.notEqual(after?.ok, true);
-    assert.equal(await limit(), 25);
-    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), ["raise-limit", "raise-limit", "raise-limit"]);
+    assert.notEqual((await ask(team.leader, { action: "status" }))?.ok, true);
+    assert.equal(h.parts.tools.get("team_run"), undefined);
+    assert.deepEqual((await h.owner.autonomy(run.id)).acts, [], "reading is no act");
     assert.deepEqual(
       runEvents(h, run.id, "limit").map((e) => e.actor),
-      ["engine", "engine", "owner", "owner", "engine"],
+      ["owner", "owner"],
     );
   }));
 
@@ -181,7 +178,7 @@ test("Team autonomy: a worker that is gone is replaced from the owner's list, an
     const view = await h.owner.autonomy(run.id);
     // The reviewer is first in the owner's list and is never named for a task it reviews. The session the owner didn't list is never named.
     assert.deepEqual(kinds(view.acts), ["replace-worker:a", "replace-worker:b", "replace-worker:c"]);
-    assert.deepEqual([...new Set(view.acts.map((a) => `${a.actor} ${a.detail.from} -> ${a.detail.to}`))], [`engine ${team.worker} -> ${spare}`]);
+    assert.deepEqual([...new Set(view.acts.map((a) => `${a.detail.from} -> ${a.detail.to}`))], [`${team.worker} -> ${spare}`]);
     assert.ok(!end.completions.some((c) => c.holders.includes(outsider) || c.holders.includes(team.worker)));
     assert.deepEqual([...new Set(runEvents(h, run.id, "set-agent").map((e) => `${e.actor} policy ${e.policy}`))], ["engine policy 1"]);
     assert.equal(h.owner.runActions.filter((a) => a !== "start-run" && a !== "approve-plan").length, 0, "the owner did nothing after approving the plan");
@@ -540,35 +537,74 @@ async function page(h: Harness) {
 test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
-    const policy = { minutes: 60, turnCeiling: 40, turnStep: 5, reviewers: "any" };
+    const policy = { minutes: 60, actsMax: 40, reviewers: "any" };
     const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, policy);
     await h.settle();
     const path = "/api/v1/working-state/autonomy";
     // The form the owner left open: over revision 1, which stood.
-    const open = { action: "set", run: run.id, revision: 1, standing: true, ...policy, turnCeiling: 45 };
+    const open = { action: "set", run: run.id, revision: 1, standing: true, ...policy, actsMax: 45 };
 
     await h.owner.withdrawAutonomy(run.id, 1);
     const late = await h.workbench("POST", path, open);
     assert.deepEqual([late.status, late.body.code], [409, "stale"]);
     const after = await h.owner.autonomy(run.id);
-    assert.deepEqual([after.stands, after.policy?.revision, after.policy?.turnCeiling], [false, 1, 40], "what was withdrawn stays withdrawn");
+    assert.deepEqual([after.stands, after.policy?.revision, after.policy?.actsMax], [false, 1, 40], "what was withdrawn stays withdrawn");
+    // Nor is its end kept for a new one: with nothing standing there is no end to keep.
+    const kept = await h.workbench("POST", path, { ...open, standing: false, minutes: null });
+    assert.deepEqual([kept.status, kept.body.code], [400, "invalid"]);
 
     // Read again, the owner allows it anew: a decision over what they now see.
-    const again = await h.owner.setAutonomy(run.id, 1, { minutes: 5, turnCeiling: 45, turnStep: 5 });
+    const again = await h.owner.setAutonomy(run.id, 1, { minutes: 5, actsMax: 45 });
     assert.deepEqual([again.stands, again.policy.revision, again.policy.reviewers], [true, 2, "off"]);
 
     // The same once the time has passed with a form open over it.
-    const second = { action: "set", run: run.id, revision: 2, standing: true, minutes: 60, turnCeiling: 50, turnStep: 5 };
+    const second = { action: "set", run: run.id, revision: 2, standing: true, minutes: 60, actsMax: 50 };
     h.advance(6 * 60_000);
     const expired = await h.workbench("POST", path, second);
     assert.deepEqual([expired.status, expired.body.code], [409, "stale"]);
-    assert.equal((await h.owner.autonomy(run.id)).policy?.turnCeiling, 45);
+    assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 45);
+  }));
+
+test("Team autonomy: changing what is allowed keeps its end, and only hours the owner asks for set a new one", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, { minutes: 60, reviewers: "any" });
+    await h.settle();
+    const first = (await h.owner.autonomy(run.id)).policy;
+    assert.ok(first);
+    assert.equal(first.until - first.writtenAt, 60 * 60_000);
+
+    // Fifty-five minutes later the owner changes one thing. The form sends no hours: five minutes are left, as before.
+    h.advance(55 * 60_000);
+    const changed = await h.owner.setAutonomy(run.id, 1, { minutes: null, reviewers: "prefer-cross-provider" });
+    assert.deepEqual([changed.stands, changed.policy.revision, changed.policy.reviewers], [true, 2, "prefer-cross-provider"]);
+    assert.equal(changed.policy.until, first.until, "a change to anything else never lengthens what was allowed");
+    // And again, and again: no number of changes moves the end.
+    const twice = await h.owner.setAutonomy(run.id, 2, { minutes: null, reviewers: "any" });
+    assert.equal(twice.policy.until, first.until);
+
+    // A new end is one the owner asked for, counted from when they asked.
+    const renewed = await h.owner.setAutonomy(run.id, 3, { minutes: 120, reviewers: "any" });
+    assert.equal(renewed.policy.until - renewed.policy.writtenAt, 120 * 60_000);
+    assert.ok(renewed.policy.until > first.until);
+
+    // A run started with a policy says for how long: there is no earlier end to keep.
+    const other = await h.workbench("POST", "/api/v1/working-state/runs", {
+      action: "start",
+      project: team.project,
+      goal: "Another goal.",
+      leader: team.leads,
+      turnLimit: 10,
+      autonomy: { minutes: null, reviewers: "any" },
+    });
+    assert.deepEqual([other.status, other.body.code], [409, "invalid"], JSON.stringify(other.body));
+    assert.equal((await h.owner.runs(team.project)).length, 1, "a policy that can't be written starts no run");
   }));
 
 test("Team autonomy: a policy is the desktop owner's to write, for the revision they saw, and storage holds its time", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
-    const policy = { minutes: 60, turnCeiling: 40, turnStep: 5 };
+    const policy = { minutes: 60, actsMax: 40 };
     const run = await h.owner.startRun(team.project, GOAL, team.leads, 30, policy);
     await h.settle();
     const path = "/api/v1/working-state/autonomy";
@@ -576,8 +612,8 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     // A browser page reads the policy and can withdraw it. It can't write one, and can't start a run with one.
     const browser = await page(h);
     assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
-    assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, turnCeiling: 900 })).status, 403);
-    assert.equal((await h.owner.autonomy(run.id)).policy?.turnCeiling, 40);
+    assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, actsMax: 200 })).status, 403);
+    assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 40);
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
     for (const stale of [
       { action: "set", run: run.id, standing: true, revision: 0, ...policy },
@@ -589,8 +625,8 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       assert.equal((await h.workbench("POST", path, stale)).status, 409, JSON.stringify(stale));
     for (const invalid of [
       { action: "set", run: run.id, standing: true, revision: 1, minutes: 24 * 60 + 1 },
-      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, turnCeiling: 20, turnStep: 5 },
-      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, turnCeiling: 40 },
+      // A turn ceiling is no part of a policy: the run's limit is the owner's own, set on the run.
+      { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, turnCeiling: 40, turnStep: 5 },
       { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, workers: [team.worker, team.worker] },
       { action: "set", run: run.id, standing: true, revision: 1, minutes: 60, anything: true },
     ])
@@ -601,18 +637,18 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     const [agent, sessionId] = [team.leader.slice(0, team.leader.indexOf(":")), team.leader.slice(team.leader.indexOf(":") + 1)];
     const routed = h.parts.teamAutonomy.leader(
       { principal: { kind: "agent-session", agent, sessionId, workspace: h.project, evidence: [], trust: "routing" }, integration: agent } as never,
-      { action: "raise-limit", run: run.id, designation: team.leads, turnLimit: 32, reason: "No.", request: "r-1" },
+      { action: "status", run: run.id, designation: team.leads },
     );
     assert.deepEqual([routed.ok, routed.code], [false, "not-leading"]);
 
     // Storage itself: an act is written only inside its policy's own time, whoever writes it.
-    const act = (at: number) =>
-      h.parts.db
-        .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, actor, detail, reason, at) VALUES (?, 1, 'raise-limit', 'engine', '{}', 'x', ?)")
-        .run(run.id, at);
+    const act = (at: number, kind = "replace-worker") =>
+      h.parts.db.prepare("INSERT INTO team_autonomy_acts(run, revision, kind, detail, reason, at) VALUES (?, 1, ?, '{}', 'x', ?)").run(run.id, kind, at);
     const written = Number((await h.owner.autonomy(run.id)).policy?.writtenAt);
     assert.throws(() => act(written - 1), /No policy allows this now/);
     assert.throws(() => act(written + 60 * 60_000), /No policy allows this now/);
+    // And a raise of the turn limit is no act storage knows, inside that time or out of it.
+    assert.throws(() => act(written + 1, "raise-limit"), /CHECK constraint failed/);
     assert.throws(() => h.parts.db.prepare("UPDATE team_autonomy SET until = until + 1 WHERE run = ?").run(run.id), /only withdrawn/);
 
     assert.equal((await browser("POST", path, { action: "withdraw", run: run.id, revision: 1 })).status, 200);

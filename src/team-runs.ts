@@ -60,8 +60,6 @@ export const TURN_LIMIT_MAX = 1000;
 export interface Allowed {
   policy: number;
   reason: string;
-  /** The session whose own call asked for it, where one did. */
-  by?: string;
 }
 
 /** The actor of such an act, in the working state's history and in the audit log. */
@@ -632,10 +630,9 @@ export class TeamRuns {
 
   /**
    * The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted.
-   * With `allowed`, it is set under the owner's autonomy policy instead (src/team-autonomy.ts, which checks the
-   * policy in this transaction): the history then names the engine, with what allowed it.
+   * Only the owner does: it is the one ceiling for the whole run, and no policy lets anybody else move it.
    */
-  setLimit(run: unknown, turnLimit: unknown, allowed?: Allowed): TeamRun {
+  setLimit(run: unknown, turnLimit: unknown): TeamRun {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
@@ -644,7 +641,7 @@ export class TeamRuns {
         throw new ClaimError("invalid", `The turn limit must be a whole number from ${least} to ${TURN_LIMIT_MAX}: ${r.turns_used} turns are used.`);
       if (turnLimit !== Number(r.turn_limit)) {
         this.db.prepare("UPDATE team_runs SET turn_limit = ? WHERE id = ?").run(turnLimit as number, r.id);
-        this.event(r.id, "limit", allowed ? "engine" : "owner", { from: Number(r.turn_limit), to: turnLimit, ...allowed }, at);
+        this.event(r.id, "limit", "owner", { from: Number(r.turn_limit), to: turnLimit }, at);
       }
       return this.must(r.id);
     });

@@ -12,9 +12,10 @@ created or started until the owner approves it. Ordinary conversation stays what
    "Start a team run…" beside sending. A message that was already sent can be taken as a goal too ("Use as run
    goal…").
 2. **One decision.** The start form opens with that text as the goal, the leader and the turn limit. *Added:* a
-   "Without asking" part, off by default, for how long the run may go on unattended, how far the leader may raise
-   the turn limit and which reviewers may be appointed ([team-autonomy.md](team-autonomy.md)). It is sent with the
-   goal as one act.
+   "Without asking" part, off by default, for how long the run may go on unattended and which reviewers may be
+   appointed ([team-autonomy.md](team-autonomy.md)). It is sent with the goal as one act, and it is for that goal
+   and that leader: another goal put in its place, or another leader, starts with it off. The turn limit beside it
+   is the one limit for the whole run.
 3. **The leader proposes a plan.** The engine wakes the leader with the goal. Its plan appears in the conversation
    as a card: the workstream, the tasks, who does and who reviews each.
 4. **The owner approves, edits or declines.** Approval creates exactly what the card showed. Until then nothing
@@ -32,7 +33,7 @@ never read out of a message by the engine: the owner chooses "Start a team run�
 - The words of the plan are the leader's. Agent Connector checks its shape and its conflicts and shows it as the
   leader's proposal.
 - Starting, approving and allowing anything without asking are the owner's acts, each on the owner's own route.
-- A turn limit, raised or not, allows turns. Whether a delivery may cost anything is still decided at each delivery.
+- A turn limit allows turns. Whether a delivery may cost anything is still decided at each delivery.
 
 ## Tests
 

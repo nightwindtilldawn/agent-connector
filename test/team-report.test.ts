@@ -160,7 +160,6 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
       run: "A",
       revision: 1,
       kind: "end-claim",
-      actor: "engine",
       task: "ra-a",
       reason: "worker-gone",
       detail: { from: worker, claim: "c1" },
@@ -171,25 +170,12 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
       run: "A",
       revision: 1,
       kind: "replace-worker",
-      actor: "engine",
       task: "ra-a",
       reason: "worker-gone",
       detail: { from: worker, to: next },
       at: NOW - HOUR,
     },
-    { seq: 3, run: "A", revision: 1, kind: "appoint-reviewer", actor: "engine", task: "ra-a", reason: "none-named", detail: { to: reviewer }, at: NOW - HOUR },
-    {
-      seq: 4,
-      run: "A",
-      revision: 1,
-      kind: "raise-limit",
-      actor: "x:lead-A",
-      task: null,
-      // A leader's own words can name anybody: here, who holds the task.
-      reason: `Two tasks left, and ${next} needs the turns.`,
-      detail: { from: 30, to: 40 },
-      at: NOW - HOUR,
-    },
+    { seq: 3, run: "A", revision: 1, kind: "appoint-reviewer", task: "ra-a", reason: "none-named", detail: { to: reviewer }, at: NOW - HOUR },
   ];
   const deps = world(
     [run("A")],
@@ -204,23 +190,20 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
     },
     { acts: (_run, from, to) => acts.filter((a) => a.at >= from && a.at <= to) as never },
   );
-  // The owner's own report has all of it, the leader's words too.
+  // The owner's own report has all of it.
   const owners = teamReport(ledger(), deps, "p", 12);
   assert.deepEqual(
     owners.runs[0].acts.map((a) => [a.detail, a.reason]),
     acts.map((a) => [a.detail, a.reason]),
   );
-  assert.ok(owners.text.includes(next));
-  // An agent's read keeps what an act recorded out of the answer below, and has no leader's free text at all.
+  // An agent's read keeps what an act recorded out of the answer below. Its text names nobody: an act's line is the
+  // engine's own words, and no agent's text is a reason.
   const report = teamReport(ledger(), deps, "p", 12, { agents: true });
-  assert.equal(report.runs[0].acts[3].reason, null);
-  assert.equal(report.text.includes(next), false, "a leader's reason named the worker in the text an agent reads");
-  assert.ok(report.text.includes("Its reason is the owner's to read, in the desktop app."));
+  for (const name of [worker, next, reviewer]) assert.equal(report.text.includes(name), false, `${name} is in the text an agent reads`);
   const shown = JSON.stringify(forCoordinator(report));
   for (const name of [worker, next, reviewer, "Ask "]) assert.equal(shown.includes(name), false, `${name} is in a coordinator's answer`);
   const answer = forCoordinator(report) as { runs: Array<{ acts: unknown[]; tasks: Array<{ background?: unknown }> }> };
-  assert.deepEqual(answer.runs[0].acts[1], { kind: "replace-worker", by: "engine", task: "ra-a", reason: "worker-gone", at: NOW - HOUR });
-  assert.deepEqual(answer.runs[0].acts[3], { kind: "raise-limit", by: "run-leader", task: null, reason: null, at: NOW - HOUR });
+  assert.deepEqual(answer.runs[0].acts[1], { kind: "replace-worker", task: "ra-a", reason: "worker-gone", at: NOW - HOUR });
   assert.deepEqual(answer.runs[0].tasks[0].background, { kind: "tests", until: NOW + HOUR });
   // Every field of the answer is one this test knows: a field the report gains is a coordinator's only once it is named.
   assert.deepEqual(Object.keys(forCoordinator(report)).sort(), [
@@ -338,33 +321,9 @@ test("a reader is named no session it may not be told of, and work that is open 
             run: "A",
             revision: 1,
             kind: "failover",
-            actor: "engine",
             task: null,
             reason: "leader-gone",
             detail: { from: "x:old", to: desktop, n: 2 },
-            at: NOW - HOUR,
-          },
-          // A leader's own words: one names the session by its id alone, the other names nobody the reader isn't told of.
-          {
-            seq: 2,
-            run: "A",
-            revision: 1,
-            kind: "raise-limit",
-            actor: "x:lead",
-            task: null,
-            reason: "desktop-only is slow.",
-            detail: { from: 30, to: 40 },
-            at: NOW - HOUR,
-          },
-          {
-            seq: 3,
-            run: "A",
-            revision: 1,
-            kind: "raise-limit",
-            actor: "x:lead",
-            task: null,
-            reason: "x:now has two left.",
-            detail: { from: 40, to: 50 },
             at: NOW - HOUR,
           },
         ] as never,
@@ -378,12 +337,11 @@ test("a reader is named no session it may not be told of, and work that is open 
   assert.deepEqual(owners.shared.sessions, [{ session: desktop, runs: ["A", "B"] }]);
   const browsers = teamReport(ledger(), deps, "p", 12, { visible: (s) => s !== desktop });
   assert.equal(JSON.stringify(browsers).includes(desktop), false);
-  assert.equal(JSON.stringify(browsers).includes("desktop-only"), false, "a leader's reason named it by its id");
+  assert.equal(JSON.stringify(browsers).includes("desktop-only"), false, "it is named by its id alone nowhere either");
   assert.deepEqual(
     browsers.runs[0].acts.map((a) => a.reason),
-    ["leader-gone", null, "x:now has two left."],
+    ["leader-gone"],
   );
-  assert.equal(owners.runs[0].acts[1].reason, "desktop-only is slow.");
   assert.deepEqual(browsers.runs[0].acts[0].detail, { from: "x:old", to: null, n: 2 });
   assert.deepEqual(browsers.runs[0].leaders, [{ session: null, from: 1, until: null }]);
   assert.deepEqual(browsers.shared.sessions, []);

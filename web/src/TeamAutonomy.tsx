@@ -20,7 +20,7 @@ import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, No
 
 type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
 type Props = {
-  run: { id: string; turnLimit: number };
+  run: { id: string };
   /** The project's sessions the owner can name, and how each is written. */
   sessions: readonly string[];
   nameOf: (session: string) => string;
@@ -87,8 +87,8 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
     <div ref={box} style={{ overflowWrap: "anywhere" }}>
       <Disclosure section summary="Without asking" meta={view ? (view.stands ? "Allowed" : "Off") : "Desktop owner"}>
         <CardHelp>
-          Off until you allow it. What you allow has an end, and each step taken under it is listed here. More turns never mean more spending: each provider's
-          own billing settings still decide that.
+          Off until you allow it. What you allow has an end, and each step taken under it is listed here. The run's turn limit stays yours to set, and nothing
+          here spends anything: each provider's own billing settings still decide that.
         </CardHelp>
         <Actions>
           <Button busy={busy} size="sm" onClick={refresh}>
@@ -121,12 +121,7 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 <strong>Done without asking</strong>
                 {acts.slice(0, ACTS_SHOWN).map((a) => (
                   <CardHelp key={a.seq}>
-                    {clock(a.at)} · {a.what} ·{" "}
-                    {a.by === "engine"
-                      ? `Agent Connector: ${a.reason}`
-                      : a.reason
-                        ? `The leader's reason: “${a.reason}”`
-                        : "The leader gave a reason. Read it in the desktop app."}
+                    {clock(a.at)} · {a.what} · Agent Connector: {a.reason}
                   </CardHelp>
                 ))}
                 {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
@@ -135,29 +130,13 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
             {view.why !== "run-ended" && (
               <Disclosure summary={policy && view.stands ? "Change what is allowed" : "Allow for a night"}>
                 <NumberField
-                  label="For"
+                  label={policy && stands ? "A new end, from now" : "For"}
+                  help={policy && stands ? `Leave empty to keep the end at ${clock(policy.until)}. A change to anything else never lengthens it.` : undefined}
                   unit="hours"
                   min={AUTONOMY_FORM.hours.min}
                   max={AUTONOMY_FORM.hours.max}
                   value={form.hours}
                   onChange={(e) => change({ hours: e.target.value })}
-                />
-                <NumberField
-                  label="The leader may raise the turn limit to"
-                  help={`The limit is ${run.turnLimit} now. Leave empty to allow no raise.`}
-                  unit="turns"
-                  min={run.turnLimit + 1}
-                  max={AUTONOMY_FORM.turns.max}
-                  value={form.ceiling}
-                  onChange={(e) => change({ ceiling: e.target.value })}
-                />
-                <NumberField
-                  label="By at most, each time"
-                  unit="turns"
-                  min={1}
-                  max={AUTONOMY_FORM.turns.max}
-                  value={form.step}
-                  onChange={(e) => change({ step: e.target.value })}
                 />
                 <Select
                   label="Reviewers appointed without asking"
@@ -204,7 +183,7 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 />
                 <NumberField
                   label="Steps without asking, at most"
-                  help="Each raise, replacement and appointment is one step. When they are used, the run waits for you."
+                  help="Each replacement and appointment is one step. When they are used, the run waits for you."
                   unit="steps"
                   min={AUTONOMY_FORM.acts.min}
                   max={AUTONOMY_FORM.acts.max}

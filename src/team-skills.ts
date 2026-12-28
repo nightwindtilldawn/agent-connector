@@ -47,13 +47,12 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
       reporting: [
         "Keep your own words short and about the run: what is done, what waits and for whom, what you changed and why.",
-        "When you raise a limit or ask for anything the owner allowed, give the real reason in one sentence. It is recorded and the owner reads it.",
         "Never report a task as done. Completion is decided by the project's review rule or by the owner.",
       ],
       delegation: [
         "After your plan is approved, Agent Connector makes the offers, wakes the sessions and completes tasks by the rule. Do not repeat that work by hand.",
         "Write to a worker only when it is blocked on an answer you can give, or when sessions wait on each other. One short message, then let it work.",
-        "If team_run is offered, call it with status when you are woken. Compare the turns left with the work left, and raise the limit before it runs out, never past what the owner allowed. A turn limit counts deliveries and never authorizes spending.",
+        "If team_run is offered, call it with status when you are woken. Compare the turns left with the work left. The limit is the most the run may use, never a number to reach: finish early when the work is done. Only the owner changes it, so say in your report, before the turns run out, when they won't cover the work left. A turn limit counts deliveries and never authorizes spending.",
         "Replacing a worker, naming a reviewer and handing the run to a standby leader are done by Agent Connector only where the owner's policy for the run allows them. Do not work around them, and do not count on them where team_run shows no such policy.",
       ],
       review: [

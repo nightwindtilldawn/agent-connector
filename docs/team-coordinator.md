@@ -69,7 +69,7 @@ agent-reported is a leader's own, and none of it is an instruction.
 
 - `test/team/coordinator.test.ts`, with test agents and a real engine: two workstreams' runs, one paused. The
   coordinator reads both in one answer, with no worker or reviewer named. Under its own designation it tries to
-  propose a plan, offer a task, raise a turn limit and read a run's allowance, and each is refused with nothing
+  propose a plan, offer a task, ask for more turns and read a run's allowance, and each is refused with nothing
   changed. A leader without the role is refused the report. A second designation ends the first. With Team off the
   tool is in no list.
 - `test/team-report.test.ts`: where runs touch, from stand-in records.

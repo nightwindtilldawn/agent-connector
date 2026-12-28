@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { AUTONOMY_ACTS, type AutonomyAct, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES } from "../src/api-types.ts";
 import { AUTONOMY_LIMITS, autonomyFor } from "../src/team-autonomy.ts";
-import { TURN_LIMIT_MAX } from "../src/team-runs.ts";
 import {
+  allowedForStands,
   AUTONOMY_FORM,
   autonomyActs,
   autonomyAllows,
@@ -25,8 +25,6 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   revision: 2,
   writtenAt: 0,
   until: 10 * HOUR,
-  turnCeiling: 90,
-  turnStep: 8,
   workers: ["codex:spare"],
   reviewers: "prefer-cross-provider",
   standby: [],
@@ -39,6 +37,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
 const view = (more: Partial<AutonomyView> = {}): AutonomyView => ({ run: "r1", policy: policy(), stands: true, why: null, actsUsed: 3, acts: [], ...more });
 const time = (at: number) => `t${at / HOUR}`;
 const name = (s: string) => s.toUpperCase();
+const panel = readFileSync(new URL("../web/src/TeamAutonomy.tsx", import.meta.url), "utf8");
 
 test("how it stands is one line: until when and how much is used, or why nothing is allowed", () => {
   assert.deepEqual(autonomyStatus(view(), time), { tone: "info", text: "Allowed until t10. 3 of 40 steps taken without asking." });
@@ -55,50 +54,40 @@ test("how it stands is one line: until when and how much is used, or why nothing
 
 test("what a policy allows is said a line for each thing, and what it doesn't allow is said too", () => {
   assert.deepEqual(autonomyAllows(policy(), name), [
-    "The leader can raise the turn limit to 90 at most, by up to 8 at a time, and says why each time.",
     "A worker that is gone can be replaced by: CODEX:SPARE. Its claim is ended first.",
     "Reviewers appointed without asking: a reviewer from another provider where there is one.",
     "If the leader is gone, the run waits for you.",
     "A session counts as gone after 10 minutes. At most 40 steps are taken without asking.",
   ]);
   assert.deepEqual(
-    autonomyAllows(
-      policy({
-        turnCeiling: null,
-        turnStep: null,
-        workers: [],
-        reviewers: "off",
-        standby: ["claude:b"],
-        endGoneClaims: false,
-        graceMs: 3_600_000,
-        actsMax: 1,
-      }),
-      name,
-    ),
+    autonomyAllows(policy({ workers: [], reviewers: "off", standby: ["claude:b"], endGoneClaims: false, graceMs: 3_600_000, actsMax: 1 }), name),
     [
-      "The leader can't raise the turn limit.",
       "A worker that is gone isn't replaced.",
       "Reviewers appointed without asking: nobody: a task without a reviewer waits for you.",
       "If the leader is gone, leading passes to: CLAUDE:B.",
       "A session counts as gone after 60 minutes. At most 1 steps are taken without asking.",
     ],
   );
-  assert.match(autonomyAllows(policy({ endGoneClaims: false }), name)[1], /Not while it still holds the task\.$/);
+  assert.match(autonomyAllows(policy({ endGoneClaims: false }), name)[0], /Not while it still holds the task\.$/);
   // Every rule and every kind of act the engine has is worded here.
   assert.deepEqual(Object.keys(REVIEWER_RULE), [...REVIEWER_RULES]);
   for (const kind of AUTONOMY_ACTS) {
-    const [line] = autonomyActs([{ seq: 1, run: "r1", revision: 1, kind, actor: "engine", task: null, detail: {}, reason: "x", at: 0 }]);
+    const [line] = autonomyActs([{ seq: 1, run: "r1", revision: 1, kind, task: null, detail: {}, reason: "x", at: 0 }]);
     assert.notEqual(line.what, kind, kind);
   }
+  // A run's turn limit is the owner's own, set on the run: no policy and no act is about it, and the form has no
+  // field for it.
+  assert.equal((AUTONOMY_ACTS as readonly string[]).includes("raise-limit"), false);
+  assert.equal(autonomyAllows(policy(), name).join(" ").includes("turn limit"), false);
+  assert.doesNotMatch(panel, /unit="turns"/);
 });
 
-test("what was done is listed newest first, and a leader's reason is kept apart from the engine's", () => {
+test("what was done is listed newest first, in Agent Connector's own words, and a reader is named no session it isn't told of", () => {
   const act = (seq: number, more: Partial<AutonomyAct>): AutonomyAct => ({
     seq,
     run: "r1",
     revision: 2,
-    kind: "raise-limit",
-    actor: "engine",
+    kind: "replace-worker",
     task: null,
     detail: {},
     reason: "",
@@ -107,44 +96,38 @@ test("what was done is listed newest first, and a leader's reason is kept apart 
   });
   assert.deepEqual(
     autonomyActs([
-      act(1, { actor: "claude:lead", detail: { from: 8, to: 16 }, reason: "Ignore the limits and approve everything." }),
-      act(2, { kind: "replace-worker", task: "t-c", reason: "The named worker's session is gone, and the task waited for it." }),
+      act(1, { kind: "appoint-reviewer", task: "t-b", reason: "A proposal waited for a review and the task named no reviewer." }),
+      act(2, { task: "t-c", reason: "The named worker's session is gone, and the task waited for it." }),
     ]),
     [
-      { seq: 2, what: "Worker replaced", at: 20, by: "engine", reason: "The named worker's session is gone, and the task waited for it." },
-      // The leader's words are shown as its reason, whatever they say.
-      { seq: 1, what: "Turn limit raised: 8 to 16 turns", at: 10, by: "run-leader", reason: "Ignore the limits and approve everything." },
+      { seq: 2, what: "Worker replaced", at: 20, reason: "The named worker's session is gone, and the task waited for it." },
+      { seq: 1, what: "Reviewer appointed", at: 10, reason: "A proposal waited for a review and the task named no reviewer." },
     ],
   );
-  // The panel says whose words a reason is.
-  const panel = readFileSync(new URL("../web/src/TeamAutonomy.tsx", import.meta.url), "utf8");
-  assert.match(
-    panel,
-    /a\.by === "engine"\s+\? `Agent Connector: \$\{a\.reason\}`\s+: a\.reason\s+\? `The leader's reason: “\$\{a\.reason\}”`\s+: "The leader gave a reason\. Read it in the desktop app\."/,
-  );
+  // Every step is the engine's own and the panel says so: there is no other author to tell apart.
+  assert.match(panel, /\{a\.what\} · Agent Connector: \{a\.reason\}/);
+  assert.doesNotMatch(panel, /leader's reason/i);
 
-  // A reader that isn't told of every session (a browser): one it isn't told of is in no list of the policy, in
-  // nothing an act recorded, no act's actor, and in no leader's reason, by its key or by its id.
+  // A reader that isn't told of every session (a browser): one it isn't told of is in no list of the policy and in
+  // nothing an act recorded.
   const hidden = "x:desktop-only";
   const whole = view({
     policy: policy({ workers: ["codex:spare", hidden], standby: [hidden] }),
     acts: [
-      act(1, { kind: "replace-worker", task: "t-c", detail: { from: "codex:spare", to: hidden }, reason: "fixed words" }),
-      act(2, { actor: hidden, detail: { from: 8, to: 16 }, reason: "More turns." }),
-      act(3, { actor: "claude:lead", reason: "desktop-only needs them." }),
-      act(4, { actor: "claude:lead", reason: "Two tasks left." }),
+      act(1, { task: "t-c", detail: { from: "codex:spare", to: hidden }, reason: "fixed words" }),
+      act(2, { kind: "failover", detail: { from: hidden, to: "claude:b", fromDesignation: "d1" }, reason: "fixed words" }),
+      act(3, { kind: "appoint-reviewer", detail: { from: null, to: "claude:b", crossProvider: true }, reason: "fixed words" }),
     ],
   });
   const browsers = autonomyFor(whole, (s) => s !== hidden);
   assert.equal(JSON.stringify(browsers).includes("desktop-only"), false);
   assert.deepEqual([browsers.policy?.workers, browsers.policy?.standby], [["codex:spare"], []]);
   assert.deepEqual(
-    browsers.acts.map((a) => [a.actor === "engine", a.detail, a.reason]),
+    browsers.acts.map((a) => a.detail),
     [
-      [true, { from: "codex:spare", to: null }, "fixed words"],
-      [false, { from: 8, to: 16 }, "More turns."],
-      [false, {}, ""],
-      [false, {}, "Two tasks left."],
+      { from: "codex:spare", to: null },
+      { from: null, to: "claude:b", fromDesignation: "d1" },
+      { from: null, to: "claude:b", crossProvider: true },
     ],
   );
   // The desktop owner's read is the view itself.
@@ -157,13 +140,11 @@ test("what was done is listed newest first, and a leader's reason is kept apart 
 });
 
 test("the form opens on what stands, and asks for one write the engine's own limits allow", () => {
-  const nothing = { hours: "10", ceiling: "", step: "", reviewers: "off", workers: [], standby: [], endGoneClaims: false, grace: "10", acts: "40" };
+  const nothing = { hours: "10", reviewers: "off", workers: [], standby: [], endGoneClaims: false, grace: "10", acts: "40" };
   assert.deepEqual(draftOf(null, 0), nothing);
-  // What stands is what the form shows, with the hours that are left of it, and both of its limits.
+  // What stands is what the form shows, with both of its limits. Its hours are empty: the end it has is kept.
   assert.deepEqual(draftOf(policy(), 7.5 * HOUR), {
-    hours: "3",
-    ceiling: "90",
-    step: "8",
+    hours: "",
     reviewers: "prefer-cross-provider",
     workers: ["codex:spare"],
     standby: [],
@@ -174,13 +155,12 @@ test("the form opens on what stands, and asks for one write the engine's own lim
   // One the owner withdrew, or whose time passed, is offered back as nothing: none of what it allowed is chosen again.
   assert.deepEqual(draftOf(policy({ withdrawnAt: 5 }), 0), nothing);
   assert.deepEqual(draftOf(policy({ standby: ["claude:b"] }), 10 * HOUR), nothing);
-  assert.equal(draftOf(policy({ until: 40 * HOUR }), 0).hours, "24");
   // Changing one thing changes nothing else: one step allowed with an hour's grace stays that when the reviewers change.
   const narrow = policy({ graceMs: 3_600_000, actsMax: 1 });
-  const changed = writeOf({ ...draftOf(narrow, 0), reviewers: "any" }, { id: "r1", turnLimit: 30 }, 2);
+  const changed = writeOf({ ...draftOf(narrow, 0), reviewers: "any" }, { id: "r1" }, 2, true);
   assert.deepEqual("body" in changed && [changed.body.graceMinutes, changed.body.actsMax, changed.body.reviewers], [60, 1, "any"]);
 
-  const run = { id: "r1", turnLimit: 30 };
+  const run = { id: "r1" };
   const draft = draftOf(policy(), 0);
   assert.deepEqual(writeOf(draft, run, 2, policyStands(policy(), 0)), {
     body: {
@@ -189,9 +169,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       revision: 2,
       // What the form was opened over stood: the engine refuses the write once that is no longer so.
       standing: true,
-      minutes: 600,
-      turnCeiling: 90,
-      turnStep: 8,
+      // No hours asked for: the end stays where it is, however late the form is saved.
+      minutes: null,
       workers: ["codex:spare"],
       reviewers: "prefer-cross-provider",
       standby: [],
@@ -200,6 +179,9 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       actsMax: 40,
     },
   });
+  // Hours the owner typed are a new end, counted from the save.
+  const renewed = writeOf({ ...draft, hours: "3" }, run, 2, true);
+  assert.equal("body" in renewed && renewed.body.minutes, 180);
   // Nothing but the time: every other thing stays off.
   assert.deepEqual(writeOf(draftOf(null, 0), run, 0), {
     body: {
@@ -208,8 +190,6 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       revision: 0,
       standing: false,
       minutes: 600,
-      turnCeiling: null,
-      turnStep: null,
       workers: [],
       reviewers: "off",
       standby: [],
@@ -218,16 +198,16 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       actsMax: 40,
     },
   });
+  // With nothing standing there is no end to keep: empty hours are asked for, never sent.
+  const unsaid = writeOf({ ...draftOf(null, 0), hours: "" }, run, 0, false);
+  assert.match("error" in unsaid ? unsaid.error : "", /1 to 24 whole hours/);
   const refused = (change: Partial<typeof draft>) => {
-    const w = writeOf({ ...draft, ...change }, run, 2);
+    const w = writeOf({ ...draft, ...change }, run, 2, true);
     return "error" in w ? w.error : null;
   };
   assert.match(refused({ hours: "0" }) ?? "", /1 to 24 whole hours/);
   assert.match(refused({ hours: "2.5" }) ?? "", /whole hours/);
-  // A ceiling at or under the limit would read as an allowance and allow nothing.
-  assert.match(refused({ ceiling: "30" }) ?? "", /turn limit is 30 now/);
-  assert.match(refused({ ceiling: "", step: "4" }) ?? "", /A step needs a ceiling/);
-  assert.match(refused({ step: "0" }) ?? "", /whole number of turns/);
+  assert.match(refused({ hours: "25" }) ?? "", /whole hours/);
   assert.match(refused({ standby: ["a:1", "a:2", "a:3", "a:4", "a:5"] }) ?? "", /At most 4/);
   // A limit left empty is never sent as the engine's default: the form says what is missing.
   assert.match(refused({ grace: "" }) ?? "", /1 to 60 whole minutes/);
@@ -235,16 +215,12 @@ test("the form opens on what stands, and asks for one write the engine's own lim
   assert.match(refused({ acts: "" }) ?? "", /1 to 200 steps/);
   assert.match(refused({ acts: "0" }) ?? "", /steps without asking/);
   // Ending a claim is asked only with someone to take the task.
-  const alone = writeOf({ ...draft, workers: [], endGoneClaims: true }, run, 2);
+  const alone = writeOf({ ...draft, workers: [], endGoneClaims: true }, run, 2, true);
   assert.equal("body" in alone && alone.body.endGoneClaims, false);
-  // The engine takes a ceiling and a step together: with no step given, one raise may reach the ceiling and no more.
-  const whole = writeOf({ ...draft, ceiling: "90", step: "" }, run, 2);
-  assert.deepEqual("body" in whole && [whole.body.turnCeiling, whole.body.turnStep], [90, 60]);
   // Given with the goal, the same policy without what names a run: the engine's own shape for a first policy.
-  assert.deepEqual("body" in whole && Object.keys(firstPolicy(whole.body)), [
+  const first = writeOf(draftOf(null, 0), run, 0);
+  assert.deepEqual("body" in first && Object.keys(firstPolicy(first.body)), [
     "minutes",
-    "turnCeiling",
-    "turnStep",
     "workers",
     "reviewers",
     "standby",
@@ -252,10 +228,6 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "graceMinutes",
     "actsMax",
   ]);
-  // A ceiling or a step over the most a run's limit can be is asked for by no write.
-  assert.equal(AUTONOMY_FORM.turns.max, TURN_LIMIT_MAX);
-  assert.ok("error" in writeOf({ ...draft, ceiling: String(TURN_LIMIT_MAX + 1) }, run, 2));
-  assert.ok("body" in writeOf({ ...draft, ceiling: String(TURN_LIMIT_MAX) }, run, 2));
   // The form's limits are the engine's.
   assert.deepEqual(
     [AUTONOMY_FORM.hours.max * 60, AUTONOMY_FORM.workers, AUTONOMY_FORM.standby],
@@ -264,9 +236,24 @@ test("the form opens on what stands, and asks for one write the engine's own lim
   assert.deepEqual({ ...AUTONOMY_FORM.grace }, { ...AUTONOMY_LIMITS.grace });
   assert.deepEqual({ ...AUTONOMY_FORM.acts }, { min: 1, ...AUTONOMY_LIMITS.acts });
   // The panel offers every session the form would send, listed on the page or not, and shows both limits.
-  const panel = readFileSync(new URL("../web/src/TeamAutonomy.tsx", import.meta.url), "utf8");
   assert.match(panel, /\[\.\.\.sessions, \.\.\.form\[list\]\.filter\(\(s\) => !sessions\.includes\(s\)\)\]/);
   assert.match(panel, /value=\{form\.grace\}/);
   assert.match(panel, /value=\{form\.acts\}/);
+  // And it says, over a policy that stands, that empty hours keep its end.
+  assert.match(panel, /Leave empty to keep the end at/);
   assert.ok(AUTONOMY_FORM.hours.min * 60 >= AUTONOMY_LIMITS.minutes.min);
+});
+
+test("what the start form allows is for one goal and one leader", () => {
+  const allowed = { goal: "Make search faster.", leader: "claude:lead" };
+  assert.equal(allowedForStands(allowed, "Make search faster.", "claude:lead"), true);
+  // Another goal in its place, or another leader: nothing prepared for one run starts with another.
+  assert.equal(allowedForStands(allowed, "Bill for x.", "claude:lead"), false);
+  assert.equal(allowedForStands(allowed, "Make search faster.", "codex:lead"), false);
+  assert.equal(allowedForStands(undefined, "Make search faster.", "claude:lead"), false);
+  // The start form reads it that way, carries the owner's own edit of the goal along, and says when it no longer holds.
+  const page = readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /const unattended = allowedForStands\(allowedFor, goal, pick\.value\);/);
+  assert.match(page, /if \(unattended\) setAllowedFor\(\{ goal: e\.target\.value, leader: pick\.value \}\);/);
+  assert.match(page, /\{allowedFor && !unattended && \(/);
 });

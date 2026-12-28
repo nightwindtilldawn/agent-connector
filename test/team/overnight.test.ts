@@ -1,7 +1,7 @@
 // The unattended night (docs/team-next-gen.md, "Acceptance"), rehearsed with test agents and a real engine. The owner
 // gives one goal and approves one plan, and does nothing else. In the night that follows: tasks that depend on each
 // other are done in order, a worker waits on its tests in the background, a review sends work back and gets it
-// corrected, the leader raises its turn limit inside the owner's ceiling, the engine is stopped and started again, a
+// corrected, the leader paces the run inside the one turn limit the owner set, the engine is stopped and started again, a
 // wake-up is cut off in the middle of its hand-over, the worker and then the reviewer go away and are replaced under
 // the owner's policy. In the morning the owner reads one report.
 //
@@ -13,12 +13,14 @@ import type { TeamReport } from "../../src/api-types.ts";
 import type { Script } from "./agents.ts";
 import { SECOND, verdicts, VERDICTS } from "./checks.ts";
 import { type Harness, rehearse, ROUTED, type ShownRun, STEADY } from "./harness.ts";
-import { leader, reviewer, worker } from "./scripts.ts";
+import { leader, reviewer, type TurnsSeen, worker } from "./scripts.ts";
 import { chainIn, night, twoStreams } from "./streams.ts";
 import { finish, GOAL, problems, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
 const THIRD = "eeeeeeee-0000-4000-8000-000000000005";
 const MINUTE = 60_000;
+/** The owner's one turn limit for the night's run: the most it may use, set with the goal. */
+const LIMIT = 90;
 
 /** One more session, opened before any run. With a role, the owner designates it as part of the setup. */
 async function another(h: Harness, team: Team, agent: { id: string }, id: string, title: string, script: Script, role?: string): Promise<string> {
@@ -65,8 +67,9 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
     // Of another provider's agent than the workers, as the first reviewer is: its verdict counts in this project.
     const second = await another(h, team, STEADY, THIRD, "Second reviewer", reviewer(), "reviewer");
-    const reason = "Three tasks each still need a worker's and a reviewer's turn.";
-    h.agents.script(team.leader, leader({ plan: (goal) => teamPlan(goal, team), budget: { keep: 5, add: 8, reason } }));
+    // The leader reads what is left of the owner's limit each time it is woken, and asks for nothing.
+    const seen: TurnsSeen[] = [];
+    h.agents.script(team.leader, leader({ plan: (goal) => teamPlan(goal, team), turns: (turns) => seen.push(turns) }));
 
     // The worker starts its tests on task a and waits for them, gets task b sent back once, and is gone when task c
     // is offered to it. The reviewer is gone when task c's work waits for it.
@@ -83,9 +86,10 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
       await reviews(turn);
     });
 
-    // The owner's two acts: the goal with what the run may do without asking, and the plan as the leader proposed it.
-    const policy = { minutes: 600, turnCeiling: 90, turnStep: 8, workers: [spare], reviewers: "prefer-cross-provider", graceMinutes: 2, endGoneClaims: true };
-    const run = await h.owner.startRun(team.project, GOAL, team.leads, 8, policy);
+    // The owner's two acts: the goal with its one turn limit for the whole night and what the run may do without
+    // asking, and the plan as the leader proposed it.
+    const policy = { minutes: 600, workers: [spare], reviewers: "prefer-cross-provider", graceMinutes: 2, endGoneClaims: true };
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, LIMIT, policy);
     await h.settle();
     const { card } = await h.owner.plans(run.id);
     assert.ok(card, "the leader's plan waits for the owner");
@@ -139,17 +143,17 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     const doer = (task: string) => (h.parts.db.prepare("SELECT session FROM work_claims WHERE task LIKE ?").get(`%-${task}`) as { session: string }).session;
     assert.deepEqual([doer("a"), doer("b"), doer("c")], [team.worker, team.worker, spare]);
 
-    // What was done without asking is on record as the engine's or the leader's, each inside what the owner allowed.
+    // What was done without asking is on record as the engine's, each step inside what the owner allowed.
     const view = await h.owner.autonomy(run.id);
-    const kinds = view.acts.map((a) => `${a.kind}${a.task ? `:${a.task.split("-").at(-1)}` : ""} by ${a.actor === "engine" ? "engine" : "leader"}`);
-    assert.ok(kinds.filter((k) => k === "raise-limit by leader").length >= 1, kinds.join(", "));
-    assert.ok(kinds.includes("replace-worker:c by engine"), kinds.join(", "));
-    assert.ok(kinds.includes("replace-reviewer:c by engine"), kinds.join(", "));
-    for (const act of view.acts.filter((a) => a.kind === "raise-limit")) {
-      const { from, to } = act.detail as { from: number; to: number };
-      assert.ok(to > from && to - from <= 8 && to <= 90, `a raise from ${from} to ${to} is inside the owner's step and ceiling`);
-    }
-    assert.ok((end.run?.turnsUsed ?? 0) <= (end.run?.turnLimit ?? 0) && (end.run?.turnLimit ?? 0) <= 90);
+    const kinds = view.acts.map((a) => `${a.kind}${a.task ? `:${a.task.split("-").at(-1)}` : ""}`);
+    assert.ok(kinds.includes("replace-worker:c"), kinds.join(", "));
+    assert.ok(kinds.includes("replace-reviewer:c"), kinds.join(", "));
+    // One turn limit for the whole night, the owner's: the leader read what was left of it as the night went, the run
+    // finished with turns to spare, and nobody moved the limit.
+    assert.ok(seen.length >= 3, `the leader looked at its turns ${seen.length} times`);
+    for (const turns of seen) assert.deepEqual([turns.limit, turns.left], [LIMIT, LIMIT - turns.used]);
+    assert.deepEqual([end.run?.turnLimit, (end.run?.turnsUsed ?? LIMIT) < LIMIT], [LIMIT, true], `${end.run?.turnsUsed} of ${LIMIT} turns were used`);
+    assert.equal(count(h, "SELECT count(*) AS n FROM team_run_events WHERE run = ? AND action = 'limit'", run.id), 0);
     const reviewedC = h.parts.db
       .prepare("SELECT session FROM work_reviews WHERE task LIKE '%-c' AND state = 'approved'")
       .all()
@@ -179,11 +183,10 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     assert.deepEqual([night1.tasks[2].worker, night1.tasks[2].reviewer], [spare, second]);
     assert.match(report.text, /^# Team report, /);
     assert.match(report.text, /## Waits for you\n\nNothing\./);
-    assert.match(report.text, /the leader raised the turn limit\. Its reason \(agent-reported\): "Three tasks each still need/);
+    assert.match(report.text, new RegExp(`Turns: ${end.run?.turnsUsed} of ${LIMIT}\\.`));
     assert.match(report.text, /the engine named another worker \(The named worker's session is gone, and the task waited for it\.\)/);
     assert.match(report.text, /the engine named another reviewer \(The named reviewer's session is gone, and a proposal waited for it\.\)/);
-    // The leader's own sentence stands in the report only where it is marked as the leader's.
-    assert.equal(report.text.split(reason).length - 1, view.acts.filter((a) => a.kind === "raise-limit").length);
+    assert.doesNotMatch(report.text, /raised the turn limit/);
   }));
 
 test("Overnight: two workstreams run at once on their own turns, and what one may do is nothing the other may", () =>
@@ -192,29 +195,29 @@ test("Overnight: two workstreams run at once on their own turns, and what one ma
     // The owner's setup: two workstreams, each run by itself, each with a leader, a worker and a reviewer of its own.
     const { project, search, billing, leadA, leadB, workA, workB, seesA, seesB, start, runs: shownRuns } = await twoStreams(h);
 
-    // Search's leader asks for turns when they run short, as its policy lets it. Billing's leader asks too, and has no policy.
-    const reason = "The plan's tasks still need their turns.";
+    // Each workstream has the one turn limit its owner gave it. Search's is enough for its work. Billing's isn't, and
+    // its leader tries to get more by the tool Search's policy puts in every leader's list, in every way it can think of.
     const refused: unknown[] = [];
-    h.agents.script(leadA, leader({ plan: () => chainIn(search, ["a", "b", "c"], workA, seesA), budget: { keep: 5, add: 8, reason } }));
+    const seenA: TurnsSeen[] = [];
+    h.agents.script(leadA, leader({ plan: () => chainIn(search, ["a", "b", "c"], workA, seesA), turns: (turns) => seenA.push(turns) }));
     const plansB = leader({ plan: () => chainIn(billing, ["x", "y", "z"], workB, seesB) });
     h.agents.script(leadB, async (turn) => {
       await plansB(turn);
       const run = (await turn.call("list_tasks")).result?.run;
       if (!run || run.needsPlan) return;
-      const answer = await turn.call("team_run", {
-        action: "raise-limit",
-        run: run.id,
-        designation: run.designation,
-        turnLimit: 40,
-        reason,
-        request: "billing-1",
-      });
-      refused.push(answer.ok ? answer.result : answer);
+      for (const asked of [
+        { action: "raise-limit", turnLimit: 40, reason: "The plan's tasks still need their turns.", request: "billing-1" },
+        { action: "status", turnLimit: 40 },
+      ]) {
+        const answer = await turn.call("team_run", { run: run.id, designation: run.designation, ...asked });
+        refused.push(answer.ok ? answer.result : answer);
+      }
     });
 
-    // The night's four acts of the owner: a goal for each workstream, one of them with a policy, and each one's plan.
+    // The night's four acts of the owner: a goal for each workstream with its own turn limit, one of them with a
+    // policy, and each one's plan.
     const before = h.agents.trace.length;
-    const runA = await start(search, "Make search find a, b and c.", 8, { minutes: 600, turnCeiling: 60, turnStep: 8 });
+    const runA = await start(search, "Make search find a, b and c.", 60, { minutes: 600, reviewers: "any" });
     const runB = await start(billing, "Bill for x, y and z.", 6);
     await h.settle();
     for (const run of [runA, runB]) {
@@ -237,16 +240,18 @@ test("Overnight: two workstreams run at once on their own turns, and what one ma
     const { a, b } = await runs();
     if (a.state !== "ended") assert.fail(`Search didn't end: ${await stood(h, a, refused)}`);
     assert.deepEqual(owner.runActions, ["start-run", "start-run", "approve-plan", "approve-plan"]);
-    // Search finished by itself, on turns its leader was allowed to ask for.
+    // Search finished by itself inside the limit its owner gave it, which nobody moved.
     assert.deepEqual([a.state, a.reason], ["ended", "completed"]);
-    assert.ok(a.turnLimit > 8 && a.turnLimit <= 60 && a.turnsUsed <= a.turnLimit, `Search used ${a.turnsUsed} of ${a.turnLimit}`);
-    // Billing used the turns the owner gave it and no more. Search's policy and its raises are nothing to it.
+    assert.ok(a.turnLimit === 60 && a.turnsUsed < 60, `Search used ${a.turnsUsed} of ${a.turnLimit}`);
+    assert.ok(seenA.length >= 1 && seenA.every((t) => t.limit === 60 && t.left === 60 - t.used), JSON.stringify(seenA));
+    // Billing used the turns the owner gave it and no more. No leader's call gets a run more turns, whatever it asks.
     assert.deepEqual([b.state, b.turnsUsed, b.turnLimit], ["running", 6, 6]);
-    assert.ok(refused.length >= 1, "Billing's leader asked for turns");
+    assert.ok(refused.length >= 2, "Billing's leader asked for turns");
     for (const answer of refused) assert.notEqual((answer as { ok?: boolean })?.ok, true, JSON.stringify(answer));
     const [viewA, viewB] = [await owner.autonomy(runA.id), await owner.autonomy(runB.id)];
-    assert.ok(viewA.acts.length >= 1 && viewA.acts.every((act) => act.kind === "raise-limit" && act.run === runA.id));
+    assert.ok(viewA.acts.every((act) => act.run === runA.id));
     assert.deepEqual([viewB.policy, viewB.acts], [null, []]);
+    assert.equal(count(h, "SELECT count(*) AS n FROM team_run_events WHERE action = 'limit'"), 0, "no limit moved in the night");
     // Each run counted its own sessions' turns only.
     const turnsOf = (sessions: string[]) => h.agents.trace.slice(before).filter((t) => sessions.includes(t.session)).length;
     assert.ok(turnsOf([leadB, workB, seesB]) <= 6 + 1, `Billing's sessions had ${turnsOf([leadB, workB, seesB])} turns on a limit of 6`);
