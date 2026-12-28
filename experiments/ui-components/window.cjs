@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
+const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -52,8 +52,14 @@ app
       }
       callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
     });
-    const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
-    w.webContents.setFrameRate(30);
+    // Use a real hidden HWND for the Windows caption hit test. Offscreen windows omit native chrome.
+    const chrome = process.platform === "win32" && process.env.UI_PREVIEW_PREFERENCES;
+    const w = new BrowserWindow({
+      show: false, width: 1100, height: 860, autoHideMenuBar: true,
+      ...(chrome ? (await import("../../app/titlebar.mjs")).titleBarOptions("light") : {}),
+      webPreferences: { offscreen: !chrome, backgroundThrottling: false },
+    });
+    if (!chrome) w.webContents.setFrameRate(30);
     const run = (code) =>
       w.webContents.executeJavaScript(code).catch((e) => {
         throw Error(`${e.message}\n  in: ${code.slice(0, 160)}`);
@@ -79,9 +85,15 @@ app
       })()`);
     const shot = async (name) => {
       await mask();
+      if (chrome) {
+        // A hidden native window can return the last frame before Settings opened.
+        await w.webContents.capturePage(undefined, { stayHidden: true });
+        w.webContents.invalidate();
+      }
       await sleep(250);
       const image = await w.webContents.capturePage();
       writeFileSync(join(OUT, `${name}.png`), image.toPNG());
+      if (chrome) writeFileSync(join(OUT, `${name}.small.png`), image.resize({width:Math.min(780,image.getSize().width)}).toPNG());
     };
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
@@ -108,6 +120,7 @@ app
       return app.exit(0);
     }
     if (process.env.UI_PREVIEW_PREFERENCES) {
+      if (chrome) await require("./settings-caption.cjs")({run, wait, w, sleep});
       await require("./preferences.cjs")({run, wait, shot, sleep, w, label: LABEL});
       return app.exit(0);
     }

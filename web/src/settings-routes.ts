@@ -6,32 +6,24 @@ export const settingsRoutes = [
   {
     id: "general",
     group: "Preferences",
-    title: "Appearance",
-    summary: "Theme and Windows color scheme",
-    terms: "system light dark mode colors general",
-  },
-  {
-    id: "conversations",
-    group: "Preferences",
-    title: "Conversations",
-    summary: "Activity display and message width",
-    terms: "compact raw logs wide layout text",
+    title: "General",
+    summary: "Theme, conversation display and width",
+    terms: "appearance system light dark mode color scheme colors windows conversations compact raw logs wide layout text activity display",
   },
   {
     id: "notifications",
     group: "Preferences",
-    title: "Waiting strip",
-    summary: "Desktop notifications and keyboard shortcut",
+    title: "Notifications",
+    summary: "Waiting strip, screen position and shortcut",
     terms: "hotkey show when position screen corner display mode working sessions finished turns plan limits adaptive compact counter expanded list",
   },
-  { id: "browsers", group: "Management", title: "Browser access", summary: "Sign out paired browsers", terms: "security sign-out devices revoke" },
   {
     id: "agents",
     group: "Management",
-    title: "Agents",
+    title: "Integrations",
     summary: "Integration setup, models and approval routing",
     terms:
-      "providers plugins hooks installation startup trust permissions recovery sessions allowance quota tokens Muse DSH " +
+      "agents providers plugins hooks installation startup trust permissions recovery sessions allowance quota tokens Muse DSH " +
       Object.values(AGENTS)
         .map((a) => a.name)
         .join(" "),
@@ -40,22 +32,16 @@ export const settingsRoutes = [
     id: "billing",
     group: "Management",
     title: "Usage & Billing",
-    summary: "Spending, budgets and provider rules",
-    terms: "charges costs credits subscription managed api reservations",
-  },
-  {
-    id: "capabilities",
-    group: "Management",
-    title: "Capabilities",
-    summary: "Diagnostics, accounts and installation evidence",
-    terms: "health troubleshooting registry checks qualification",
+    summary: "Usage, allowances, budgets and provider rules",
+    terms: "spending quota charges costs credits subscription managed api reservations",
   },
   {
     id: "messaging",
     group: "Management",
-    title: "Messaging",
-    summary: "Project access, session pairs and communication limits",
-    terms: "registration permissions first contact approvals retention purge reset agent tools relay privacy",
+    title: "Access & Security",
+    summary: "Browser access, messaging permissions and trust",
+    terms:
+      "browsers sign out sign-out paired devices project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
   },
   {
     id: "knowledge",
@@ -64,13 +50,36 @@ export const settingsRoutes = [
     summary: "Project memory, access and records",
     terms: "share policy enrollment permissions evidence observations task",
   },
+  {
+    id: "capabilities",
+    group: "Management",
+    title: "Diagnostics",
+    summary: "Capabilities, accounts and connection health",
+    terms: "registry installation evidence troubleshooting checks qualification",
+  },
 ] as const;
 export type SettingsSection = (typeof settingsRoutes)[number]["id"];
 
 export function findSettings(query: string) {
   const words = query.trim().toLowerCase().split(/\s+/);
-  return settingsRoutes.filter(({ title, summary, group, terms }) => {
+  // The strip owns "Display mode". Prefer exact phrases over words from unrelated labels.
+  const phrase = words.join(" ");
+  const matches = settingsRoutes.filter(({ title, summary, group, terms }) => {
     const text = [title, summary, group, terms].join(" ").toLowerCase();
     return words.every((word) => text.includes(word));
   });
+  const exact = matches.filter(({ title, summary, terms }) => [title, summary, terms].some((s) => s.toLowerCase().includes(phrase)));
+  return exact.length ? exact : matches;
+}
+
+// The former standalone destinations now share a panel. Reveal the requested row even
+// when the panel is already selected. IDs are static, never taken from user input.
+export function settingsTarget(id: SettingsSection, query: string) {
+  if (id === "general") {
+    if (/width|wide/i.test(query)) return "set-width";
+    if (/conversation|activity|display|compact|log/i.test(query)) return "set-activity";
+    return "set-appearance";
+  }
+  if (id === "messaging" && /browser|sign[ -]?out|paired device/i.test(query)) return "set-browsers";
+  return undefined;
 }

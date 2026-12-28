@@ -241,6 +241,10 @@ test("the local directory preserves every Settings entry and resolves existing n
     settingsRoutes.map((r) => r.id),
   );
   assert.equal(new Set(names("")).size, settingsRoutes.length);
+  assert.deepEqual(
+    settingsRoutes.map((r) => r.title),
+    ["General", "Notifications", "Integrations", "Usage & Billing", "Access & Security", "Knowledge", "Diagnostics"],
+  );
   for (const [query, id] of Object.entries({
     General: "general",
     Notifications: "notifications",
@@ -248,8 +252,16 @@ test("the local directory preserves every Settings entry and resolves existing n
     "Show when": "notifications",
     "Working sessions": "notifications",
     "Dark mode": "general",
-    " RAW   LOGS ": "conversations",
-    "sign out": "browsers",
+    " RAW   LOGS ": "general",
+    Appearance: "general",
+    Conversations: "general",
+    "sign out": "messaging",
+    "Browser access": "messaging",
+    "waiting strip": "notifications",
+    "Usage & Billing": "billing",
+    "Access & Security": "messaging",
+    Capabilities: "capabilities",
+    Agents: "agents",
     "Claude hooks": "agents",
     budgets: "billing",
     "account diagnostics": "capabilities",

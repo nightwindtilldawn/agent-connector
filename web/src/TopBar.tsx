@@ -807,7 +807,7 @@ export function TopBar({
   onOpenWaiting: (key: string) => void;
   hooks: Hooks | null;
   /** Opens Settings, on a given category when one is named. */
-  onOpenSettings: (section?: "general" | "conversations" | "agents") => void;
+  onOpenSettings: (section?: "general" | "agents") => void;
   /** Opens the Statistics page in place of the conversation. */
   onOpenStats?: () => void;
   statsOpen?: boolean;

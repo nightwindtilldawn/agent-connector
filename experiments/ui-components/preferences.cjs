@@ -1,4 +1,4 @@
-// Run on the same synthetic engine as the other Settings checks. Use --preferences-baseline with an older --web build.
+// Run on the same synthetic engine as the other Settings checks. Use --preferences-baseline with the #328 --web build.
 const assert = require("node:assert/strict");
 module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   const key = async (keyCode) => {
@@ -29,12 +29,12 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     const overflow = await run(
       `[...document.querySelectorAll(".settings,.settings-panel,.settings-main,.settings-nav,.ui-dialog-body,.ui-row,.ui-row-control,.ui-peers,.ui-nav-row,.ui-nav-text,.settings-head")].filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth])`,
     );
-    if (modern) assert.deepEqual(overflow, [], name);
+    assert.deepEqual(overflow, [], name);
     await shot(name);
   };
   w.webContents.debugger.attach("1.3");
   await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-  const modern = !process.env.UI_PREVIEW_BASELINE;
+  const baseline = !!process.env.UI_PREVIEW_BASELINE;
   for (const [width, height, zoom, theme] of [
     [1280, 860, 1, "light"],
     [640, 820, 1, "dark"],
@@ -50,10 +50,17 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     w.webContents.setZoomFactor(zoom);
     await click("[aria-label=Settings]");
     await active("general");
-    assert.equal(await run("!!document.querySelector('.settings-browse')"), modern, "Browse all must be present unless capturing an explicit baseline");
-    console.log(prefix, await run("[innerWidth,innerHeight]"), modern);
+    assert.equal(await run("!!document.querySelector('.settings-browse')"), true, "Browse all must remain available");
+    console.log(prefix, await run("[innerWidth,innerHeight]"), baseline);
     await snap(prefix + "-general");
-    if (modern) {
+    if (!baseline) {
+      if (width===1280 && zoom===1) assert.ok(await run("document.querySelector('.settings-panel').scrollHeight<=document.querySelector('.settings-panel').clientHeight"),"all ordinary preferences fit");
+      await navigate("width");
+      await wait("document.activeElement.closest('[aria-labelledby=set-width]')","same-page search reveals width");
+      await navigate("theme");
+      await wait("document.activeElement.closest('[aria-labelledby=set-appearance]')","search returns to theme");
+    }
+    {
       await browse();
       await snap(prefix + "-directory");
       await w.webContents.insertText("doesnotexist");
@@ -66,40 +73,67 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
       await wait("localStorage.theme!==" + JSON.stringify(theme), "theme change");
       await key("Left");
       await wait("localStorage.theme===" + JSON.stringify(theme), "theme restored");
-      if (width / zoom > 640) {
-        await run("document.querySelector('#settings-tab-general').focus()");
-        await key("Down");
-      } else await navigate("width");
-    } else await click("#settings-tab-conversations");
-    await active("conversations");
-    await snap(prefix + "-conversations");
-    if (modern) await navigate("Display mode");
-    else await click("#settings-tab-notifications");
+    }
+    if (baseline) {
+      await click("#settings-tab-conversations");
+      await active("conversations");
+      await snap(prefix + "-conversations");
+    } else {
+      await wait(at("#set-width"));
+      await wait(at("#set-activity"));
+      assert.equal(await run("document.querySelectorAll('.settings-nav [role=tab]').length"),7);
+      assert.ok(await run("document.querySelector('.settings').getBoundingClientRect().top>=(navigator.windowControlsOverlay?.getTitlebarAreaRect().height??0)"));
+      await run("document.querySelector('#settings-tab-general').focus()");
+      await key(width / zoom > 640 ? "Down" : "Right");
+    }
+    if (baseline) await navigate("Display mode");
     await active("notifications");
     await snap(prefix + "-notifications");
-    if (!modern) continue;
-    await click(".settings-origin [aria-label='Back to Conversations']");
-    await active("conversations");
+    await click(".settings-origin button");
+    await active(baseline ? "conversations":"general");
     await navigate("security");
-    await active("browsers");
+    const access=baseline?"browsers":"messaging";
+    await active(access);
+    if(!baseline) await wait(at("#ms-open-pairs"));
     await snap(prefix + "-browsers");
+    if (!baseline) await run(`(() => {
+      window.signOuts=[];
+      const original = window.fetch;
+      window.fetch = (url,init) => {
+        if (url!=="/api/v1/messaging/sign-out-browsers") return original(url,init);
+        window.signOuts.push([init.method, JSON.parse(init.body)]);
+        return Promise.resolve(window.signOuts.length===1? Response.json({error:"Synthetic refusal"},{status:409}):Response.json({}));
+      };
+    })()`);
     await click("#settings-panel button");
-    await wait(at("#settings-panel .ui-confirm"));
+    const confirm = baseline ? "#settings-panel .ui-confirm" : "#settings-panel dialog[open]";
+    await wait(at(confirm));
+    if(!baseline) {
+      await wait("document.activeElement.innerText==='Cancel'");
+      await snap(prefix+"-sign-out");
+    }
     await key("Escape");
-    await wait("!document.querySelector('#settings-panel .ui-confirm')");
-    await active("browsers");
+    await wait("!"+at(confirm));
+    if(!baseline) {
+      await wait("document.activeElement.innerText==='Sign out browsers'","Cancel restores the sign-out trigger");
+      assert.equal(await run("window.signOuts.length"),0);
+      if(width===1280 && zoom===1) {
+        for(const result of ["Synthetic refusal","Browsers signed out."]) {
+          await click("#settings-panel button");
+          await click("#settings-panel dialog footer button:last-child");
+          await wait("document.body.innerText.includes("+JSON.stringify(result)+")",result);
+        }
+        assert.deepEqual(await run("window.signOuts"),Array(2).fill(["POST",{confirmed:true}]));
+      }
+    }
+    await active(access);
     await key("Escape");
     await wait("!document.querySelector('.modal.settings') && document.activeElement.matches('[aria-label=Settings]')", "return focus to caller");
     await click("[aria-label=Settings]");
-    await active("browsers");
+    await active(access);
     await navigate("theme");
     await active("general");
-    await click(".settings-panel .ui-nav-row");
-    await active("conversations");
-    await click(".settings-origin [aria-label='Back to Appearance']");
-    await active("general");
   }
-  if (!modern) return;
   await navigate("pairs");
   await click("#ms-open-limits");
   await wait(at("#settings-panel input"));
@@ -107,10 +141,23 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     `(()=>{const i=document.querySelector('#settings-panel input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(i,i.value==='7'?'8':'7');i.dispatchEvent(new Event('input',{bubbles:true}))})()`,
   );
   await wait(at(".ms-footer button"), "dirty messaging form");
+  if(!baseline) {
+    await navigate("browser access");
+    await wait("document.body.innerText.includes('Save or discard your changes first.')", "same-page destination guarded");
+    assert.equal(await run("!!document.querySelector('#set-browsers')"),false);
+  }
   await navigate("theme");
   await wait("document.body.innerText.includes('Save or discard your changes first.')", "blocked navigation");
   await active("messaging");
   await click(".ms-footer button");
+  if (!baseline) {
+    await navigate("browser access");
+    await wait("document.activeElement.innerText==='Sign out browsers'","return to browser access after discarding");
+    await click(".settings-panel > .ui-nav-row");
+    await active("agents");
+    await click(".settings-origin button");
+    await active("messaging");
+  }
   await navigate("theme");
   await active("general");
   console.log("Guarded route, Back, focus, keyboard, theme and sign-out cancellation passed.");
