@@ -521,6 +521,43 @@ test("what moved while an integration was prepared is told only to a session tha
   assert.deepEqual(w.integrations.list(w.repo.path), []);
 });
 
+test("a check that is running ends at the next pass once its integration may not go on", async (t) => {
+  let part = true;
+  let [began, ended] = [0, 0];
+  const run: Runner = (_, { signal }) =>
+    new Promise((done) => {
+      began++;
+      signal.addEventListener("abort", () => done({ passed: false, exit: null, ms: ++ended, tail: "It was stopped." }), { once: true });
+    });
+  const w = await world(t, {}, run, (_, task) => part && task === "its-task");
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  await w.finished("two", { "two.txt": "2\n" }, BETA);
+  w.db.prepare("UPDATE development_branches SET task = 'its-task'").run();
+  w.leads(LEAD, "a workstream");
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
+  for (const [what, start, stops, why] of [
+    ["the owner turned it off", () => w.integrations.start(w.repo.path), () => set({ mode: "off" }), /is off in this project/],
+    ["agents take no part any more", () => w.integrations.startAs(w.caller(LEAD)), () => set({ mode: "observe" }), /isn't on for agents/],
+    ["it leads there no more", () => w.integrations.startAs(w.caller(LEAD)), () => (part = false), /Report your own branch complete first/],
+  ] as const) {
+    const before = began;
+    const { id } = await start();
+    while (began === before) await new Promise((r) => setTimeout(r, 20));
+    await w.development.pass();
+    assert.equal(ended, before, `${what}: until then it goes on`);
+    stops();
+    await w.development.pass();
+    assert.equal(ended, began, what);
+    await w.integrations.settled(w.repo.path);
+    const v = w.integrations.view(id)!;
+    assert.deepEqual([v.state, v.results.length, readdirSync(w.folder)], ["interrupted", 0, []], what);
+    assert.match(v.stale!, why);
+    set({});
+    part = true;
+  }
+});
+
 test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {
   let stops = true;
   const ran: string[] = [];

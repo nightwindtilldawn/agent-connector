@@ -381,6 +381,53 @@ test("an unchanged run is read once, and with GitHub off nothing is asked", asyn
   assert.equal(w.github.calls.length - before, 2);
 });
 
+test("once the owner turns GitHub off, the pass that is under way asks it nothing more", async (t) => {
+  const w = await world(t, { corrections: 10 });
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
+  const jobs = Array.from({ length: 7 }, (_, i) => fails(`job${i}`, "one"));
+  w.github.run(w.main(), [passes()]);
+  for (const change of [{ github: false }, { mode: "off" }])
+    for (const [moment, more] of [
+      [/actions\/runs\?/, 0],
+      [/\/jobs\?/, 0],
+      [/^run view/, 4], // the logs that were asked for side by side with it
+    ] as const) {
+      w.push(jobs);
+      let from = -1;
+      w.github.refuses = (request) => {
+        if (from < 0 && moment.test(request)) {
+          from = w.github.calls.length;
+          set(change);
+        }
+        return null;
+      };
+      await w.pass();
+      assert.equal(w.github.calls.length - from, more, `${JSON.stringify(change)} at ${moment}`);
+      w.github.refuses = null;
+      set({});
+      await w.pass();
+      assert.equal(w.ci.view(w.repo.path).filter((f) => f.state === "open").length, 7, "and what it hadn't read is read once it is on again");
+    }
+});
+
+test("a limit on reruns that the owner lowers holds for the rerun that was just decided", async (t) => {
+  const w = await world(t, { reruns: 2 });
+  w.github.run(w.main(), [passes("a")]);
+  w.push([fails("a", "one")]);
+  const asked = () => w.github.calls.filter((c) => c.includes("rerun-failed-jobs")).length;
+  const { project: _, revision, ...settings } = w.projects.of(w.repo.path);
+  const settle = w.ci.settle.bind(w.ci);
+  w.ci.settle = (...args) => {
+    const again = settle(...args);
+    if (again.length && asked() === 1) w.projects.save(w.repo.path, { ...settings, reruns: 1 }, revision);
+    return again;
+  };
+  for (let i = 0; i < 5; i++) await w.pass();
+  assert.equal(w.projects.of(w.repo.path).reruns, 1);
+  assert.deepEqual([asked(), w.told().length], [1, 1]);
+});
+
 const RUN: Outcome = { name: "CI / tests", commit: "c", conclusion: "failure", step: "Tests", evidence: ["a"], machine: null };
 const NONE: Known = { passedAgain: false, failures: 1, target: null };
 const target = (passed: boolean, more: Partial<Outcome> = {}) => ({ ...RUN, ...more, passed });

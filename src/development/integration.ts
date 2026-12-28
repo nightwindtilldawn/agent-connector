@@ -125,7 +125,7 @@ export class IntegrationManager {
   private readonly db: Db;
   private readonly deps: IntegrationDeps;
   private readonly clock: () => number;
-  private readonly running = new Map<string, { id: string; stop: AbortController; done: Promise<void> }>();
+  private readonly running = new Map<string, { id: string; stop: AbortController; still: () => void; done: Promise<void> }>();
 
   constructor(db: Db, deps: IntegrationDeps) {
     this.db = db;
@@ -228,9 +228,22 @@ export class IntegrationManager {
         this.update(id, { state: "interrupted", ended_at: this.clock(), ...(refused ? { stale: error.message } : {}) });
       })
       .finally(() => this.running.delete(project));
-    this.running.set(project, { id, stop, done });
+    this.running.set(project, { id, stop, still, done });
     this.deps.onChange?.();
     return this.view(id)!;
+  }
+
+  /**
+   * At each pass: one that may not go on, since the owner turned this off or its session may not run it any more, ends
+   * now with the command it is running, and not only before its next check.
+   */
+  halt(): void {
+    for (const { stop, still } of this.running.values())
+      try {
+        still();
+      } catch (error) {
+        stop.abort(error);
+      }
   }
 
   /** The projects one runs in now. */

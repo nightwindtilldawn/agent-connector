@@ -83,6 +83,18 @@ export class DevelopmentProjects {
       .map((r) => String(r.project));
   }
 
+  /** Whether the owner lets a finding start a turn there. It is asked again right before each message leaves. */
+  wakes(project: string): boolean {
+    const { mode, wake } = this.of(project);
+    return mode === "coordinate" && wake;
+  }
+
+  /** Whether the owner lets the engine ask GitHub about the project. A pass asks this again before each request. */
+  asksGithub(project: string): boolean {
+    const { mode, github } = this.of(project);
+    return mode !== "off" && github;
+  }
+
   /** Whether agents take part in any project. */
   agentsAnywhere(): boolean {
     return !!this.db.prepare("SELECT 1 FROM development_projects WHERE mode = 'coordinate' LIMIT 1").get();

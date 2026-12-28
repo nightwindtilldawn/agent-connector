@@ -126,8 +126,11 @@ export class Notices {
    * the last, and not within UNREAD_MS of one it hasn't read. What holds a message back (a pause, a limit, billing, a
    * closed session) leaves the notice waiting, to be read by pull or tried at a later pass. It becomes `sent` in the
    * transaction that journals its message, so an engine that stops there never sends it again.
+   *
+   * `may`: whether the owner still wants sessions woken in a project. Serving one session takes a while, so it is asked for
+   * each, and again up to the moment its message leaves. Once it is turned off, what waits is only read by pull.
    */
-  async wake(projects: readonly string[], send: EngineSender): Promise<number> {
+  async wake(projects: readonly string[], send: EngineSender, may: (project: string) => boolean): Promise<number> {
     const now = this.clock();
     // A message that definitely didn't arrive told nobody. Any other word on it, "uncertain" too, leaves it sent.
     this.db
@@ -137,6 +140,7 @@ export class Notices {
       .run();
     let sent = 0;
     for (const project of projects) {
+      if (!may(project)) continue;
       this.retire(project);
       const due = this.db
         .prepare(
@@ -146,12 +150,15 @@ export class Notices {
         )
         .all(project, ...QUIET, now - WAKE_EVERY_MS, now - UNREAD_MS) as Array<{ id: string; session: string }>;
       for (const { id, session } of due) {
+        if (!may(project)) break;
         const at = session.indexOf(":");
         const row = this.db.prepare("SELECT message, branches FROM development_notices WHERE id = ? AND state = ?");
-        /** Not read, withdrawn or somebody else's since. */
-        const still = (state: "waiting" | "sent") => {
+        /** What speaks against it by now. */
+        const against = (state: "waiting" | "sent"): string | undefined => {
+          if (!may(project)) return "Waking sessions for this was turned off.";
           const now = row.get(id, state) as Pick<Row, "branches"> | undefined;
-          return !!now && this.concerns(project, session)(JSON.parse(now.branches));
+          const holds = !!now && this.concerns(project, session)(JSON.parse(now.branches));
+          return holds ? undefined : "The finding no longer holds, was read, or is somebody else's now.";
         };
         const before = row.get(id, "waiting") as { message: string | null } | undefined;
         if (!before) continue; // read since
@@ -160,14 +167,14 @@ export class Notices {
             key: `development:${id}:${before.message ?? "first"}`,
             to: { agent: session.slice(0, at), sessionId: session.slice(at + 1) },
             text: NOTICE_TEXT.replace("{id}", id),
-            before: () => (still("waiting") ? null : "gone"),
+            before: () => against("waiting") ?? null,
             accepted: (message) => {
               this.db
                 .prepare("UPDATE development_notices SET state = 'sent', message = ?, sent_at = ? WHERE id = ? AND state = 'waiting'")
                 .run(message, now, id);
               return undefined;
             },
-            lastLook: () => (still("sent") ? undefined : "The finding no longer holds, was read, or is somebody else's now."),
+            lastLook: () => against("sent"),
           },
           now,
         );

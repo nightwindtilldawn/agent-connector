@@ -111,7 +111,9 @@ export class Development {
 
   private async all(): Promise<void> {
     const on = this.projects.on();
+    this.integrations.halt();
     for (const project of on) {
+      if (this.projects.of(project).mode === "off") continue; // turned off since this pass began
       try {
         await this.branches.observe(project);
         this.integrations.refresh(project);
@@ -128,11 +130,9 @@ export class Development {
         this.troubles.set(project, said);
       }
     }
-    const waking = on.filter((project) => {
-      const { mode, wake } = this.projects.of(project);
-      return mode === "coordinate" && wake;
-    });
-    if (this.deps.send && waking.length) await this.notices.wake(waking, this.deps.send);
+    const may = (project: string) => this.projects.wakes(project);
+    const waking = on.filter(may);
+    if (this.deps.send && waking.length) await this.notices.wake(waking, this.deps.send, may);
   }
 
   /** What list_tasks says to a session in a project that coordinates its branches. Null: this one takes no part. */

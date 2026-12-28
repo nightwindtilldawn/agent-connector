@@ -36,8 +36,8 @@ export interface CiRun {
 /** A service that runs checks. It is asked, and never asks: the monitor decides when. */
 export interface CiSource {
   readonly id: string;
-  /** The runs of these commits that are new or changed since it was last asked. */
-  runs(project: string, commits: readonly string[]): Promise<CiRun[]>;
+  /** The runs of these commits that are new or changed since it was last asked. `may`: whether it may still ask, before each request. */
+  runs(project: string, commits: readonly string[], may?: () => boolean): Promise<CiRun[]>;
   log(project: string, run: CiRun): Promise<Log>;
   /** Runs what failed of a run again. */
   again?(project: string, run: Pick<CiRun, "run">): Promise<void>;
@@ -148,8 +148,7 @@ export class CiMonitor {
   }
 
   private async look(project: string): Promise<void> {
-    const settings = this.deps.projects.of(project);
-    if (settings.github) {
+    if (this.deps.projects.asksGithub(project)) {
       const target = await this.deps.branches.target(project);
       for (const source of this.deps.sources) await this.read(project, source, target.commit);
     }
@@ -173,12 +172,15 @@ export class CiMonitor {
     }
   }
 
-  /** Whether the owner still lets the engine run failed checks again here, and the branch is still where they failed. */
+  /** Whether the owner still lets the engine run failed checks again here, this often, and the branch is still where they failed. */
   private mayAsk(project: string, ask: Again): boolean {
     const { mode, github, reruns } = this.deps.projects.of(project);
+    // Its own reservation is among them.
+    const asked = this.db.prepare("SELECT count(*) AS n FROM development_reruns WHERE project = ? AND source = ? AND run = ?");
+    const { n } = asked.get(project, ask.source, ask.run) as { n: number };
     const f = this.failure(ask.failure);
     const branch = this.open(project).find((r) => r.id === f?.branch);
-    return mode === "coordinate" && github && reruns > 0 && f?.run === ask.run && branch?.commit_id === f.commit_id;
+    return mode === "coordinate" && github && reruns >= n && f?.run === ask.run && branch?.commit_id === f.commit_id;
   }
 
   private async targetCommit(project: string): Promise<string | null> {
@@ -192,6 +194,9 @@ export class CiMonitor {
     const name = `${source.id} ${project}`;
     const rest = this.rests.get(name);
     if (rest && this.clock() < rest.until) return;
+    /** The owner can turn it off at any moment, and a pass makes many requests. So it is asked before each. */
+    const may = () => this.deps.projects.asksGithub(project);
+    if (!may()) return;
     try {
       const rows = this.open(project);
       // The branches' own commits, the target's, and where a failing branch left it: what it failed there is compared.
@@ -201,7 +206,7 @@ export class CiMonitor {
         ),
       );
       const commits = new Set([...rows.map((r) => r.commit_id), target, ...rows.flatMap((r) => (r.base && failing.has(r.id) ? [r.base] : []))]);
-      const runs = await source.runs(project, [...commits]);
+      const runs = await source.runs(project, [...commits], may);
       if (runs.length) {
         try {
           this.keep(project, source.id, runs);
@@ -210,6 +215,7 @@ export class CiMonitor {
           throw error;
         }
       }
+      if (!may()) return;
       // Only what is asked about now: the last attempt, of a commit that is looked at.
       const unread = this.db
         .prepare(
@@ -219,6 +225,7 @@ export class CiMonitor {
         )
         .all(project, source.id, JSON.stringify([...commits]), LOGS) as unknown as RunRow[];
       await sideBySide(unread, AT_ONCE, async (r) => {
+        if (!may()) return;
         const at = `${name} ${r.run} ${r.attempt} ${r.name}`;
         const log = await source.log(project, { ...r, commit: r.commit_id, startedAt: r.started_at, endedAt: r.ended_at }).catch(() => {
           // The service just answered, so it is this log that is missing: it is asked for a few times, and then done without.
@@ -234,6 +241,7 @@ export class CiMonitor {
           )
           .run(JSON.stringify(log.named), log.machine, Number(log.repeats), project, source.id, r.run, r.attempt, r.name);
       });
+      if (!may()) return;
       const pulls = await source.pulls?.(project);
       if (pulls) {
         const link = this.db.prepare("UPDATE development_branches SET pull = ? WHERE project = ? AND ref = ? AND pull IS NOT ?");

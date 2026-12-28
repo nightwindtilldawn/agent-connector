@@ -47,6 +47,9 @@ Whatever takes a while, as Git does, is followed by the same questions where the
 A finding can wait for hours before its session reads it. So whom it concerns is asked when it is written down, and again when it is counted, handed over or sent as a message, up to the last look before the message leaves.
 One that has become somebody else's is dropped unread, and whoever has the branch or leads by then finds it in `status`. Another project's integration is as unknown as one that doesn't exist.
 
+What the owner allows is asked in the same way, since a pass can take a while: before each session is woken and again before its message leaves, before each request to GitHub and each rerun, and at every pass for an integration that is running.
+Turning a setting off therefore holds for what is under way. A finding whose message was stopped isn't lost: its session reads it in `status`.
+
 **6. Monitoring asks no model.** Classes of failure come from commits, attempts, steps and the target's own results. Where those don't decide it, the
 answer is `unknown`. That a check failed and that somebody has to correct it are told apart: one that no branch is the cause of is still shown as failed. A branch
 without a commit of its own has no checks of its own, and the target's aren't shown as if it had. Corrections are bounded by a count that only grows. It goes on when a check that was corrected fails again, so two failures can't take turns for ever.

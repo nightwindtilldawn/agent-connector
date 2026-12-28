@@ -90,7 +90,7 @@ export class GithubActions implements CiSource {
     return JSON.parse(await this.gh(["api", "-H", "Accept: application/vnd.github+json", path])) as T;
   }
 
-  async runs(project: string, commits: readonly string[]): Promise<CiRun[]> {
+  async runs(project: string, commits: readonly string[], may = () => true): Promise<CiRun[]> {
     const repository = await this.repository(project);
     const wanted = new Set(commits);
     // The latest hundred of the whole repository in one request, however many branches there are.
@@ -102,6 +102,7 @@ export class GithubActions implements CiSource {
     this.asked.set(project, asked);
     const missing = commits.filter((c) => !runs.some((r) => r.head_sha === c) && now - (asked.get(c) ?? -Infinity) > BY_NAME_MS).slice(0, BY_NAME);
     for (const commit of missing) {
+      if (!may()) break;
       runs.push(...(await this.read<{ workflow_runs: RunData[] }>(`repos/${repository}/actions/runs?head_sha=${commit}&per_page=20`)).workflow_runs);
       asked.set(commit, now);
     }
@@ -110,6 +111,7 @@ export class GithubActions implements CiSource {
     for (const run of runs) {
       const version = `${run.run_attempt} ${run.status} ${run.conclusion} ${run.updated_at}`;
       if (seen.get(String(run.id)) === version) continue;
+      if (!may()) break; // what was read until now is given, and the rest is read another time
       const jobs = await this.jobs(`repos/${repository}/actions/runs/${run.id}/jobs?filter=all`);
       const workflow = run.name ?? "Workflow";
       const about = { run: String(run.id), commit: run.head_sha };

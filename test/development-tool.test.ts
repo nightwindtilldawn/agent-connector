@@ -11,8 +11,8 @@ import { tempDir } from "./temp-dir.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
 
-function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (designation: string, task: string) => boolean) {
-  const w = development(t, { settings, reaches });
+function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (designation: string, task: string) => boolean, send?: EngineSender) {
+  const w = development(t, { settings, reaches, send });
   const refused: string[] = [];
   const tool = developmentTool(w.development, (call, why) => refused.push(`${(call.principal as { sessionId: string }).sessionId}: ${why}`));
   const call = async (key: string, args: Record<string, unknown>) => {
@@ -20,6 +20,28 @@ function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (des
     return (await tool.run({ principal, integration, idempotencyKey: "r", args } as never)) as any;
   };
   return { w, tool, call, refused };
+}
+
+/** A messenger that hands over at once, and notes what became of each message. `meanwhile`: what happens at a moment of it. */
+function messenger() {
+  const went: Array<[string, string]> = [];
+  const meanwhile: { asked?: (who: string) => unknown; accepted?: (who: string) => unknown; left?: (who: string) => unknown } = {};
+  const send: EngineSender = async (notice) => {
+    const who = `${notice.to.agent}:${notice.to.sessionId}`;
+    await meanwhile.asked?.(who);
+    const held = notice.before!();
+    if (held) {
+      went.push([who, held]);
+      return { heldBack: held, reason: held };
+    }
+    notice.accepted!(`m-${who}`);
+    await meanwhile.accepted?.(who);
+    const last = notice.lastLook!({ folderNow: () => null });
+    went.push([who, last ?? "handed over"]);
+    if (!last) await meanwhile.left?.(who);
+    return { id: `m-${who}`, state: last ? "failed" : "accepted" };
+  };
+  return { went, meanwhile, send };
 }
 
 test("a session reads what concerns its own branches, and the one that leads reads all of it", async (t) => {
@@ -193,38 +215,29 @@ test("whoever leads a part of the project is told of what waits only while it is
 });
 
 test("nobody is woken for what is somebody else's by then, up to the moment the message is handed over", async (t) => {
-  const { w, call } = tools(t);
+  const { went, meanwhile, send } = messenger();
+  const { w, call } = tools(t, { wake: true }, undefined, send);
   w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
   w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
   await call(ALPHA, { action: "register", branch: "one" });
   await call(BETA, { action: "register", branch: "two" });
   w.leads(LEAD);
-  await w.look();
-  const went: Array<[string, string]> = [];
-  const send: EngineSender = async (notice) => {
-    const who = `${notice.to.agent}:${notice.to.sessionId}`;
-    const held = notice.before!();
-    if (held) {
-      went.push([who, held]);
-      return { heldBack: held, reason: held };
-    }
-    notice.accepted!(`m-${who}`);
-    // While the first is on its way another stops leading, and one gives its branch up while its own is.
+  // While the first is on its way another stops leading, and one gives its branch up while its own is.
+  meanwhile.accepted = (who) => {
     if (who === ALPHA) w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = 2 WHERE id = ?").run(`leads-${LEAD}`);
-    if (who === BETA) await call(BETA, { action: "release", branch: "two" });
-    const last = notice.lastLook!({ folderNow: () => null });
-    went.push([who, last ?? "handed over"]);
-    return { id: `m-${who}`, state: last ? "failed" : "accepted" };
+    if (who === BETA) return call(BETA, { action: "release", branch: "two" });
   };
-  assert.equal(await w.notices.wake([w.repo.path], send), 1);
-  assert.deepEqual(went.sort(), [
+  await w.development.pass();
+  const theirs = "The finding no longer holds, was read, or is somebody else's now.";
+  assert.deepEqual(went, [
     [ALPHA, "handed over"],
-    [LEAD, "gone"],
-    [BETA, "The finding no longer holds, was read, or is somebody else's now."],
+    [LEAD, theirs],
+    [BETA, theirs],
   ]);
-  w.later(24 * 60 * 60_000);
+  w.later(2 * 60 * 60_000);
   went.length = 0;
-  await w.notices.wake([w.repo.path], send);
+  w.db.prepare("UPDATE development_notices SET sent_at = NULL, state = 'waiting' WHERE session = ?").run(BETA);
+  await w.development.pass();
   assert.deepEqual(went, [], "and what was held back then isn't tried again");
   const states = w.db.prepare("SELECT session, state FROM development_notices ORDER BY session").all();
   assert.deepEqual(
@@ -235,6 +248,47 @@ test("nobody is woken for what is somebody else's by then, up to the moment the 
       [BETA, "void"],
     ],
   );
+});
+
+test("once the owner turns waking off nobody else is woken, at whichever moment of a pass, and what waits is still read", async (t) => {
+  const { went, meanwhile, send } = messenger();
+  const { w, call } = tools(t, { wake: true }, undefined, send);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  w.leads(LEAD);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
+  const news = () => [ALPHA, BETA, LEAD].map((key) => w.development.asks(w.caller(key))!.news);
+  const off = "Waking sessions for this was turned off.";
+  for (const change of [{ wake: false }, { mode: "observe" }, { mode: "off" }])
+    for (const [moment, first] of [
+      ["asked", off],
+      ["accepted", off],
+      ["left", "handed over"],
+    ] as const) {
+      const about = `${JSON.stringify(change)}, ${moment}`;
+      meanwhile[moment] = () => set(change);
+      await w.development.pass();
+      delete meanwhile[moment];
+      assert.deepEqual(went, [[ALPHA, first]], about);
+      w.later(61 * 60_000); // whatever holds a second message back for a while is over
+      await w.development.pass();
+      assert.equal(went.length, 1, about);
+      set({ wake: false });
+      assert.deepEqual(news(), [1, 1, 1], about);
+      set({});
+      went.length = 0;
+      w.db.exec("UPDATE development_notices SET state = 'waiting', message = NULL, sent_at = NULL");
+    }
+  await w.development.pass();
+  assert.deepEqual(went, [
+    [ALPHA, "handed over"],
+    [LEAD, "handed over"],
+    [BETA, "handed over"],
+  ]);
+  assert.deepEqual((await call(BETA, { action: "status" })).news.length, 1);
 });
 
 test("another project's integration is as unknown as none, whatever became of it", async (t) => {
