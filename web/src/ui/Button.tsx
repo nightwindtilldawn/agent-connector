@@ -145,8 +145,18 @@ export function IconButton({
 }
 
 /** Adjacent controls: always --gap-controls apart, wrapping on a narrow window. */
-export function Actions({ children, align = "start", block = false }: { children: ReactNode; align?: "start" | "end"; block?: boolean }) {
-  return <div className={cls("ui-actions", align === "end" && "ui-actions--end", block && "ui-actions--block")}>{children}</div>;
+export function Actions({
+  children,
+  align = "start",
+  block = false,
+  peers = false,
+}: {
+  children: ReactNode;
+  align?: "start" | "end";
+  block?: boolean;
+  peers?: boolean;
+}) {
+  return <div className={cls("ui-actions", align === "end" && "ui-actions--end", block && "ui-actions--block", peers && "ui-peers")}>{children}</div>;
 }
 
 /** A spinner for a region that is loading (a button shows its own with `busy`). */

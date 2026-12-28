@@ -85,6 +85,7 @@ export function Segmented<T extends string>({
   onChange,
   labelledBy,
   label,
+  peers,
   size = "md",
   disabled,
 }: {
@@ -94,6 +95,7 @@ export function Segmented<T extends string>({
   /** The id of the setting's visible label; or `label` when there is none. */
   labelledBy?: string;
   label?: string;
+  peers?: boolean;
   size?: "sm" | "md";
   disabled?: boolean;
 }) {
@@ -103,7 +105,7 @@ export function Segmented<T extends string>({
   );
   return (
     <div
-      className={size === "sm" ? "ui-segmented ui-segmented--sm" : "ui-segmented"}
+      className={(size === "sm" ? "ui-segmented ui-segmented--sm" : "ui-segmented") + (peers ? " ui-peers" : "")}
       role="radiogroup"
       aria-labelledby={labelledBy}
       aria-label={labelledBy ? undefined : label}

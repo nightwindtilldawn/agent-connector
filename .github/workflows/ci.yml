@@ -30,6 +30,8 @@ jobs:
         run: npx biome ci .
       - name: Type check
         run: npm run typecheck
+      - name: Verify design baseline, component geometry and keyboard interactions
+        run: npm run test:design
       - name: Build the page and check the interface in a hidden, synthetic window
         run: npm run test:interface
   # All the tests of `npm test`, in eight parts at once: Team's run whole engines on real Git folders, and one runner
