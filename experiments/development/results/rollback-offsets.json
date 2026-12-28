@@ -30,7 +30,19 @@
     {
       "what": "most of them were cut short",
       "held": true,
-      "measured": 24
+      "measured": 24,
+      "covers": true
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "deployment, put back": 6,
+        "restoration, put back": 6,
+        "deployment, finished": 6,
+        "restoration, finished": 6
+      },
+      "covers": true
     }
   ],
   "results": {
@@ -46,14 +58,14 @@
     },
     "recoveryMs": {
       "n": 24,
-      "median": 1787,
-      "p95": 2103,
-      "max": 2144
+      "median": 1945,
+      "p95": 2675,
+      "max": 2990
     },
     "files": {
-      "not moved": 7,
+      "not moved": 9,
       "partly": 0,
-      "moved": 5
+      "moved": 3
     },
     "each": [
       {
@@ -65,7 +77,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1787
+        "recoveryMs": 2019
       },
       {
         "kind": "restoration",
@@ -76,7 +88,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1740
+        "recoveryMs": 1804
       },
       {
         "kind": "deployment",
@@ -87,7 +99,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1842
+        "recoveryMs": 1983
       },
       {
         "kind": "restoration",
@@ -98,7 +110,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1881
+        "recoveryMs": 1938
       },
       {
         "kind": "deployment",
@@ -109,7 +121,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1603
+        "recoveryMs": 1919
       },
       {
         "kind": "restoration",
@@ -120,7 +132,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1775
+        "recoveryMs": 1907
       },
       {
         "kind": "deployment",
@@ -131,7 +143,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1635
+        "recoveryMs": 2004
       },
       {
         "kind": "restoration",
@@ -142,7 +154,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1422
+        "recoveryMs": 1891
       },
       {
         "kind": "deployment",
@@ -153,7 +165,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1651
+        "recoveryMs": 1941
       },
       {
         "kind": "restoration",
@@ -164,7 +176,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1905
+        "recoveryMs": 1667
       },
       {
         "kind": "deployment",
@@ -175,7 +187,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1941
+        "recoveryMs": 1816
       },
       {
         "kind": "restoration",
@@ -186,7 +198,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1870
+        "recoveryMs": 1902
       },
       {
         "kind": "deployment",
@@ -197,7 +209,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1837
+        "recoveryMs": 2990
       },
       {
         "kind": "restoration",
@@ -208,7 +220,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 2087
+        "recoveryMs": 2675
       },
       {
         "kind": "deployment",
@@ -219,7 +231,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1781
+        "recoveryMs": 2234
       },
       {
         "kind": "restoration",
@@ -230,7 +242,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1802
+        "recoveryMs": 2016
       },
       {
         "kind": "deployment",
@@ -241,7 +253,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1716
+        "recoveryMs": 2484
       },
       {
         "kind": "restoration",
@@ -252,7 +264,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 2036
+        "recoveryMs": 1936
       },
       {
         "kind": "deployment",
@@ -263,29 +275,29 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 2103
+        "recoveryMs": 2399
       },
       {
         "kind": "restoration",
         "cut": "code: begun +89",
         "then": null,
         "opened": "closed",
-        "files": "moved",
+        "files": "not moved",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1601
+        "recoveryMs": 1945
       },
       {
         "kind": "deployment",
         "cut": "code: begun +101",
         "then": null,
         "opened": "closed",
-        "files": "moved",
+        "files": "not moved",
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 2144
+        "recoveryMs": 2304
       },
       {
         "kind": "restoration",
@@ -296,7 +308,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1484
+        "recoveryMs": 1875
       },
       {
         "kind": "deployment",
@@ -307,7 +319,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1758
+        "recoveryMs": 2014
       },
       {
         "kind": "restoration",
@@ -318,7 +330,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1418
+        "recoveryMs": 1634
       }
     ]
   }

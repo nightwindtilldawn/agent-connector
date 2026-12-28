@@ -1,0 +1,946 @@
+{
+  "experiment": "rollback-linked",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "wherever the gate was opened, each file had one name, and all of it was what it has to be",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "a name that somebody else gave stays",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "a restoration is put back; any other run stops, nothing runs, and the next command stops too until that name is gone",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "restoration, forward, ledger.db, recover": 5,
+        "restoration, back, ledger.db, recover": 3,
+        "restoration, back, ledger.db, as it is": 3,
+        "restoration, forward, session-limits.json, recover": 5,
+        "restoration, back, session-limits.json, recover": 3,
+        "restoration, back, session-limits.json, as it is": 3,
+        "deployment, forward, ledger.db, recover": 5,
+        "deployment, forward, ledger.db, as it is": 5,
+        "deployment, back, ledger.db, recover": 2,
+        "deployment, back, ledger.db, as it is": 2
+      },
+      "covers": true
+    }
+  ],
+  "results": {
+    "cases": 36,
+    "beforeTheGateWasOpened": 36,
+    "done": 0,
+    "undone": 10,
+    "failed": 0,
+    "stopped": 26,
+    "openedOnSomethingElse": 0,
+    "takenAway": 0,
+    "each": [
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is replaced",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8a6626c5cb68262117ad22e7f5910073f7ecf97b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8a6626c5cb68262117ad22e7f5910073f7ecf97b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8a6626c5cb68262117ad22e7f5910073f7ecf97b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8a6626c5cb68262117ad22e7f5910073f7ecf97b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8a6626c5cb68262117ad22e7f5910073f7ecf97b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-19DwAp\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-19DwAp\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-19DwAp\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-19DwAp\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a076dde4e60203cd96e62b02bd42acb5990a0e0a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-upgBnp\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-upgBnp\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-upgBnp\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-upgBnp\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-FHNUuw\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-FHNUuw\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-FHNUuw\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-FHNUuw\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "13aab5b952aa3750df0b3456863dcbbf0213922e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-RcsxAN\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-RcsxAN\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-RcsxAN\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-RcsxAN\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-73LFlX\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-73LFlX\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-73LFlX\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-73LFlX\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "13aab5b952aa3750df0b3456863dcbbf0213922e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-euRm0c\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-euRm0c\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-euRm0c\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-euRm0c\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is replaced",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7230335b0f1f12184f1168301cfb4880857b9ea7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2c9d88476a6fe2fffe8e5d0ae9a415ba1ac8942d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2c9d88476a6fe2fffe8e5d0ae9a415ba1ac8942d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2c9d88476a6fe2fffe8e5d0ae9a415ba1ac8942d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2ab6ebca3e9ad01bc04fdfddbbec5b8a89508278",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-GIPUbO\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-GIPUbO\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-GIPUbO\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-GIPUbO\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2ab6ebca3e9ad01bc04fdfddbbec5b8a89508278",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-RYS2dN\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-RYS2dN\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-RYS2dN\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-RYS2dN\\session-limits.json\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-m3k4hi\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-m3k4hi\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-m3k4hi\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-m3k4hi\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "62ca5a28cb0a5b2d96d2090966c2d5a40d16ee9d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-gIfhU0\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-gIfhU0\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-gIfhU0\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-gIfhU0\\session-limits.json\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-JOUOSE\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-JOUOSE\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-JOUOSE\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-JOUOSE\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "04c4cc1ef705553489f8f0f06cb01ce2d287db85",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-XvEKum\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-XvEKum\\session-limits.json\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-XvEKum\\session-limits.json has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-XvEKum\\session-limits.json\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "checkpoint: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-lU7lQn\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-lU7lQn\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-lU7lQn\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-lU7lQn\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "69c45771a3cecad56233cb31fd13c1399d4d8ad1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "checkpoint: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-JKBatP\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-JKBatP\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-JKBatP\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-JKBatP\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "code: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-MuQdJT\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-MuQdJT\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-MuQdJT\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-MuQdJT\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "33e4663e858777144af63c7bfda4d09004fa0569",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "code: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-tMvGtk\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-tMvGtk\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-tMvGtk\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-tMvGtk\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-sOqXtD\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-sOqXtD\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-sOqXtD\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-sOqXtD\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "959d0cc07a48236e17982effe884dff7614eee66",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-BxRSRT\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-BxRSRT\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-BxRSRT\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-BxRSRT\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-EKoJJb\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-EKoJJb\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-EKoJJb\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-EKoJJb\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "9cd244d9a5ddc57cd995119406f4bcc98983504d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-PY9dn5\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-PY9dn5\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-PY9dn5\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-PY9dn5\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-jfqT5F\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-jfqT5F\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-jfqT5F\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-jfqT5F\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "7c2c59b710457bccc49c22d9cf9f069e4dbff785",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-xInCZP\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-xInCZP\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-xInCZP\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-xInCZP\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-y0hwkO\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-y0hwkO\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-y0hwkO\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-y0hwkO\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "34ef8fa780af654f53ce72e6200ef085e2a5f468",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-Sx4aeY\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-Sx4aeY\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-Sx4aeY\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-Sx4aeY\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-hA0Kfx\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-hA0Kfx\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-hA0Kfx\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-hA0Kfx\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "runs": false,
+        "then": "undone",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "c9cac9c6af8b431911786b167e800f17a7c31cb1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-a64RD0\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-a64RD0\\ledger.db\" says where they are. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "still": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-a64RD0\\ledger.db has 2 names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list \"~\\AppData\\Local\\Temp\\ac-app-data-a64RD0\\ledger.db\" says where they are.",
+        "runs": false,
+        "then": "failed",
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": null
+        }
+      }
+    ]
+  }
+}

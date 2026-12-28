@@ -31,6 +31,19 @@
       "what": "once they have moved their file away, the next command ends with exactly what was there before",
       "held": true,
       "measured": []
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "undone, session-limits.json": 18,
+        "refused, session-limits.json": 5,
+        "done, session-limits.json": 6,
+        "undone, ledger.db": 16,
+        "refused, ledger.db": 7,
+        "done, ledger.db": 6
+      },
+      "covers": true
     }
   ],
   "results": {

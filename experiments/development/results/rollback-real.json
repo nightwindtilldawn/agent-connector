@@ -43,8 +43,8 @@
     }
   ],
   "results": {
-    "from": "40485f15",
-    "to": "5b977e63",
+    "from": "913bd838",
+    "to": "fd8cfdd1",
     "schemas": [
       51,
       52,
@@ -54,23 +54,23 @@
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 2392,
-      "downMs": 4469,
+      "planMs": 4729,
+      "downMs": 6956,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 30900."
+          "detail": "Process 57708."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From ~\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-19032\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-18620\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "5b977e63."
+          "detail": "fd8cfdd1."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -98,23 +98,23 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 1911,
-      "downMs": 3993,
+      "planMs": 3388,
+      "downMs": 6745,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 32000."
+          "detail": "Process 39172."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From ~\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-19032\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-18620\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "40485f15."
+          "detail": "913bd838."
         },
         {
           "name": "The ledger has the schema that was planned",

@@ -11,12 +11,24 @@
       "what": "the judge names exactly what was planted, and nothing where nothing was",
       "held": true,
       "measured": []
+    },
+    {
+      "what": "on a drive without hard links it says that it can't tell, and not that all is well",
+      "held": true,
+      "measured": [
+        2,
+        "INCONCLUSIVE Nothing can be said here: a restoration that nobody disturbed ended as undone: The drive of ~\\AppData\\Local\\Temp\\ac-app-data-2x5FkN\\checkpoints\\dp-8e213bcd-cb2.work can't give a file a second name, and this needs that. (Made up: no hard links)"
+      ]
     }
   ],
   "results": {
     "cases": 35,
     "planted": 31,
     "missed": 0,
+    "withoutHardLinks": {
+      "code": 2,
+      "said": "INCONCLUSIVE Nothing can be said here: a restoration that nobody disturbed ended as undone: The drive of ~\\AppData\\Local\\Temp\\ac-app-data-2x5FkN\\checkpoints\\dp-8e213bcd-cb2.work can't give a file a second name, and this needs that. (Made up: no hard links)\n"
+    },
     "each": [
       {
         "kind": "deployment",
