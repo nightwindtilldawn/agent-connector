@@ -87,12 +87,17 @@ Each act goes through the code path the owner's own button uses, so every check 
   takes time, so the standby is asked about again inside the designation's own write, from what its agent can say
   without waiting (`openNow`): that the session is open, and in which folder. One that closed or moved meanwhile
   isn't given the run, and the next one is tried. An agent that can't answer without waiting gives no standby, and
-  one whose answer is uncertain at that moment is passed over for that pass. Codex and Claude Code answer. Claude
-  Code's answer needs a start time recorded for the session's process and evidence of that process as fresh as a
-  strict check asks (30 seconds). Inside that time a process that ended and whose number another program took
-  still reads as open. A run given on that goes to the next standby after the grace time. The policy is asked
-  about once more as the last thing before the act is written: one that ended while the standby's agent was asked
-  gives no run. The owner's own designation reads nothing more than it did.
+  one whose answer is uncertain at that moment is passed over for that pass. Codex and Claude Code answer. Before
+  the write the standby's own agent looks up afresh what that answer reads (`lookAgain`), so the run is given on a
+  reading made for this decision and on no earlier one. Claude Code's answer needs a start time recorded for the
+  session's process and a lookup of that process no older than five seconds. Any row of the session that can't be
+  told, or a registry that couldn't be read whole, makes the answer uncertain. What is left is what any reading
+  leaves: a process that ends, and whose number another program takes, between that lookup and the write. A run
+  given on that goes to the next standby after the grace time. The owner's own designation reads nothing more
+  than it did.
+- Every act is recorded at a time the policy still stood. The policy is asked about before the act reads anything,
+  and once more as the last thing, after the act's own reads and writes, at the time it is recorded at. One that
+  ended in between undoes the whole act: nobody is named, no claim is ended, and no run is given.
 - A standby leads that run and nothing else. Its designation reaches the run's own tasks only: it can't offer any
   other task of the project, and it doesn't count as leading the project for session organization. The designation
   ends in the statement that ends the run, so the policy leaves no role in the project behind. What was still open

@@ -898,8 +898,12 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       // Only working state is told this way, and only there is a stand-in refused when it comes back: the two go
       // together. A page of the workstreams' own, which the owner edits by name, is answered as it always was, so
       // nothing a browser sends back there can have a stand-in the engine put in.
-      const elsewhere = await browser("GET", `/api/v1/workbench/workstreams/activity?project=${at}`);
-      assert.deepEqual([elsewhere.status, DESKTOP_ONLY_NAMED.test(JSON.stringify(elsewhere.body))], [200, false]);
+      // The messages name the leader, so they show it: as on main, a browser reads who a message was to.
+      for (const elsewhere of [`/api/v1/workbench/workstreams/activity?project=${at}`, "/api/v1/messaging/messages"]) {
+        const answer = await browser("GET", elsewhere);
+        assert.deepEqual([answer.status, DESKTOP_ONLY_NAMED.test(JSON.stringify(answer.body))], [200, false], elsewhere);
+      }
+      assert.equal(JSON.stringify((await browser("GET", "/api/v1/messaging/messages")).body).includes(leaderId), true);
 
       // A stand-in is no session, and nothing is stored under one. The page shows the plan with a stand-in for its
       // author. Sent back as it was shown, in a change to the plan or in anything else about working state, it is

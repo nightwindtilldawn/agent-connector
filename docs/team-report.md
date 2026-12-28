@@ -65,11 +65,15 @@ The report is put together for its reader.
 
 Every act's reason is one of the engine's own fixed sentences. No agent writes one, so no reason names a session.
 What an act recorded (who was replaced, who was named) is taken out for a reader who isn't told of that session. The
-same holds for `GET /api/v1/working-state/autonomy` read from a browser. Every other answer a browser is given, a
-read or what an action answers, and what the stream sends it, names such a session by the same stand-in: the runs,
-the plan, the wake-ups, the updates, the board, the workstream activity and the messages. One session has one
-stand-in while the engine runs, for the newest 4,096 of them. A browser that sends a stand-in back in a change to
-working state is refused: nothing is stored under one, and the change is made in the desktop app.
+same holds for `GET /api/v1/working-state/autonomy` read from a browser. Every other answer about working state a
+browser is given, a read or what an action answers, names such a session by the same stand-in: the runs, the plan,
+the wake-ups, the updates and the board. One session has one stand-in while the engine runs, for the newest 4,096
+of them. A browser that sends a stand-in back in a change to working state is refused: nothing is stored under
+one, and the change is made in the desktop app.
+
+**Limit:** this covers working state and the list of sessions. The workstreams' own pages, the messages and the
+event stream name sessions to a browser as they do on `main`. A rule for every route, with what each route reads
+and writes checked both ways, is its own piece of work and not part of this one.
 
 For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
 who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Work that is

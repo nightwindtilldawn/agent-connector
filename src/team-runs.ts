@@ -1658,14 +1658,14 @@ export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | Sess
  * reviewer, a wake-up. A session that was only ever named for a task, and never read, counts.
  */
 export function agentsLeftBehind(db: Db, accountedFor: (agent: string) => boolean): string[] {
-  const of = (column: string) => `substr(${column}, 1, instr(${column}, ':') - 1)`;
+  // The agent of a session's key: what stands before its first colon.
   const rows = db
     .prepare(
       `SELECT agent FROM sessions UNION SELECT integration FROM work_designations UNION SELECT integration FROM work_claims
        UNION SELECT integration FROM work_offers UNION SELECT integration FROM work_reviews
-       UNION SELECT ${of("agent")} FROM team_run_tasks WHERE agent LIKE '_%:_%'
-       UNION SELECT ${of("reviewer")} FROM team_run_tasks WHERE reviewer LIKE '_%:_%'
-       UNION SELECT ${of("recipient")} FROM team_wakes WHERE recipient LIKE '_%:_%'`,
+       UNION SELECT substr(agent, 1, instr(agent, ':') - 1) FROM team_run_tasks WHERE agent LIKE '_%:_%'
+       UNION SELECT substr(reviewer, 1, instr(reviewer, ':') - 1) FROM team_run_tasks WHERE reviewer LIKE '_%:_%'
+       UNION SELECT substr(recipient, 1, instr(recipient, ':') - 1) FROM team_wakes WHERE recipient LIKE '_%:_%'`,
     )
     .all() as Array<{ agent: string }>;
   return rows.map((r) => r.agent).filter((a) => typeof a === "string" && a !== "" && !accountedFor(a));
