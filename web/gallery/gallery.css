@@ -1,0 +1,25 @@
+body {background:var(--color-bg-canvas);color:var(--color-fg-primary);font:var(--font-size-lg)/var(--line-height-normal) var(--font-ui)}
+.catalogue {max-width:1500px;margin:auto;padding:var(--space-5)}
+.catalogue :is(h1,h2),.sample :is(h2,h3){margin:0;font-size:var(--font-size-xl);font-weight:var(--font-weight-semibold)}
+.catalogue h1 {font-size:1.6rem;letter-spacing:-.03em}
+.catalogue h1 span,.catalogue h2 span,.brand,.catalogue footer {color:var(--color-fg-secondary);font-size:var(--font-size-sm);font-weight:var(--font-weight-regular);letter-spacing:normal}
+.example-line, .catalogue h2 {display:flex;align-items:center;justify-content:space-between;gap:var(--gap-inline);flex-wrap:wrap}
+.catalogue nav,.toolbar,.sizes,.frames{display:flex;align-items:center;gap:var(--gap-controls);flex-wrap:wrap}
+.catalogue nav {margin:var(--space-4) 0;border-bottom:var(--border-width) solid var(--color-border-subtle);padding-bottom:var(--space-3)}
+.toolbar {gap:var(--gap-stack)}
+.toolbar .ui-field{width:max-content}
+.frames{align-items:flex-start;justify-content:center;gap:var(--gap-section);margin:var(--gap-section) auto}
+.frames section{max-width:100%;min-width:0}
+.frames iframe {display:block;border:none;outline:var(--border-width) solid var(--color-border-subtle);border-radius:var(--radius-xl);width:100%;height:max(440px,calc(100vh - 330px));box-shadow:var(--shadow-popover);margin-top:var(--space-2)}
+.frames h2 span {text-transform:capitalize}
+.catalogue footer{text-align:center}
+.sample {background:var(--color-bg-surface);min-height:100vh}
+.sample h3 {font-size:var(--font-size-lg)}
+.example-group {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
+.example-group>.ui-badge,.sample>.ui-menu {justify-self:start}
+.marks {display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:var(--space-2)}
+.marks span {display:flex;gap:var(--gap-inline);flex-direction:column;align-items:center;padding:var(--space-2);background:var(--color-bg-inset);font-size:var(--font-size-sm);border-radius:var(--radius-md)}
+
+.toolbar .ui-peers{width:min(100%,400px)}
+.catalogue nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr))}
+.sizes{font-variant-numeric:tabular-nums}

@@ -543,6 +543,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   .ui-dot--off { background: none; border-color: CanvasText; }
   .ui-notice, .ui-badge, .ui-confirm { border: 1px solid CanvasText; }
   .ui-list-row--selected, .ui-menu-item[aria-checked="true"] { outline: 2px solid Highlight; }
+  .ui-segmented.ui-peers > button[aria-checked="true"]:focus-visible { outline-style: dashed; outline-color: CanvasText; }
   .ui-progress, .ui-avatar { border: 1px solid CanvasText; }
   .ui-progress-fill { forced-color-adjust: none; background: Highlight; }
 }
@@ -566,7 +567,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-choices small{display:block;font-weight:var(--font-weight-regular);color:var(--color-fg-secondary);margin-top:var(--space-1);font-size:var(--font-size-sm)}
 .decision-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap-controls);grid-auto-rows:1fr;min-width:0;width:100%}
 .ui-dialog-foot>.decision-pair{max-width:300px}
-.decision-pair>.ui-button, .ui-actions.ui-peers > .ui-button {width:100%;height:auto;min-height:var(--control-height-lg);white-space:normal;overflow-wrap:anywhere;padding:var(--space-1) var(--space-2)}
+.decision-pair>.ui-button, .ui-actions.ui-peers > .ui-button, .ui-segmented.ui-peers > button {width:100%;height:auto;min-height:var(--control-height-lg);white-space:normal;overflow-wrap:anywhere;padding:var(--space-1) var(--space-2)}
 @media(max-width:350px){.ui-dialog-foot>.decision-pair{grid-template-columns:1fr;max-width:none}}
 
 /* Opt in only for alternatives. Use the group's content width, including inside a wide window.
@@ -590,11 +591,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 }
 .ui-actions.ui-peers > .ui-button, .ui-segmented.ui-peers > button {
   line-height: var(--line-height-tight);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  padding: var(--space-1) var(--space-2);
-  height: auto;
-  min-height: var(--control-height-lg);
 }
 .ui-segmented--sm.ui-peers > button { min-height: var(--control-height-md); }
 
@@ -614,14 +610,15 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   min-width: 0; margin: 0; font-size: var(--font-size-lg);
   line-height: var(--control-height-sm); font-weight: var(--font-weight-semibold);
 }
-.ui-inspector .ui-nav-row { gap: var(--gap-inline); }
+.ui-inspector .ui-nav-row { gap: var(--gap-inline); width: 100%; margin: 0; padding-inline: 0; }
 .ui-inspector .ui-nav-row .ui-row-help, .ui-inspector .ui-list-row-label > :first-child, .ui-inspector .ui-list-row-help,
 .ui-inspector .ui-copy-field code { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .ui-inspector .ui-copy-field { flex-wrap: wrap; }
 .ui-inspector .ui-copy-field-label { width: 100%; }
 .ui-inspector .ui-copy-field code { user-select: text; }
 .ui-inspector .ui-list-row-main { padding-inline: 0; gap: var(--gap-inline); }
-.ui-inspector .ui-list-row-end { padding-inline-end: 0; }
+.ui-inspector .ui-list-row-end { padding-inline-end: var(--space-2); }
 .ui-button.ui-context-trigger {
-  width: var(--context-trigger); height: var(--context-trigger); padding: 0; font-size: var(--font-size-xl);
+  color: var(--color-fg-primary); width: var(--context-trigger); height: var(--context-trigger); padding: 0; font-size: var(--font-size-xl);
 }
+.ui-inspector .ui-composer-hint { flex: 0 1 auto; white-space: normal; }

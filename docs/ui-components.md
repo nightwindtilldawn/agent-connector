@@ -17,7 +17,7 @@ or when an older control class (see [Adoption](#adoption)) appears in a new file
 
 ## Design system v2
 
-Apply [the universal interaction and acceptance rules](design-system.md) to every changed surface.
+Inspect the [interactive gallery](design-gallery.md) first. Apply [the universal interaction and acceptance rules](design-system.md) to every changed surface.
 
 - Use `<Actions peers>` for peer Buttons, `<Segmented peers>` for short exclusive views and `<RadioChoices peers>` for alternatives. The group fills its parent. Two controls share a row at 256 CSS px of group content width, three at 384. Otherwise all stack together. Four or more always stack. For longer descriptions force `stacked` on RadioChoices. Keep one level of direct children and avoid shrink-to-fit parents. Natural Actions is for mixed toolbars. Existing decision-pair remains supported.
 - Apply `ui-inspector` to the containing section and `ui-subsection` for nested content. They use `--inspector-gutter` (20 px) and `--subsection-indent` (16 px). In a ui-topic put the label element first and InfoHelp second. Its 16 px glyph uses a 24 px target aligned to the first line. Use NavRow for navigation and ListRow for selectable sessions, roles and directories. Inside the inspector their secondary text and CopyField values wrap.

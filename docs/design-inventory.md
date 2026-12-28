@@ -93,7 +93,7 @@ ConversationPane.tsx | 2 | 0 | 0 | 0 | 0
 EvidenceSearch.tsx | 2 | 0 | 0 | 0 | 0
 ImportGrouping.tsx | 6 | 0 | 0 | 0 | 0
 KnowledgeSettings.tsx | 1 | 0 | 0 | 0 | 0
-Messages.tsx | 25 | 0 | 0 | 0 | 0
+Messages.tsx | 26 | 0 | 0 | 0 | 0
 MessagingPermissions.tsx | 4 | 0 | 0 | 0 | 0
 MessagingSettings.tsx | 1 | 0 | 0 | 0 | 0
 OpenInApp.tsx | 1 | 0 | 0 | 0 | 0
@@ -103,10 +103,11 @@ ProjectSettings.tsx | 1 | 0 | 0 | 0 | 0
 ProjectTrust.tsx | 3 | 0 | 0 | 0 | 0
 ReplyBox.tsx | 3 | 0 | 0 | 0 | 0
 RequestCard.tsx | 1 | 0 | 0 | 0 | 0
-RunPlan.tsx | 3 | 0 | 0 | 0 | 0
+ResizeHandle.tsx | 1 | 0 | 0 | 0 | 0
+RunPlan.tsx | 4 | 0 | 0 | 0 | 0
 SessionMemory.tsx | 1 | 0 | 0 | 0 | 0
-Settings.tsx | 2 | 0 | 0 | 0 | 0
-Sidebar.tsx | 16 | 0 | 0 | 0 | 0
+Settings.tsx | 4 | 0 | 0 | 0 | 0
+Sidebar.tsx | 18 | 0 | 0 | 0 | 0
 Stats.tsx | 2 | 0 | 0 | 0 | 0
 TaskCard.tsx | 8 | 0 | 0 | 0 | 0
 TaskForms.tsx | 16 | 0 | 0 | 0 | 0
@@ -114,9 +115,10 @@ TeamPage.tsx | 1 | 0 | 0 | 0 | 0
 TopBar.tsx | 18 | 0 | 0 | 0 | 0
 Transcript.tsx | 6 | 0 | 0 | 0 | 0
 UpdateNotice.tsx | 2 | 0 | 0 | 0 | 0
-UsageChart.tsx | 1 | 0 | 0 | 0 | 0
+UsageChart.tsx | 2 | 0 | 0 | 0 | 0
 Workbench.tsx | 70 | 0 | 0 | 0 | 0
 WorkstreamActivity.tsx | 4 | 0 | 0 | 0 | 0
+WorkstreamInspector.tsx | 1 | 0 | 0 | 0 | 0
 Workstreams.tsx | 8 | 0 | 0 | 0 | 0
 agent-workspace.css | 0 | 2 | 3 | 0 | 0
 markdown.tsx | 1 | 0 | 0 | 0 | 0
@@ -131,6 +133,6 @@ ui/ui.css | 0 | 0 | 7 | 0 | 0
 usage-report.css | 0 | 0 | 1 | 0 | 0
 workspace.css | 0 | 0 | 320 | 0 | 0
 workstream-inspector.css | 0 | 0 | 1 | 0 | 0
-**Total** | 250 | 148 | 1115 | 1 | 0
+**Total** | 259 | 148 | 1115 | 1 | 0
 
 Scanned 201 source files. Use `node experiments/ui-components/audit.mjs --report` for individual locations and declarations.

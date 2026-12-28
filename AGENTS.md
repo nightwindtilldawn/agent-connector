@@ -18,6 +18,14 @@ Pages, providers and features compose the shared components in `web/src/ui/` and
 says which component to use when, how to add one, and how to review a change with screenshots in light and dark
 themes and narrow windows.
 
+For every UI change read [Design System v2](docs/design-system.md) and inspect the relevant
+[gallery examples](docs/design-gallery.md) with `npm run gallery` before implementation.
+Extend shared components and their gallery examples together. Use peer groups for equivalent choices,
+keep critical status visible and preserve keyboard behavior. Do not grow the legacy UI baseline.
+Run `npm run test:design`, `npm run check`, `npm run build:web` and relevant workflow rehearsals.
+Submit synthetic before/after evidence in both themes, including narrow and zoomed views, for independent
+visual and source review. Record findings and approval of the final commit. Do not redesign unrelated pages.
+
 ## Stage 8 development and merges
 
 On 5 December 2026, in the Agent Connector Stage 8 development chat in Codex, the owner gave this direction:

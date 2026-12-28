@@ -26,7 +26,7 @@ Use visible feedback, prevention and recognizable choices, following [Nielsen's 
 
 ## Layout contract
 
-Use Segoe UI Variable through the shared font. Use real headings in logical order regardless of styling. Page and dialog titles use xl (15), subsection and row labels lg (14) semibold, controls md (13), secondary text sm (12), short technical labels xs (11). Default to normal line height, tight for compact multiline buttons. Never shrink text to fit. Use mono for paths, IDs and commands. Keep repeated end values in an aligned end track with tabular digits and reserve the chevron slot only for navigation.
+Use Segoe UI Variable through the shared font. Use real headings in logical order regardless of styling. Page and dialog titles use xl (15), subsection and row labels lg (14) semibold, controls md (13), secondary text sm (12), short technical labels xs (11). Compact ListRow labels use md medium and become semibold on selection. Default to normal line height, tight for compact multiline buttons. Never shrink text to fit. Use mono for paths, IDs and commands. Keep repeated end values in an aligned end track with tabular digits and reserve the chevron slot only for navigation.
 
 Use ui-inspector for a 20 px inset and 12 px vertical rhythm, ui-subsection for one 16 px step. Keep the same start edge within a level (1 px tolerance). Keep leading marks the same size or reserve their slot. Do not indent every label independently. Pair a heading with InfoHelp inside ui-topic. Use the shared border width, control radius md, panels lg, cards xl and dialogs 2xl. Reserve popover and dialog shadows for raised surfaces. Use the shared focus ring even on selected items. Respect reduced motion and forced colors.
 
