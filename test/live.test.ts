@@ -121,6 +121,13 @@ test("whether a session is open now is read without waiting, from a lookup made 
   await claudeLookAgain("s9", evidence);
   assert.deepEqual([claudeOpenNow("s9", evidence), claudeOpenNow("s1", evidence)], [{ workspace: "C:\\nine" }, undefined]);
   rmSync(join(home, "sessions", "z.json"));
+  // Two lookups of one session asked for at once: only the later one says anything, also where it failed and the
+  // earlier one, which came back first, didn't.
+  let asked = 0;
+  says = (pids) => (asked++ === 0 ? all(pids) : null);
+  await Promise.all([claudeLookAgain("s1", evidence), claudeLookAgain("s1", evidence)]);
+  assert.deepEqual([asked, claudeOpenNow("s1", evidence)], [2, undefined]);
+  says = all;
   await claudeLookAgain("s1", evidence);
   // The process's number belongs to another program now: closed.
   register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: "134404575024806555" });

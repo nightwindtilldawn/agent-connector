@@ -5184,6 +5184,18 @@ test("an agent that registered as desktop-only is written down, and is known fro
   // Registered again as an agent shown everywhere, it is accounted for and told as it is.
   integrations.register({ id: "quiet", name: "Shown now" } as AgentIntegration);
   assert.deepEqual(agentsLeftBehind(db, accounted), ["quiet-too"]);
+  // Where it can't be written down, the agent isn't registered at all: nothing is handed out under its name, there
+  // is nothing to release, and the same registration made again afterwards goes through and can be released.
+  db.exec("CREATE TRIGGER no_writing BEFORE INSERT ON desktop_only_agents BEGIN SELECT RAISE(ABORT, 'The ledger takes nothing now.'); END");
+  const late = { id: "quiet-late", name: "Later", workbench: { desktopOnly: true } } as AgentIntegration;
+  assert.throws(() => integrations.enroll(late), /The ledger takes nothing now/);
+  assert.deepEqual([integrations.get("quiet-late"), known("quiet-late:any-session")], [undefined, false]);
+  db.exec("DROP TRIGGER no_writing");
+  const releaseLate = integrations.enroll(late);
+  assert.deepEqual([integrations.get("quiet-late")?.id, known("quiet-late:any-session")], ["quiet-late", true]);
+  releaseLate();
+  assert.deepEqual([integrations.get("quiet-late"), agentsLeftBehind(db, accounted)], [undefined, ["quiet-late", "quiet-too"]]);
+  db.exec("DELETE FROM desktop_only_agents WHERE agent = 'quiet-late'");
   // An agent that never registered with this ledger is known by any record of its sessions: here only a run's
   // history of who had a task, and a policy's list.
   const event = db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES ('r1', ?, 'owner', ?, 1)");

@@ -314,7 +314,7 @@ export function startServer({
   const desktopOnlyAgents = () => integrations.all().flatMap((i) => (i.workbench?.desktopOnly === true ? [i.id] : []));
   // Whose sessions a browser isn't told of: an agent only the desktop app shows, and one the ledger has records of
   // that nothing accounts for now. An agent that was desktop-only and has been released, or hasn't been started
-  // since the engine was, is the second kind: its records stay, and what it was isn't written down anywhere.
+  // since the engine was, is the second kind: its records stay, and what it was is written down when it registers.
   const sessionKnown = sessionInLedger(db);
   const untoldInBrowser = () => ({
     agents: [...new Set([...desktopOnlyAgents(), ...agentsLeftBehind(db, (agent) => integrations.get(agent) !== undefined || engine.reads(agent))])],

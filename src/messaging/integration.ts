@@ -326,7 +326,10 @@ export class Integrations {
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
   replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
-  /** Told of every integration as it registers, one that can leave again included. Set by the engine's wiring. */
+  /**
+   * Told of every integration as it registers, one that can leave again included, before it is registered. Where
+   * this throws, the registration does too and nothing is registered. Set by the engine's wiring.
+   */
   registered?: (integration: AgentIntegration) => void;
 
   private readonly billing?: Billing;
@@ -338,6 +341,8 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
+    // Before it is handed out to anyone: where this throws, nothing is registered, and the caller has nothing to release.
+    this.registered?.(integration);
     this.byId.set(
       integration.id,
       this.billing?.guard(
@@ -346,7 +351,6 @@ export class Integrations {
         (session) => this.replying?.(integration.id, session),
       ) ?? integration,
     );
-    this.registered?.(integration);
     return this;
   }
 

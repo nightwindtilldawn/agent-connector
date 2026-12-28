@@ -564,6 +564,7 @@ export interface OpenNowDeps {
 // process evidence (what was known before, what is waiting, what failed) has no part in it.
 const lookedAgain = new Map<string, { at: number; starts: Map<number, string | null> }>();
 let lookingAgain: Promise<unknown> = Promise.resolve();
+const newestLook = new Map<string, object>();
 
 /**
  * Looks up, and waits for it, whose process each of a session's registered numbers is now: what claudeOpenNow then
@@ -576,7 +577,12 @@ export async function claudeLookAgain(session: string, deps: OpenNowDeps = {}): 
   const pids = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.pid] : [])))];
   const looking = lookingAgain.then(() => (pids.length ? lookUp(pids) : new Map<number, ProcessStart | null>())).catch(() => null);
   lookingAgain = looking;
+  const mine = {};
+  newestLook.set(session, mine);
   const found = await looking;
+  // Only a session's newest lookup says anything of it. An earlier one that comes back afterwards says nothing.
+  if (newestLook.get(session) !== mine) return;
+  newestLook.delete(session);
   if (found) lookedAgain.set(session, { at: now(), starts: new Map(pids.map((pid) => [pid, found.get(pid)?.start ?? null])) });
 }
 
