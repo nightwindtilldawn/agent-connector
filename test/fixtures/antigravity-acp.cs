@@ -64,11 +64,15 @@ static class AntigravityAcp {
             foreach (Map entry in catalog) File.AppendAllText(events, "listed " + entry["name"] + "\n");
             return catalog.Length > 0;
         }
-        relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id, method = "tools/call", @params = new { name = tool, arguments = input } }));
-        if (tool == "list_tasks" && File.Exists(events + ".interrupt")) {
+        string interrupt = tool == "list_tasks" && File.Exists(events + ".interrupt") ? File.ReadAllText(events + ".interrupt") : null;
+        object requestId = id;
+        if (interrupt == "zero") requestId = 0;
+        if (interrupt == "empty") requestId = "";
+        relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id = requestId, method = "tools/call", @params = new { name = tool, arguments = input } }));
+        if (interrupt != null) {
             WaitFor(events + ".cancel");
-            if (File.ReadAllText(events + ".interrupt") == "eof") relayed.StandardInput.Close();
-            else relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId = id, reason = "test" } }));
+            if (interrupt == "eof") relayed.StandardInput.Close();
+            else relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId, reason = "test" } }));
             // Remain in the same ACP turn until the owner has tried to act on the obsolete card.
             WaitFor(events + ".finish");
             return false;

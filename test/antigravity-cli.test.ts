@@ -732,7 +732,7 @@ test("Muse Personal requires a separate clean probe and refuses coding and unexp
   await save();
 });
 
-for (const interruption of ["cancel", "eof"])
+for (const interruption of ["cancel", "zero", "empty", "eof"])
   test("Muse relay " + interruption + " retires an owner card before the ACP turn ends", windows, async (t) => {
     const f = await setup(t, true);
     const { id } = await f.review("team");

@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CancelledNotificationSchema, CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { dataDirOf, readServerFile } from "../../app/engine.mjs";
 import { validIntegrationId } from "../agents/types.ts";
 import { MAX_PRESENTED_GRANTS } from "../messaging/grants.ts";
@@ -352,7 +352,7 @@ export function relayServer(
   client: RelayClient,
   context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta,
   instructions?: string,
-  lifecycle?: { listed(): void },
+  lifecycle?: { listed(): void; cancellation?(id: string | number): AbortSignal | undefined },
 ) {
   const server = new Server(
     { name: "agent-connector", version: "0.1.0" },
@@ -364,9 +364,10 @@ export function relayServer(
     lifecycle?.listed();
     return { tools };
   });
-  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal, requestId }) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
-    const r = await client.call(name, args ?? {}, context(_meta), signal);
+    const additional = lifecycle?.cancellation?.(requestId);
+    const r = await client.call(name, args ?? {}, context(_meta), additional ? AbortSignal.any([signal, additional]) : signal);
     const text = toolResultText(r.result);
     return { content: [{ type: "text", text }], isError: !r.ok };
   });
@@ -387,7 +388,25 @@ export async function runRelay(options: RelayOptions) {
 /** Serves one MCP client over `transport`, telling the engine how far that client's startup got. */
 export async function serveRelay(client: RelayClient, transport: Parameters<Server["connect"]>[0]) {
   let readiness: ReturnType<typeof reportReadiness> | undefined;
-  const server = relayServer(client, undefined, await client.instructions(), { listed: () => void readiness?.reached("listed") });
+  // The SDK ignores notifications/cancelled with a falsy requestId. Both 0 and "" are
+  // valid. Observe those two slots before the SDK dispatches, including same-batch cancellation.
+  const slots = new Map<number | string, AbortController>();
+  const previous = transport.onmessage;
+  transport.onmessage = (message, extra) => {
+    previous?.(message, extra);
+    if (!("method" in message)) return;
+    if (message.method === "tools/call" && "id" in message && (message.id === 0 || message.id === "")) {
+      slots.get(message.id)?.abort();
+      slots.set(message.id, new AbortController());
+    } else if (message.method === "notifications/cancelled") {
+      const cancelled = CancelledNotificationSchema.safeParse(message);
+      if (cancelled.success && cancelled.data.params.requestId !== undefined) slots.get(cancelled.data.params.requestId)?.abort();
+    }
+  };
+  const server = relayServer(client, undefined, await client.instructions(), {
+    listed: () => void readiness?.reached("listed"),
+    cancellation: (id) => slots.get(id)?.signal,
+  });
   readiness = reportReadiness(client, server);
   server.oninitialized = () => void readiness?.reached("initialized");
   // The client went away: say so, briefly, and let the process end as it did before.
