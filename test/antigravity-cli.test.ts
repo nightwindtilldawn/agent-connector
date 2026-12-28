@@ -134,6 +134,18 @@ async function setup(t: TestContext, muse = false, guided = false) {
     const tools = new AgentTools()
       .register(whoamiTool)
       .register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
+    const taskCalls: string[] = [];
+    for (const name of ["list_tasks", "assign_task", "review_task"])
+      tools.register({
+        name,
+        description: name,
+        inputSchema: { type: "object", properties: {} },
+        requiredTrust: "corroborated",
+        async run() {
+          taskCalls.push(name);
+          return { ok: true };
+        },
+      });
     const options = { access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") };
     const releases = muse ? acpReleases(museClient, options, registry) : antigravityReleases(options, registry);
     const port = await freePort();
@@ -208,7 +220,7 @@ async function setup(t: TestContext, muse = false, guided = false) {
         decide: (card: { id: string }, kind: string, status = 200) => request("/api/requests/" + card.id + "/decision", { kind }, status),
       };
     }
-    return { request, list, active, select, trust, start, open, payProvider, integrations, messenger, projects, access, releases };
+    return { request, list, active, select, trust, start, open, payProvider, integrations, messenger, projects, access, releases, taskCalls };
   }
   const log = () => (existsSync(join(home, "events.txt")) ? readFileSync(join(home, "events.txt"), "utf8").trim().split("\n") : []);
   return { root, home, workspace, dataDir, installation, input, db, registry, review, engine, log };
@@ -343,6 +355,7 @@ test("coding shows each edit and command on a card and does nothing that was dec
 for (const [mode, muse] of [
   ["collaboration", false],
   ["team", false],
+  ["collaboration", true],
   ["team", true],
 ] as const)
   test(`${muse ? "Muse" : "Antigravity"} ${mode} works in both directions, and a second message waits for the first turn`, windows, async (t) => {
@@ -368,6 +381,11 @@ for (const [mode, muse] of [
       },
     });
     const s = await e.open(id, true);
+    if (muse) {
+      assert.ok(f.log().includes("listed send_message"));
+      assert.equal(f.log().includes("listed assign_task"), mode === "team");
+      assert.equal(f.log().includes("listed review_task"), mode === "team");
+    }
     const enrolled = e.integrations.get(agent)!;
     assert.equal(enrolled.tools?.includes("team_overview"), mode === "team");
     assert.equal(enrolled.tools?.includes("team_workers"), mode === "team");
@@ -420,7 +438,9 @@ for (const [mode, muse] of [
     await eventually(async () => (await s.last()) === "answered");
     assert.deepEqual(
       f.log().filter((line) => line.startsWith("refused")),
-      ["send_message", "whoami", "send_message"].map((name) => "refused " + name + ": The owner did not allow this exact call."),
+      ["send_message", "whoami", "send_message"].map(
+        (name) => "refused " + name + (muse ? ": No current owner approval for this call." : ": The owner did not allow this exact call."),
+      ),
     );
     assert.equal(received.length, 3);
     assert.equal(JSON.stringify(received).includes("never shown"), false);
@@ -451,6 +471,20 @@ for (const [mode, muse] of [
     await eventually(async () => (await s.last()) === "you said hello");
     assert.equal(prompts(), 6);
     assert.equal(f.log().includes("session/cancel"), true);
+
+    if (muse && mode === "team") {
+      await s.send("list-tasks");
+      const listing = await s.card();
+      assert.equal(listing.summary, "mcp__agent_connector__list_tasks");
+      assert.deepEqual(JSON.parse(listing.detail), {});
+      await s.decide(listing, "deny");
+      await eventually(async () => (await s.last()) === "not listed");
+      await s.send("list-tasks");
+      const revoked = await s.card();
+      e.access.revoke({ kind: "session", agent, sessionId: s.id }, "test");
+      await eventually(async () => !(await e.request("/api/requests")).some((c: { id: string }) => c.id === revoked.id));
+      assert.deepEqual(e.taskCalls, []);
+    }
 
     // Close ends the session, its trust and its place among the message destinations.
     await e.request(launch, { id: agent + "-" + mode, action: "close" });
@@ -698,6 +732,26 @@ test("Muse Personal requires a separate clean probe and refuses coding and unexp
   await save();
 });
 
+for (const interruption of ["cancel", "zero", "empty", "eof"])
+  test("Muse relay " + interruption + " retires an owner card before the ACP turn ends", windows, async (t) => {
+    const f = await setup(t, true);
+    const { id } = await f.review("team");
+    const e = await f.engine();
+    const session = await e.open(id, true);
+    const marker = join(f.home, "events.txt");
+    writeFileSync(marker + ".interrupt", interruption);
+    await session.send("list-tasks");
+    const card = await session.card();
+    assert.equal(card.summary, "mcp__agent_connector__list_tasks");
+    writeFileSync(marker + ".cancel", "");
+    await eventually(async () => !(await e.request("/api/requests")).length, "the stale card to disappear");
+    assert.equal(await session.state(), "running");
+    await session.decide(card, "allow", 409);
+    writeFileSync(marker + ".finish", "");
+    await eventually(async () => (await session.last()) === "not listed");
+    assert.deepEqual(e.taskCalls, []);
+  });
+
 test("Muse Team can never approve an edit or command even if the host requests one", windows, async (t) => {
   const f = await setup(t, true);
   const { id } = await f.review("team");
@@ -735,6 +789,11 @@ test("Muse accepts only the default bundled extension folders", windows, async (
   mkdirSync(join(f.home, "muse", "plugins", "cache", "builtin"), { recursive: true });
   mkdirSync(join(f.home, "muse", "skills", "bundled", "built-in~unavailable"), { recursive: true });
   assert.ok(plainMuse(f.home, f.workspace));
+  for (const path of [join(f.home, "muse", "mcp_servers.json"), join(f.home, "AGENTS.md")]) {
+    writeFileSync(path, "{}");
+    assert.equal(plainMuse(f.home, f.workspace), false);
+    rmSync(path);
+  }
   mkdirSync(join(f.home, "muse", "skills", "another-skill"));
   assert.equal(plainMuse(f.home, f.workspace), false);
 });
