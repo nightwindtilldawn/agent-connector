@@ -1,0 +1,254 @@
+// What another program does at the very moment a deployment or a restoration acts (src/deployment/place.ts and carry.ts):
+// while a file it wants is open, while it waits for that, and between its last look and the opening of the gate. The cases
+// were reported by the seventh independent review. Here the other program is a real one that has the ledger open.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
+import * as gate from "../src/deployment/gate.ts";
+import { Installation } from "../src/deployment/installation.ts";
+import { onSight, oneFile, put } from "../src/deployment/place.ts";
+import { planDeployment, planRestoration } from "../src/deployment/plan.ts";
+import { installed } from "./deployment-app.ts";
+import { tempDir } from "./temp-dir.ts";
+
+type App = ReturnType<typeof installed>;
+const LIMITS = "session-limits.json";
+const minutes = (a: App) => JSON.parse(readFileSync(join(a.dataDir, LIMITS), "utf8")).minutes as number;
+/** A deployment that was made, what was recorded since, and the plan to take it back with its data and that setting. */
+async function goingBack(t: Parameters<typeof installed>[0]) {
+  const a = installed(t);
+  await a.host.start();
+  a.named("Old");
+  const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+  a.named("New");
+  writeFileSync(join(a.dataDir, LIMITS), '{ "minutes": 60 }\n');
+  const plan = await planRestoration(a.history, a.ask, d.id, { settings: [LIMITS] });
+  const run = () => a.history.list(1)[0]!;
+  return {
+    a,
+    plan,
+    run,
+    work: () => join(a.dataDir, "checkpoints", `${run().id}.work`),
+    own: () => a.history.checkpoints().find((c) => c.id === run().checkpoint)!,
+  };
+}
+/** Does something at one point of a run. */
+const when = (a: App, point: string, act: () => void): App["carry"] => ({ ...a.carry, at: (here) => void (here === point && act()) });
+const former = (a: App) => [a.at(), a.schema(), a.named(), minutes(a)];
+
+test("a ledger that another program has open is waited for, and what it writes in that time is neither lost nor replaced", async (t) => {
+  const { a, plan } = await goingBack(t);
+  let wrote = false;
+  const opens = () => {
+    const theirs = new DatabaseSync(join(a.dataDir, "ledger.db"));
+    theirs.prepare("SELECT count(*) FROM workstreams").get();
+    setTimeout(() => {
+      theirs.exec("UPDATE workstreams SET name = 'Written while it waited'");
+      theirs.close();
+      wrote = true;
+    }, 350);
+  };
+  const r = await carryOut(when(a, "data: begun", opens), plan.id);
+  assert.deepEqual([wrote, r.state, ...former(a)], [true, "undone", a.versions.two, 2, "Written while it waited", 60]);
+  assert.match(r.detail!, /^ledger\.db was written by somebody else after the engine had ended/);
+  assert.ok(await a.host.running());
+});
+
+test("where the way back is damaged while it waits for the ledger, nothing is started on the one it goes back to", async (t) => {
+  const { a, plan, own } = await goingBack(t);
+  const opens = () => {
+    const theirs = new DatabaseSync(join(a.dataDir, "ledger.db"), { readOnly: true });
+    theirs.prepare("SELECT count(*) FROM workstreams").get();
+    setTimeout(() => {
+      const db = new DatabaseSync(join(own().folder, "ledger.db"));
+      db.exec("DELETE FROM workstreams");
+      db.close();
+      theirs.close();
+    }, 350);
+  };
+  const began = a.host.started.length;
+  const r = await carryOut(when(a, "data: begun", opens), plan.id);
+  assert.deepEqual([r.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
+  assert.match(r.detail!, /^What was put aside before it can't be gone back to/);
+  assert.equal(a.host.started.length, began + 1, "only the version that was there");
+});
+
+test("a ledger that stays open is given up, and everything is as it was", async (t) => {
+  const { a, plan } = await goingBack(t);
+  let theirs: DatabaseSync | undefined;
+  const opens = () => {
+    theirs = new DatabaseSync(join(a.dataDir, "ledger.db"), { readOnly: true });
+    theirs.prepare("SELECT count(*) FROM workstreams").get();
+  };
+  const r = await carryOut(when(a, "data: begun", opens), plan.id);
+  theirs!.close();
+  assert.deepEqual([r.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
+  assert.match(r.detail!, /^Another program has it open/);
+});
+
+test("what was prepared is looked at as it gets its place, and a file of that name beside the ledger is nobody's business", async (t) => {
+  const { a, plan, work } = await goingBack(t);
+  const beside = join(a.dataDir, `${LIMITS}.next`);
+  writeFileSync(beside, "mine\n");
+  const r = await carryOut(
+    when(a, "data: the ledger is replaced", () => writeFileSync(join(work(), "next", LIMITS), '{ "minutes": 17 }\n')),
+    plan.id,
+  );
+  assert.deepEqual([r.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
+  assert.match(r.detail!, /isn't what was put aside there\. Somebody else changed it/);
+  assert.equal(readFileSync(beside, "utf8"), "mine\n");
+  // Nor is a folder used that somebody made where the run prepares its files.
+  const next = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  const strange = () => mkdirSync(join(work(), "next"), { recursive: true });
+  const s = await carryOut(when(a, "stage: begun", strange), next.id);
+  assert.deepEqual([s.state, ...former(a), readFileSync(beside, "utf8")], ["undone", a.versions.two, 2, "New", 60, "mine\n"]);
+});
+
+test("a setting that somebody takes away at the last moment stays away, and one they put in its place stays theirs", async (t) => {
+  const { a, plan } = await goingBack(t);
+  const at = join(a.dataDir, LIMITS);
+  const gone = await carryOut(
+    when(a, "data: the ledger is replaced", () => renameSync(at, `${at}.mine`)),
+    plan.id,
+  );
+  assert.deepEqual([gone.state, existsSync(at), a.at(), a.schema(), a.named()], ["undone", false, a.versions.two, 2, "New"]);
+  renameSync(`${at}.mine`, at);
+  const again = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  const late = await carryOut(
+    when(a, "data: the ledger is replaced", () => writeFileSync(at, '{ "minutes": 10 }\n')),
+    again.id,
+  );
+  assert.deepEqual([late.state, ...former(a)], ["undone", a.versions.two, 2, "New", 10]);
+});
+
+test("the version that was there is started again only if it is there, and the gate stays closed until then", async (t) => {
+  const { a, plan } = await goingBack(t);
+  const began = a.host.started.length;
+  const fails = (then: string, act: () => void): App["carry"] => ({
+    ...a.carry,
+    at: (point) => {
+      if (point === "stage: done") throw new Error("Made up.");
+      if (point === then) act();
+    },
+  });
+  const moves = () => void a.repo.git(["switch", "-q", "--detach", a.versions.packages]);
+  await assert.rejects(carryOut(fails("back: done", moves), plan.id), /The installation is at \w{8}, and this left it at \w{8}\. It isn't finished/);
+  assert.deepEqual([a.host.started.length, a.at()], [began, a.versions.packages]);
+  assert.match(gate.closed(a.dataDir)!, /isn't finished/);
+  await assert.rejects(recover(a.carry), /nothing was changed/);
+  a.repo.git(["switch", "-q", "--detach", a.versions.two]);
+  assert.deepEqual([(await recover(a.carry))!.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
+  // Once the gate is open it can only be said. It isn't called undone.
+  const again = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  const r = await carryOut(fails("back: the gate is open", moves), again.id);
+  assert.deepEqual([r.state, a.at()], ["failed", a.versions.packages]);
+  assert.match(r.detail!, /^Made up\. It was put back, and what runs now isn't that\. The version from before is installed: /);
+});
+
+test("what changes while the packages are installed ends it before the engine is stopped", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  const plan = await planDeployment(a.history, a.ask, a.versions.packages);
+  const { pid } = (await a.host.running())!;
+  const install = async (into: string) => {
+    await a.carry.install(into);
+    a.repo.git(["switch", "-q", "--detach", a.versions.plain]);
+  };
+  const d = await carryOut({ ...a.carry, install }, plan.id);
+  assert.deepEqual([d.state, d.downFrom, a.at(), (await a.host.running())?.pid], ["undone", null, a.versions.plain, pid]);
+  assert.match(d.detail!, /The installation isn't as it was when this was planned/);
+});
+
+test("the owner's word that everything stays as it was found is good only for what they were shown", async (t) => {
+  const { a, plan } = await goingBack(t);
+  await assert.rejects(
+    carryOut(
+      when(a, "code: done", () => {
+        a.repo.git(["switch", "-q", "--detach", a.versions.packages]);
+      }),
+      plan.id,
+    ),
+    /isn't finished/,
+  );
+  const changes = async () => {
+    a.repo.git(["switch", "-q", "--detach", a.versions.plain]);
+    return true;
+  };
+  await assert.rejects(settleAsItIs(a.carry, changes), /isn't any more what the owner has agreed to/);
+  assert.match(gate.closed(a.dataDir)!, /isn't finished/);
+  assert.equal((await settleAsItIs(a.carry, async () => true))!.state, "failed");
+  assert.equal(gate.closed(a.dataDir), null);
+});
+
+test("what a killed command's Git left half written is moved, not written over", async (t) => {
+  const a = installed(t);
+  const next = a.repo.commit(
+    { "docs/new.md": "All of it.\n".repeat(50), "src/db.ts": `${readFileSync(join(a.folder, "src", "db.ts"), "utf8")}// later\n` },
+    "Later",
+  );
+  a.repo.git(["reset", "-q", "--hard", a.versions.one]);
+  const installation = new Installation(a.folder);
+  const [one, two] = [await installation.version(a.versions.one), await installation.version(next)];
+  const half = a.repo.git(["show", `${next}:src/db.ts`]);
+  writeFileSync(join(a.folder, "src", "db.ts"), half);
+  await installation.move(one, { at: Date.now(), other: two.commit! });
+  assert.deepEqual([a.at(), a.repo.git(["status", "--porcelain"])], [a.versions.one, ""]);
+  const left = readdirSync(join(a.folder, ".git")).filter((f) => f.startsWith("left-by-a-deployment-"));
+  assert.equal(readFileSync(join(a.folder, ".git", left[0]!, "src", "db.ts"), "utf8"), half);
+});
+
+test("whoever moves the installation or edits it touches one of the files that are watched while the gate is opened", async (t) => {
+  const a = installed(t);
+  const installation = new Installation(a.folder);
+  for (const [what, act] of [
+    ["another commit", () => a.repo.git(["switch", "-q", "--detach", a.versions.plain])],
+    ["an edit", () => writeFileSync(join(a.folder, "src", "db.ts"), "// somebody's\n")],
+    ["a file that is gone", () => renameSync(join(a.folder, "package.json"), join(a.folder, "theirs.json"))],
+  ] as const) {
+    let looks = 0;
+    const look = async () => {
+      if (++looks === 1) act();
+      else throw new Error("Looked again.");
+    };
+    await assert.rejects(
+      onSight(await installation.files(), look, () => assert.fail("It was done.")),
+      /Looked again/,
+      what,
+    );
+  }
+});
+
+test("something is done only on what was just looked at, and a file gets its place only where none is", async (t) => {
+  const at = tempDir(t, "ac-place-");
+  const [file, other] = [join(at, "a.txt"), join(at, "b.txt")];
+  writeFileSync(file, "1");
+  const seen: string[] = [];
+  // Somebody writes it while it is looked at, twice, each time as much and at once. What is acted on is what was read last.
+  await onSight(
+    [file],
+    async () => {
+      seen.push(readFileSync(file, "utf8"));
+      if (seen.length < 3) writeFileSync(file, String(seen.length + 1));
+    },
+    () => seen.push("acted"),
+  );
+  assert.deepEqual(seen, ["1", "2", "3", "acted"]);
+  // One that has it open for a moment: it is looked at again after the wait, and what is wrong then stops it.
+  let looks = 0;
+  const busy = () => {
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  };
+  const look = async () => {
+    if (++looks === 3) throw new Error("It was written meanwhile.");
+  };
+  await assert.rejects(onSight([file], look, busy), /written meanwhile/);
+  assert.equal(looks, 3);
+  put(file, other);
+  assert.deepEqual([oneFile(file, other), oneFile(file, join(at, "none"))], [true, false]);
+  writeFileSync(join(at, "c.txt"), "theirs");
+  assert.throws(() => put(file, join(at, "c.txt")), /made by somebody else at that moment/);
+  assert.equal(readFileSync(join(at, "c.txt"), "utf8"), "theirs");
+});

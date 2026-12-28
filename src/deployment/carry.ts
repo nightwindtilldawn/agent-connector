@@ -3,10 +3,8 @@
 //
 // From the moment the engine has ended until everything in the data folder and the installation belongs together again,
 // the gate is closed (src/deployment/gate.ts): no version can be started on it, by whoever, also while no command runs.
-// So a run that was cut short finds things as it left them. What it does then depends on one point only:
-//
-//   a deployment      until the gate is opened for the new version, everything is put back as it was. After that it is finished.
-//   a restoration     until the ledger is replaced, the same. After that it is finished.
+// So a run that was cut short finds things as it left them. What it does then depends on one point only: until the gate
+// is opened for the approved version, everything is put back as it was. After that it is finished.
 //
 // Each step says first that it begins, checks at its end that what it was for is so, and only then that it is done. Where
 // what is found is neither what was there nor what was meant to be, nothing is done, and the owner is told what it is.
@@ -15,24 +13,29 @@
 //
 // The gate keeps engines out, and no other program. So what a run goes by is the checkpoint it makes after the stop: what
 // the owner is asked about again, what is tried and what is prepared all come from there. The files that were there then
-// are known by their digests. They are compared after every wait, before each of them is replaced, and right before the
-// gate is opened. Where somebody wrote one since, that isn't what was approved: it is put back, or stopped, and theirs stays.
-// The same goes for the checkpoints and for what the run prepares from them: each file it reads there has a digest on
-// record from before it was tried or shown to the owner, and any other one ends the run.
+// are known by their digests. They are compared after every wait, and right before the gate is opened. Where somebody wrote
+// one since, that isn't what was approved: it is put back, and theirs stays. The same goes for the checkpoints and for what
+// the run prepares from them: each file it reads there has a digest on record from before it was tried or shown to the
+// owner, and any other one ends the run.
 //
-// The checkpoint made after the stop is also the way back. It is read again in full right before anything of the owner's is
-// replaced or a version is started on it, and where it can't be used the run is undone. Once that has happened it can only
-// be said: the run ends as failed then, with the reason.
+// No file of the owner's is written over (src/deployment/place.ts). What a restoration replaces is moved to the run's own
+// folder and compared there, so a write that came at the last moment is in it, and goes back with it.
+//
+// So the one thing that can't be taken back is opening the gate. All of it is looked at for that, also when what was there
+// is put back, and right before it opens nothing of that may have been touched since. The checkpoint made after the stop is
+// the way back from then on: it is read again in full too, and where it can't be used the run is undone. If it is damaged
+// later that can only be said, and the run ends as failed, with the reason.
 //
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
-import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
-import { inspect, KEPT, LEDGER, LEDGER_MS, manifestOf, room, schemaOf, scrap, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
+import { inspect, KEPT, LEDGER, LEDGER_MS, MANIFEST, manifestOf, room, schemaOf, scrap, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { changedBySomebody, Installation } from "./installation.ts";
+import { onSight, oneFile, put } from "./place.ts";
 import { digestsOf, type PlanBody, type Rehearsed, rehearse, restoredLedger, upgradeScope, withTry } from "./plan.ts";
 
 /** The engine, from outside. */
@@ -75,6 +78,8 @@ const RECORDS_MS = 10_000;
 export class Refused extends Error {}
 const CHECKPOINTS = "checkpoints";
 const STAGED = "staged.json";
+/** What SQLite has beside a ledger while a program works with it. */
+const BESIDE = ["-wal", "-shm", "-journal"];
 const bodyOf = (plan: Plan) => plan.body as PlanBody;
 
 /** Only one command works on a data folder at a time. The lock is the file system's: it goes with the program that has it. */
@@ -121,7 +126,7 @@ export async function recover(c: Carry): Promise<Deployment | null> {
     if (!run) return null;
     const unclear = await run.unclear();
     if (unclear) throw new Refused(`${unclear} So it can't be told what to finish or put back, and nothing was changed.`);
-    return (await run.pastTheTurn()) ? await run.forward() : await run.back("It was cut short before it had any effect.");
+    return run.opened ? await run.forward() : await run.back("It was cut short before it had any effect.");
   } finally {
     lock.close();
   }
@@ -133,8 +138,10 @@ export async function settleAsItIs(c: Carry, agreed: (found: string) => Promise<
   try {
     const run = cutShort(c);
     if (!run) return null;
-    const found = (await run.unclear()) ?? "It could be settled by itself.";
+    const look = async () => (await run.unclear()) ?? "It could be settled by itself.";
+    const found = await look();
     if (!(await agreed(found))) throw new Refused("The owner didn't agree. Nothing was changed.");
+    if ((await look()) !== found) throw new Refused("It isn't any more what the owner has agreed to. Nothing was changed. Look at it again.");
     gate.open(c.dataDir);
     return c.history.end(run.id, "failed", `Left as it was found, as the owner said. ${found}`);
   } finally {
@@ -203,8 +210,9 @@ interface Staged {
   rows: Record<string, number>;
   settings: Record<string, string | null>;
 }
-/** Each file a restoration puts in place, the ledger first, and what it is to be. */
+/** Each file a restoration puts in place or takes away, the ledger first, and what it is to be. */
 const placed = ({ ledger, kept, settings }: Staged): Record<string, string | null> => ({ [LEDGER]: ledger, ...(kept && { [KEPT]: kept }), ...settings });
+const partOf = (name: string) => (name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting");
 const byOthers = (names: readonly string[]) =>
   `${names.join(", ")} ${names.length === 1 ? "was" : "were"} written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder.`;
 
@@ -259,6 +267,8 @@ class Run {
           const former = this.formerPackages();
           if (former && existsSync(former)) renameSync(former, join(version, "node_modules"));
           else await c.install(version);
+          // That can take minutes, with the engine at work.
+          await stillSo(c, body);
         });
       await this.step("stop", async () => {
         c.say("Stopping Agent Connector.");
@@ -284,7 +294,7 @@ class Run {
       return await this.finish();
     } catch (error) {
       const why = (error as Error).message;
-      if (await this.pastTheTurn()) throw this.unfinished(why);
+      if (this.opened) throw this.unfinished(why);
       const unclear = await this.unclear();
       if (unclear) throw this.unfinished(why === unclear ? why : `${why} ${unclear}`);
       return this.back(why);
@@ -296,19 +306,12 @@ class Run {
     return restores && join(this.c.dataDir, CHECKPOINTS, `${restores}.work`, "former", "node_modules");
   }
 
-  /** Whether what this run did can no longer be undone without losing something. */
-  async pastTheTurn(): Promise<boolean> {
-    if (this.steps("back", "begun")) return false;
-    if (this.opened || this.steps("data", "done")) return true;
-    // It was cut short while it replaced the ledger. That is one rename: before it the file is the one that was found.
-    return this.steps("data", "begun") !== null && (await this.now([LEDGER]))[LEDGER] !== this.stopped()[LEDGER];
-  }
   private now = (names: readonly string[]) => digestsOf(this.c.dataDir, names);
   /**
-   * Whether a version may have run on it, and written: the gate was opened for it. That it is about to be is recorded
-   * first, so whatever a version did to the ledger comes after it.
+   * Whether the approved version may have run on it, and written: the gate was opened for it. Until then everything can be
+   * put back. That it is about to be is recorded first, so whatever a version did to the ledger comes after it.
    */
-  private get opened() {
+  get opened(): boolean {
     return this.steps("start", "begun") !== null && !this.steps("back", "begun") && !gate.closed(this.c.dataDir)?.includes(this.id);
   }
 
@@ -415,15 +418,13 @@ class Run {
       const known = [body.schema.now, body.schema.after, ...(body.checkpoint ? [this.source().manifest.ledger.schema] : [])];
       return known.includes(schema) ? null : `The ledger has schema ${schema}, which neither version makes of it.`;
     }
-    if (this.steps("data", "begun") && !isBack) {
-      if (ready) return this.misplaced();
-      // Until the ledger is replaced all of it can be left as it is, and nothing else is in the way.
-      if (await this.pastTheTurn()) return this.foreign();
-    } else if (ready) {
-      const late = await this.late();
-      if (late) return late;
-    }
-    return schema === body.schema.now ? null : `The ledger has schema ${schema}, and this left it at ${body.schema.now}.`;
+    if (ready) return this.steps("data", "begun") ? this.misplaced() : this.late();
+    // While a restoration replaces the ledger, the one that was there is among what it took.
+    const taken = this.steps("data", "begun") && !isBack ? await this.taken() : [];
+    if (taken.some((f) => f.theirs)) return byOthers(taken.filter((f) => f.theirs).map((f) => f.name));
+    const was = taken.find((f) => f.name === LEDGER && f.moved);
+    const there = was ? schemaOf(was.was) : schema;
+    return there === body.schema.now ? null : `The ledger has schema ${there}, and this left it at ${body.schema.now}.`;
   }
 
   /** The checkpoint a restoration goes back to. `has`: what those of its files that are read have to be. */
@@ -435,8 +436,8 @@ class Run {
     const settings = Object.fromEntries(this.body.settings.map((name) => [name, manifest.files[name]?.sha256 ?? null]));
     return { ...at, manifest, settings, has: { [at.ledger]: manifest.ledger.sha256 } };
   }
-  /** Where a file that is put in place comes from. */
-  private origin = (name: string) => (this.body.settings.includes(name) ? join(this.source().files, name) : join(this.work, name));
+  /** A file that is prepared for its place in the data folder, and nobody else's: the folder is made by this run. */
+  private next = (name: string) => join(this.work, "next", name);
   private staged(): Staged {
     const staged = JSON.parse(readFileSync(join(this.work, STAGED), "utf8")) as Staged;
     if (digestOf(staged) !== this.steps("stage", "done")?.detail) throw new Error("What was prepared isn't what is on record.");
@@ -445,41 +446,46 @@ class Run {
 
   /** The approved version opens a copy of a ledger, as it is now that nothing writes any more. */
   private async tried(ledger: string, kept: string): Promise<Rehearsed> {
-    const { to, schema } = this.body;
+    const { to, schema, mode } = this.body;
+    const step = mode === "code-and-data" ? "stage" : "upgrade";
+    this.c.at?.(`${step}: the version tries it`);
     const tried = await rehearse(this.installation, to.commit!, ledger, kept);
+    this.c.at?.(`${step}: the version has tried it`);
     if (!tried.check.ok) throw new Error(`The version can't open the ledger as it is now: ${tried.check.detail}`);
     if (tried.schema !== schema.after) throw new Error(`The version makes schema ${tried.schema} of the ledger, and not ${schema.after}.`);
     return tried;
   }
 
   /**
-   * Prepares the ledger and the settings to be put in place, beside the present ones, and tries them. The engine has
-   * ended, so what would be lost is final now. Where that is more than the owner approved, they are asked again about
-   * exactly this.
+   * Prepares the ledger and the settings that are to be put in place, in a folder of the run's own, and tries them. The
+   * engine has ended, so what would be lost is final now. Where that is more than the owner approved, they are asked again
+   * about exactly this.
    */
   private async stage(): Promise<Staged> {
     const { c, work } = this;
     const source = this.source();
     c.say("Preparing the ledger to go back to.");
     const present = this.present();
-    const ledger = join(work, LEDGER);
+    const [ledger, kept] = [this.next(LEDGER), this.next(KEPT)];
     mkdirSync(work, { recursive: true });
-    const kept = join(work, KEPT);
-    const made = await this.from({ ...source.has, ...present.has }, () => restoredLedger(source.ledger, present.ledger, work, present.files));
-    for (const file of [ledger, kept]) if (existsSync(file)) sync(file);
+    mkdirSync(join(work, "next")); // not where one is there already
+    const made = await this.from({ ...source.has, ...present.has }, () => restoredLedger(source.ledger, present.ledger, join(work, "next"), present.files));
+    for (const [name, sha] of Object.entries(source.settings)) if (sha) copyFileSync(join(source.files, name), this.next(name), constants.COPYFILE_EXCL);
+    for (const file of [LEDGER, KEPT, ...this.body.settings].map(this.next)) if (existsSync(file)) sync(file);
     const parts = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, settings: source.settings };
     const { check, upgrade } = await this.from({ [ledger]: parts.ledger, [kept]: parts.kept }, () => this.tried(ledger, kept));
     const staged: Staged = { ...parts, rows: inspect(ledger).rows };
-    writeFileSync(join(work, STAGED), JSON.stringify(staged));
-    sync(join(work, STAGED));
+    // By a second name, as each file gets its place later: a drive that can't do that shows it here, where nothing was moved.
+    const list = join(work, `${STAGED}.new`);
+    writeFileSync(list, JSON.stringify(staged));
+    sync(list);
+    put(list, join(work, STAGED));
+    await scrap(list);
     const scope = { ...made.scope, ...upgradeScope(upgrade) };
     await this.askAgain({ ...made, scope, upgrade, checks: withTry(this.body.checks, check), replaces: this.replaced() });
-    await this.exactly(this.origins(staged));
+    await this.exactly(Object.fromEntries(Object.entries({ ...placed(staged), [KEPT]: staged.kept }).map(([name, sha]) => [this.next(name), sha])));
     return staged;
   }
-  /** What is to be put in place, where it comes from. */
-  private origins = (staged: Staged) =>
-    Object.fromEntries(Object.entries({ ...placed(staged), [KEPT]: staged.kept }).map(([name, sha]) => [this.origin(name), sha]));
 
   /** The settings files that go, as they were after the stop. */
   private replaced(): Record<string, string | null> {
@@ -518,50 +524,89 @@ class Run {
   }
 
   /**
-   * Puts all of it in place, each file by one rename. What was there is in the checkpoint just made. Done twice, it
-   * changes nothing more. A file is replaced only where it is the one that was found: what somebody wrote since stops it,
-   * also when it goes on after it was cut short. What takes long is done before that is looked at: each file is copied
-   * beside the one it replaces, and what was put aside is read again.
+   * Puts all of it in place. For each file, the one that is there is moved to this run's folder, and in the same moment the
+   * prepared one gets its place. What was moved is looked at after that. Where somebody had written it, this ends here, and
+   * `replaceBack` gives it back as they left it.
    */
   private async data(): Promise<void> {
-    const { dataDir } = this.c;
-    const [staged, found] = [this.staged(), this.stopped()];
-    const should = placed(staged);
-    const now = await this.now(Object.keys(should));
-    for (const [name, sha] of Object.entries(should)) if (now[name] !== sha && sha !== null) await beside(this.origin(name), join(dataDir, name), sha);
-    const broken = (await this.pastTheTurn()) ? null : await this.wayBack();
-    // All of them first, while nothing is replaced yet. Then each once more before its turn.
-    const wrongBefore = broken ?? (await this.foreign());
-    if (wrongBefore) throw new Error(wrongBefore);
+    const found = this.stopped();
+    mkdirSync(join(this.work, "aside"), { recursive: true });
+    const should = placed(this.staged());
     for (const [name, sha] of Object.entries(should)) {
-      const to = join(dataDir, name);
-      const there = (await this.now([name]))[name]!;
-      if (there !== sha) {
-        if (there !== null && there !== found[name]) throw new Error(byOthers([name]));
-        const setting = name in staged.settings;
-        if (name === LEDGER) this.nothingBeside();
-        if (setting && there !== null) {
-          const aside = join(this.work, "aside", name);
-          mkdirSync(dirname(aside), { recursive: true });
-          await (sha === null ? renamed(to, aside) : copyFileSync(to, aside));
-        }
-        if (sha !== null) await renamed(`${to}.next`, to);
-      }
-      this.c.at?.(`data: ${name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting"} is replaced`);
+      const { to, was, next, beside } = this.places(name);
+      await onSight(
+        [next, ...beside],
+        async () => {
+          if (beside.length) this.nothingBeside();
+          await this.exactly({ [next]: sha });
+        },
+        () => {
+          if (existsSync(to) && !existsSync(was)) renameSync(to, was);
+          this.c.at?.(`data: ${partOf(name)} is moved`);
+          if (sha !== null) put(next, to);
+        },
+      );
+      await scrap(next);
+      this.c.at?.(`data: ${partOf(name)} is replaced`);
     }
-    // All of it, or nothing may open it.
-    const wrong = await this.misplaced();
-    if (wrong) throw new Error(wrong);
+    const names = Object.keys(should);
+    const moved = await digestsOf(join(this.work, "aside"), names);
+    const late = this.differ(moved, Object.fromEntries(names.map((name) => [name, found[name]!])));
+    if (late) throw new Error(late);
+  }
+  /**
+   * Where a file belongs, where `data` moves the one that was there and has its own from, and where that goes when it is
+   * taken back. `beside`: what SQLite may have there with it, which belongs to that ledger and to no other.
+   */
+  private places = (name: string) => {
+    const [to, was, out] = [join(this.c.dataDir, name), join(this.work, "aside", name), join(this.work, "out", name)];
+    return { to, was, out, next: this.next(name), beside: name === LEDGER ? BESIDE.map((end) => to + end) : [] };
+  };
+  /**
+   * What became of each file that a restoration replaces. `moved`: the one that was there is in this run's folder. `ours`:
+   * the prepared one is in its place. `theirs`: another one is, so somebody made it after the former one was moved.
+   */
+  private async taken() {
+    const [should, found] = [placed(this.staged()), this.stopped()];
+    const now = await this.now(Object.keys(should));
+    return Object.entries(should).map(([name, sha]) => {
+      const [places, there] = [this.places(name), now[name]!];
+      // Put back already, and only the second name is left of it.
+      const moved = existsSync(places.was) && !oneFile(places.was, places.to);
+      // The prepared one leaves the folder it was in as soon as it has its place.
+      const ours = there !== null && there === sha && (!existsSync(places.next) || oneFile(places.next, places.to));
+      return { ...places, ...{ name, sha, moved, ours, found: found[name]!, theirs: moved && there !== null && !ours } };
+    });
+  }
+  /** Takes back what `data` did, whatever point it reached. A file it hadn't come to yet stays as it is, whoever wrote it. */
+  private async replaceBack(): Promise<void> {
+    if (!this.steps("data", "begun")) return;
+    mkdirSync(join(this.work, "out"), { recursive: true });
+    for (const { name, sha, moved, ours, found, to, was, out, beside } of (await this.taken()).reverse()) {
+      if (oneFile(was, to)) await scrap(was);
+      if (!moved && !ours) continue;
+      await onSight(
+        [to, was, ...beside],
+        async () => {
+          if (ours && beside.length) this.nothingBeside();
+          if (![null, sha].includes((await this.now([name]))[name]!)) throw new Error(byOthers([name]));
+          // Once all were compared, only what was found then is right. Before that, a late write is in it.
+          if (this.steps("data", "done")) await this.exactly({ [was]: found });
+        },
+        () => {
+          if (existsSync(to) && !existsSync(out)) renameSync(to, out);
+          this.c.at?.(`back: ${partOf(name)} is moved`);
+          if (moved) put(was, to);
+        },
+      );
+      if (moved) await scrap(was);
+      // What was only prepared can go. Where somebody wrote it at that very moment, it stays there.
+      if (existsSync(out) && (await shaOf(out)) === sha) await scrap(out);
+      this.c.at?.(`back: ${partOf(name)} is put back`);
+    }
   }
   /** What the files this run goes by are to be: those it puts in place, and the others as they were. */
   private approved = () => ({ ...this.stopped(), ...placed(this.staged()) });
-  /** Which of a restoration's files somebody else wrote, in a sentence, or null. One that isn't there is nobody's. */
-  private async foreign(): Promise<string | null> {
-    const [should, found] = [this.approved(), this.stopped()];
-    const now = await this.now(Object.keys(should));
-    const names = Object.keys(should).filter((name) => ![null, should[name], found[name]].includes(now[name]!));
-    return names.length ? byOthers(names) : null;
-  }
   /** What of a restoration's files isn't in place as it was prepared, in a sentence, or null. */
   private async misplaced(): Promise<string | null> {
     this.nothingBeside();
@@ -590,7 +635,19 @@ class Run {
   }
   private nothingBeside() {
     const ledger = join(this.c.dataDir, LEDGER);
-    for (const beside of ["-wal", "-shm", "-journal"]) if (existsSync(ledger + beside)) throw new Error("Another program still has the ledger open.");
+    for (const end of BESIDE) if (existsSync(ledger + end)) throw new Error("Another program still has the ledger open.");
+  }
+
+  /** Every file that says whether all of it belongs together. The gate is opened only while none of them is touched. */
+  private async seen(): Promise<string[]> {
+    const live = [LEDGER, KEPT, ...this.body.settings].map(this.places).flatMap(({ to, beside }) => [to, ...beside]);
+    return [...(await this.installation.files()), ...live];
+  }
+  /** The files of this run's own checkpoint. */
+  private inside(): string[] {
+    const { history } = this.c;
+    const taken = history.checkpoints().find((x) => x.id === history.of(this.id)!.checkpoint)!;
+    return [MANIFEST, LEDGER, ...Object.keys(manifestOf(taken).files).map((name) => join("files", name))].map((name) => join(taken.folder, name));
   }
 
   /**
@@ -603,14 +660,16 @@ class Run {
     let whole = false;
     try {
       await this.step("start", async () => {
-        // The last moment to say no, unless this restoration has replaced the ledger already.
-        const broken = (await this.pastTheTurn()) ? null : await this.wayBack();
-        const wrongBefore = broken ?? (await this.unclear(true));
-        if (wrongBefore) throw new Error(wrongBefore);
+        // The last moment to say no, unless it was opened already.
+        const look = async () => {
+          const wrongBefore = (this.opened ? null : await this.wayBack()) ?? (await this.unclear(true));
+          if (wrongBefore) throw new Error(wrongBefore);
+        };
+        if (this.opened) await look();
+        else await onSight([...(await this.seen()), ...this.inside()], look, () => gate.open(c.dataDir));
         whole = true;
-        c.say("Starting it again.");
-        gate.open(c.dataDir);
         c.at?.("start: the gate is open");
+        c.say("Starting it again.");
         if (!(await c.host.running())) await c.host.start(body.start);
         c.history.note(this.id, { downTo: Date.now() });
       });
@@ -626,12 +685,10 @@ class Run {
     return c.history.end(this.id, wrong.length ? "failed" : "done", wrong.join(" ") || null);
   }
 
-  /** Finishes one that was cut short past the turn: what wasn't finished is done again. */
+  /** Finishes one that was cut short after the gate was opened for the approved version. */
   async forward(): Promise<Deployment> {
     this.c.say("It was cut short after it had taken effect. Finishing it.");
     try {
-      // Also once more, where a file is gone that was in place.
-      if (this.steps("data", "begun") && !this.opened && (!this.steps("data", "done") || (await this.misplaced()))) await this.step("data", () => this.data());
       return await this.finish();
     } catch (error) {
       throw this.unfinished((error as Error).message);
@@ -643,20 +700,39 @@ class Run {
     const { c, body, installation, work } = this;
     c.say(`Putting back what was there: ${why}`);
     let detail = why;
-    if (!this.steps("back", "done"))
-      await this.step("back", async () => {
-        if (this.steps("code", "begun")) await installation.move(body.from, { at: this.deployment.startedAt, other: body.to.commit!, keep: work });
-        if (this.steps("packages", "begun")) installation.restorePackages(join(work, "version"), join(work, "former"));
-        for (const name of [LEDGER, KEPT, ...body.settings]) rmSync(join(c.dataDir, `${name}.next`), { force: true }); // a copy that was never put in place
-        const schema = schemaOf(join(c.dataDir, LEDGER));
-        if (this.steps("code", "begun") && schema !== body.schema.now) throw new Error(`The ledger has schema ${schema}, and not ${body.schema.now}.`);
-      });
+    let state: "undone" | "failed" = "undone";
+    try {
+      if (!this.steps("back", "done"))
+        await this.step("back", async () => {
+          await this.replaceBack();
+          if (this.steps("code", "begun")) await installation.move(body.from, { at: this.deployment.startedAt, other: body.to.commit! });
+          if (this.steps("packages", "begun")) installation.restorePackages(join(work, "version"), join(work, "former"));
+          const schema = schemaOf(join(c.dataDir, LEDGER));
+          if (this.steps("code", "begun") && schema !== body.schema.now) throw new Error(`The ledger has schema ${schema}, and not ${body.schema.now}.`);
+        });
+      // Putting it back took time, and so did a command that was cut short after it: it has to be so when the gate opens.
+      if (gate.closed(c.dataDir))
+        await onSight(
+          await this.seen(),
+          async () => {
+            const wrong = await this.unclear();
+            if (wrong) throw new Error(wrong);
+          },
+          () => gate.open(c.dataDir),
+        );
+    } catch (error) {
+      throw this.unfinished((error as Error).message);
+    }
     if (this.steps("stop", "begun")) {
-      gate.open(c.dataDir);
       c.at?.("back: the gate is open");
       try {
         if (!(await c.host.running())) await c.host.start(body.start);
         c.history.note(this.id, { downTo: Date.now() });
+        const wrong = (await this.runs(body.from)).filter((x) => !x.ok);
+        if (wrong.length) {
+          state = "failed";
+          detail += ` It was put back, and what runs now isn't that. ${wrong.map((x) => `${x.name}: ${x.detail}`).join(" ")}`;
+        }
       } catch (error) {
         detail += ` Starting it again failed: ${(error as Error).message}`;
       }
@@ -670,14 +746,15 @@ class Run {
       renameSync(taken, former);
     }
     await this.clear();
-    return c.history.end(this.id, "undone", detail);
+    return c.history.end(this.id, state, detail);
   }
-  /** What was only prepared. The former packages stay with the run: going back needs them. */
+  /** What was only prepared. The former packages stay with the run, for going back, and so does each file that was replaced. */
   private async clear() {
-    for (const made of ["version", LEDGER, KEPT]) await scrap(join(this.work, made));
+    for (const made of ["version", "next"]) await scrap(join(this.work, made));
   }
 
-  private async verify(): Promise<Check[]> {
+  /** Whether an engine answers, and is this version of this installation. */
+  private async runs(version: Version): Promise<Check[]> {
     const { c, body } = this;
     const out: Check[] = [];
     const add = (name: string, ok: boolean, detail: string) => out.push({ name, ok, detail });
@@ -687,15 +764,23 @@ class Run {
       // Its own word for the version it is, where it is one that writes that down.
       const since = this.deployment.startedAt;
       let own = c.history.runOf(running.pid, since);
-      if (await this.installation.records(body.to.commit!))
+      if (await this.installation.records(version.commit!))
         for (const end = Date.now() + RECORDS_MS; !own && Date.now() < end; own = c.history.runOf(running.pid, since)) await wait(100);
       const folder = await engineFolder(c, running.pid, since);
-      const right = folder !== null && same(folder, body.folder) && (own === null || (same(own.folder, body.folder) && own.commit === body.to.commit));
-      const says = own && own.commit !== body.to.commit ? `, as ${own.commit?.slice(0, 8) ?? "an unknown version"}` : "";
+      const right = folder !== null && same(folder, body.folder) && (own === null || (same(own.folder, body.folder) && own.commit === version.commit));
+      const says = own && own.commit !== version.commit ? `, as ${own.commit?.slice(0, 8) ?? "an unknown version"}` : "";
       add("It runs from the approved installation", right, folder ? `From ${folder}${says}.` : "It can't be told from which folder it was started.");
     }
     const now = await this.installation.now();
-    add("The approved version is installed", now.commit === body.to.commit && now.tree === body.to.tree && !now.changed, describe(now));
+    const which = version === body.to ? "The approved version is installed" : "The version from before is installed";
+    add(which, now.commit === version.commit && now.tree === version.tree && !now.changed, describe(now));
+    return out;
+  }
+
+  private async verify(): Promise<Check[]> {
+    const { c, body } = this;
+    const out = await this.runs(body.to);
+    const add = (name: string, ok: boolean, detail: string) => out.push({ name, ok, detail });
     try {
       const { schema, rows } = inspect(join(c.dataDir, LEDGER));
       add("The ledger has the schema that was planned", schema === body.schema.after, `Schema ${schema}.`);
@@ -709,7 +794,9 @@ class Run {
       add("The ledger is whole", false, (error as Error).message);
     }
     const broken = await this.wayBack();
-    add("The checkpoint from before can be used", !broken, broken ?? "All of it was read again.");
+    const { was } = this.places(LEDGER);
+    const also = existsSync(was) ? ` The ledger from before is in ${was} too.` : "";
+    add("The checkpoint from before can be used", !broken, broken ? broken + also : "All of it was read again.");
     return out;
   }
 }
@@ -720,24 +807,6 @@ function sync(path: string): void {
     fsyncSync(file);
   } finally {
     closeSync(file);
-  }
-}
-/** A copy beside the file it is to replace, so that what is left is one rename. One that a run cut short had made is still good. */
-async function beside(from: string, to: string, sha: string): Promise<void> {
-  const next = `${to}.next`;
-  if (!existsSync(next) || (await shaOf(next)) !== sha) copyFileSync(from, next);
-  sync(next);
-  if ((await shaOf(next)) !== sha) throw new Error(`${from} isn't what was put aside there, or wasn't copied whole.`);
-}
-async function renamed(from: string, to: string): Promise<void> {
-  for (let tries = 0; ; tries++) {
-    try {
-      return renameSync(from, to);
-    } catch (error) {
-      // A scanner or an indexer may have it open for a moment.
-      if (tries >= 50) throw error;
-      await wait(100);
-    }
   }
 }
 const describe = (v: Version & { changed: boolean }) => `${v.commit?.slice(0, 8) ?? "Unknown"}${v.changed ? ", with changes of its own" : ""}.`;

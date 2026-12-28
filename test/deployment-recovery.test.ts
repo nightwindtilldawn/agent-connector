@@ -142,14 +142,14 @@ test("a Git that a killed command had started is waited for, and the lock of one
   }
 });
 
-// Reported by the third independent review.
-for (const [point, file] of [
-  ["data: the ledger is replaced", "session-limits.json"],
-  ["data: done", "session-limits.json"],
-  ["data: done", "ledger.db"],
-  ["start: begun", "session-limits.json"],
+// Reported by the third independent review. Where it hadn't come to the file yet, theirs simply stays.
+for (const [point, file, came] of [
+  ["data: the ledger is replaced", "session-limits.json", "undone"],
+  ["data: done", "session-limits.json", "refused"],
+  ["data: done", "ledger.db", "refused"],
+  ["start: begun", "session-limits.json", "refused"],
 ] as const)
-  test(`a restoration cut short at "${point}" isn't finished with, nor over, a ${file} that somebody else wrote`, async (t) => {
+  test(`a restoration cut short at "${point}" is ${came} where somebody else wrote ${file}, and theirs is kept`, async (t) => {
     const a = installed(t);
     await a.host.start();
     a.write("before");
@@ -160,14 +160,18 @@ for (const [point, file] of [
     if (file === "ledger.db") a.write("by hand");
     else writeFileSync(at, '{ "minutes": 10 }\n');
     const [theirs, began] = [readFileSync(at), a.host.started.length];
+    if (came === "undone") {
+      assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.schema(), a.messages()], [came, a.versions.two, 2, ["before"]]);
+      return assert.ok(readFileSync(at).equals(theirs));
+    }
     await assert.rejects(recover(a.carry), (e: Error) => e.message.includes(`${file} was written by somebody else`) && /nothing was changed/.test(e.message));
     assert.deepEqual([readFileSync(at).equals(theirs), a.host.started.length], [true, began]);
     assert.match(gate.closed(a.dataDir)!, /isn't finished/);
-    // Once they have taken it out of the way it is finished, with what was approved.
+    // Once they have taken it out of the way, everything is as it was before the restoration.
     renameSync(at, join(a.dataDir, "mine.txt"));
-    assert.equal((await recover(a.carry))!.state, "done");
+    assert.equal((await recover(a.carry))!.state, "undone");
     const minutes = JSON.parse(readFileSync(join(a.dataDir, "session-limits.json"), "utf8")).minutes;
-    assert.deepEqual([a.at(), a.schema(), a.messages(), minutes], [a.versions.one, 1, ["before"], 30]);
+    assert.deepEqual([a.at(), a.schema(), a.messages(), minutes], [a.versions.two, 2, ["before"], 60]);
     assert.ok(readFileSync(join(a.dataDir, "mine.txt")).equals(theirs));
   });
 
@@ -225,8 +229,9 @@ for (const file of ["ledger.db", "session-limits.json", "kept-records.db"] as co
   });
 
 // Reported by the fifth independent review: what a run reads of a checkpoint, and what it prepared, can be written too.
+// The setting was read from the checkpoint before the owner is asked again, so there it is done, with the approved one.
 for (const [what, path] of [
-  ["the ledger that was prepared", (a: App) => join(a.dataDir, "checkpoints", `${a.history.running()!.id}.work`, "ledger.db")],
+  ["the ledger that was prepared", (a: App) => join(a.dataDir, "checkpoints", `${a.history.running()!.id}.work`, "next", "ledger.db")],
   ["a settings file of the checkpoint it goes back to", (_: App, back: string) => join(back, "files", "session-limits.json")],
 ] as const)
   test(`a restoration doesn't put ${what} in place once somebody changed it`, async (t) => {
@@ -251,7 +256,12 @@ for (const [what, path] of [
       },
     );
     const r = await carryOut(carry, plan.id);
-    assert.deepEqual([r.state, asked.length], ["undone", 2]);
+    assert.equal(asked.length, 2);
+    if (what.startsWith("a settings file")) {
+      assert.deepEqual([r.state, a.at(), readFileSync(limits, "utf8")], ["done", a.versions.one, '{ "minutes": 30 }\n']);
+      return;
+    }
+    assert.equal(r.state, "undone");
     assert.match(r.detail!, /isn't what was put aside there\. Somebody else changed it/);
     assert.deepEqual(
       [a.at(), a.messages(), a.named(), readFileSync(limits, "utf8")],
@@ -334,21 +344,22 @@ test("where what was put aside is damaged only after that, the run says that the
   assert.ok(own(a).problem);
 });
 
-test("a restoration that has replaced the ledger is finished with what it had prepared, whatever became of its checkpoint", async (t) => {
+test("a restoration that was cut short is put back from what it had moved, whatever became of the checkpoints", async (t) => {
   const a = installed(t);
   await a.host.start();
   const limits = join(a.dataDir, "session-limits.json");
-  const approved = readFileSync(limits, "utf8");
   const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
   writeFileSync(limits, '{ "minutes": 20 }\n');
-  const { folder } = own(a);
-  await cut(a, (await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] })).id, "data: the ledger is replaced");
-  writeFileSync(join(folder, "files", "session-limits.json"), '{ "minutes": 10 }\n');
-  assert.deepEqual([(await recover(a.carry))!.state, a.at(), a.schema(), readFileSync(limits, "utf8")], ["done", a.versions.one, 1, approved]);
-  assert.deepEqual(
-    readdirSync(a.dataDir).filter((f) => f.endsWith(".next")),
-    [],
-  );
+  a.write("since");
+  const ledger = readFileSync(join(own(a).folder, "ledger.db"));
+  await cut(a, (await planRestoration(a.history, a.ask, d.id, { settings: ["session-limits.json"] })).id, "data: done");
+  assert.deepEqual([a.schema(), readFileSync(limits, "utf8")], [1, '{ "minutes": 30 }\n'], "all of it was replaced");
+  assert.ok(!readFileSync(join(own(a).folder, "ledger.db")).equals(ledger), "that is the restoration's own checkpoint");
+  damage(a, "DELETE FROM agent_messages");
+  const r = (await recover(a.carry))!;
+  assert.deepEqual([r.state, a.at(), a.schema(), a.messages(), readFileSync(limits, "utf8")], ["undone", a.versions.two, 2, ["since"], '{ "minutes": 20 }\n']);
+  const work = join(a.dataDir, "checkpoints", `${r.id}.work`);
+  assert.deepEqual([readdirSync(join(work, "aside")), readdirSync(join(work, "out")), existsSync(join(work, "next"))], [[], [], false], "nothing is left over");
 });
 
 test("a version is started only on the ledger it was tried on, also where somebody writes while the owner is asked again", async (t) => {
@@ -445,7 +456,10 @@ for (const [kind, point, expected] of [
   ["deployment", "start: the gate is open", "done"],
   ["restoration", "code: done", "undone"],
   ["restoration", "data: begun", "undone"],
-  ["restoration", "data: the ledger is replaced", "done"],
+  ["restoration", "data: the ledger is replaced", "undone"],
+  ["restoration", "data: a setting is replaced", "undone"],
+  ["restoration", "start: begun", "undone"],
+  ["restoration", "start: the gate is open", "done"],
 ] as const)
   test(`a ${kind} cut short at "${point}" is ${expected} by the next command`, async (t) => {
     const a = installed(t);
@@ -467,5 +481,6 @@ for (const [kind, point, expected] of [
     assert.deepEqual([settled.state, a.at(), a.schema(), a.messages(), minutes], [expected, ...(expected === "done" ? forward : back)]);
     assert.ok(await a.host.running(), "and the application runs");
     assert.deepEqual([await recover(a.carry), gate.closed(a.dataDir)], [null, null]);
-    assert.ok(!existsSync(join(a.dataDir, "ledger.db.next")));
+    const work = join(a.dataDir, "checkpoints", `${settled.id}.work`);
+    for (const made of ["version", "next"]) assert.ok(!existsSync(join(work, made)), `${made} was only prepared`);
   });

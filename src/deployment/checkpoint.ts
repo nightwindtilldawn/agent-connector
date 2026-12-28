@@ -13,7 +13,7 @@ import type { Checkpoint, Version } from "./history.ts";
 export const LEDGER = "ledger.db";
 /** What an earlier version has no place for, beside the ledger (src/deployment/kept.ts). */
 export const KEPT = "kept-records.db";
-const MANIFEST = "manifest.json";
+export const MANIFEST = "manifest.json";
 export const isKey = (name: string) => ["agent-key", "workbench-key", "browser-session-generation"].includes(name);
 /** Settings an engine reads, by their form, and its keys. `server.json` only describes the engine that runs. */
 export const isSetting = (name: string) => (/\.json$/.test(name) && name !== "server.json") || isKey(name);
@@ -119,7 +119,7 @@ export function kept(dataDir: string): string[] {
   return out.map((f) => f.replaceAll("\\", "/")).sort();
 }
 
-/** Room for what a run writes: a checkpoint, the ledger that is prepared, and the copy that takes its place. Null when there is enough, else what is missing. */
+/** Room for what a run writes: a checkpoint and the ledger that is prepared, and as much again to spare. Null when there is enough, else what is missing. */
 export function room(dataDir: string): string | null {
   const size = (f: string) => (existsSync(join(dataDir, f)) ? statSync(join(dataDir, f)).size : 0);
   const files = kept(dataDir).reduce((n, f) => n + size(f), 0);

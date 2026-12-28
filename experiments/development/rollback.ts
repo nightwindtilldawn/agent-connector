@@ -1,7 +1,7 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | random | offsets | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | random | offsets | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
@@ -9,7 +9,12 @@
 // somebody else writes one of the files at every point the command passes, or while it asks the owner again
 // (results/rollback-meanwhile-before.json: the code of 499bbbe1). `inside` is the same for the files of the checkpoints
 // and those the command prepares, and looks whether what the command itself put aside can be gone back to afterwards
-// (results/rollback-inside-before.json: the code of 0b0401a4, rollback-wayback-before.json: that of 942eb72d). `random` kills at any moment,
+// (results/rollback-inside-before.json: the code of 0b0401a4, rollback-wayback-before.json: that of 942eb72d). `held`:
+// another program has a file open that the command wants to replace, and does something before it lets go of it. `looks`: it
+// does that while the command looks at everything for the last time before it opens the gate, also on the way back
+// (results/rollback-held-before.json and rollback-looks-before.json: the code of 5bad005e). In these four it is written
+// down what the version tried, and what was there when the gate was opened. That is judged, whatever the command says of itself at the end.
+// `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts. `offsets` does the same at fixed times after two of the
 // points, where such faults were found or can be expected.
@@ -18,13 +23,14 @@
 // folder, from main to this branch and back, with its real engine. Each installation, ledger and engine is the
 // experiment's own. No production folder is opened.
 import { execFileSync, fork } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { freemem } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { type Carry, carryOut, recover } from "../../src/deployment/carry.ts";
-import { copyLedger, LEDGER, tablesOf, verifyCheckpoint } from "../../src/deployment/checkpoint.ts";
+import { copyLedger, LEDGER, manifestOf, tablesOf, verifyCheckpoint } from "../../src/deployment/checkpoint.ts";
 import * as gate from "../../src/deployment/gate.ts";
 import { DeploymentHistory } from "../../src/deployment/history.ts";
 import { LocalHost } from "../../src/deployment/host.ts";
@@ -154,8 +160,13 @@ async function cutShort(kind: Kind, cut: string | number, then: string | null, r
   });
 }
 
-/** Somebody else's row in the ledger. Windows can still have a file of a program that was just killed open for a moment. */
+/**
+ * Somebody else's row in the ledger. Windows can still have a file of a program that was just killed open for a moment.
+ * Where there is no ledger at that moment, theirs is a new one.
+ */
 function byHand(a: App) {
+  if (!existsSync(join(a.dataDir, LEDGER)))
+    a.ledger((db) => db.exec("CREATE TABLE agent_messages (id INTEGER PRIMARY KEY, text TEXT); CREATE TABLE workstreams (id TEXT, name TEXT)"));
   for (let tries = 1; ; tries++)
     try {
       return void a.write("by hand");
@@ -174,12 +185,12 @@ interface Meddled {
   kept: boolean;
   runs: boolean;
   /** Once they have moved a file that it refused for: what the command after that made of it. */
-  then: "as approved" | "MIXED" | null;
+  then: "as before" | "MIXED" | null;
 }
 /** A restoration that is cut short, and one of its files that somebody else writes before it is settled. */
 async function meddled(cut: string, file: string): Promise<Meddled | null> {
   return lab(async (scope) => {
-    const { a, plan, after, target } = await ready(scope, "restoration");
+    const { a, plan, before, target } = await ready(scope, "restoration");
     if (!(await command(a, plan.id, cut)).killed || !a.history.running()) return null;
     const at = join(a.dataDir, file);
     if (file !== LEDGER) writeFileSync(at, '{ "minutes": 10 }\n');
@@ -196,7 +207,7 @@ async function meddled(cut: string, file: string): Promise<Meddled | null> {
       (d) => d?.state,
       () => null,
     );
-    return { cut, file, came, kept, runs, then: state === "done" && same(generation(a, target), after) ? "as approved" : "MIXED" };
+    return { cut, file, came, kept, runs, then: state === "undone" && same(generation(a, target), before) ? "as before" : "MIXED" };
   });
 }
 
@@ -213,9 +224,77 @@ interface Crossed {
   kept: boolean;
   /** Whether the version and the schema are those from before, the approved ones, or neither. */
   is: "before" | "approved" | "neither";
+  went: Went;
 }
+/** What a command went by, read here at the moment it did, and not taken from what it says. Rows are named by a digest of all of them. */
+interface Went {
+  /** The rows that the version tried. "changed": they were others when it had tried them. Null: it never tried any. */
+  tried: string | null;
+  /** The rows of the ledger that got the present one's place. Null: none did. */
+  placed: string | null;
+  /** What there was when the gate was opened, for which version, and whether that is what it has to be. Null: it wasn't. */
+  opened: { for: "approved" | "former"; rows: string; schema: number; version: string; edited: boolean; setting: string | null; wayBack: boolean; right: boolean } | null;
+}
+/** A digest of every row of a ledger, or null where there is none. */
+function rowsIn(file: string): string | null {
+  if (!existsSync(file)) return null;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const all = tablesOf(db).map((table) => [table, db.prepare(`SELECT * FROM "${table}"`).all()]);
+    return createHash("sha256").update(JSON.stringify([db.prepare("PRAGMA user_version").get(), all])).digest("hex").slice(0, 12);
+  } finally {
+    db.close();
+  }
+}
+/** The folder of this run's own, and where it has a file that is to be put in place: the former code had it elsewhere. */
+const workOf = (a: App) => join(a.dataDir, "checkpoints", `${a.history.list(1)[0]!.id}.work`);
+const prepared = (a: App, name: string) => [join(workOf(a), "next", name), join(a.dataDir, `${name}.next`), join(workOf(a), name)].find((f) => existsSync(f) && readFileSync(f, "utf8") !== MINE);
+/** Whether every file of the run's own checkpoint is as its list says. */
+function wayBack(a: App): boolean {
+  const made = a.history.checkpoints().find((x) => x.id === a.history.list(1)[0]!.checkpoint)!;
+  const { ledger, files } = manifestOf(made);
+  const shaOf = (file: string) => (existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null);
+  return shaOf(join(made.folder, LEDGER)) === ledger.sha256 && Object.entries(files).every(([name, f]) => shaOf(join(made.folder, "files", name)) === f.sha256);
+}
+/** Writes down what a run goes by. `note` is called at each point, before anybody does something there, and `after` it. */
+function watched(a: App, kind: Kind, target: string) {
+  const went: Went = { tried: null, placed: null, opened: null };
+  const [from, to] = [a.at(), kind.startsWith("restoration") ? a.versions.one : target];
+  const live = join(a.dataDir, LEDGER);
+  const tries = () => {
+    const made = a.history.checkpoints().find((x) => x.id === a.history.list(1)[0]!.checkpoint)!;
+    return rowsIn(kind.startsWith("restoration") ? prepared(a, LEDGER)! : join(made.folder, LEDGER));
+  };
+  const opens = (what: "approved" | "former") => {
+    const setting = existsSync(join(a.dataDir, "session-limits.json")) ? readFileSync(join(a.dataDir, "session-limits.json"), "utf8") : null;
+    const now = { for: what, rows: rowsIn(live)!, schema: a.schema(), version: a.at(), edited: a.repo.git(["status", "--porcelain", "--untracked-files=no"]) !== "", setting, wayBack: wayBack(a) };
+    // A deployment has nothing to do with the settings: the version starts with those there are.
+    const approved = kind.startsWith("restoration") ? '{ "minutes": 30 }\n' : setting;
+    const right =
+      what === "approved"
+        ? now.rows === went.tried && now.version === to && !now.edited && setting === approved && now.wayBack
+        : now.version === from && !now.edited && now.schema === (from === a.versions.one ? 1 : 2);
+    went.opened = { ...now, right };
+  };
+  return {
+    went,
+    note(here: string) {
+      if (here.endsWith(": the version has tried it") && tries() !== went.tried) went.tried = "changed";
+      if (here === "data: the ledger is replaced") went.placed = rowsIn(live);
+      if (here === "start: the gate is open") opens("approved");
+      if (here === "back: the gate is open" && a.history.list(1)[0]!.checkpoint) opens("former");
+    },
+    after(here: string) {
+      if (here.endsWith(": the version tries it")) went.tried = tries();
+    },
+  };
+}
+/** Where the gate was opened, it was on what that version tried, or was there before, and nothing else. */
+const openedRight = (o: { went: Went }) => o.went.opened?.right !== false;
 const ASKED = "the owner is asked again";
 const THEIRS = '{ "minutes": 10 }\n';
+const MINE = "mine\n";
+const EDIT = "// by hand\n";
 /** Whether a file, the ledger or another, has what somebody else wrote. */
 function has(file: string): boolean {
   if (!existsSync(file)) return false;
@@ -238,7 +317,7 @@ function which(a: App, kind: Kind, target: string): Crossed["is"] {
  * A command that runs to its end, and what somebody else does at one point of it. Before the stop something was recorded
  * that the plan doesn't know, so a restoration asks the owner once more, which can take any time.
  */
-async function during(a: App, plan: string, point: string, act: () => void, seen: (here: string) => void = () => {}) {
+async function during(a: App, plan: string, watch: ReturnType<typeof watched>, point: string, act: () => void, seen: (here: string) => void = () => {}) {
   const d = await carryOut(
     {
       ...a.carry,
@@ -248,8 +327,10 @@ async function during(a: App, plan: string, point: string, act: () => void, seen
         return a.carry.approve(p, since);
       },
       at: (here) => {
+        watch.note(here);
         seen(here);
         if (here === point) act();
+        watch.after(here);
       },
     },
     plan,
@@ -261,9 +342,11 @@ async function crossed(kind: Kind, point: string, file: string): Promise<Crossed
     const { a, plan, target } = await ready(scope, kind);
     const at = join(a.dataDir, file);
     let started: boolean | null = null;
+    const watch = watched(a, kind, target);
     const state = await during(
       a,
       plan.id,
+      watch,
       point,
       () => (file === LEDGER ? byHand(a) : writeFileSync(at, THEIRS)),
       (here) => {
@@ -273,12 +356,12 @@ async function crossed(kind: Kind, point: string, file: string): Promise<Crossed
     const run = a.history.list(1)[0]!;
     const made = a.history.checkpoints().find((x) => x.id === run.checkpoint);
     const aside = made !== undefined && has(join(made.folder, ...(file === LEDGER ? [LEDGER] : ["files", file])));
-    return { kind, point, file, state, aside, started, kept: has(at), is: which(a, kind, target) };
+    return { kind, point, file, state, aside, started, kept: has(at), is: which(a, kind, target), went: watch.went };
   });
 }
 
 /** The first two are the way back from what the command does. The others are only what it takes something from. */
-const INSIDE = ["the ledger it put aside", "the setting it put aside", "the ledger it prepared", "the ledger to go back to", "the setting to go back to"] as const;
+const INSIDE = ["the ledger it put aside", "the setting it put aside", "the ledger it prepared", "the setting it prepared", "the ledger to go back to", "the setting to go back to"] as const;
 interface Inside {
   kind: Kind;
   point: string;
@@ -293,6 +376,7 @@ interface Inside {
   /** Whether a plan that goes back to it, with its data, has nothing in its way. Null: nothing was carried out. */
   back: boolean | null;
   is: Crossed["is"];
+  went: Went;
 }
 /** The same, and what they write is a file of a checkpoint, or one that the command prepared. Null: it isn't there at that point. */
 async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<Inside | null> {
@@ -301,12 +385,14 @@ async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<
     const earlier = (plan.body as PlanBody).checkpoint?.id;
     const folder = (id: string | null | undefined) => a.history.checkpoints().find((x) => x.id === id)?.folder ?? "nowhere";
     let done = false;
-    const state = await during(a, plan.id, point, () => {
+    const watch = watched(a, kind, target);
+    const state = await during(a, plan.id, watch, point, () => {
       const run = a.history.running()!;
       const file = {
         "the ledger it put aside": join(folder(run.checkpoint), LEDGER),
         "the setting it put aside": join(folder(run.checkpoint), "files", "session-limits.json"),
-        "the ledger it prepared": join(a.dataDir, "checkpoints", `${run.id}.work`, LEDGER),
+        "the ledger it prepared": prepared(a, LEDGER) ?? "nowhere",
+        "the setting it prepared": prepared(a, "session-limits.json") ?? "nowhere",
         "the ledger to go back to": join(folder(earlier), LEDGER),
         "the setting to go back to": join(folder(earlier), "files", "session-limits.json"),
       }[what];
@@ -324,7 +410,106 @@ async function inside(kind: Kind, point: string, what: Inside["what"]): Promise<
     const [whole, said] = [(await verifyCheckpoint(made)) === null, made.problem !== null];
     const carried = state === "done" || state === "failed";
     const back = carried ? !((await planRestoration(a.history, a.ask, run.id, { data: true })).body as PlanBody).blockers.length : null;
-    return { kind, point, what, state, arrived, whole, said, back, is };
+    return { kind, point, what, state, arrived, whole, said, back, is, went: watch.went };
+  });
+}
+
+/** What another program does, and which file it writes with that, if it is one of the application's. */
+const DEEDS = {
+  "nothing more": null,
+  "writes the ledger": LEDGER,
+  "writes the setting": "session-limits.json",
+  "changes the ledger that is prepared": null,
+  "changes the setting that is prepared": null,
+  "damages the ledger of the run's checkpoint": null,
+  "damages a file of the run's checkpoint": null,
+  "moves the checkout": null,
+  "edits a file of the installation": null,
+} as const;
+type Deed = keyof typeof DEEDS;
+interface Moment {
+  kind: Kind;
+  /** The point after which it happens. A run that is to go back is made to fail before it. */
+  point: string;
+  /** The file it has open from that point on, for 350 ms. Null: none, and it acts at that point, or so many ms after it. */
+  open: string | null;
+  ms: number;
+  deed: Deed;
+  state: string;
+  /** Whether it was done before the gate was opened. After that it is no business of the command's. */
+  before: boolean;
+  /** Whether what it wrote is there at the end, as it wrote it. Null: it wrote neither the ledger nor a setting, nor a file of the version. */
+  kept: boolean | null;
+  /** Whether the files that lay beside those of the application all the time are as they were. */
+  beside: boolean;
+  /** Whether an engine runs at the end. */
+  runs: boolean;
+  is: Crossed["is"];
+  went: Went;
+}
+/** Null: what it was to change wasn't there at that point. */
+async function moment(kind: Kind, point: string, open: string | null, ms: number, deed: Deed): Promise<Moment | null> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, kind);
+    const watch = watched(a, kind, target);
+    const beside = [LEDGER, "session-limits.json", "kept-records.db"].map((name) => join(a.dataDir, `${name}.next`));
+    for (const file of beside) writeFileSync(file, MINE);
+    let before = false;
+    let missing = false;
+    let waits: Promise<void> | undefined;
+    const act = (theirs: DatabaseSync | null) => {
+      before = watch.went.opened === null;
+      const run = a.history.list(1)[0]!;
+      const own = a.history.checkpoints().find((x) => x.id === run.checkpoint)!;
+      const change = (file: string | undefined) => {
+        if (!file) return void (missing = true);
+        if (!file.includes(LEDGER)) return writeFileSync(file, THEIRS);
+        const db = new DatabaseSync(file);
+        db.exec("UPDATE agent_messages SET text = 'by hand'");
+        db.close();
+      };
+      if (deed === "writes the ledger") theirs && open === LEDGER ? theirs.exec("INSERT INTO agent_messages (text) VALUES ('by hand')") : byHand(a);
+      if (deed === "writes the setting") writeFileSync(join(a.dataDir, "session-limits.json"), THEIRS);
+      if (deed === "changes the ledger that is prepared") change(prepared(a, LEDGER));
+      if (deed === "changes the setting that is prepared") change(prepared(a, "session-limits.json"));
+      if (deed === "damages the ledger of the run's checkpoint") change(join(own.folder, LEDGER));
+      if (deed === "damages a file of the run's checkpoint") change(join(own.folder, "files", "session-limits.json"));
+      if (deed === "moves the checkout") a.repo.git(["switch", "-q", "--detach", a.versions.broken]);
+      if (deed === "edits a file of the installation") appendFileSync(join(a.folder, "src", "db.ts"), EDIT);
+    };
+    const begins = () => {
+      if (waits) return;
+      let theirs: DatabaseSync | null = null;
+      if (open) {
+        // A program that doesn't let anybody take the file away while it has it open, as most on Windows.
+        theirs = new DatabaseSync(join(a.dataDir, open));
+        try {
+          theirs.prepare("SELECT count(*) FROM agent_messages").get();
+        } catch {
+          // The setting is no database. It is open all the same.
+        }
+      }
+      const acts = () => {
+        try {
+          act(theirs);
+        } finally {
+          theirs?.close();
+        }
+      };
+      waits = ms ? wait(ms).then(acts) : Promise.resolve(acts());
+    };
+    const goesBack = point.startsWith("back: ");
+    const state = await during(a, plan.id, watch, point, begins, (here) => {
+      if (goesBack && here === (kind === "restoration" ? "data: done" : "code: done")) throw new Error("Made up, so that it goes back.");
+    });
+    if (!waits) throw new Error(`It never came to ${point}.`);
+    await waits;
+    if (missing) return null;
+    const file = DEEDS[deed];
+    const edited = deed.startsWith("edits") ? readFileSync(join(a.folder, "src", "db.ts"), "utf8").endsWith(EDIT) : null;
+    const kept = file ? has(join(a.dataDir, file)) : edited;
+    const [is, runs] = [which(a, kind, target), (await a.host.running()) !== null];
+    return { kind, point, open, ms, deed, state, before, kept, beside: beside.every((f) => existsSync(f) && readFileSync(f, "utf8") === MINE), runs, is, went: watch.went };
   });
 }
 
@@ -426,6 +611,31 @@ const summary = (all: readonly Outcome[]) => ({
   recoveryMs: spread(all.map((o) => o.recoveryMs)),
 });
 
+type Moments = Array<{ do: "moment"; kind: Kind; point: string; open: string | null; ms: number; deed: Deed }>;
+async function moments(jobs: Moments): Promise<{ results: unknown; verdicts: Verdict[] }> {
+  const all = (await pool<Moment | null>(jobs, 10)).filter((o) => o !== null);
+  const those = (which: (o: Moment) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point} +${o.ms}${o.open ? ` with ${o.open} open` : ""}, ${o.deed}: ${o.state.slice(0, 60)}`);
+  const lost = those((o) => o.before && o.kept === false);
+  const wrong = those((o) => !openedRight(o));
+  const consumed = those((o) => !o.beside);
+  // After the gate is open, what they did is found by the checks, and said.
+  const right = (o: Moment) => settledRight(o) || (o.state === "failed" && !o.before);
+  return {
+    results: {
+      ...{ cases: all.length, beforeTheGateWasOpened: all.filter((o) => o.before).length, ...ends(all) },
+      ...{ lost: lost.length, openedOnSomethingElse: wrong.length, consumed: consumed.length, each: all },
+    },
+    verdicts: [
+      { what: "what another program wrote before the gate was opened is there at the end", held: !lost.length, measured: lost },
+      { what: "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before", held: !wrong.length, measured: wrong },
+      { what: "files that aren't the application's, beside those it replaces, are left alone", held: !consumed.length, measured: consumed },
+      { what: "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said", held: all.every(right), measured: those((o) => !right(o)) },
+      { what: "where it stops, nothing runs", held: all.every((o) => !o.state.startsWith("stopped") || !o.runs), measured: those((o) => o.state.startsWith("stopped") && o.runs) },
+      { what: "most of it came before the gate was opened", held: all.filter((o) => o.before).length > all.length / 2, measured: [all.filter((o) => o.before).length, all.length] },
+    ],
+  };
+}
+
 const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[] }>> = {
   cuts: async () => {
     // The points are the ones an uncut run passes. The settling is cut at its own.
@@ -433,8 +643,10 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     const jobs = KINDS.flatMap((kind, i) => points[i]!.passed.map((cut) => ({ do: "cut", kind, cut, then: null as string | null })));
     const settling = ["back: begun", "back: before it is recorded", "back: done", "back: the gate is open"];
     for (const kind of KINDS) for (const then of settling) jobs.push({ do: "cut", kind, cut: "code: done", then });
-    for (const then of ["data: a setting is replaced", "data: done", "start: begun", "start: the gate is open"])
-      jobs.push({ do: "cut", kind: "restoration", cut: "data: the ledger is replaced", then });
+    // A restoration that has replaced everything, and is put back; and one whose version may run, and is finished.
+    for (const then of [...settling, "back: a setting is moved", "back: a setting is put back", "back: the ledger is moved", "back: the ledger is put back"])
+      jobs.push({ do: "cut", kind: "restoration", cut: "data: a setting is replaced", then });
+    for (const then of ["start: begun", "start: the gate is open", "verify: begun"]) jobs.push({ do: "cut", kind: "restoration", cut: "start: the gate is open", then });
     const all = (await pool<Outcome | null>(jobs, 10)).filter((o) => o !== null);
     return {
       results: { points: Object.fromEntries(KINDS.map((k, i) => [k, points[i]!.passed.length])), ...summary(all), each: all },
@@ -460,7 +672,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "and nothing is finished with it in place of what was approved, unless a version may have written it", held: opened > 0 && !startedOn.length, measured: startedOn },
         { what: "where it is refused, no engine is started on it", held: all.every((o) => o.came !== "refused" || !o.runs), measured: those((o) => o.came === "refused" && o.runs) },
         { what: "it is put back, refused or finished, and nothing else", held: all.every((o) => ["undone", "refused", "done"].includes(o.came)), measured: those((o) => o.came.startsWith("failed")) },
-        { what: "once they have moved their file away, the next command ends with exactly what was approved", held: all.every((o) => o.then !== "MIXED"), measured: those((o) => o.then === "MIXED") },
+        { what: "once they have moved their file away, the next command ends with exactly what was there before", held: all.every((o) => o.then !== "MIXED"), measured: those((o) => o.then === "MIXED") },
       ],
     };
   },
@@ -480,6 +692,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "and it is in no file that the gate is opened on for the approved version", held: !untried.length, measured: untried },
         { what: "where the checkpoint has it, the command is done, or it is still there", held: all.every((o) => !o.aside || o.state === "done" || o.kept), measured: those((o) => o.aside && o.state !== "done" && !o.kept) },
         { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
+        { what: "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before", held: all.every(openedRight), measured: those((o) => !openedRight(o)) },
       ],
     };
   },
@@ -489,9 +702,8 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     const all = (await pool<Inside | null>(jobs, 10)).filter((o) => o !== null);
     const those = (which: (o: Inside) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point}, ${o.what}: ${o.state.slice(0, 60)}`);
     const arrived = those((o) => o.arrived);
-    // Until the try begins. From then on the checkpoint's ledger isn't read any more by a command that goes on.
-    const before = (o: Inside) => o.what === "the ledger it put aside" && /^(checkpoint: done|upgrade: begun|stage: begun)$/.test(o.point);
-    const passed = those((o) => before(o) && o.state === "done");
+    const opened = all.filter((o) => o.went.opened?.for === "approved");
+    const passed = those((o) => !openedRight(o));
     const own = all.filter((o) => o.what.endsWith("it put aside"));
     const stranded = those((o) => o.state === "done" && !o.back);
     const unsaid = those((o) => o.whole === o.said);
@@ -501,16 +713,32 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         cases: all.length,
         whatItPutAside: { of: own.length, ...ends(own) },
         theOthers: { of: all.length - own.length, ...ends(all.filter((o) => !own.includes(o))) },
-        ...{ arrived: arrived.length, triedOnAChangedOne: passed.length, doneWithNoWayBack: stranded.length, unsaid: unsaid.length, each: all },
+        ...{ arrived: arrived.length, openedForTheApprovedVersion: opened.length, onSomethingElse: passed.length, doneWithNoWayBack: stranded.length, unsaid: unsaid.length, each: all },
       },
       verdicts: [
         { what: "nothing that somebody changed in a checkpoint or among what was prepared is put in place", held: !arrived.length, measured: arrived },
-        { what: "no version is tried on a checkpoint that somebody changed, and started then", held: !passed.length && all.some(before), measured: passed },
+        { what: "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before", held: !passed.length && opened.length > 0, measured: passed },
         { what: "none is said to be done whose own checkpoint can't be gone back to", held: !stranded.length, measured: stranded },
         { what: "the record says of its own checkpoint whether it can be used, as a reading afterwards finds it", held: !unsaid.length, measured: unsaid },
         { what: "it ends as approved, or with the version and the schema from before, or says why not", held: all.every(right), measured: those((o) => !right(o)) },
       ],
     };
+  },
+  held: () => {
+    const jobs: Moments = [];
+    // It wants to replace a file, or to put the former one back, and can't until the other program lets go of it.
+    for (const [point, open] of [["data: begun", LEDGER], ["data: the ledger is replaced", "session-limits.json"], ["back: begun", "session-limits.json"], ["back: a setting is put back", LEDGER]] as const)
+      for (const deed of Object.keys(DEEDS) as Deed[]) jobs.push({ do: "moment", kind: "restoration", point, open, ms: 350, deed });
+    return moments(jobs);
+  },
+  looks: () => {
+    const jobs: Moments = [];
+    // It looks at everything for the last time, which takes 0.2 to 0.5 s here.
+    const last = (Object.keys(DEEDS) as Deed[]).filter((d) => d !== "nothing more" && !d.includes("prepared"));
+    for (const point of ["start: begun", "back: done"])
+      for (const kind of ["deployment", "restoration"] as const)
+        for (const deed of last) for (const ms of [0, 60, 160]) jobs.push({ do: "moment", kind, point, open: null, ms, deed });
+    return moments(jobs);
   },
   random: async () => {
     const c = chance(41);
@@ -822,7 +1050,7 @@ async function real(scope: { after(fn: () => void): void }) {
 }
 
 if (process.argv[2] === "job") {
-  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string };
+  const job = JSON.parse(process.argv[3]!) as { do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string; open: string | null; ms: number; deed: Deed };
   const done =
     job.do === "plain"
       ? await plain(job.after)
@@ -834,6 +1062,8 @@ if (process.argv[2] === "job") {
             ? await crossed(job.kind, job.point, job.file)
             : job.do === "inside"
               ? await inside(job.kind, job.point, job.file as Inside["what"])
+              : job.do === "moment"
+              ? await moment(job.kind, job.point, job.open, job.ms, job.deed)
               : await lab(async (scope) => {
                   const { a, plan } = await ready(scope, job.kind, job.rows);
                   return command(a, plan.id, null);
