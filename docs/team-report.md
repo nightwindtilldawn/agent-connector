@@ -51,23 +51,27 @@ writes one.
 The report is put together for its reader.
 
 - **The owner, in the desktop app:** all of it.
-- **The owner, in a browser:** a session only the desktop app shows is named nowhere in it. Its place reads as
-  nobody.
+- **The owner, in a browser:** a session only the desktop app shows is named nowhere in it, by key or by id. Where
+  the report names one, a stand-in says its agent and a number. Inside a goal, a title or the text, its key is taken
+  out where it is known as a session. Text that only looks like a key, as a host and its port, is left as it is.
 - **The coordinator:** see [team-coordinator.md](team-coordinator.md).
 
 Every act's reason is one of the engine's own fixed sentences. No agent writes one, so no reason names a session.
 What an act recorded (who was replaced, who was named) is taken out for a reader who isn't told of that session. The
-same holds for `GET /api/v1/working-state/autonomy` read from a browser, and a browser's read of the project's runs
-names such a session by a stand-in.
+same holds for `GET /api/v1/working-state/autonomy` read from a browser. Every other answer about working state a
+browser is given, a read or what an action answers, names such a session by the same stand-in: the runs, the plan,
+the wake-ups, the updates and the board. One session has one stand-in for as long as the engine runs.
 
 For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
 who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Work that is
-done names the session whose proposal was confirmed, on a claim in this project. A task the owner marked done by hand
-names nobody. A leader the owner removed has no part in its run any more.
+done names the session whose proposal was confirmed in this run, on a claim in this project. A task the owner marked
+done by hand names nobody, also one that was confirmed, reopened and then finished by hand. A leader the owner
+removed has no part in its run any more.
 
 The stretch is read whole. Runs, acts and headless runs are asked for by the stretch's own times before anything is
 counted or cut, so no number of newer runs the reader isn't shown can push out one it is. For an agent, a headless
-run of a workstream hidden from agents is in no count.
+run of a workstream hidden from agents is in no count, however many sessions the project has. A headless run last
+written to after the stretch ended isn't counted in it.
 
 ## A report
 
