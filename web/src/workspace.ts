@@ -61,7 +61,7 @@ export function inspectorObjective({ title, objective }: Pick<BoardTask, "title"
     text
       .trim()
       .replace(/\s+/gu, " ")
-      .replace(/[\p{P} ]+$/u, "")
+      .replace(/[\p{Sentence_Terminal}…,:;，：； ]+$/u, "")
       .toLowerCase();
   return key(objective) === key(title) ? null : objective;
 }

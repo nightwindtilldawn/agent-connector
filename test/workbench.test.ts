@@ -17,6 +17,14 @@ test("the task inspector omits only objectives that repeat the heading", () => {
     assert.equal(inspectorObjective({ title, objective }), null);
   }
   assert.equal(inspectorObjective({ title: title + ":", objective: title }), null);
+  for (const [heading, objective] of [
+    ["Use C", "Use C#."],
+    ["Set threshold to 50", "Set threshold to 50%"],
+    ["Remove temp", "Remove temp/*"],
+    ["Use C++", "Use C."],
+  ]) {
+    assert.equal(inspectorObjective({ title: heading, objective }), objective);
+  }
   for (const objective of [
     "Take card payments in EUR.",
     "Take card payments.\nKeep the receipt.",
