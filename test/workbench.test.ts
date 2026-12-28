@@ -9,7 +9,32 @@ import type { StopStatus } from "../src/messaging/integration.ts";
 import { api, type StopStatus as PageStopStatus } from "../web/src/api.ts";
 import { emptyDraft } from "../web/src/taskForms.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
-import { workspace } from "../web/src/workspace.ts";
+import { inspectorObjective, workspace } from "../web/src/workspace.ts";
+
+test("the task inspector omits only objectives that repeat the heading", () => {
+  const title = "Take card payments";
+  for (const objective of [title, "Take card payments.", " TAKE  card\tPAYMENTS \n !? ", "Take card payments…", "take card payments。", "  "]) {
+    assert.equal(inspectorObjective({ title, objective }), null);
+  }
+  assert.equal(inspectorObjective({ title: title + ":", objective: title }), null);
+  for (const [heading, objective] of [
+    ["Use C", "Use C#."],
+    ["Set threshold to 50", "Set threshold to 50%"],
+    ["Remove temp", "Remove temp/*"],
+    ["Use C++", "Use C."],
+  ]) {
+    assert.equal(inspectorObjective({ title: heading, objective }), objective);
+  }
+  for (const objective of [
+    "Take card payments in EUR.",
+    "Take card payments.\nKeep the receipt.",
+    "Take card-payments",
+    "Take cardpayments",
+    "  Take  cash!  ",
+  ]) {
+    assert.equal(inspectorObjective({ title, objective }), objective);
+  }
+});
 
 test("a slow read survives a burst of changes and cannot replace the next conversation", async () => {
   const changes = new EventTarget();

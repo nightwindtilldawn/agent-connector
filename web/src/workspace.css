@@ -641,11 +641,6 @@
 .idLine h3 {
   margin: 0;
 }
-.wb-btn.owner {
-  padding: 4px 0;
-  font-weight: 530;
-  flex-wrap: wrap;
-}
 .wb-btn.primary,
 .wb-btn.outline {
   font-size: 13px;
@@ -717,12 +712,12 @@
 .detailScroll :is(.attempts, .history) > summary {
   padding: 5px 7px 5px 0;
 }
-.detailScroll select:not(:where(.board-role-form .ui-input)) {
+.detailScroll select:not(:where(.board-role-form .ui-input, .record-grouping .ui-input)) {
   width: 100%;
   font: inherit;
-  border-radius: 6px;
-  padding: 6px;
-  margin: 6px 0;
+  border-radius: var(--radius-md);
+  padding: var(--space-1-5);
+  margin: var(--space-1-5) 0;
   border: 1px solid var(--color-border-control);
   background: var(--sheet);
   color: var(--ink);
@@ -1285,18 +1280,6 @@
 .ownerPrompt p {
   margin: 5px 0;
 }
-.detailScroll .reviewReport {
-  margin-top: 8px;
-  color: var(--blue);
-  border-color: var(--color-border-control);
-}
-.detailScroll .owner {
-  width: 100%;
-  gap: 7px;
-}
-.detailScroll .owner small {
-  margin-left: auto;
-}
 .detailScroll .history summary {
   padding-block: 4px;
 }
@@ -1545,8 +1528,8 @@
 .wb .taskName,.wb .blockerRef,.wb .taskKey{overflow-wrap:anywhere;white-space:normal}
 .workspaceConversation{display:flex;min-height:0;flex:1;flex-direction:column}
 .workspaceConversation .conversation{min-height:0;flex:1}
-.detailScroll form label:not(:where(.board-role-form .ui-field-label)){display:grid;margin:8px 0}
-.detailScroll input:not(:where(.board-role-form .ui-input)){min-width:0;padding:5px;color:inherit;background:var(--sheet);border:1px solid var(--line-wb)}
+.detailScroll form label:not(:where(.board-role-form .ui-field-label,.record-grouping .ui-field-label)){display:grid;margin:var(--space-2) 0}
+.detailScroll input:not(:where(.board-role-form .ui-input,.record-grouping .ui-input)){min-width:0;padding:var(--space-1);color:inherit;background:var(--sheet);border:1px solid var(--line-wb)}
 .reading,.detailScroll,.workspaceFooter,.navScroll{overflow-wrap:anywhere}
 .stage>.held-messages{max-height:35%;overflow:auto}
 /* Which grouping is shown, and the import of this browser's own. */
@@ -1576,8 +1559,6 @@
 .wb-btn[aria-disabled="true"],.wb-btn[aria-disabled="true"]:hover{color:var(--quiet);background:var(--color-bg-pressed);cursor:default}
 :is(.moveSessions,.newWorkstream,.newTask,.importTasks):not(.outline){width:100%;color:var(--secondary);font-size:13px}
 /* The owner's task forms, and the operations waiting beside the task decisions. */
-.taskActions{display:flex;flex-wrap:wrap;gap:0 8px}
-.detailScroll .taskActions{margin-bottom:8px}
 .objective{white-space:pre-wrap}
 .emptyPlan{padding:18px 0;color:var(--secondary)}
 .taskForm textarea{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:6px;resize:vertical;font:inherit;color:var(--ink);background:var(--sheet);border:1px solid var(--color-border-control);border-radius:6px}

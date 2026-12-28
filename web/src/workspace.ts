@@ -2,6 +2,7 @@
 // Never resolve membership by matching titles, folders, labels or Git remotes: a session's project is the id the
 // engine gives it (SessionView.project), and its workstream comes from the owner's placement, the engine's verified
 // match or the board's records, in that order.
+import { shortIds } from "./short-ids.ts";
 import { folderLabels } from "./folder-labels.ts";
 import type {
   AutomaticPlace,
@@ -52,6 +53,19 @@ export interface Placement {
 /** The place of a project's tasks that have no placement. It is no workstream, whatever one is named. */
 export const defaultStream = (project: string) => groupKey({ project, name: DEFAULT_GROUP });
 export const placementKey = (t: BoardTask) => JSON.stringify([t.project, t.id, t.createdAt]);
+
+/** Compare only where the title is already visible. Keep word boundaries and the original display text. */
+export function inspectorObjective({ title, objective }: Pick<BoardTask, "title" | "objective">) {
+  if (!objective?.trim()) return null;
+  const key = (text: string) =>
+    text
+      .trim()
+      .replace(/\s+/gu, " ")
+      .replace(/[\p{Sentence_Terminal}…,:;，：； ]+$/u, "")
+      .toLowerCase();
+  return key(objective) === key(title) ? null : objective;
+}
+
 export const active = (r: Review) => r.state === "active";
 export function current(t: Task, v: Review) {
   const p = t.proposal ?? t.confirmed;
@@ -60,6 +74,24 @@ export function current(t: Task, v: Review) {
 export const reviewClass = (r: Review) => (r.counts === null ? "No verdict" : r.counts ? "Counting" : "Advisory");
 export const reviewLabel = (r: Review) =>
   ({ approved: "Approved", active: "In review", "changes-requested": "Changes requested", lapsed: "Lapsed", stale: "Stale", ended: "Ended" })[r.state];
+/** Repeated attempts can share a reviewer, verdict and revision. Add the shortest
+ * unique review prefix only when those rows would otherwise look identical. */
+export function reviewCaptions(rows: Review[], name: (r: Review) => string) {
+  const captions = new Map<string, string>();
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const row of rows) {
+    const caption = name(row) + " · Rev " + row.revision;
+    captions.set(row.id, caption);
+    if (seen.has(caption)) duplicates.add(caption);
+    seen.add(caption);
+  }
+  if (duplicates.size) {
+    const short = shortIds(captions.keys());
+    for (const [id, caption] of captions) if (duplicates.has(caption)) captions.set(id, caption + " · " + short(id));
+  }
+  return captions;
+}
 export const needsOwner = (t: Task) =>
   !!t.requests.length ||
   t.offers.some((o) => o.state === "held") ||

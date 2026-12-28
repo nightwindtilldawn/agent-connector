@@ -193,7 +193,7 @@ app
     const says = (text) => !!document.querySelector("dialog[open]")?.innerText.includes(text);
     const pageSays = (text) => !!document.querySelector(".workspaceRoot")?.innerText.includes(text);
     const detailsSay = (text) => !!document.querySelector(".inspection")?.innerText.includes(text);
-    const off = () => document.querySelector("dialog[open] button.primary")?.getAttribute("aria-disabled") === "true";
+    const off = () => document.querySelector("dialog[open] .taskForm button.ui-button--primary")?.getAttribute("aria-disabled") === "true";
     const value = (name) => document.querySelector(`dialog[open] [name="${name}"]`)?.value ?? null;
 
     const board = await tasks();
