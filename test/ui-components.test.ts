@@ -1,6 +1,7 @@
 // The shared component system of docs/ui-components.md: its stylesheet uses only the design tokens and the
 // colour roles, every token it names exists, Settings composes the components instead of its own controls, and
 // the older control classes stay in the files that still use them (the list below can only shrink).
+import { settingsRoutes, findSettings } from "../web/src/settings-routes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -54,6 +55,7 @@ test("every design token is documented in the guide", () => {
 // Settings and its pages compose ./ui: no button, field or notice of their own.
 const SETTINGS = [
   "Settings.tsx",
+  "SettingsDirectory.tsx",
   "settingsParts.tsx",
   "BillingSettings.tsx",
   "RegistrySettings.tsx",
@@ -230,4 +232,28 @@ test("migrated decision, usage, session creation and role actions stay on shared
       } else assert.deepEqual(raw, [], `${file} draws a local ${tag}`);
     }
   }
+});
+
+test("the local directory preserves every Settings entry and resolves existing names and contextual aliases", () => {
+  const names = (query: string) => findSettings(query).map((r) => r.id);
+  assert.deepEqual(
+    names("  "),
+    settingsRoutes.map((r) => r.id),
+  );
+  assert.equal(new Set(names("")).size, settingsRoutes.length);
+  for (const [query, id] of Object.entries({
+    General: "general",
+    Notifications: "notifications",
+    " RAW   LOGS ": "conversations",
+    "sign out": "browsers",
+    "Claude hooks": "agents",
+    budgets: "billing",
+    "account diagnostics": "capabilities",
+    "session pairs": "messaging",
+    "Project memory": "knowledge",
+  })) {
+    assert.deepEqual(names(query), [id]);
+  }
+  for (const name of ["Muse", "DeepSeek", "Grok Build", "Codex", "Antigravity"]) assert.deepEqual(names(name), ["agents"]);
+  assert.deepEqual(names("Synthetic secret title 69"), []);
 });

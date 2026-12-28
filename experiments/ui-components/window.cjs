@@ -107,6 +107,10 @@ app
       console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
       return app.exit(0);
     }
+    if (process.env.UI_PREVIEW_PREFERENCES) {
+      await require("./preferences.cjs")({run, wait, shot, sleep, w, label: LABEL});
+      return app.exit(0);
+    }
     if(process.env.UI_PREVIEW_AGENTS){
       await require("./agents.cjs")({run,wait,shot,sleep,w,holdHooks,releaseHooks,failRead:path=>{failing=path}});
       return app.exit(0);
@@ -481,6 +485,8 @@ app
     }
 
     if (process.env.UI_PREVIEW_CHECKS) {
+      // A running synthetic helper owns its workspace. Start refresh checks with an editable folder.
+      process.send?.("edit-workspace");
       // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
       // tooltip, turning while it reads, and no other refresh button on the page.
       const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing", capabilities: "Read account details again" };
@@ -569,7 +575,7 @@ app
         // Agents: a draft in the workspace field survives a refresh, and a failed one.
         await open("agents");
         await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
-        await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
+        await wait("document.querySelector('#settings-panel input[name=workspace]:enabled:not([readonly])')", "the editable workspace field");
         await run(`(() => {
           const field = document.querySelector('#settings-panel input[name=workspace]');
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');

@@ -1,6 +1,4 @@
 /* Keep the outer Settings tabs and header. The inner rail reflows independently. */
-.modal-backdrop:has(.agent-workspace){place-items:center;padding:var(--space-4)}
-.modal.settings:has(.agent-workspace){width:min(1200px,calc(100vw - 32px));height:min(826px,calc(100dvh - 36px))}
 .settings-panel:has(.agent-workspace){padding:0;scrollbar-gutter:auto;overflow:hidden}
 .agent-workspace{height:100%;display:grid;grid-template-columns: minmax(180px,24%) minmax(0,1fr);grid-template-rows:minmax(0,1fr);color:var(--color-fg-primary);background:var(--color-bg-surface);font-size:var(--font-size-lg);line-height:var(--line-height-normal)}
 .agent-nav{display:flex;flex-direction:column;overflow:auto;gap:var(--space-1);padding:var(--space-7) var(--space-3);background:var(--color-bg-sidebar);border-right:1px solid var(--color-border-subtle)}
