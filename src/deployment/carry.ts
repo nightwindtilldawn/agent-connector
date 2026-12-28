@@ -27,7 +27,20 @@
 // later that can only be said, and the run ends as failed, with the reason.
 //
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
-import { closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
@@ -35,7 +48,7 @@ import { inspect, KEPT, LEDGER, LEDGER_MS, MANIFEST, manifestOf, room, schemaOf,
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { changedBySomebody, Installation } from "./installation.ts";
-import { onSight, oneFile, put } from "./place.ts";
+import { marks, onSight, oneFile, put } from "./place.ts";
 import { digestsOf, type PlanBody, type Rehearsed, rehearse, restoredLedger, upgradeScope, withTry } from "./plan.ts";
 
 /** The engine, from outside. */
@@ -140,12 +153,10 @@ export async function settleAsItIs(c: Carry, agreed: (found: string) => Promise<
   try {
     const run = cutShort(c);
     if (!run) return null;
-    const look = async () => (await run.unclear()) ?? "It could be settled by itself.";
-    const found = await look();
-    if (!(await agreed(found))) throw new Refused("The owner didn't agree. Nothing was changed.");
-    if ((await look()) !== found) throw new Refused("It isn't any more what the owner has agreed to. Nothing was changed. Look at it again.");
-    gate.open(c.dataDir);
-    return c.history.end(run.id, "failed", `Left as it was found, as the owner said. ${found}`);
+    const found = await run.standing();
+    if (!(await agreed(found.said))) throw new Refused("The owner didn't agree. Nothing was changed.");
+    await run.openAsItIs(found.files);
+    return c.history.end(run.id, "failed", `Left as it was found, as the owner said. ${found.said}`);
   } finally {
     lock.close();
   }
@@ -215,6 +226,11 @@ interface Staged {
 /** Each file a restoration puts in place or takes away, the ledger first, and what it is to be. */
 const placed = ({ ledger, kept, settings }: Staged): Record<string, string | null> => ({ [LEDGER]: ledger, ...(kept && { [KEPT]: kept }), ...settings });
 const partOf = (name: string) => (name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting");
+/** Makes the folder of a file. Some settings files lie in one. */
+const folderFor = (file: string) => {
+  mkdirSync(dirname(file), { recursive: true });
+  return file;
+};
 const byOthers = (names: readonly string[]) =>
   `${names.join(", ")} ${names.length === 1 ? "was" : "were"} written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder.`;
 
@@ -472,7 +488,8 @@ class Run {
     mkdirSync(work, { recursive: true });
     mkdirSync(join(work, "next")); // not where one is there already
     const made = await this.from({ ...source.has, ...present.has }, () => restoredLedger(source.ledger, present.ledger, join(work, "next"), present.files));
-    for (const [name, sha] of Object.entries(source.settings)) if (sha) copyFileSync(join(source.files, name), this.next(name), constants.COPYFILE_EXCL);
+    for (const [name, sha] of Object.entries(source.settings))
+      if (sha) copyFileSync(join(source.files, name), folderFor(this.next(name)), constants.COPYFILE_EXCL);
     for (const file of [LEDGER, KEPT, ...this.body.settings].map(this.next)) if (existsSync(file)) sync(file);
     const parts = { ledger: await shaOf(ledger), kept: existsSync(kept) ? await shaOf(kept) : null, settings: source.settings };
     const { check, upgrade } = await this.from({ [ledger]: parts.ledger, [kept]: parts.kept }, () => this.tried(ledger, kept));
@@ -532,10 +549,10 @@ class Run {
    */
   private async data(): Promise<void> {
     const found = this.stopped();
-    mkdirSync(join(this.work, "aside"), { recursive: true });
     const should = placed(this.staged());
     for (const [name, sha] of Object.entries(should)) {
-      const { to, was, out, next, beside } = this.places(name);
+      const { to, was, out, next, known, beside } = this.places(name);
+      for (const file of [to, was, known]) folderFor(file);
       await onSight(
         [next, ...beside],
         async () => {
@@ -548,10 +565,11 @@ class Run {
           if (sha !== null) put(next, to);
         },
       );
-      // While it has both names it is known to be the prepared one, also where somebody changed it at that very moment.
+      // Until it was compared it is the prepared one, also where somebody changed it at that very moment.
       if (sha !== null && (await shaOf(to)) !== sha)
         throw new Error(`${name} was changed by somebody else as it got its place. The changed one is kept as ${out}.`);
-      await scrap(next);
+      const nothing = async () => {};
+      if (sha !== null) await onSight([], nothing, () => renameSync(next, known));
       this.c.at?.(`data: ${partOf(name)} is replaced`);
     }
     const names = Object.keys(should);
@@ -561,11 +579,14 @@ class Run {
   }
   /**
    * Where a file belongs, where `data` moves the one that was there and has its own from, and where that goes when it is
-   * taken back. `beside`: where SQLite writes what belongs to that ledger, and to no other.
+   * taken back. `known`: a second name of the prepared one, once it was compared in its place. By that it is told from
+   * every other file, also from one with the same bytes in it. `beside`: where SQLite writes what belongs to that ledger,
+   * and to no other.
    */
   private places = (name: string) => {
-    const [to, was, out] = [join(this.c.dataDir, name), join(this.work, "aside", name), join(this.work, "out", name)];
-    return { to, was, out, next: this.next(name), beside: name === LEDGER ? WRITES.map((end) => to + end) : [] };
+    const [to, { work }] = [join(this.c.dataDir, name), this];
+    const own = { was: join(work, "aside", name), out: join(work, "out", name), known: join(work, "placed", name), next: this.next(name) };
+    return { to, ...own, beside: name === LEDGER ? WRITES.map((end) => to + end) : [] };
   };
   /**
    * What became of each file that a restoration replaces. `moved`: the one that was there is in this run's folder. `ours`:
@@ -576,25 +597,26 @@ class Run {
     const now = await this.now(Object.keys(should));
     return Object.entries(should).map(([name, sha]) => {
       const [places, there] = [this.places(name), now[name]!];
-      // Put back already, and only the second name is left of it.
+      // Where it isn't there any more, it was put back already, and what is in its place now is the owner's. Where both
+      // are one file, only the second name is left of that.
       const moved = existsSync(places.was) && !oneFile(places.was, places.to);
-      // The prepared one leaves the folder it was in once it was compared in its place.
-      const ours = there !== null && (oneFile(places.next, places.to) || (there === sha && !existsSync(places.next)));
+      const ours = oneFile(places.next, places.to) || (oneFile(places.known, places.to) && there === sha);
       return { ...places, ...{ name, sha, moved, ours, found: found[name]!, theirs: moved && there !== null && !ours } };
     });
   }
   /** Takes back what `data` did, whatever point it reached. A file it hadn't come to yet stays as it is, whoever wrote it. */
   private async replaceBack(): Promise<void> {
     if (!this.steps("data", "begun")) return;
-    mkdirSync(join(this.work, "out"), { recursive: true });
-    for (const { name, sha, moved, ours, found, to, was, out, next, beside } of (await this.taken()).reverse()) {
+    for (const { name, sha, moved, ours, found, to, was, out, next, known, beside } of (await this.taken()).reverse()) {
       if (oneFile(was, to)) await scrap(was);
       if (!moved && !ours) continue;
+      for (const file of [to, out]) folderFor(file);
       await onSight(
         [to, was, ...beside],
         async () => {
           if (ours && beside.length) this.nothingBeside();
-          if (![null, sha].includes((await this.now([name]))[name]!) && !oneFile(next, to)) throw new Error(byOthers([name]));
+          const there = (await this.now([name]))[name]!;
+          if (there !== null && !oneFile(next, to) && !(oneFile(known, to) && there === sha)) throw new Error(byOthers([name]));
           // Once all were compared, only what was found then is right. Before that, a late write is in it.
           if (this.steps("data", "done")) await this.exactly({ [was]: found });
         },
@@ -671,7 +693,7 @@ class Run {
           if (wrongBefore) throw new Error(wrongBefore);
         };
         if (this.opened) await look();
-        else await onSight([...this.inside(), ...(await this.seen())], look, () => gate.open(c.dataDir));
+        else await onSight([...this.inside(), ...(await this.seen())], look, () => this.open());
         whole = true;
         c.at?.("start: the gate is open");
         c.say("Starting it again.");
@@ -751,9 +773,47 @@ class Run {
     await this.clear();
     return c.history.end(this.id, "undone", why);
   }
+  /**
+   * What is there, for the owner to say that it stays so, and what each file of it was at that very moment: the ledger, the
+   * settings that go back, and every file of the version.
+   */
+  async standing(): Promise<{ said: string; files: string }> {
+    const files = await this.seen();
+    const found = { said: "", files: "" };
+    const look = async () => {
+      // What can't even be looked at is told too: this is for what nothing else settles.
+      const unclear = (await this.unclear().catch((error: Error) => error.message)) ?? "It could be settled by itself.";
+      const { commit, changed } = await this.installation.now();
+      const edited = changed ? ", with files that were changed" : "";
+      const schema = schemaOf(join(this.c.dataDir, LEDGER));
+      found.said = `${unclear}\nInstalled is ${commit?.slice(0, 8) ?? "an unknown version"}${edited}. The ledger has ${schema === null ? "no schema that can be read" : `schema ${schema}`}.`;
+    };
+    await onSight(files, look, () => {
+      found.files = marks(files);
+    });
+    return found;
+  }
+  /** Opens the gate on what the owner was told of, and on nothing else: none of these files was touched since. */
+  async openAsItIs(files: string): Promise<void> {
+    const look = async () => {
+      if (marks(await this.seen()) !== files) throw new Refused("It isn't any more what the owner has agreed to. Nothing was changed. Look at it again.");
+    };
+    await onSight(await this.seen(), look, () => this.open());
+  }
+  /** Opens the gate for good. Nothing is put back after that, so the live files lose their second name, before an engine has them. */
+  private open() {
+    gate.open(this.c.dataDir);
+    for (const { known } of [LEDGER, KEPT, ...this.body.settings].map(this.places))
+      try {
+        rmSync(known, { force: true });
+      } catch {
+        // Another program has it open. The name costs nothing, and `clear` tries again.
+      }
+  }
+
   /** What was only prepared. The former packages stay with the run, for going back, and so does each file that was replaced. */
   private async clear() {
-    for (const made of ["version", "next"]) await scrap(join(this.work, made));
+    for (const made of ["version", "next", "placed"]) await scrap(join(this.work, made));
   }
 
   /** Whether an engine answers, and is this version of this installation. */

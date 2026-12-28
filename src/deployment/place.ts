@@ -23,6 +23,9 @@ function mark(path: string): { is: string | null; fresh: boolean } {
   return { is: [dev, ino, size, mtimeNs, ctimeNs].join(" "), fresh: Math.abs(Date.now() - Number(ctimeMs)) < STEP_MS };
 }
 
+/** What each of these files is at this moment, to tell later whether anybody touched one. */
+export const marks = (files: readonly string[]): string => JSON.stringify(files.map((file) => [file, mark(file).is]));
+
 /**
  * Does `act`, which doesn't wait, on nothing but what `look` has just found right. Looking reads, and that takes time: so
  * right before `act` each of these files has to be the one that was there when the look began. Where one isn't, or another

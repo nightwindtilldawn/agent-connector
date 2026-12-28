@@ -1,0 +1,294 @@
+{
+  "experiment": "rollback-controls",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the judge names exactly what was planted, and nothing where nothing was",
+      "held": true,
+      "measured": []
+    }
+  ],
+  "results": {
+    "cases": 31,
+    "planted": 27,
+    "missed": 0,
+    "each": [
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "nothing",
+        "state": "done",
+        "wrong": []
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "a row is gone",
+        "state": "failed",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "a row says something else",
+        "state": "done",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "the checkout is at another commit",
+        "state": "failed",
+        "wrong": [
+          "version"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "a file of the version is edited",
+        "state": "failed",
+        "wrong": [
+          "files"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "the way back is damaged",
+        "state": "failed",
+        "wrong": [
+          "way back"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "nothing",
+        "state": "undone",
+        "wrong": []
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "a row is gone",
+        "state": "undone",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "a row says something else",
+        "state": "undone",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "the setting is gone",
+        "state": "undone",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "the setting is another",
+        "state": "undone",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "what stays is another",
+        "state": "undone",
+        "wrong": [
+          "what stays"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "the checkout is at another commit",
+        "state": "undone",
+        "wrong": [
+          "version"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "a file of the version is edited",
+        "state": "undone",
+        "wrong": [
+          "files"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "nothing",
+        "state": "done",
+        "wrong": []
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "a row is gone",
+        "state": "failed",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "a row says something else",
+        "state": "done",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "the setting is gone",
+        "state": "done",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "the setting is another",
+        "state": "done",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "the checkout is at another commit",
+        "state": "failed",
+        "wrong": [
+          "version"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "a file of the version is edited",
+        "state": "failed",
+        "wrong": [
+          "files"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "the way back is damaged",
+        "state": "failed",
+        "wrong": [
+          "way back"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "planted": "another ledger was put in place",
+        "state": "done",
+        "wrong": [
+          "placed"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "nothing",
+        "state": "undone",
+        "wrong": []
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "a row is gone",
+        "state": "undone",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "a row says something else",
+        "state": "undone",
+        "wrong": [
+          "rows"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "the setting is gone",
+        "state": "undone",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "the setting is another",
+        "state": "undone",
+        "wrong": [
+          "setting"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "what stays is another",
+        "state": "undone",
+        "wrong": [
+          "what stays"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "the checkout is at another commit",
+        "state": "undone",
+        "wrong": [
+          "version"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "a file of the version is edited",
+        "state": "undone",
+        "wrong": [
+          "files"
+        ]
+      }
+    ]
+  }
+}

@@ -135,6 +135,50 @@ test("a setting that somebody takes away at the last moment stays away, and one 
   assert.deepEqual([late.state, ...former(a)], ["undone", a.versions.two, 2, "New", 10]);
 });
 
+// This one and the next three were reported by the eighth review, each with a way to make it happen.
+test("a file that was put back is the owner's, whatever is in it, when putting back is cut short and done again", async (t) => {
+  const APPROVED = '{ "minutes": 30 }\n';
+  // What there is at the stop, and what somebody makes there between the two times.
+  for (const [then, since] of [
+    [APPROVED, null],
+    [null, null],
+    [null, APPROVED],
+  ] as const) {
+    const { a, plan } = await goingBack(t);
+    const limits = join(a.dataDir, LIMITS);
+    const now = () => (existsSync(limits) ? readFileSync(limits, "utf8") : null);
+    const stops = ["data: a setting is replaced", "back: a setting is put back"];
+    const at = (point: string) => {
+      if (point === "stop: the engine has ended") then === null ? renameSync(limits, join(a.dataDir, "before.txt")) : writeFileSync(limits, then);
+      if (point === stops[0]) throw new Error(`Cut short at ${stops.shift()}.`);
+    };
+    await assert.rejects(carryOut({ ...a.carry, at }, plan.id), /Cut short at back: a setting is put back/);
+    assert.deepEqual([stops, now()], [[], then]);
+    if (since) writeFileSync(limits, since);
+    const r = (await recover(a.carry))!;
+    assert.deepEqual([r.state, a.at(), a.schema(), a.named(), now()], ["undone", a.versions.two, 2, "New", since ?? then], String([then, since]));
+  }
+});
+
+test("a settings file in a folder goes back like any other, and what was there is put back like any other", async (t) => {
+  const a = installed(t);
+  await a.host.start();
+  const [folder, name] = [join(a.dataDir, "claude-channel"), "claude-channel/app.json"];
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, "app.json");
+  writeFileSync(file, '{ "port": 1 }\n');
+  const d = await carryOut(a.carry, (await planDeployment(a.history, a.ask, a.versions.two)).id);
+  writeFileSync(file, '{ "port": 2 }\n');
+  const plan = async () => (await planRestoration(a.history, a.ask, d.id, { data: true, settings: [name] })).id;
+  const stops = when(a, "data: done", () => {
+    throw new Error("Made up.");
+  });
+  const undone = await carryOut(stops, await plan());
+  assert.deepEqual([undone.state, undone.detail, readFileSync(file, "utf8"), a.schema()], ["undone", "Made up.", '{ "port": 2 }\n', 2]);
+  const done = await carryOut(a.carry, await plan());
+  assert.deepEqual([done.state, readFileSync(file, "utf8"), a.schema()], ["done", '{ "port": 1 }\n', 1]);
+});
+
 test("the version that was there is started again only if it is there, and the gate stays closed until then", async (t) => {
   const { a, plan } = await goingBack(t);
   const began = a.host.started.length;
@@ -203,6 +247,24 @@ test("the owner's word that everything stays as it was found is good only for wh
   };
   await assert.rejects(settleAsItIs(a.carry, changes), /isn't any more what the owner has agreed to/);
   assert.match(gate.closed(a.dataDir)!, /isn't finished/);
+  // Also where the first thing that is wrong stays the same, and something else is written.
+  a.repo.git(["switch", "-q", "--detach", a.versions.packages]);
+  const said: string[] = [];
+  for (const [what, act] of [
+    ["a setting", () => writeFileSync(join(a.dataDir, LIMITS), '{ "minutes": 81 }\n')],
+    ["the ledger", () => a.ledger((db) => db.exec("PRAGMA user_version = 77"))],
+    ["a file of the version", () => writeFileSync(join(a.folder, "src", "db.ts"), "// somebody's\n")],
+  ] as const) {
+    const agreed = async (found: string) => {
+      said.push(found);
+      act();
+      return true;
+    };
+    await assert.rejects(settleAsItIs(a.carry, agreed), /isn't any more what the owner has agreed to/, what);
+    assert.match(gate.closed(a.dataDir)!, /isn't finished/, what);
+  }
+  assert.match(said[0]!, /this left it at \w{8}\.\nInstalled is \w{8}\. The ledger has schema 2\.$/);
+  assert.match(said[2]!, /The ledger has schema 77\.$/);
   assert.equal((await settleAsItIs(a.carry, async () => true))!.state, "failed");
   assert.equal(gate.closed(a.dataDir), null);
 });
