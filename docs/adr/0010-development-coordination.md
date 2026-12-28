@@ -125,11 +125,18 @@ in place is made from both, table by table (`src/deployment/reconcile.ts`):
 
 | Rule | What it means | Examples |
 |---|---|---|
-| `stays` | Exactly the rows there are now | Approvals of operations and their steps, billing, the audit log, revoked access, receipts, every id that was given once, and what a team run's engine did without asking |
+| `stays` | Exactly the rows there are now | Approvals of operations and their steps, billing, the audit log, revoked access, receipts, every id that was given once, what a team run's engine did without asking, and a run's history: what became of it, who had a part in it, and the generations by which a reading of it is known to be old |
 | `as now` | Rows that were there then and still are, in their present state | Permissions, messages and their delivery, tasks, claims and reviews, team runs, Shared Memory, branches |
 | `as then` | The checkpoint's | Sessions, turns and usage, which are read again from the agents' logs, and workstreams |
 
-What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table without a rule fails a test. Team is paused after such a restoration, until the owner goes on. What runs were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again.
+What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table fails a test until it is named there with what becomes of it. The rules go by how a name begins, so without that it
+could fall under one that nobody chose for it. Team is paused after such a restoration, until the owner goes on. What runs were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again.
+
+Rows of the three kinds refer to each other, and one that goes is made good in those that stay:
+
+- **No row brings a grant back.** A record that stays can refer to a permission that was given since, as the history of a project's trust does. The record then goes with the permission, as when the owner ends it. A test names the records for which that is meant. Content, such as a workstream, is brought along.
+- **Nobody leads by a role that is gone.** A run whose leader was named since the checkpoint has no leader, as when that role ends, and the owner names one. A session is in no run that it has no part in any more, and so it can take part in another.
+- **What was read before is old.** Every project with runs beside each other gets a new generation, so no form or tool call that was prepared before the restoration is carried out after it, also where the same leader is there again.
 
 An earlier version may have no table or column for something that stays, such as a retry that was made. The ledger it gets can't hold that, so it is put aside in `kept-records.db` beside the ledger, and the plan says so. The
 next version that has a place for it brings it back at its start, in one transaction and before anything is allowed by it. A version that has a place for some of the columns brings back those, and the others wait on. If that fails, the version doesn't start.

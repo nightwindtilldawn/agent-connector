@@ -8,7 +8,8 @@
 //             state. What was given since isn't added, and what was taken back since is gone.
 //   as then   Everything else is content, and comes from the checkpoint.
 //
-// Every table of the ledger has to be in one of the lists: test/deployment-records.test.ts fails for one that isn't.
+// Every table of the ledger has to be in one of the lists, and named in test/deployment-records.test.ts: the rules go by how
+// a name begins, so a new table can fall under one that nobody chose for it.
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
@@ -27,6 +28,8 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   // What the engine did under a run's policy counts against what the owner allowed. A session's access is the most it was
   // ever given, a run's end is told by the events, and a claim has a fixed number of waits.
   [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
+  // What became of a run and who had a part in it, and the generations by which a reading of that is known to be old.
+  [/^team_(run_events|target_events|membership)$/, "stays"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
@@ -38,6 +41,28 @@ const POLICIES = "team_autonomy";
  */
 export const endPolicies = (db: DatabaseSync, clock: number): number =>
   Number(db.prepare(`UPDATE main.${POLICIES} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
+/**
+ * What rows say of others that went. Each is put right as the ledger's own rules would have when that role ended: they are
+ * off meanwhile. By the table it is about.
+ */
+const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
+  // A run is led by who holds the role now, or by nobody.
+  [
+    "team_runs",
+    "UPDATE main.team_runs SET leader = NULL WHERE state <> 'ended' AND leader NOT IN (SELECT id FROM main.work_designations WHERE state = 'live')",
+  ],
+  // A session is in a run while it has a part in it. One that is held for a run it left can take no part in another.
+  [
+    "team_membership",
+    `UPDATE main.team_membership AS m SET previous = run, run = NULL, epoch = epoch + 1
+      WHERE run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM main.team_participants p WHERE p.session = m.session AND p.run = m.run)`,
+  ],
+  // What somebody read of a project's runs before this is old, also where the same leader is there again.
+  ["team_target_events", "INSERT INTO main.team_target_events (project, scope, cause) SELECT project, NULL, 'restoration' FROM main.team_parallel"],
+];
+export function putRight(db: DatabaseSync, tables: ReadonlySet<string>, add: (table: string, n: number | bigint) => void): void {
+  for (const [table, sql] of RIGHTED) if (tables.has(table)) add(table, db.prepare(sql).run().changes);
+}
 /** What becomes of a table in a restoration, or null for one nobody has thought about. */
 export const ruleOf = (table: string): Rule | null => RULES.find(([names]) => names.test(table))?.[1] ?? null;
 
@@ -105,6 +130,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
       else add(table, settle(db, table, rule));
     }
     references(db, add);
+    putRight(db, new Set(tablesOf(db)), add);
     if (tablesOf(db).includes(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
     if (tablesOf(db).includes(POLICIES)) add(POLICIES, endPolicies(db, clock));
@@ -153,7 +179,10 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
   return n;
 }
 
-/** A row that refers to one made since brings it along. One whose other end is gone now goes too. */
+/**
+ * A row that refers to content made since brings it along. A grant isn't brought along by anything: what refers to one that
+ * was given since goes with it, and so does a row whose other end is gone now.
+ */
 export function references(db: DatabaseSync, add: (table: string, n: number | bigint) => void): void {
   for (let round = 0; ; round++) {
     const broken = db.prepare('SELECT DISTINCT "table" AS child, parent, fkid FROM pragma_foreign_key_check').all() as Array<{
@@ -171,7 +200,7 @@ export function references(db: DatabaseSync, add: (table: string, n: number | bi
       }>;
       const keys = (db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk").all(parent) as Array<{ name: string }>).map((k) => k.name);
       const on = (one: string, other: string) => columns.map((k, i) => `${one}.${quote(k.f)} = ${other}.${quote(k.t ?? keys[i]!)}`).join(" AND ");
-      if (tablesOf(db, "present").includes(parent)) {
+      if (ruleOf(parent) !== "as now" && tablesOf(db, "present").includes(parent)) {
         const both = shape(db, parent, "present").both.join(", ");
         const missing = `NOT EXISTS (SELECT 1 FROM main.${p} q WHERE ${columns.map((k, i) => `q.${quote(k.t ?? keys[i]!)} = b.${quote(k.t ?? keys[i]!)}`).join(" AND ")})`;
         add(

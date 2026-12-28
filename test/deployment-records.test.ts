@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -11,17 +11,69 @@ import { openDb } from "../src/db.ts";
 import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
 import { restoredLedger } from "../src/deployment/plan.ts";
-import { fingerprint, kindOf, lostBetween, reconcile, rewritten, ruleOf } from "../src/deployment/reconcile.ts";
+import { fingerprint, kindOf, lostBetween, reconcile, rewritten, type Rule, ruleOf } from "../src/deployment/reconcile.ts";
+import { ProjectTrust } from "../src/knowledge/project-trust.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Operations } from "../src/operations.ts";
 import { ending } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
 
-test("every table of the ledger has a place in a restoration", () => {
+/**
+ * What becomes of each table, by name. The rules go by how a name begins, so a new table can fall under one that nobody
+ * chose for it: that is how seven tables with an authority, its spent acts and two version counters came to be treated
+ * as grants. A new table is therefore named here too, once somebody has thought about it, with a test of what it does.
+ */
+const PLACED: Record<Rule, string> = {
+  stays: `agent_access_revocations agent_pair_manual agent_projects_unregistered audit_log billing_included_pending billing_policy
+    billing_request_holds billing_tasks codex_question_receipts desktop_only_agents development_branches development_checks development_failures
+    development_integrations development_notices development_reruns development_runs development_targets initiative_suppression
+    knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits
+    knowledge_trust_events knowledge_trust_exclusions message_purge_cleanup operation_requests operation_steps owner_reply_receipts session_access
+    team_autonomy team_autonomy_acts team_membership team_run_ends team_run_events team_target_events team_waits work_agent_requests
+    work_delegations work_designation_ids work_events work_offer_ids work_policy_decisions work_review_ids work_scope_endings work_scope_serial
+    work_task_history`,
+  "as now": `agent_contact_consents agent_exchange_participants agent_exchanges agent_messages agent_pair_approvals agent_project_directions
+    agent_project_folders development_merges development_overlaps development_projects development_resolutions initiative_associations
+    initiative_audience initiative_incarnations initiative_intake initiative_proposals initiative_publications initiative_roots
+    knowledge_candidate_requests knowledge_candidates knowledge_enrollments knowledge_read_collections knowledge_read_items
+    knowledge_read_settings knowledge_read_units knowledge_revisions knowledge_session_records knowledge_session_scopes knowledge_trust
+    knowledge_trust_rules native_startup team_autonomy_standbys team_blockers team_blockers_facts team_blockers_written
+    team_blockers_written_as team_delivery_bindings team_delivery_resolutions team_execution team_folder_looks team_hold_folders
+    team_hold_gaps team_hold_marks team_offer_attempts team_pause team_plan_asks team_plan_calls team_plan_texts team_plans
+    team_prompt_handoffs team_review_levels team_run_tasks team_runs team_sightings team_stalls team_task_strays team_task_work
+    team_turn_checks team_turns team_unbound_places team_wake_attempts team_wake_causes team_wake_clock team_wakes team_worker_grants
+    team_worker_history team_worker_requests team_workstream_notes work_agent_writes work_claim_notes work_claim_requests work_claims
+    work_designations work_guidelines work_offers work_project_settings work_proposals work_reviews work_roles work_task_scopes work_tasks`,
+  "as then": `events files organize_calls organize_revision organized_workstreams plan_reports registry_head registry_observation
+    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions turn_changes turn_marks
+    turn_record_claims turn_records workstream_batches workstream_bindings workstream_import_entries workstream_import_groups
+    workstream_imports workstream_initiative_members workstream_initiative_names workstream_revision workstream_session_choices
+    workstream_session_matches workstream_sightings workstream_task_placements workstreams`,
+};
+test("every table of the ledger has the place in a restoration that somebody chose for it", () => {
   const db = openDb(":memory:");
-  const unplaced = tablesOf(db as unknown as DatabaseSync).filter((t) => ruleOf(t) === null);
+  const tables = tablesOf(db as unknown as DatabaseSync);
   db.close();
-  assert.deepEqual(unplaced, [], "Say in src/deployment/reconcile.ts whether a restoration may bring back earlier rows of these.");
+  const placed = new Map(Object.entries(PLACED).flatMap(([rule, names]) => names.split(/\s+/).map((name) => [name, rule] as const)));
+  const other = tables.filter((t) => ruleOf(t) !== placed.get(t)).map((t) => `${t}: ${ruleOf(t)} by its name, ${placed.get(t) ?? "nothing"} by choice`);
+  assert.deepEqual(other, [], "Say in src/deployment/reconcile.ts what a restoration does with these, and here that it was thought about.");
+  assert.deepEqual(
+    [...placed.keys()].filter((t) => !tables.includes(t)),
+    [],
+    "no such table any more",
+  );
+});
+
+test("a record that stays goes with a grant that went only where that is meant", () => {
+  const db = openDb(":memory:");
+  const found = tablesOf(db as unknown as DatabaseSync).flatMap((table) => {
+    const parents = db.prepare('SELECT DISTINCT "table" AS parent FROM pragma_foreign_key_list(?)').all(table) as Array<{ parent: string }>;
+    return ruleOf(table) === "stays" ? parents.filter((p) => ruleOf(p.parent) === "as now").map((p) => `${table} of ${p.parent}`) : [];
+  });
+  db.close();
+  // The ledger does the same when that one ends: its own rules delete these with it.
+  const meant = ["knowledge_trust_events of knowledge_trust", "knowledge_trust_exclusions of knowledge_trust", "owner_reply_receipts of team_prompt_handoffs"];
+  assert.deepEqual(found.sort(), meant, "Such a record is lost with a grant that was given since. Say how it is kept, or here that it needn't be.");
 });
 
 // Found by `rollback.ts random`: a command that read the ledger while the engine had it to itself for a moment gave up at once.
@@ -188,15 +240,16 @@ test("the digest of what could be lost changes with an update or a deletion too,
   assert.equal(kindOf("operation_requests").what, "Approvals of operations");
 });
 
-test("a row that refers to one made since brings it along, and one whose other end is gone goes too", (t) => {
+test("a row that refers to content made since brings it along, no row brings a grant along, and one whose other end is gone goes too", (t) => {
   const at = tempDir(t, "ac-records-");
   const make = (name: string, sql: string) => {
     const db = new DatabaseSync(join(at, name));
     db.exec(`PRAGMA foreign_keys = OFF;
       CREATE TABLE workstreams (id TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE team_plans (id TEXT PRIMARY KEY, state TEXT CHECK (state IN (${name === "then.db" ? "'open', 'closed'" : "'open', 'closed', 'parked'"}))) WITHOUT ROWID;
-      CREATE TABLE team_runs (id TEXT PRIMARY KEY, plan TEXT REFERENCES team_plans(id), stream TEXT REFERENCES workstreams(id)) WITHOUT ROWID;
-      CREATE TABLE organize_places (id TEXT PRIMARY KEY, run TEXT REFERENCES team_runs(id));
+      CREATE TABLE team_wakes (id TEXT PRIMARY KEY, plan TEXT REFERENCES team_plans(id), stream TEXT REFERENCES workstreams(id)) WITHOUT ROWID;
+      CREATE TABLE organize_places (id TEXT PRIMARY KEY, wake TEXT REFERENCES team_wakes(id));
+      CREATE TABLE operation_steps (id TEXT PRIMARY KEY, plan TEXT REFERENCES team_plans(id), stream TEXT REFERENCES workstreams(id)) WITHOUT ROWID;
       ${name === "then.db" ? "CREATE TABLE team_former (id TEXT); INSERT INTO team_former VALUES ('x');" : ""}
       ${sql}`);
     db.close();
@@ -204,25 +257,137 @@ test("a row that refers to one made since brings it along, and one whose other e
   };
   const then = make(
     "then.db",
-    `INSERT INTO workstreams VALUES ('s1'); INSERT INTO team_plans VALUES ('p1', 'open'), ('p2', 'open'); INSERT INTO team_runs VALUES ('r1', 'p1', 's1'), ('r2', 'p2', NULL), ('gone', 'p1', NULL);
-     INSERT INTO organize_places VALUES ('a', 'r1'), ('b', 'gone')`,
+    `INSERT INTO workstreams VALUES ('s1'); INSERT INTO team_plans VALUES ('p1', 'open'), ('p2', 'open'); INSERT INTO team_wakes VALUES ('r1', 'p1', 's1'), ('r2', 'p2', NULL), ('r3', 'p1', NULL), ('gone', 'p1', NULL);
+     INSERT INTO organize_places VALUES ('a', 'r1'), ('b', 'gone'); INSERT INTO operation_steps VALUES ('x', 'p1', NULL)`,
   );
   const now = make(
     "now.db",
-    `INSERT INTO workstreams VALUES ('s1'), ('s2'); INSERT INTO team_plans VALUES ('p1', 'closed'), ('p2', 'parked'), ('p3', 'open'), ('p4', 'open');
-     INSERT INTO team_runs VALUES ('r1', 'p3', 's2'), ('r2', 'p2', NULL); INSERT INTO organize_places VALUES ('a', 'r1')`,
+    `INSERT INTO workstreams VALUES ('s1'), ('s2'), ('s3'); INSERT INTO team_plans VALUES ('p1', 'closed'), ('p2', 'parked'), ('p3', 'open'), ('p4', 'open');
+     INSERT INTO team_wakes VALUES ('r1', 'p1', 's2'), ('r2', 'p2', NULL), ('r3', 'p3', NULL); INSERT INTO organize_places VALUES ('a', 'r1');
+     INSERT INTO operation_steps VALUES ('x', 'p1', 's3'), ('y', 'p4', NULL)`,
   );
   reconcile(then, now);
   const db = new DatabaseSync(then);
   // p2 has a state that version has no word for. So it isn't there, and what hangs on it isn't either.
-  assert.deepEqual(list(db, "SELECT * FROM team_plans"), ["p1 closed", "p3 open"]);
-  assert.deepEqual(list(db, "SELECT * FROM team_runs"), ["r1 p3 s2"]);
+  assert.deepEqual(list(db, "SELECT * FROM team_plans"), ["p1 closed"], "p3 and p4 were given since: neither what waits nor a record gives them again");
+  assert.deepEqual(list(db, "SELECT * FROM team_wakes"), ["r1 p1 s2"]);
+  assert.deepEqual(list(db, "SELECT * FROM operation_steps"), ["x p1 s3"]);
+  assert.deepEqual(list(db, "SELECT * FROM workstreams"), ["s1", "s2", "s3"], "content is brought along");
   assert.deepEqual(list(db, "SELECT * FROM organize_places"), ["a r1"]);
   assert.deepEqual(list(db, "SELECT * FROM team_former"), [], "nothing says any more whether these hold");
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();
 });
 
+// The history of a project's trust stays, and it refers to the trust. So it brought back one that was given since.
+test("a project that is trusted since isn't trusted after a restoration, and what was taken away since stays away", async (t) => {
+  const at = tempDir(ending(t), "ac-records-");
+  const file = (name: string) => join(at, name);
+  const unit = (sessionId: string) => ({ agent: "claude", sessionId }) as const;
+  const db = openDb(file("ledger.db"));
+  const trust = new ProjectTrust(db);
+  const decides = async (what: () => void, copy: string) => {
+    db.exec("BEGIN");
+    what();
+    db.exec("COMMIT");
+    await copyLedger(file("ledger.db"), file(copy));
+  };
+  const trusts = (enrollment: string) => {
+    db.prepare("INSERT INTO knowledge_enrollments (id, root, enrolled_at) VALUES (?, ?, 1)").run(enrollment, `C:/${enrollment}`);
+    trust.save(enrollment, 0, "project", [{ agent: "claude", profile: "full", read: true, contribute: true }]);
+  };
+  await copyLedger(file("ledger.db"), file("untrusted.db"));
+  await decides(() => trusts("first"), "trusted.db");
+  await decides(() => trust.exclude("first", unit("1")), "excluded.db");
+  await decides(() => {
+    db.exec("UPDATE knowledge_enrollments SET withdrawn_at = 2 WHERE id = 'first'");
+    trusts("second");
+  }, "another.db");
+  db.close();
+  const says = async (then: string, now: string) => {
+    await copyLedger(file(then), file("back.db"));
+    reconcile(file("back.db"), file(now));
+    const back = openDb(file("back.db"));
+    const found = [
+      list(back, "SELECT id FROM knowledge_enrollments WHERE withdrawn_at IS NULL"),
+      list(back, "SELECT enrollment, mode FROM knowledge_trust"),
+      list(back, "SELECT DISTINCT enrollment FROM knowledge_trust_events"),
+    ];
+    const reads = found[1]!.length ? ["1", "2"].filter((id) => !new ProjectTrust(back).check("first", unit(id)).excluded) : [];
+    back.close();
+    rmSync(file("back.db"));
+    return [...found, reads];
+  };
+  assert.deepEqual(await says("untrusted.db", "trusted.db"), [[], [], [], []], "its history goes with it, as when the owner ends it");
+  assert.deepEqual(await says("trusted.db", "another.db"), [[], [], [], []], "neither the one that was ended nor the one that came after it");
+  assert.deepEqual(await says("trusted.db", "excluded.db"), [["first"], ["first project"], ["first"], ["2"]]);
+});
+
+test("a run isn't led by who was named since, and a session is in no run that it has no part in any more", async (t) => {
+  const at = tempDir(ending(t), "ac-records-");
+  const file = (name: string) => join(at, name);
+  const db = openDb(file("ledger.db"));
+  const leads = (id: string, session: string, scope: string) => `
+    INSERT INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+      VALUES ('${id}', 'p', '${session}', 'claude', 'leads', 'leads', 'role/1', '["propose"]', 0, 'live', 1, '${scope}', 'folder');`;
+  const ends = (id: string) => `UPDATE work_designations SET state = 'ended', reason = 'replaced', ended_at = 2 WHERE id = '${id}';`;
+  const runs = (id: string, leader: string, scope: string) => `
+    INSERT INTO team_runs (id, project, leader, leader_scope, goal, state, turn_limit, started_at) VALUES ('${id}', 'p', '${leader}', '${scope}', 'A goal', 'running', 10, 1);`;
+  const event = (run: string, to: string) => `
+    INSERT INTO team_run_events (run, action, actor, detail, at) VALUES ('${run}', 'set-leader', 'owner', '{"to":"${to}"}', 2);`;
+  // With the ledger's own rules at work: they write who is in which run, and the generations of a workstream's target.
+  db.exec(`
+    INSERT INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '["propose"]', 0);
+    INSERT INTO work_project_settings (project, mode, acceptance, limits, updated_at, team) VALUES ('p', 'ask', 'owner', '{}', 1, 'ask');
+    INSERT INTO workstreams (id, project, name, position, state, revision, created_at, updated_at)
+      VALUES ('one', 'p', 'One', 0, 'active', 1, 1, 1), ('two', 'p', 'Two', 1, 'active', 1, 1, 1), ('three', 'p', 'Three', 2, 'active', 1, 1, 1);
+    INSERT INTO team_execution VALUES ('p', 'workstreams', 1);
+    ${leads("d1", "claude:1", "one")} ${runs("r1", "d1", "one")} ${leads("d2", "claude:2", "two")} ${runs("r2", "d2", "two")}`);
+  await copyLedger(file("ledger.db"), file("then.db"));
+  // Session 3 takes the lead of the first run, and leads the third workstream too once it left that one.
+  db.exec(`
+    ${ends("d1")} ${leads("d3", "claude:3", "one")} UPDATE team_runs SET leader = 'd3' WHERE id = 'r1'; ${event("r1", "d3")}`);
+  await copyLedger(file("ledger.db"), file("now.db"));
+  const generation = (from: typeof db) => list(from, "SELECT max(seq) FROM team_target_events")[0];
+  const before = Number(generation(db));
+  db.close();
+  reconcile(file("then.db"), file("now.db"));
+  const back = openDb(file("then.db"));
+  assert.deepEqual(list(back, "SELECT id, state FROM work_designations ORDER BY id"), ["d1 ended", "d2 live"]);
+  assert.deepEqual(list(back, "SELECT id, coalesce(leader, 'nobody') FROM team_runs ORDER BY id"), ["r1 nobody", "r2 d2"], "as when a leader's role ends");
+  assert.deepEqual(
+    list(back, "SELECT session, coalesce(run, 'none'), coalesce(previous, 'none') FROM team_membership ORDER BY session"),
+    ["claude:1 none r1", "claude:2 r2 none", "claude:3 none r1"],
+    "and who was in it is on record",
+  );
+  assert.deepEqual(list(back, "SELECT run, action, detail FROM team_run_events"), ['r1 set-leader {"to":"d3"}'], "a history has no gap");
+  assert.ok(Number(generation(back)) > before, "nothing that was read before the restoration is still up to date");
+  // So the session can lead another run. While the ledger held it for the first one, that was refused.
+  back.exec(`UPDATE team_pause SET paused = 0; ${leads("d4", "claude:3", "three")} ${runs("r3", "d4", "three")}`);
+  assert.deepEqual(list(back, "SELECT session, run FROM team_membership WHERE session = 'claude:3'"), ["claude:3 r3"]);
+  back.close();
+
+  // Through a version that knows nothing of it: there the second run ends, and nobody writes down who left it.
+  const former = MIGRATIONS.filter((m) => m.version < EXECUTION);
+  openDb(file("old.db"), former).close();
+  await copyLedger(file("old.db"), file("source.db"));
+  mkdirSync(file("work"));
+  await restoredLedger(file("source.db"), file("now.db"), file("work"), at);
+  renameSync(join(file("work"), KEPT), file(KEPT));
+  openDb(join(file("work"), LEDGER), former).close();
+  const again = openDb(join(file("work"), LEDGER));
+  bringBack(again, at);
+  assert.deepEqual(
+    list(again, "SELECT session, coalesce(run, 'none'), previous FROM team_membership ORDER BY session"),
+    ["claude:1 none r1", "claude:2 none r2", "claude:3 none r1"],
+    "no session is held for a run that isn't there",
+  );
+  assert.equal(generation(again), String(before), "and the generations go on from where they were");
+  again.close();
+});
+
+/** The version that let runs go on beside each other, with the tables for who is in which one. */
+const EXECUTION = MIGRATIONS.find((m) => m.up.toString().includes("teamExecutionSchema"))!.version;
 /** Writes past the ledger's own triggers, which are about how a thing comes to be. They are put back as they were. */
 function past(db: ReturnType<typeof openDb>, write: () => void) {
   const triggers = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
