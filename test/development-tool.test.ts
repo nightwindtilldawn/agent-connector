@@ -11,8 +11,14 @@ import { tempDir } from "./temp-dir.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
 
-function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (designation: string, task: string) => boolean, send?: EngineSender) {
-  const w = development(t, { settings, reaches, send });
+function tools(
+  t: { after(fn: () => void): void },
+  settings = {},
+  reaches?: (designation: string, task: string) => boolean,
+  send?: EngineSender,
+  placed?: (folder: string) => string | null,
+) {
+  const w = development(t, { settings, reaches, send, placed });
   const refused: string[] = [];
   const tool = developmentTool(w.development, (call, why) => refused.push(`${(call.principal as { sessionId: string }).sessionId}: ${why}`));
   const call = async (key: string, args: Record<string, unknown>) => {
@@ -25,7 +31,7 @@ function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (des
 /** A messenger that hands over at once, and notes what became of each message. `meanwhile`: what happens at a moment of it. */
 function messenger() {
   const went: Array<[string, string]> = [];
-  const meanwhile: { asked?: (who: string) => unknown; accepted?: (who: string) => unknown; left?: (who: string) => unknown } = {};
+  const meanwhile: { asked?: (who: string) => unknown; accepted?: (who: string) => unknown; left?: (who: string) => unknown; folder?: string } = {};
   const send: EngineSender = async (notice) => {
     const who = `${notice.to.agent}:${notice.to.sessionId}`;
     await meanwhile.asked?.(who);
@@ -36,7 +42,7 @@ function messenger() {
     }
     notice.accepted!(`m-${who}`);
     await meanwhile.accepted?.(who);
-    const last = notice.lastLook!({ folderNow: () => null });
+    const last = notice.lastLook!({ folderNow: () => meanwhile.folder ?? null });
     went.push([who, last ?? "handed over"]);
     if (!last) await meanwhile.left?.(who);
     return { id: `m-${who}`, state: last ? "failed" : "accepted" };
@@ -289,6 +295,42 @@ test("once the owner turns waking off nobody else is woken, at whichever moment 
     [BETA, "handed over"],
   ]);
   assert.deepEqual((await call(BETA, { action: "status" })).news.length, 1);
+});
+
+test("a session that works in another project by now isn't woken for what it can't read there, and is once it is back", async (t) => {
+  const { went, meanwhile, send } = messenger();
+  const unreadable = "C:/a folder that can't be read";
+  const { w, call } = tools(t, { wake: true }, undefined, send, (folder) => {
+    if (folder === unreadable) throw new Error("It can't be read now.");
+    return folder.startsWith("C:/another") ? "C:/another/project" : w.repo.path;
+  });
+  const one = w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  const moved = "The session works in another project now.";
+  for (const folder of ["C:/another/project/src", unreadable]) {
+    w.session(ALPHA, folder);
+    went.length = 0;
+    w.db.exec("UPDATE development_notices SET state = 'waiting', message = NULL, sent_at = NULL");
+    for (let hour = 0; hour < 3; hour++) {
+      await w.development.pass();
+      w.later(61 * 60_000);
+    }
+    assert.deepEqual(new Set(went.filter(([who]) => who === ALPHA).map(([, what]) => what)), new Set([moved]), folder);
+    assert.ok(went.some(([who, what]) => who === BETA && what === "handed over"));
+  }
+  // It moves while its message is on its way.
+  w.session(ALPHA, one);
+  went.length = 0;
+  meanwhile.folder = "C:/another/project";
+  await w.development.pass();
+  assert.deepEqual(went[0], [ALPHA, moved]);
+  delete meanwhile.folder;
+  w.db.exec("UPDATE development_notices SET state = 'waiting', message = NULL, sent_at = NULL");
+  await w.development.pass();
+  assert.deepEqual(went.findLast(([who]) => who === ALPHA)![1], "handed over");
+  assert.equal((await call(ALPHA, { action: "status" })).news.length, 1);
 });
 
 test("another project's integration is as unknown as none, whatever became of it", async (t) => {

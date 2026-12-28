@@ -62,10 +62,13 @@ export function checkedSettings(input: Record<string, unknown>): DevelopmentSett
 export class DevelopmentProjects {
   private readonly db: Db;
   private readonly clock: () => number;
+  private readonly onSave: () => void;
 
-  constructor(db: Db, clock: () => number = Date.now) {
+  /** `onSave`: right after the owner's change holds, so that what it forbids can end at once. */
+  constructor(db: Db, clock: () => number = Date.now, onSave: () => void = () => {}) {
     this.db = db;
     this.clock = clock;
+    this.onSave = onSave;
   }
 
   of(project: string): SettingsView {
@@ -105,7 +108,7 @@ export class DevelopmentProjects {
     if (typeof project !== "string" || !project.trim() || project.length > 500) throw new DevelopmentError("invalid", "Name the project.");
     if (!input || typeof input !== "object") throw new DevelopmentError("invalid", "The settings are missing.");
     const settings = checkedSettings({ ...DEFAULTS, ...input });
-    return writeTransaction(this.db, () => {
+    const saved = writeTransaction(this.db, () => {
       const now = this.of(project);
       if (now.revision !== revision) throw new DevelopmentError("stale", "These settings changed since you opened them. Load them again.");
       const at = this.clock();
@@ -118,5 +121,7 @@ export class DevelopmentProjects {
       new AuditLog(this.db).record({ kind: "user" }, "development-settings", project, settings.mode, null, at);
       return this.of(project);
     });
+    this.onSave();
+    return saved;
   }
 }

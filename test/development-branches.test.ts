@@ -12,6 +12,7 @@ import { DevelopmentError, DevelopmentProjects } from "../src/development/settin
 import type { DevelopmentMode } from "../src/development/types.ts";
 import type { AgentCaller } from "../src/working-claims.ts";
 import { ending, type Files, leads, lines, Repo } from "./development-repo.ts";
+import { engineOn } from "./development-world.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -30,7 +31,8 @@ function world(t: TestContext, files: Files = { "src/a.txt": lines(), "src/b.txt
   const clock = () => now;
   const projects = new DevelopmentProjects(db, clock);
   if (mode !== "off") projects.save(repo.path, { mode }, 0);
-  const notices: Notices = new Notices(db, (project, session) => make().concerns(project, session), clock);
+  const projectOf = (folder: string | null) => (folder ? repo.path : null);
+  const notices: Notices = new Notices(db, { concerns: (project, session) => make().concerns(project, session), projectOf, clock });
   let revoked = false;
   const make = () =>
     new Branches(db, {
@@ -38,7 +40,7 @@ function world(t: TestContext, files: Files = { "src/a.txt": lines(), "src/b.txt
       notices,
       source: () => source,
       access: { check: () => (revoked ? { ok: false, reason: "revoked" } : { ok: true }) as never },
-      projectOf: (folder) => (folder ? repo.path : null),
+      projectOf,
       clock,
     });
   const source = new GitRepository(repo.path, data);
@@ -397,6 +399,50 @@ test("evidence is kept by commit: a second look, also by a restarted engine, ask
   assert.deepEqual([again.asked, again.conflicts], [0, 6]);
   w.repo.commit({ "src/a.txt": lines({ 5: "b1 again" }) }, "More", join(w.repo.root, "worktrees", "b1"));
   assert.equal((await w.branches.observe(w.repo.path)).asked, 3, "only the pairs of the branch that moved");
+});
+
+test("an answer of Git counts only for the store that has its trees: not for a clone's, nor for one that was made anew", async (t) => {
+  const w = world(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 15: "two" }) });
+  w.repo.branch("three", { "src/a.txt": lines({ 5: "three" }) });
+  w.repo.commit({ "src/b.txt": lines({ 5: "main" }) }, "Main moves on"); // so each is put on it first
+  const found = (look: Awaited<ReturnType<typeof w.branches.observe>>) => [look.asked, look.conflicts];
+  const said = (of: typeof w.branches, project: string) =>
+    of
+      .view(project)
+      .overlaps.map((o) => `${o.kind} ${o.count}`)
+      .sort();
+  const first = found(await w.branches.observe(w.repo.path));
+  assert.equal(first[1], 1);
+  const clone = w.repo.clone("clone");
+  const theirs = engineOn(w.db, clone, w.data);
+  theirs.projects.save(clone, { mode: "observe" }, 0);
+  assert.deepEqual(found(await theirs.branches.observe(clone)), first, "a clone asks its own");
+  assert.deepEqual(said(theirs.branches, clone), said(w.branches, w.repo.path));
+  assert.deepEqual(found(await engineOn(w.db, clone, w.data).branches.observe(clone)), [0, first[1]]);
+  // The engine's own store can be removed: nothing is in it that can't be made again.
+  rmSync(theirs.source.store, { recursive: true, force: true });
+  const anew = engineOn(w.db, clone, w.data);
+  assert.deepEqual(found(await anew.branches.observe(clone)), first, "one that was made anew asks again");
+  theirs.projects.save(clone, { ...theirs.projects.of(clone), mode: "coordinate" }, 1);
+  await anew.branches.register(w.caller(ALPHA), { branch: "two" });
+});
+
+test("a branch is registered for a task of its own project only", async (t) => {
+  const w = world(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const holds = (task: string, project: string) =>
+    w.db
+      .prepare(
+        `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+         VALUES (?, ?, ?, ?, 'claude', '{}', 'corroborated', 'allow-corroborated', 'active', 'in_progress', 1, 1)`,
+      )
+      .run(`claim-${task}`, task, project, ALPHA);
+  holds("here", w.repo.path);
+  holds("there", "C:/another/project");
+  await assert.rejects(w.branches.register(w.caller(ALPHA), { branch: "one", task: "there" }), /doesn't hold that task/);
+  assert.equal((await w.branches.register(w.caller(ALPHA), { branch: "one", task: "here" })).task, "here");
 });
 
 test("two looks at once are one, and one that fails keeps what was known and says so", async (t) => {

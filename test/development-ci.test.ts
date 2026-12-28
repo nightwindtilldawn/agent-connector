@@ -350,7 +350,7 @@ test("two projects that are clones of one repository are each given its runs, al
   github.run(old, [fails("tests", "an old one")]);
   for (let i = 0; i < 100; i++) github.run("c".repeat(40), [passes()]);
   const run = github.run(commit, [fails("tests", "adds two numbers")]);
-  const given = async (project: string) => (await source.runs(project, [commit, old])).map((r) => `${r.commit[0]} ${r.state}`);
+  const given = async (project: string) => (await source.runs(project, [commit, old], () => true)).map((r) => `${r.commit[0]} ${r.state}`);
   assert.deepEqual(await given("C:/one"), ["a failed", "b failed"]);
   assert.deepEqual(await given("C:/two"), ["a failed", "b failed"], "what the first was given isn't used up");
   assert.deepEqual([await given("C:/one"), await given("C:/two")], [[], []]);
@@ -381,35 +381,58 @@ test("an unchanged run is read once, and with GitHub off nothing is asked", asyn
   assert.equal(w.github.calls.length - before, 2);
 });
 
-test("once the owner turns GitHub off, the pass that is under way asks it nothing more", async (t) => {
-  const w = await world(t, { corrections: 10 });
-  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
-  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
-  const jobs = Array.from({ length: 7 }, (_, i) => fails(`job${i}`, "one"));
-  w.github.run(w.main(), [passes()]);
-  for (const change of [{ github: false }, { mode: "off" }])
-    for (const [moment, more] of [
-      [/actions\/runs\?/, 0],
-      [/\/jobs\?/, 0],
-      [/^run view/, 4], // the logs that were asked for side by side with it
-    ] as const) {
-      w.push(jobs);
-      let from = -1;
-      w.github.refuses = (request) => {
-        if (from < 0 && moment.test(request)) {
-          from = w.github.calls.length;
-          set(change);
-        }
-        return null;
+const rerun = (request: string) => request.includes("rerun-failed-jobs");
+for (const [change, stops] of [
+  [{ github: false }, () => true],
+  [{ mode: "off" }, () => true],
+  [{ mode: "observe" }, rerun], // it goes on reading, and changes nothing there
+  [{ reruns: 0 }, rerun],
+] as Array<[Partial<DevelopmentSettings>, (request: string) => boolean]>)
+  test(`once the owner says ${JSON.stringify(change)}, at whichever moment of a pass, no request it forbids leaves any more`, async (t) => {
+    const w = await world(t, { reruns: 1 });
+    const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+    const set = (to: object) => w.projects.save(w.repo.path, { ...settings, ...to }, w.projects.of(w.repo.path).revision);
+    const pass = () => {
+      w.later(60_000);
+      return w.ci.pass(w.repo.path);
+    };
+    w.github.run(w.main(), [passes()]);
+    await w.pass();
+    const moments = new Set<string>();
+    // Each round turns it off one moment later than the one before, until a pass has no such moment.
+    for (let turn = 0, went = true; went; turn++) {
+      // Two pages of jobs, two logs, and a run that isn't among the latest hundred, so it is asked for by name.
+      const { commit } = w.push([...Array.from({ length: 120 }, (_, i) => passes(`part ${i}`)), fails(`one ${turn}`, "a"), fails(`two ${turn}`, "b")]);
+      for (let i = 0; i < 100; i++) w.github.run("c".repeat(40), [passes()]);
+      w.github.run(w.main(), [passes()]); // always there, so that every round has the same moments
+      await w.branches.observe(w.repo.path);
+      const before = w.github.calls.length;
+      let [seen, from] = [0, -1];
+      w.github.at = (moment) => {
+        if (seen++ !== turn) return;
+        moments.add(moment.replace(/\w*\d\w*/g, "#"));
+        from = w.github.calls.length;
+        set(change);
       };
-      await w.pass();
-      assert.equal(w.github.calls.length - from, more, `${JSON.stringify(change)} at ${moment}`);
-      w.github.refuses = null;
+      await pass();
+      w.github.at = null;
+      went = from >= 0;
+      if (went) assert.deepEqual(w.github.calls.slice(from).filter(stops), [], `at moment ${turn}`);
       set({});
-      await w.pass();
-      assert.equal(w.ci.view(w.repo.path).filter((f) => f.state === "open").length, 7, "and what it hadn't read is read once it is on again");
+      // What it hadn't read whole is read once it is on again, and nothing that was is asked for twice.
+      const open = () => w.db.prepare("SELECT name FROM development_failures WHERE commit_id = ? AND closed_at IS NULL ORDER BY name").all(commit);
+      for (let i = 0; i < 3 && open().length < 2; i++) await pass();
+      assert.deepEqual(
+        open().map((r) => r.name),
+        [`CI / one ${turn}`, `CI / two ${turn}`],
+        `at moment ${turn}`,
+      );
+      assert.equal(w.ci.summary(w.repo.path, commit)!.passed, 120, `at moment ${turn}`);
+      assert.ok(w.github.calls.slice(before).filter(rerun).length <= 1, "one rerun at most");
     }
-});
+    // Which repository, the latest runs, those of one commit, jobs, a log, the pull requests, and a rerun.
+    assert.equal(moments.size, 7, [...moments].join("\n"));
+  });
 
 test("a limit on reruns that the owner lowers holds for the rerun that was just decided", async (t) => {
   const w = await world(t, { reruns: 2 });

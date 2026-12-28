@@ -4,7 +4,8 @@
 // carries a branch's name, a path or a run's output. Nothing here retries, schedules or opens a session.
 //
 // Whom it concerns is asked twice: when it is written, and when it is counted, handed over or sent. In between a session
-// can have given its branch away or stopped leading. Then it hears nothing of it any more.
+// can have given its branch away or stopped leading. Then it hears nothing of it any more. One that works in another project
+// for now isn't woken: it could read nothing of it there. What waits for it stays until it is back.
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
 import type { EngineSender } from "../messaging/messenger.ts";
@@ -31,18 +32,33 @@ interface Row {
   facts: string;
   at: number;
 }
-/** Which branches concern a session now, by their names (Branches.concerns). */
-type Concerns = (project: string, session: string) => (refs: readonly string[]) => boolean;
+export interface NoticesDeps {
+  /** Which branches concern a session now, by their names (Branches.concerns). */
+  concerns(project: string, session: string): (refs: readonly string[]) => boolean;
+  /** The project a session's folder is in, as the claims place it. */
+  projectOf(workspace: string | null): string | null;
+  clock?: () => number;
+}
 
 export class Notices {
   private readonly db: Db;
-  private readonly concerns: Concerns;
+  private readonly deps: NoticesDeps;
   private readonly clock: () => number;
 
-  constructor(db: Db, concerns: Concerns, clock: () => number = Date.now) {
+  constructor(db: Db, deps: NoticesDeps) {
     this.db = db;
-    this.concerns = concerns;
-    this.clock = clock;
+    this.deps = deps;
+    this.clock = deps.clock ?? Date.now;
+  }
+
+  /** Whether a folder is somewhere else than in the project, or can't be read now. One that isn't known says nothing. */
+  private elsewhere(project: string, folder: unknown): boolean {
+    if (typeof folder !== "string" || !folder) return false;
+    try {
+      return this.deps.projectOf(folder) !== project;
+    } catch {
+      return true;
+    }
   }
 
   /**
@@ -62,10 +78,10 @@ export class Notices {
     const add = this.db.prepare(
       "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
     );
-    const unheard = this.db.prepare("DELETE FROM development_notices WHERE session = ? AND key = ? AND state = 'void' AND message IS NULL");
+    const unheard = this.db.prepare("DELETE FROM development_notices WHERE project = ? AND session = ? AND key = ? AND state = 'void' AND message IS NULL");
     for (const session of new Set(sessions)) {
       if (!session) continue;
-      unheard.run(session, key);
+      unheard.run(project, session, key);
       const id = `dn-${randomUUID().slice(0, 12)}`;
       told += Number(add.run(id, project, session, kind, about, key, JSON.stringify(branches), JSON.stringify(facts), this.clock()).changes);
     }
@@ -93,7 +109,7 @@ export class Notices {
       .prepare("SELECT * FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id")
       .all(project, session) as unknown as Row[];
     if (!rows.length) return [];
-    const concerns = this.concerns(project, session);
+    const concerns = this.deps.concerns(project, session);
     return rows.map((r) => ({ ...r, its: concerns(JSON.parse(r.branches)) }));
   }
   private settle(id: string, state: "seen" | "void") {
@@ -153,11 +169,13 @@ export class Notices {
         if (!may(project)) break;
         const at = session.indexOf(":");
         const row = this.db.prepare("SELECT message, branches FROM development_notices WHERE id = ? AND state = ?");
+        const folder = () => this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session)?.cwd;
         /** What speaks against it by now. */
-        const against = (state: "waiting" | "sent"): string | undefined => {
+        const against = (state: "waiting" | "sent", at: unknown): string | undefined => {
           if (!may(project)) return "Waking sessions for this was turned off.";
+          if (this.elsewhere(project, at)) return "The session works in another project now.";
           const now = row.get(id, state) as Pick<Row, "branches"> | undefined;
-          const holds = !!now && this.concerns(project, session)(JSON.parse(now.branches));
+          const holds = !!now && this.deps.concerns(project, session)(JSON.parse(now.branches));
           return holds ? undefined : "The finding no longer holds, was read, or is somebody else's now.";
         };
         const before = row.get(id, "waiting") as { message: string | null } | undefined;
@@ -167,14 +185,14 @@ export class Notices {
             key: `development:${id}:${before.message ?? "first"}`,
             to: { agent: session.slice(0, at), sessionId: session.slice(at + 1) },
             text: NOTICE_TEXT.replace("{id}", id),
-            before: () => against("waiting") ?? null,
+            before: () => against("waiting", folder()) ?? null,
             accepted: (message) => {
               this.db
                 .prepare("UPDATE development_notices SET state = 'sent', message = ?, sent_at = ? WHERE id = ? AND state = 'waiting'")
                 .run(message, now, id);
               return undefined;
             },
-            lastLook: () => against("sent"),
+            lastLook: ({ folderNow }) => against("sent", folderNow()),
           },
           now,
         );

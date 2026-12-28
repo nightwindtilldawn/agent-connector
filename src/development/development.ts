@@ -66,13 +66,13 @@ export class Development {
     this.clock = clock;
     const { access, onChange, engine, taskNeeds, run = runCommand } = deps;
     this.folder = join(deps.dataDir, "development", "integrations");
-    this.projects = new DevelopmentProjects(db, clock);
-    this.notices = new Notices(db, (project, session) => this.branches.concerns(project, session), clock);
+    this.projects = new DevelopmentProjects(db, clock, () => this.integrations.halt());
+    const projectOf = (workspace: string | null) => deps.projectOf(workspace);
+    this.notices = new Notices(db, { concerns: (project, session) => this.branches.concerns(project, session), projectOf, clock });
     const { projects, notices, folder } = this;
     const source = (project: string): SourceControl => this.repository(project);
     const branches: Branches = new Branches(db, {
-      ...{ projects, notices, clock, access, onChange, source },
-      projectOf: (workspace) => deps.projectOf(workspace),
+      ...{ projects, notices, clock, access, onChange, source, projectOf },
       reaches: (designation, task) => deps.reaches?.(designation, task) ?? false,
       ci: (project, commit) => this.ci.summary(project, commit),
     });
@@ -101,8 +101,10 @@ export class Development {
   /**
    * One pass over every project this is on for: a look, then what follows from it. With none it is one read. A call while
    * one is running gets that one, so a slow pass is never doubled. A project that can't be looked at doesn't hold the others.
+   * Only what may not go on ends at each call, also while a pass is waiting for Git or for GitHub.
    */
   pass(): Promise<void> {
+    this.integrations.halt();
     this.passing ??= this.all().finally(() => {
       this.passing = null;
     });
@@ -111,7 +113,6 @@ export class Development {
 
   private async all(): Promise<void> {
     const on = this.projects.on();
-    this.integrations.halt();
     for (const project of on) {
       if (this.projects.of(project).mode === "off") continue; // turned off since this pass began
       try {

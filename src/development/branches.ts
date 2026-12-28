@@ -630,6 +630,11 @@ export class Branches {
     return { project, session: `${caller.principal.agent}:${caller.principal.sessionId}` };
   }
 
+  /** Asked again after a wait, where something is written or gone on with: it counts for the project it was begun in, and no other. */
+  still(caller: AgentCaller, project: string): void {
+    if (this.admitted(caller).project !== project) throw new DevelopmentError("refused", "The session works in another project now.");
+  }
+
   /** Says that a branch is the caller's own. It never takes a branch another session registered or works in. */
   async register(caller: AgentCaller, input: { branch?: unknown; task?: unknown; pull?: unknown; needs?: unknown }): Promise<BranchView> {
     const { project, session } = this.admitted(caller);
@@ -646,9 +651,9 @@ export class Branches {
     const [change] = (await source.changes([head.commit], target.commit)) as [Change];
     const now = this.clock();
     const row = writeTransaction(this.db, () => {
-      this.admitted(caller); // asked again where it is written
-      if (task !== null && !this.db.prepare("SELECT 1 FROM work_claims WHERE task = ? AND session = ? AND state = 'active'").get(String(task), session))
-        throw new DevelopmentError("refused", "This session doesn't hold that task.");
+      this.still(caller, project);
+      const holds = this.db.prepare("SELECT 1 FROM work_claims WHERE task = ? AND project = ? AND session = ? AND state = 'active'");
+      if (task !== null && !holds.get(String(task), project, session)) throw new DevelopmentError("refused", "This session doesn't hold that task.");
       const row = this.row(project, ref);
       if (row?.session && row.session !== session && (row.state === "active" || row.state === "complete"))
         throw new DevelopmentError("refused", "Another session works on that branch.");
@@ -678,7 +683,7 @@ export class Branches {
     // Reported right after its last commit: that one is looked at first.
     if (head && commit === head.commit && this.row(project, String(ref))?.commit_id !== commit) await this.observe(project);
     const row = writeTransaction(this.db, () => {
-      this.admitted(caller);
+      this.still(caller, project);
       const row = this.row(project, String(ref));
       if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "Register the branch first.");
       if (commit !== null && head?.commit !== commit) throw new DevelopmentError("stale", "The branch isn't at that commit now.");

@@ -22,9 +22,11 @@ export interface WorldOptions {
   sources?: readonly CiSource[];
   /** The messenger's sender. Without one nobody is woken. */
   send?: EngineSender;
+  /** Which project a folder is in, where a session moves to another one. Without it every folder is in this project. */
+  placed?: (folder: string) => string | null;
 }
 
-type Outside = Pick<WorldOptions, "run" | "taskNeeds" | "sources" | "reaches" | "send"> & { clock?: () => number; allowed?: () => boolean };
+type Outside = Pick<WorldOptions, "run" | "taskNeeds" | "sources" | "reaches" | "send" | "placed"> & { clock?: () => number; allowed?: () => boolean };
 let engines = 0;
 
 /** The parts as an engine has them that just started on this ledger and this data folder. */
@@ -32,12 +34,12 @@ export function engineOn(
   db: Db,
   project: string,
   data: string,
-  { run, taskNeeds = () => [], reaches, clock = Date.now, allowed = () => true, sources = [], send }: Outside = {},
+  { run, taskNeeds = () => [], reaches, clock = Date.now, allowed = () => true, sources = [], send, placed = () => project }: Outside = {},
 ) {
   const parts = new Development(db, {
     ...{ dataDir: data, run, taskNeeds, reaches, clock, sources, send, engine: `engine-${process.pid}-${++engines}` },
     access: { check: () => (allowed() ? { ok: true } : { ok: false, reason: "revoked" }) as never },
-    projectOf: (at) => (at ? project : null),
+    projectOf: (at) => (at ? placed(at) : null),
   });
   const { projects, notices, branches, integrations, ci, folder } = parts;
   /** One pass of the engine: a look, and what follows from it. */
@@ -49,7 +51,7 @@ export function engineOn(
   return { projects, notices, source: parts.repository(project), branches, integrations, ci, look, folder, development: parts };
 }
 
-export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, reaches, sources, send }: WorldOptions = {}) {
+export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, reaches, sources, send, placed }: WorldOptions = {}) {
   const scope = ending(t);
   const repo = new Repo(scope, files ?? { "src/a.txt": lines(), "src/b.txt": lines(), "docs/one.md": "one\n" });
   // Apart from the repository: its own files can be compared before and after.
@@ -59,7 +61,7 @@ export function development(t: { after(fn: () => void): void }, { files, setting
   let now = Date.now();
   let revoked = false;
   const clock = () => now;
-  const start = () => engineOn(db, repo.path, data, { run, taskNeeds, reaches, sources, send, clock, allowed: () => !revoked });
+  const start = () => engineOn(db, repo.path, data, { run, taskNeeds, reaches, sources, send, placed, clock, allowed: () => !revoked });
   const parts = start();
   const { projects, notices } = parts;
   mkdirSync(parts.folder, { recursive: true });

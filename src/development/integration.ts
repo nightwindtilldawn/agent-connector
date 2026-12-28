@@ -26,7 +26,7 @@ import type { CheckCommand, CheckFailure, CheckResult, IntegrationInput, Integra
 /** The most branches one integration takes, and the most times it runs a check to find out why one failed. */
 const MOST_INPUTS = 20;
 const MOST_RUNS = 24;
-/** A check that passed on a tree isn't run on it again for this long. After that the machine may have changed. */
+/** A check that passed on a tree isn't run on it again in the same project for this long. After that the machine may have changed. */
 const REUSE_MS = 24 * 60 * 60_000;
 /** How many an agent may start in an hour in one project: each runs the owner's checks. */
 const PER_HOUR = 12;
@@ -148,7 +148,7 @@ export class IntegrationManager {
     const { project, session } = this.deps.branches.admitted(caller);
     const allowed = (asked: AgentCaller, chosen = Array.isArray(refs) ? (refs as readonly string[]) : null) => {
       const { branches } = this.deps;
-      branches.admitted(asked);
+      branches.still(asked, project);
       const combined = branches.rows(project).filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete"));
       const tasks = combined.map((r) => r.task);
       const led = branches.leaders(project, tasks).length > 0;
@@ -164,16 +164,21 @@ export class IntegrationManager {
         );
     };
     allowed(caller);
-    const recent = this.db
-      .prepare("SELECT count(*) AS n FROM development_integrations WHERE project = ? AND by_session IS NOT NULL AND at > ?")
-      .get(project, this.clock() - 60 * 60_000);
-    if (Number(recent?.n) >= PER_HOUR) throw new DevelopmentError("refused", `Sessions start at most ${PER_HOUR} integrations an hour here.`);
+    this.room(project);
     // Its request is answered before the checks run: from then on its access is asked about, and not the request's.
     let asked = caller;
     const view = await this.begin(project, refs, { principal: caller.principal, session, allowed: (chosen) => allowed(asked, chosen) }, () => {
       asked = { principal: caller.principal, integration: caller.integration, request: caller.request };
     });
     return view;
+  }
+
+  /** Whether sessions may start one more. Asked at once, and where it is written: others start theirs in between. */
+  private room(project: string): void {
+    const recent = this.db
+      .prepare("SELECT count(*) AS n FROM development_integrations WHERE project = ? AND by_session IS NOT NULL AND at > ?")
+      .get(project, this.clock() - 60 * 60_000);
+    if (Number(recent?.n) >= PER_HOUR) throw new DevelopmentError("refused", `Sessions start at most ${PER_HOUR} integrations an hour here.`);
   }
 
   private async begin(project: string, refs: unknown, by: Starter, accepted = () => {}): Promise<IntegrationView> {
@@ -201,6 +206,7 @@ export class IntegrationManager {
       if (same) return same;
       if (this.db.prepare("SELECT 1 FROM development_integrations WHERE project = ? AND ended_at IS NULL").get(project))
         throw new DevelopmentError("refused", "An integration is running in this project.");
+      if (by.session !== null) this.room(project);
       const at = this.clock();
       this.db
         .prepare(
@@ -234,8 +240,9 @@ export class IntegrationManager {
   }
 
   /**
-   * At each pass: one that may not go on, since the owner turned this off or its session may not run it any more, ends
-   * now with the command it is running, and not only before its next check.
+   * Asked whenever the owner saves the settings and at each turn of the timer, whatever a pass is waiting for: one that
+   * may not go on, since the owner turned this off or its session may not run it any more, ends now with the command it
+   * is running, and not only before its next check.
    */
   halt(): void {
     for (const { stop, still } of this.running.values())
@@ -366,7 +373,7 @@ export class IntegrationManager {
     // The checks are those its key was made from, to its end: others are another integration's.
     const { inputs, needs, checks, setup, approved } = on;
     const combined = await this.combine(source, target, inputs, needs, approved, () => {
-      signal.throwIfAborted();
+      still();
       this.update(id, { inputs: JSON.stringify(inputs) });
     });
     await source.keep(`integration/${id}`, combined.commit);
@@ -374,7 +381,7 @@ export class IntegrationManager {
     signal.throwIfAborted();
     const failures: CheckFailure[] = [];
     if (checks.length && combined.refs.length) {
-      const lab = new Lab(this, { id, source, folder: this.deps.folder, run: this.deps.run, setup, signal, still });
+      const lab = new Lab(this, { id, project, source, folder: this.deps.folder, run: this.deps.run, setup, signal, still });
       const some = new Parts(this, source, target, on, combined, lab);
       for (const { check, passed } of await lab.all(checks, combined))
         if (!passed) for (const cause of await this.causes(lab, target, check, combined, some)) failures.push({ check: check.id, ...cause });
@@ -560,11 +567,14 @@ export class IntegrationManager {
     this.deps.onChange?.();
   }
 
-  /** Whether this check passed on this tree lately, whoever's integration ran it. */
-  passedBefore(tree: string, command: string): boolean {
+  /** Whether this check passed on this tree in this project lately, whoever's integration ran it. Another project's says nothing here. */
+  passedBefore(project: string, tree: string, command: string): boolean {
     return !!this.db
-      .prepare("SELECT 1 FROM development_checks WHERE tree = ? AND command = ? AND passed = 1 AND reused = 0 AND at > ?")
-      .get(tree, command, this.clock() - REUSE_MS);
+      .prepare(
+        `SELECT 1 FROM development_checks c JOIN development_integrations i ON i.id = c.integration
+         WHERE c.tree = ? AND c.command = ? AND c.passed = 1 AND c.reused = 0 AND c.at > ? AND i.project = ?`,
+      )
+      .get(tree, command, this.clock() - REUSE_MS, project);
   }
 
   private tell(project: string, id: string, failures: readonly CheckFailure[], inputs: readonly IntegrationInput[]) {
@@ -696,7 +706,7 @@ export class IntegrationManager {
     if (!fits) throw new DevelopmentError("invalid", "A resolution is a commit that has both conflicting branches in it, at the integration's commits.");
     const { input, against } = fits;
     const allowed = () => {
-      this.deps.branches.admitted(caller);
+      this.deps.branches.still(caller, project);
       if (!this.deps.branches.concerns(project, session)([input.ref, against.ref]))
         throw new DevelopmentError("refused", "One of the two branches' own sessions, or one that leads there, proposes a resolution.");
     };
@@ -823,6 +833,7 @@ class Parts {
 
 interface LabOptions {
   id: string;
+  project: string;
   source: SourceControl;
   folder: string;
   run: Runner;
@@ -895,7 +906,7 @@ class Lab {
 
   private async within<T>(of: Combined, checks: readonly CheckCommand[], work: (at: Checkout) => Promise<T>): Promise<T> {
     this.still();
-    const needed = checks.some((c) => !this.manager.passedBefore(of.tree, this.command(c)));
+    const needed = checks.some((c) => !this.manager.passedBefore(this.o.project, of.tree, this.command(c)));
     const at: Checkout = { path: join(this.o.folder, `${this.id}-${randomUUID().slice(0, 8)}`), ready: true };
     if (!needed) return work(at);
     try {
@@ -921,7 +932,7 @@ class Lab {
   private async one(check: CheckCommand, of: Combined, at: Checkout): Promise<boolean> {
     const command = this.command(check);
     const about = { tree: of.tree, of: of.refs };
-    if (this.manager.passedBefore(of.tree, command)) {
+    if (this.manager.passedBefore(this.o.project, of.tree, command)) {
       this.ran({ ...about, passed: true, exit: 0, ms: null, tail: "", reused: true }, check);
       return true;
     }

@@ -33,6 +33,8 @@ export class FakeGithub {
   down: string | null = null;
   /** What it says to one request alone, or null to answer it. */
   refuses: ((request: string) => string | null) | null = null;
+  /** Told of each moment of a pass: when it looks up which repository to ask, and each request as it leaves. */
+  at: ((moment: string) => void) | null = null;
   /** Jobs whose log is gone. */
   readonly lost = new Set<string>();
   /** What a run that is asked for again gives. Unset: the same as before. */
@@ -62,6 +64,7 @@ export class FakeGithub {
 
   readonly gh: Gh = async (args) => {
     this.calls.push(args.join(" "));
+    this.at?.(args.join(" "));
     if (this.down) throw new Error(this.down);
     const refused = this.refuses?.(args.join(" "));
     if (refused) throw new Error(refused);
@@ -87,7 +90,11 @@ export class FakeGithub {
   };
 
   source(remote: string | null = `https://github.com/${REPOSITORY}.git`): GithubActions {
-    return new GithubActions(async () => remote, this.gh, this.clock);
+    const look = async () => {
+      this.at?.("which repository");
+      return remote;
+    };
+    return new GithubActions(look, this.gh, this.clock);
   }
 
   private shape(r: Run) {

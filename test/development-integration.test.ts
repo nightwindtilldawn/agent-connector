@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { runCommand, type Runner } from "../src/development/command.ts";
 import type { CheckCommand, IntegrationView } from "../src/development/types.ts";
 import { lines } from "./development-repo.ts";
-import { development } from "./development-world.ts";
+import { development, engineOn } from "./development-world.ts";
 
 const ALPHA = "claude:alpha";
 const BETA = "codex:beta";
@@ -34,9 +34,10 @@ async function world(
   settings: { checks?: CheckCommand[]; setup?: CheckCommand | null } = {},
   run?: Runner,
   reaches?: (designation: string, task: string) => boolean,
+  placed?: (folder: string) => string | null,
 ) {
   const files = { "check.mjs": CHECK, "src/a.txt": lines(), "src/b.txt": lines() };
-  const w = development(t, { files, settings: { checks: [check()], ...settings }, run, reaches });
+  const w = development(t, { files, settings: { checks: [check()], ...settings }, run, reaches, placed });
   /** A branch with its worktree, registered by a session and reported complete. */
   const finished = async (ref: string, files: Record<string, string | null>, session = `claude:${ref}`, more: { needs?: string[]; from?: string } = {}) => {
     const at = w.repo.branch(ref, files, more.from ?? "main");
@@ -521,7 +522,135 @@ test("what moved while an integration was prepared is told only to a session tha
   assert.deepEqual(w.integrations.list(w.repo.path), []);
 });
 
-test("a check that is running ends at the next pass once its integration may not go on", async (t) => {
+test("what a session began in one project is neither written nor gone on with once it is in another", async (t) => {
+  let elsewhere: string | null = null;
+  const ran: string[] = [];
+  let running = () => {};
+  const run: Runner = async (command) => {
+    ran.push(command);
+    running();
+    return { passed: true, exit: 0, ms: 1, tail: "" };
+  };
+  const checks = [check("one", "one"), check("two", "two")];
+  const w = await world(t, { checks }, run, undefined, (folder) => elsewhere ?? folder);
+  const other = w.repo.clone("other");
+  w.projects.save(other, { mode: "coordinate", checks }, 0); // agents take part there as well
+  await w.finished("one", { "src/a.txt": lines({ 5: "one" }) }, ALPHA);
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  const v = await w.integrate();
+  assert.equal(v.state, "conflict");
+  const at = w.repo.branch("settled", null, "one");
+  assert.throws(() => w.repo.git(["merge", "two"], at));
+  const settled = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }) }, "One and two", at);
+  const more = w.repo.branch("more", { "more.txt": "1\n" });
+  const last = w.repo.commit({ "more.txt": "2\n" }, "More", more);
+  const known = () => ["branches", "integrations", "resolutions", "notices"].map((name) => w.db.prepare(`SELECT * FROM development_${name} ORDER BY id`).all());
+  /** Runs it, and once Git has answered this for it, its session is in the other project. */
+  const moving = async (reads: "changes" | "commit" | "keep", what: () => Promise<unknown>) => {
+    const read = t.mock.method(w.source, reads, async (...of: never[]) => {
+      read.mock.restore();
+      const answer = await (w.source[reads] as (...of: never[]) => Promise<unknown>)(...of);
+      elsewhere = other;
+      return answer;
+    });
+    await what().finally(() => {
+      assert.equal(elsewhere, other, "it moved in the middle");
+      elsewhere = null;
+    });
+  };
+  await w.look();
+  for (const [what, reads, act] of [
+    ["register", "changes", () => w.branches.register(w.caller(ALPHA), { branch: "more" })],
+    ["complete", "commit", () => w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"))],
+    ["reopen", "commit", () => w.branches.complete(w.caller(ALPHA), "one", null)],
+    ["integrate", "changes", () => w.integrations.startAs(w.caller(ALPHA), ["one"])],
+    ["resolve", "keep", () => w.integrations.resolve(w.caller(ALPHA), v.id, settled)],
+  ] as const) {
+    const before = known();
+    await assert.rejects(moving(reads, act), /another project/, what);
+    assert.deepEqual(known(), before, what);
+  }
+  await t.test("an integration of its own ends between two commands, and between two merges", async () => {
+    await w.branches.register(w.caller(ALPHA), { branch: "more" });
+    await w.branches.complete(w.caller(ALPHA), "more", last);
+    ran.length = 0;
+    running = () => (elsewhere = other);
+    const started = await w.integrations.startAs(w.caller(ALPHA), ["more"]);
+    await w.integrations.settled(w.repo.path);
+    assert.deepEqual([ran, w.integrations.view(started.id)!.state], [["one"], "interrupted"]);
+    elsewhere = null;
+    ran.length = 0;
+    w.leads(ALPHA);
+    const merges = t.mock.method(w.source, "merges");
+    const combined = t.mock.method(w.source, "combined", async (...of: Parameters<typeof w.source.combined>) => {
+      combined.mock.restore();
+      merges.mock.resetCalls();
+      elsewhere = other;
+      return w.source.combined(...of);
+    });
+    const again = await w.integrations.startAs(w.caller(ALPHA), ["more", "one"]);
+    await w.integrations.settled(w.repo.path);
+    assert.deepEqual([merges.mock.callCount(), ran, w.integrations.view(again.id)!.state], [0, [], "interrupted"]);
+  });
+});
+
+test("a check that passed in one project says nothing of another with the same files, nor does what a session was told there", async (t) => {
+  const passes = new Map<string, boolean>();
+  const ran: string[] = [];
+  let engine = "";
+  const run: Runner = async () => {
+    ran.push(engine);
+    const passed = passes.get(engine)!;
+    return { passed, exit: passed ? 0 : 1, ms: 1, tail: passed ? "ok" : "not ok 1 - this machine has no such program" };
+  };
+  const w = await world(t, {}, run);
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  const clone = w.repo.clone("clone");
+  const theirs = engineOn(w.db, clone, w.data, { run });
+  theirs.projects.save(clone, { mode: "coordinate", checks: [check()] }, 0);
+  await theirs.branches.register(w.caller(ALPHA), { branch: "one" });
+  await theirs.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  const integrate = async (of: { integrations: typeof w.integrations }, project: string, name: string, passed: boolean) => {
+    [engine, ran.length] = [name, 0];
+    passes.set(name, passed);
+    const { id } = await of.integrations.start(project, ["one"]);
+    await of.integrations.settled(project);
+    const v = of.integrations.view(id)!;
+    return [v.state, v.results.some((r) => r.reused), ran.length > 0];
+  };
+  const [head, theirHead] = [w.repo.git(["rev-parse", "one^{tree}"]), w.repo.git(["rev-parse", "one^{tree}"], clone)];
+  assert.equal(head, theirHead);
+  assert.deepEqual(await integrate(w, w.repo.path, "here", true), ["passed", false, true]);
+  assert.deepEqual(await integrate(theirs, clone, "there", false), ["failed", false, true], "it is run there too, and its own answer counts");
+  // One key in both: what it was told of the one isn't what it was told of the other.
+  const tell = (project: string) => w.notices.tell(project, [ALPHA], "integration-failed", "di-any", "integration:key:test", ["one"], {});
+  assert.deepEqual([tell(w.repo.path), tell(clone), tell(clone)], [1, 1, 0]);
+});
+
+test("sessions start only so many integrations an hour, also where others start theirs while one is prepared", async (t) => {
+  const w = await world(t, {}, async () => ({ passed: true, exit: 0, ms: 1, tail: "" }));
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  const started = (n: number) => {
+    const put = w.db.prepare(
+      `INSERT INTO development_integrations (id, project, key, state, target, target_commit, inputs, engine, by_session, at, ended_at, stale)
+       VALUES (?, ?, ?, 'interrupted', 'main', ?, '[]', 'any', ?, ?, ?, 'main moved on')`,
+    );
+    for (let i = 0; i < n; i++) put.run(`di-${i}`, w.repo.path, `key ${i}`, w.repo.head("main"), BETA, w.clock(), w.clock());
+  };
+  const order = t.mock.method(w.source, "changes", async (...of: Parameters<typeof w.source.changes>) => {
+    order.mock.restore();
+    const changes = await w.source.changes(...of);
+    started(12);
+    return changes;
+  });
+  await assert.rejects(w.integrations.startAs(w.caller(ALPHA), ["one"]), /at most 12 integrations an hour/);
+  assert.equal(w.db.prepare("SELECT count(*) AS n FROM development_integrations").get()!.n, 12);
+  w.later(61 * 60_000);
+  assert.ok(await w.integrations.startAs(w.caller(ALPHA), ["one"]));
+  await w.integrations.settled(w.repo.path);
+});
+
+test("a check that is running ends as soon as its integration may not go on, whatever a pass is waiting for", async (t) => {
   let part = true;
   let [began, ended] = [0, 0];
   const run: Runner = (_, { signal }) =>
@@ -546,9 +675,19 @@ test("a check that is running ends at the next pass once its integration may not
     while (began === before) await new Promise((r) => setTimeout(r, 20));
     await w.development.pass();
     assert.equal(ended, before, `${what}: until then it goes on`);
+    // A pass that waits, for GitHub or for Git, while the timer goes on.
+    let go = () => {};
+    const waits = t.mock.method(w.branches, "observe", async () => {
+      await new Promise<void>((done) => (go = done));
+      throw new Error("It took too long.");
+    });
+    const slow = w.development.pass();
     stops();
-    await w.development.pass();
+    const ticks = [w.development.pass(), w.development.pass()];
     assert.equal(ended, began, what);
+    go();
+    await Promise.all([slow, ...ticks]);
+    waits.mock.restore();
     await w.integrations.settled(w.repo.path);
     const v = w.integrations.view(id)!;
     assert.deepEqual([v.state, v.results.length, readdirSync(w.folder)], ["interrupted", 0, []], what);

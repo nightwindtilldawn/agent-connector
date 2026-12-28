@@ -50,7 +50,8 @@ export function developmentSchema(db: Db): void {
       CHECK (state <> 'complete' OR completed IS commit_id)
     ) WITHOUT ROWID;
 
-    -- The answer Git gave for two commits under one set of merge rules. It never changes, so it is never asked twice.
+    -- The answer Git gave for two commits under one set of merge rules. It never changes, so it is never asked twice. It
+    -- names trees that only one of the engine's stores has, so rules begins with that store's own id.
     CREATE TABLE development_merges (
       one TEXT NOT NULL, other TEXT NOT NULL, rules TEXT NOT NULL, result TEXT NOT NULL CHECK (json_type(result) = 'object'), used_at INTEGER NOT NULL,
       PRIMARY KEY (one, other, rules)
@@ -68,14 +69,14 @@ export function developmentSchema(db: Db): void {
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX development_overlaps_one ON development_overlaps(project, one, coalesce(other, '')) WHERE closed_at IS NULL;
 
-    -- What a session or the owner is told. One key is told to one session once.
+    -- What a session or the owner is told. One key of one project is told to one session once.
     CREATE TABLE development_notices (
       id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, key TEXT NOT NULL,
       branches TEXT NOT NULL CHECK (json_type(branches) = 'array'), -- the names of those it is about: whose they are is asked again when it is handed over
       facts TEXT NOT NULL CHECK (json_type(facts) = 'object'),
       state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'void')), -- void: before anyone read it, it no longer held or was no longer for this session
       message TEXT, at INTEGER NOT NULL, sent_at INTEGER, settled_at INTEGER,
-      UNIQUE (session, key), CHECK ((state IN ('waiting', 'sent')) = (settled_at IS NULL))
+      UNIQUE (project, session, key), CHECK ((state IN ('waiting', 'sent')) = (settled_at IS NULL))
     ) WITHOUT ROWID;
     CREATE INDEX development_notices_open ON development_notices(session, state) WHERE settled_at IS NULL;
     CREATE TRIGGER development_notices_final BEFORE UPDATE ON development_notices WHEN OLD.settled_at IS NOT NULL

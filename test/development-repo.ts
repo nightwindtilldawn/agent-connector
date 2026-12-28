@@ -88,6 +88,15 @@ export class Repo {
     return path;
   }
 
+  /** Another repository with the same commits, and the same local branches. */
+  clone(name: string): string {
+    const path = join(this.root, name);
+    this.git(["clone", "-q", this.path, path]);
+    for (const ref of this.git(["for-each-ref", "--format=%(refname:short)", "refs/heads"]).split(/\r?\n/))
+      if (ref !== "main") this.git(["branch", "-q", "--no-track", ref, `origin/${ref}`], path);
+    return path;
+  }
+
   head(ref: string): string {
     return this.git(["rev-parse", ref]);
   }

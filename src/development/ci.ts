@@ -33,16 +33,23 @@ export interface CiRun {
   startedAt: number | null;
   endedAt: number | null;
 }
-/** A service that runs checks. It is asked, and never asks: the monitor decides when. */
+/** Whether a request may still be made. The owner can turn it off at any moment, and one answer can take many requests. */
+export type May = () => boolean;
+/** The owner turned it off while something was being asked. Nothing went wrong, and what is missing is asked another time. */
+export class TurnedOff extends Error {}
+/**
+ * A service that runs checks. It is asked, and never asks: the monitor decides when. Right before each request, after
+ * whatever it waited for itself, it asks `may`. Where that says no it makes none any more, and throws `TurnedOff`.
+ */
 export interface CiSource {
   readonly id: string;
-  /** The runs of these commits that are new or changed since it was last asked. `may`: whether it may still ask, before each request. */
-  runs(project: string, commits: readonly string[], may?: () => boolean): Promise<CiRun[]>;
-  log(project: string, run: CiRun): Promise<Log>;
+  /** The runs of these commits that are new or changed since it was last asked. Turned off in between: those read whole by then. */
+  runs(project: string, commits: readonly string[], may: May): Promise<CiRun[]>;
+  log(project: string, run: CiRun, may: May): Promise<Log>;
   /** Runs what failed of a run again. */
-  again?(project: string, run: Pick<CiRun, "run">): Promise<void>;
+  again?(project: string, run: Pick<CiRun, "run">, may: May): Promise<void>;
   /** The open pull requests, by their branches. */
-  pulls?(project: string): Promise<Array<{ number: number; ref: string }>>;
+  pulls?(project: string, may: May): Promise<Array<{ number: number; ref: string }>>;
   /** What was answered wasn't kept: it is to be answered again. */
   forget(project: string): void;
 }
@@ -157,14 +164,12 @@ export class CiMonitor {
       const source = this.deps.sources.find((s) => s.id === ask.source);
       let state = "refused";
       try {
-        // Asked again right before it is done: it changes something at the service, and time has passed.
-        if (this.mayAsk(project, ask)) {
-          await source!.again!(project, { run: ask.run });
-          state = "asked";
-        }
+        // Asked again right before it is done, by the source itself: it changes something there, and time has passed.
+        await source!.again!(project, { run: ask.run }, () => this.mayAsk(project, ask));
+        state = "asked";
       } catch (error) {
         // It was reserved before it was asked, so it is never asked twice. What it was to find out is told as it is.
-        console.error(`[development] couldn't run checks again: ${(error as Error).message}`);
+        if (!(error instanceof TurnedOff)) console.error(`[development] couldn't run checks again: ${(error as Error).message}`);
       }
       this.db
         .prepare("UPDATE development_reruns SET state = ? WHERE project = ? AND source = ? AND run = ? AND attempt = ?")
@@ -194,8 +199,7 @@ export class CiMonitor {
     const name = `${source.id} ${project}`;
     const rest = this.rests.get(name);
     if (rest && this.clock() < rest.until) return;
-    /** The owner can turn it off at any moment, and a pass makes many requests. So it is asked before each. */
-    const may = () => this.deps.projects.asksGithub(project);
+    const may: May = () => this.deps.projects.asksGithub(project);
     if (!may()) return;
     try {
       const rows = this.open(project);
@@ -215,7 +219,6 @@ export class CiMonitor {
           throw error;
         }
       }
-      if (!may()) return;
       // Only what is asked about now: the last attempt, of a commit that is looked at.
       const unread = this.db
         .prepare(
@@ -225,9 +228,9 @@ export class CiMonitor {
         )
         .all(project, source.id, JSON.stringify([...commits]), LOGS) as unknown as RunRow[];
       await sideBySide(unread, AT_ONCE, async (r) => {
-        if (!may()) return;
         const at = `${name} ${r.run} ${r.attempt} ${r.name}`;
-        const log = await source.log(project, { ...r, commit: r.commit_id, startedAt: r.started_at, endedAt: r.ended_at }).catch(() => {
+        const log = await source.log(project, { ...r, commit: r.commit_id, startedAt: r.started_at, endedAt: r.ended_at }, may).catch((error) => {
+          if (error instanceof TurnedOff) return null;
           // The service just answered, so it is this log that is missing: it is asked for a few times, and then done without.
           const tries = (this.unread.get(at) ?? 0) + 1;
           this.unread.set(at, tries);
@@ -241,8 +244,7 @@ export class CiMonitor {
           )
           .run(JSON.stringify(log.named), log.machine, Number(log.repeats), project, source.id, r.run, r.attempt, r.name);
       });
-      if (!may()) return;
-      const pulls = await source.pulls?.(project);
+      const pulls = await source.pulls?.(project, may);
       if (pulls) {
         const link = this.db.prepare("UPDATE development_branches SET pull = ? WHERE project = ? AND ref = ? AND pull IS NOT ?");
         writeTransaction(this.db, () => {
@@ -251,6 +253,7 @@ export class CiMonitor {
       }
       this.rests.delete(name);
     } catch (error) {
+      if (error instanceof TurnedOff) return;
       const ms = Math.min(MOST_REST_MS, rest ? rest.ms * 2 : REST_MS);
       this.rests.set(name, { until: this.clock() + ms, ms, why: (error as Error).message });
     }

@@ -5,8 +5,8 @@
 // copies of uncommitted work, integration commits) goes to a bare store of the engine's own. The store borrows the
 // project's objects, and has its own refs, index files and worktrees.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
@@ -178,6 +178,8 @@ export class GitRepository implements SourceControl {
   /** The engine's own bare store for this project. */
   readonly store: string;
   private ready: Promise<string> | null = null;
+  /** The store's own id, for as long as the store is there. */
+  private id = "";
   /** The last target's rules: they are its own, so they never change. */
   private ruled: { target: string; rules: string } | null = null;
 
@@ -213,6 +215,9 @@ export class GitRepository implements SourceControl {
     // Written each time: the project's folder may have moved, or been made again.
     mkdirSync(join(this.store, "objects", "info"), { recursive: true });
     writeFileSync(join(this.store, "objects", "info", "alternates"), `${join(common!, "objects").replaceAll("\\", "/")}\n`);
+    const named = join(this.store, "store-id");
+    this.id = existsSync(named) ? readFileSync(named, "utf8") : "";
+    if (!/^[0-9a-f-]{36}$/.test(this.id)) writeFileSync(named, (this.id = randomUUID()));
     return common!;
   }
 
@@ -441,7 +446,8 @@ export class GitRepository implements SourceControl {
     if (this.ruled?.target === target) return this.ruled.rules;
     // Any folder may have its own.
     const files = (await this.own(["ls-tree", "-r", "-z", target])).split("\0").filter((line) => /[\t/]\.gitattributes$/.test(line));
-    const rules = files.length ? createHash("sha256").update(files.join("\0")).digest("hex").slice(0, 40) : "none";
+    // The trees an answer names are in this store and in no other: not in another project's, nor in one that is made anew.
+    const rules = `${this.id} ${files.length ? createHash("sha256").update(files.join("\0")).digest("hex").slice(0, 40) : "none"}`;
     this.ruled = { target, rules };
     return rules;
   }
