@@ -198,6 +198,16 @@ Each guard was changed by hand so that it no longer held, its test was run, and 
 | Agents the ledger knows and nothing accounts for (`untoldInBrowser`, `src/server.ts`) | registered ones only | the same rehearsal |
 | Every place a key could begin is tried (`withoutSessionsOf`, `src/team-runs.ts`) | the next try after the agent's name | `test/team-runs.test.ts`, "an answer for a browser names a session only the desktop app shows by a stand-in…". Its first version passed with the guard off. A case was added that needs it: a key that begins inside another agent's name |
 | A session named by its agent and its id apart (`namedApart`, `src/team-runs.ts`) | left as it is | the same test |
+| An act's time and its look at the policy after its last read and write (`stamp`, `src/team-autonomy.ts`) | the time from before the act's reads | `test/team/autonomy.test.ts`, "a policy that ends while a worker's replacement is written…" and "…a reviewer's naming is written…" |
+| The same for a claim's end (`made`, `endGoneClaim`) | the time from before its reads | `test/team/autonomy.test.ts`, "a policy that ends while a gone worker's claim is ended…" |
+| One row that can't be told makes Claude Code's answer untold (`claudeOpenNow`, `src/live.ts`) | the row is passed over | `test/live.test.ts`, "whether a session is open now…" |
+| A registry not read whole is no answer, also where a row matches (`claudeOpenNow`) | only where none matches | the same test |
+| A lookup no older than five seconds (`OPEN_NOW_EVIDENCE_MS`) | thirty | the same test |
+| The standby's source looks again before the write (`lookAgain`, failover) | not asked | `test/team/autonomy.test.ts`, "a run whose leader is gone goes to the owner's standby…": the order of the look and the read |
+| An agent only ever named for a task counts as left behind (`agentsLeftBehind`, `src/team-runs.ts`) | a run's naming not counted | `test/team/autonomy.test.ts`, "a policy is the desktop owner's to write…" |
+| Two overlapping sessions leave neither id (`withoutSessionsOf`) | the second is passed over | `test/team-runs.test.ts`, "an answer for a browser names a session only the desktop app shows by a stand-in…" |
+| Credit by the order of events at the run's end (`doneBy`, `team_run_ends`) | by the time alone | `test/team-work.test.ts`, "finished work is credited to a run only where it was confirmed while the run went on" |
+| Answers rewritten only where a stand-in sent back is refused (`src/server.ts`) | every browser answer rewritten | `test/team/autonomy.test.ts`, "a policy is the desktop owner's to write…": the messages read as on `main` |
 
 Two guards of round 7 are gone with the cut-back of round 8 (every browser answer through its reader, and the stream): their rows were removed.
 
