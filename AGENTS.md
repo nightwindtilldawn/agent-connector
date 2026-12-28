@@ -26,6 +26,10 @@ Run `npm run test:design`, `npm run check`, `npm run build:web` and relevant wor
 Submit synthetic before/after evidence in both themes, including narrow and zoomed views, for independent
 visual and source review. Record findings and approval of the final commit. Do not redesign unrelated pages.
 
+For new or migrated Settings destinations, including management views moved outside Settings, apply the
+[Settings design standard](docs/design-system.md#settings-design-standard) and include its
+[review checklist](docs/design-system.md#settings-review-checklist) in the PR.
+
 ## Stage 8 development and merges
 
 On 5 December 2026, in the Agent Connector Stage 8 development chat in Codex, the owner gave this direction:

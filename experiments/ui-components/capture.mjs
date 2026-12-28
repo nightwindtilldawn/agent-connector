@@ -24,6 +24,8 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "preferences-baseline": { type: "boolean", default: false },
+    "preferences-only": { type: "boolean", default: false },
     "agents-only": {type:"boolean",default:false},
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
@@ -67,6 +69,7 @@ if(args["agents-only"]){
  const cost=db.prepare("INSERT INTO billing_tasks(id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,charged) VALUES(?, 'preview',?,?,'month','strict',200,200,?,?,?)");
  for(const [id,agent,source,cents] of [["free","claude","api",0],["waiting","claude","credits",null],["confirmed","grok-native","api",123]])cost.run(id,agent,source,Date.now(),Date.now(),cents);
  const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
+ db.prepare("INSERT INTO events VALUES ('grok-acp:preview', 'grok-acp:preview', 'grok-acp', 'grok-4.7', ?, 200, 100, 0, 0, 0)").run(Date.now());
  for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
  for(let i=0;i<30;i++){
  const day=new Date();day.setDate(day.getDate()-i);
@@ -160,7 +163,7 @@ const nativeReleases={
     if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
     return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
   },
-  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
+  view:()=>({provider:"Grok Build",...(args["agents-only"] && {weeklyAllowance:{observedAt:Date.now()-60_000,validUntil:Date.now()+600_000,resetAt:Date.now()+86400_000,usedPercent:25}}),canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true})),
     ...(args["agents-only"]?[{...candidate,setup:"second-install",id:"earlier",mode:"owner",version:"2.0.9",expires:candidate.expires-1000,qualified:true}]:[])]}),
   startupDecision(input){
@@ -327,7 +330,9 @@ const server = startServer({
   requests: new Requests(),
   webDir: resolve(args.web),
   launchers: [launcher, offline, ownerPreview, durationPreview],
-  nativeReleases: [nativeReleases, secondReleases],
+  nativeReleases: [nativeReleases, secondReleases,...(args["agents-only"]?[{
+  revision:()=>"preview-muse",view:()=>({provider:"Muse Code",catalog:"muse-acp-releases.json",revision:"preview-muse",selected:null,choices:[],startup:{integration:"muse-acp",enabled:false}}),active:()=>undefined,status:()=>undefined,async change(){}
+  }]:[])],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
@@ -365,6 +370,8 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_BASELINE: args["preferences-baseline"] ? "1" : "",
+      UI_PREVIEW_PREFERENCES: args["preferences-only"] ? "1" : "",
       UI_PREVIEW_AGENTS:args["agents-only"]?"1":"",
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
@@ -381,6 +388,7 @@ try {
     },
   });
   child.on("message", (message) => {
+    if (message === "edit-workspace") helperOpen = false;
     if (message === "change") engine.emit("change");
     if (message === "temporary-entitlement") {
       registry.observe({

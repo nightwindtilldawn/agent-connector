@@ -137,6 +137,8 @@ export interface AgentUsage {
 }
 
 export interface NativeReleaseView {
+  /** Desktop display only. A shared allowance for the reviewed account. */
+  weeklyAllowance?: { observedAt: number; validUntil: number; resetAt: number; usedPercent: number };
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
   startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };

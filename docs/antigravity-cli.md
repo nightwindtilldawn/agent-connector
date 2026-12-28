@@ -1,11 +1,10 @@
 # Antigravity CLI sessions
 
 Agent Connector opens Antigravity through `agy acp`, the CLI's Agent Client Protocol server. This is the
-connection for new work: conversations, coding and collaboration with other agents. Antigravity Desktop stays
+connection for new work: conversations, coding, collaboration and Team sessions. Antigravity Desktop stays
 connected for its existing history, which is read-only. See [Antigravity Desktop](antigravity-desktop.md).
 
-**Status:** built and checked offline against a stand-in client. No real client has been started and no prompt
-has been sent. The steps under [Live qualification](#live-qualification) are the owner's.
+Use [Settings → Integrations](agent-settings.md) for the guided workflow. The commands below remain available for manual qualification. A successful reply alone never verifies command permissions.
 
 ## What a session does
 
@@ -14,6 +13,7 @@ has been sent. The steps under [Live qualification](#live-qualification) are the
 | Owner conversation | Messages, Stop | No | Yes | No | No |
 | Coding | Messages, Stop, cards | No | Yes | A card for each | A card for each |
 | Collaboration | Messages, Stop, cards | Messages and replies through Agent Connector | Yes | No | No |
+| Team | Messages, Stop, cards | Approved messages and role-scoped Team tools | Yes | A card for each | A card for each |
 
 - **Messages wait their turn.** The client treats a prompt sent during a turn as steering for that turn. Connector
   never sends one. A message from you or a peer waits in Connector and starts the next turn. Up to eight wait.
@@ -66,7 +66,7 @@ Everything here needs you at the window. Run it from the checkout Agent Connecto
    collaboration need it.
 7. **Review.** Quit Agent Connector from its tray icon, then `node experiments/antigravity-acp/agy-setup.mjs review`. You
    decide for each session type. `review owner` is enough for conversations alone.
-8. **Select the release first.** Start Agent Connector. In **Settings → Agents → Antigravity CLI**, select the reviewed release and session type. This makes its billing option available.
+8. **Select the release first.** Start Agent Connector. In **Settings → Integrations → Antigravity**, find **Antigravity CLI** and select the reviewed release and session type. This makes its billing option available.
 9. **Review charges and start.** In **Settings → Usage & Billing**, review the **Antigravity CLI** row. If you accept the costs, save the **Provider Managed** override. Return to **Agents** to trust and start this session. The Desktop history row cannot authorize CLI sessions.
 
 The records of steps 5 and 6 hold field names and types, not text. They settle what the documentation leaves open:

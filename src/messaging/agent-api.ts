@@ -508,7 +508,37 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           return true;
         }
       }
-      const refusal = lookup(grant.principal.agent)?.refuseCall?.(grant.principal.sessionId, { tool: tool.name, args, idempotencyKey });
+      const principalIntegration = lookup(grant.principal.agent);
+      const operation = { tool: tool.name, args, idempotencyKey };
+      if (integration.requestCall || principalIntegration?.requestCall) {
+        const abort = new AbortController();
+        const disconnected = () => abort.abort();
+        res.once("close", disconnected);
+        try {
+          if (
+            principalIntegration !== integration ||
+            !integration.requestCall ||
+            !integration.refuseCall ||
+            !grants.active(grant) ||
+            res.destroyed ||
+            !(await integration.requestCall(grant.principal.sessionId, operation, abort.signal)) ||
+            (await identity.stillMatches(grant.principal, grant.anchor, context)) !== true ||
+            !(await admitted(integration, grant.principal, deps.access)).ok ||
+            res.destroyed ||
+            !grants.active(grant) ||
+            lookup(grant.principal.agent) !== integration ||
+            !deps.access.check(grant.principal, grant.integration).ok ||
+            !offeredTool(tools, integration, integration, tool.name)
+          ) {
+            tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
+            json(res, 403, { error: "No current owner approval for this call." });
+            return true;
+          }
+        } finally {
+          res.off("close", disconnected);
+        }
+      }
+      const refusal = principalIntegration?.refuseCall?.(grant.principal.sessionId, operation);
       if (refusal !== undefined) {
         tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
         json(res, 403, { error: refusal });

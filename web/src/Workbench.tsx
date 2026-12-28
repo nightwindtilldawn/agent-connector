@@ -92,7 +92,7 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: (section?: "messaging" | "capabilities") => void;
+  onSettings: (section?: "general" | "messaging" | "capabilities") => void;
   settingsOpen?: boolean;
   disconnected: boolean;
   /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
@@ -1610,7 +1610,7 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
-          <Tool name="moon" hint="Settings and theme" action={() => onSettings()} />
+          <Tool name="moon" hint="Settings and theme" action={() => onSettings("general")} />
         </div>{" "}
       </>
     );

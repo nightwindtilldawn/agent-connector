@@ -247,6 +247,8 @@ export interface AgentIntegration {
   teamOverview?: true | ((sessionId: string) => boolean);
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
+  /** Optional owner decision on the actual relay request. The synchronous final check still applies. */
+  requestCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }, signal: AbortSignal): Promise<boolean>;
   /**
    * A last check of one admitted call, just before its tool runs: why it is refused, or undefined to go on. For a
    * client whose calls the owner approves one by one. It can only refuse. A retry carries the same idempotency key.

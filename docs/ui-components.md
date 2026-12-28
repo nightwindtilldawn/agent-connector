@@ -345,11 +345,20 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 
 ## Adoption
 
-All of Settings composes `./ui`: General, Conversations, Notifications, Agents, Usage & Billing, Messaging, and
+For every Settings migration, follow the [Settings design standard](design-system.md#settings-design-standard)
+for page layout, scope, ownership, guarded navigation and the evidence to include in review.
+
+Settings composes `./ui` for Appearance, Conversations, Waiting strip, Browser access, Agents, Usage & Billing, Capabilities, Messaging and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
 observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
 `ms-id`, `ms-empty`, `ms-actions`, `ms-page`, `ms-input`) are written in the same selector as their `ui-*` rule
 in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
+
+Keep one entry per section in `web/src/settings-routes.ts`. The rail, compact tab and Browse all use that same list.
+Use public labels and aliases only. Searching never fetches account data. The selection, Back and Close must all respect
+the existing editor guards. Limits and retention have separate drafts. Capture and test the pilot after building the web app
+with `node experiments/ui-components/capture.mjs --preferences-only --out dist/preferences`.
+For comparison only, add `--preferences-baseline --web <older-build> --label before`.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
 only shrink. The test counts references per file, including in files that already use a class. It also counts
@@ -382,6 +391,8 @@ the measures and `Segmented` for chart or table. The old `segmented` class is re
 4. Add a token only when a value has a purpose that the existing tokens don't cover. Document it here too.
 
 ## Review checklist
+
+For Settings and its replacement management views, include the [Settings review checklist](design-system.md#settings-review-checklist).
 
 Every change to the interface is reviewed with screenshots:
 

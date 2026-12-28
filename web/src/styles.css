@@ -586,9 +586,8 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .modal { width: min(560px, 100%); max-height: 80vh; overflow-y: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 60px #0005; padding: 6px 20px 16px; }
 
 /* ==== Settings: categories on the left, the chosen one on the right ==== */
-.modal.settings { width: min(880px, calc(100vw - 32px)); height: min(700px, calc(100vh - 12vh - 16px)); max-height: none; padding: 0; overflow: hidden; display: grid; grid-template-columns: 196px minmax(0, 1fr); }
-.settings-nav { min-height: 0; border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
-.settings-nav h2 { margin: 0; padding: 4px 12px 6px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.settings-nav { min-height: 0; border-right: 1px solid var(--color-border-subtle); padding: var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--gap-stack); background: var(--color-bg-sidebar); min-width: 0; }
+.settings-nav h2 { margin: 0; padding-inline: var(--space-3); font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
 .settings-nav [role=tablist] { overflow-y: auto; position: relative; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav [role=tab] { position: relative; z-index: 1; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .settings-nav [role=tab]:hover { background: var(--color-bg-hover); }
@@ -614,7 +613,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .set-button { flex: none; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
 .set-button:hover:not(:disabled) { background: var(--code); }
 .set-button:disabled { color: var(--muted); cursor: default; }
-@media (max-width: 640px) { .modal.settings { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } .settings-nav { border-right: 0; border-bottom: 1px solid var(--line); } .settings-nav [role=tablist] { flex-direction: row; overflow-x: auto; } }
+
 
 /* The top bar is read-only: nothing to type into or select; only its buttons act. */
 .topbar { user-select: none; -webkit-user-select: none; cursor: default; position: relative; z-index: 20; }
@@ -1432,7 +1431,7 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
   border-color: var(--color-border-subtle);
 }
 
-.settings-crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: -10px; }
+.settings-crumbs { min-width: 0; display: flex; align-items: center; gap: var(--gap-inline); }
 .settings-sub-title { border-radius: 4px; }
 /* The title takes the focus only so a screen reader announces the page; it isn't a control, so no ring
    (Chromium shows one even after a mouse click, because the row that was clicked is gone). */

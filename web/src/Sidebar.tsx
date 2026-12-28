@@ -18,7 +18,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.ts";
+import { AGENTS, sessionReportsTokens, formatTokens, projectName, timeAgo, type Session } from "./api.ts";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
@@ -332,10 +332,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
   ]
     .filter(Boolean)
     .join(", ");
-  const tip = [
-    full,
-    `${timeAgo(s.updatedAt)} · ${AGENTS[s.agent]?.tokens === false ? "Token usage unavailable" : `${formatTokens(s.tokens.total)} tokens`}`,
-  ].join("\n");
+  const tip = [full, `${timeAgo(s.updatedAt)} · ${!sessionReportsTokens(s) ? "Token usage unavailable" : `${formatTokens(s.tokens.total)} tokens`}`].join("\n");
   // The mark's dot says running or idle; needing the user gets words instead, and an unknown state a "?".
   const dot = state.kind === "running" || state.kind === "idle" ? state.kind : undefined;
   const mark = <AgentLogo agent={s.agent} size={owner?.sameProvider ? 14 : 18} status={dot} label={provider} />;

@@ -1,20 +1,31 @@
-// Settings, opened from the gear beside the app's name. A modal dialog with a
-// category list on the left (General, Conversations, Notifications, Agents; a new category is
-// one entry in SECTIONS) and the chosen category on the right. Escape or the
-// backdrop closes it; focus starts inside, stays inside, and goes back to
-// where it came from. A page can put controls of its own in the header, before
-// Close (SettingsHeaderActions; a page's refresh is PageRefresh, as on Agents and Usage & Billing).
-//
+// Settings stays below the native caption. Keep the original dialog boundary to suspend the
+// caller (including New session and Team forms) without unmounting it. All section changes
+// share the same leave guards. Page actions still use SettingsHeaderActions.
 // Every page is built from the shared components in ./ui (docs/ui-components.md).
 // Agents: one card per agent, the same layout for each, showing only what
 // that agent supports: its state, read from the engine (hooks, trust, plugins),
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  type ReactNode,
+} from "react";
+import { SettingsDirectory } from "./SettingsDirectory.tsx";
+import { settingsRoutes, type SettingsSection } from "./settings-routes.ts";
+export type { SettingsSection } from "./settings-routes.ts";
+import "./settings-navigation.css";
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
+import { NativeSetup } from "./NativeSetup.tsx";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
@@ -48,11 +59,11 @@ import {
   FolderField,
   Footnote,
   IconButton,
+  NavRow,
   Notice,
   NumberField,
   Segmented,
   SettingRow,
-  SettingsGroup,
   StatusItem,
   StatusList,
   Switch,
@@ -113,17 +124,10 @@ export interface Subpage {
 /** A top-level editor can hold a destination until its unsaved changes have been resolved. */
 export type LeaveGuard = (proceed: () => void) => void;
 
-export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge" | "capabilities";
-const SECTIONS: Array<[SettingsSection, string]> = [
-  ["general", "General"],
-  ["conversations", "Conversations"],
-  ["notifications", "Notifications"],
-  ["agents", "Agents"],
-  ["billing", "Usage & Billing"],
-  ["capabilities", "Capabilities"],
-  ["messaging", "Messaging"],
-  ["knowledge", "Knowledge"],
-];
+function focusCategory(list: HTMLDivElement | null) {
+  const selected = list?.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
+  selected?.focus({ preventScroll: true });
+}
 
 /**
  * The selected category's background and accent bar: one element that slides to the selected tab. Its place
@@ -139,7 +143,7 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
       const bar = indicator.current;
       const tabs = list.current;
       const tab = tabs?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
-      if (!bar || !tab || !tabs) return;
+      if (!bar || !tab || !tabs?.clientWidth) return;
       // Read the actual layout, including the narrow row, so assistive technology and arrows follow the same axis.
       setOrientation(getComputedStyle(tabs).flexDirection === "row" ? "horizontal" : "vertical");
       if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
@@ -236,10 +240,26 @@ export function SettingsDialog({
   }, []);
   const close = useCallback(() => leave(onClose), [leave, onClose]);
   const focusTab = useRef<SettingsSection | null>(null);
-  const choose = (s: SettingsSection) => {
-    if (s === section) return;
+  // Bound section history to this visit. Nested editors still own their own Back action.
+  const [history, setHistory] = useState<{ id: SettingsSection; scroll: number }[]>([]);
+  const restore = useRef(0);
+  const last = history.at(-1);
+  const [landing, setLanding] = useState<string>();
+  const choose = (s: SettingsSection, back = false, target?: string) => {
+    if (s === section) {
+      if (target)
+        leave(() => {
+          sub?.back();
+          setLanding(target);
+        });
+      return;
+    }
     leave(() => {
-      focusTab.current = s;
+      const scroll = panel.current?.scrollTop ?? 0;
+      restore.current = back && last?.id === s ? last.scroll : 0;
+      setHistory((stack) => (back ? stack.slice(0, -1) : [...stack.slice(-49), { id: section, scroll }]));
+      if (target) setLanding(target);
+      else focusTab.current = s;
       onSection(s);
     });
   };
@@ -247,7 +267,7 @@ export function SettingsDialog({
   useLayoutEffect(() => {
     if (focusTab.current !== section) return;
     focusTab.current = null;
-    tabList.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+    focusCategory(tabList.current);
   }, [section]);
   // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
   const subHeading = useRef<HTMLHeadingElement>(null);
@@ -255,13 +275,26 @@ export function SettingsDialog({
     if (sub?.title) subHeading.current?.focus();
   }, [sub?.title]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
-  useEffect(() => {
-    if (panel.current) panel.current.scrollTop = 0;
+  useLayoutEffect(() => {
+    if (panel.current) panel.current.scrollTop = restore.current;
+    restore.current = 0;
   }, [section, sub?.title]);
+  useLayoutEffect(() => {
+    if (!landing || sub) return;
+    const row = document.getElementById(landing)?.closest(".ui-row");
+    const control = row?.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row?.querySelector<HTMLElement>("button,input");
+    control?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+    setLanding(undefined);
+  }, [landing, sub]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHistory([]);
+      return;
+    }
     opener.current = document.activeElement;
-    dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+    focusCategory(tabList.current);
     const keys = (e: KeyboardEvent) => {
       // A native confirmation inside Settings owns its own Escape, Tab and focus return.
       if (dialog.current?.querySelector("dialog[open]")) return;
@@ -301,8 +334,8 @@ export function SettingsDialog({
   if (!open) return null;
   const navKeys = (e: ReactKeyboardEvent) => {
     const horizontal = orientation === "horizontal";
-    const available = SECTIONS.filter(([s]) => tabList.current?.querySelector(`#settings-tab-${s}:enabled`));
-    const at = available.findIndex(([s]) => s === section);
+    const available = settingsRoutes.filter(({ id }) => tabList.current?.querySelector(`#settings-tab-${id}:enabled`));
+    const at = available.findIndex(({ id }) => id === section);
     if (at < 0) return;
     const to =
       e.key === (horizontal ? "ArrowRight" : "ArrowDown")
@@ -316,30 +349,48 @@ export function SettingsDialog({
               : -1;
     if (to < 0) return;
     e.preventDefault();
-    choose(available[to][0]);
+    choose(available[to].id);
   };
-  const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
+  const title = settingsRoutes.find((r) => r.id === section)?.title ?? "";
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
+    <div className="modal-backdrop settings-frame" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal settings" data-section={section} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
-          <h2 id="settings-title">Settings</h2>
+          <div className="settings-top">
+            <div className="settings-origin">
+              {!sub && last && (
+                <IconButton
+                  label={`Back to ${settingsRoutes.find((r) => r.id === last.id)?.title}`}
+                  icon={<ChevronLeftIcon />}
+                  onClick={() => choose(last.id, true)}
+                />
+              )}
+              <h2 id="settings-title">Settings</h2>
+            </div>
+            <SettingsDirectory choose={(s, target) => choose(s, false, target)} />
+          </div>
           <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
             <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
-            {SECTIONS.map(([value, label]) => (
-              <button
-                type="button"
-                key={value}
-                id={`settings-tab-${value}`}
-                role="tab"
-                aria-selected={section === value}
-                aria-controls="settings-panel"
-                tabIndex={section === value ? 0 : -1}
-                className={section === value ? "on" : ""}
-                onClick={() => choose(value)}
-              >
-                {label}
-              </button>
+            {settingsRoutes.map(({ id: value, title: label, group }, index) => (
+              <Fragment key={value}>
+                {group !== settingsRoutes[index - 1]?.group && (
+                  <span aria-hidden="true" className="settings-group-label">
+                    {group}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  id={`settings-tab-${value}`}
+                  role="tab"
+                  aria-selected={section === value}
+                  aria-controls="settings-panel"
+                  tabIndex={section === value ? 0 : -1}
+                  className={section === value ? "on" : ""}
+                  onClick={() => choose(value)}
+                >
+                  {label}
+                </button>
+              </Fragment>
             ))}
           </div>
         </nav>
@@ -357,7 +408,9 @@ export function SettingsDialog({
                 </h3>
               </div>
             ) : (
-              <h3>{title}</h3>
+              <div className="settings-crumbs settings-back">
+                <h3>{title}</h3>
+              </div>
             )}
             <div className="settings-head-end">
               <div className="settings-head-actions" ref={setHeaderSlot} />
@@ -367,9 +420,13 @@ export function SettingsDialog({
           <SettingsHeaderSlot.Provider value={headerSlot}>
             <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
               {section === "general" && <General theme={theme} setTheme={setTheme} />}
-              {section === "conversations" && <Conversations />}
               {section === "notifications" && <Notifications />}
-              {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
+              {section === "messaging" && (
+                <>
+                  {!sub && <AccessOverview openIntegrations={() => choose("agents")} />}
+                  <MessagingSettings onSubpage={setSub} />
+                </>
+              )}
               {section === "billing" && <BillingSettings ref={guard} />}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
@@ -385,45 +442,78 @@ export function SettingsDialog({
 }
 
 function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
+  const { mode, width } = useViewPrefs();
   return (
     <div className="ui-page">
-      <SettingRow id="set-appearance" label="Appearance" help="System follows Windows' light or dark setting.">
-        <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
+      <SettingRow id="set-appearance" label="Theme" help="System follows Windows. Changes apply in this browser." stack>
+        <Segmented peers value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
       </SettingRow>
-      <Footnote>Appearance and conversation settings are saved in this browser.</Footnote>
-      <SettingsGroup id="set-security" title="Security">
-        <BrowserSignOut />
-      </SettingsGroup>
+      <SettingRow id="set-activity" label="Conversation display" stack>
+        <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
+      </SettingRow>
+      <SettingRow id="set-width" label="Conversation width" stack help="Messages, code and the composer use up to 820 px by default or 1120 px in Wide.">
+        <Segmented peers value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
+      </SettingRow>
     </div>
   );
 }
 
-/** Ends every paired browser's workbench session. The desktop app, agents and approval hooks keep working. */
-function BrowserSignOut() {
+// Browser sessions are independent of the messaging read. Keep this row available even if that read fails.
+function AccessOverview({ openIntegrations }: { openIntegrations: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
+  const close = () => {
+    if (!busy) setAsking(false);
+  };
+  async function signOut() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await messaging.post("sign-out-browsers", { confirmed: true });
+      setNotice({ tone: "info", text: "Browsers signed out." });
+    } catch (e) {
+      setNotice({ tone: "danger", text: (e as Error).message });
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  }
   return (
     <>
-      <SettingRow
-        id="set-browsers"
-        label="Signed-in browsers"
-        help="Each browser paired with this workbench will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks aren't affected."
-      >
-        <Confirm
-          label="Sign out browsers"
-          question="Sign out every paired browser?"
-          confirmLabel="Sign out"
-          onConfirm={async () => {
+      <SettingRow id="set-browsers" label="Browser access" help="End all paired browser sessions.">
+        <Button
+          onClick={() => {
             setNotice(null);
-            try {
-              await messaging.post("sign-out-browsers", { confirmed: true });
-              setNotice({ tone: "info", text: "Browsers signed out." });
-            } catch (e) {
-              setNotice({ tone: "danger", text: (e as Error).message });
-            }
+            setAsking(true);
           }}
-        />
+          aria-haspopup="dialog"
+        >
+          Sign out browsers
+        </Button>
       </SettingRow>
       {notice && <FieldMessage tone={notice.tone}>{notice.text}</FieldMessage>}
+      <Dialog
+        open={asking}
+        title="Sign out every paired browser?"
+        initialFocus={cancel}
+        stepEscape
+        onClose={close}
+        footer={
+          <Actions peers>
+            <Button ref={cancel} disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button variant="danger" busy={busy} onClick={signOut}>
+              Sign out
+            </Button>
+          </Actions>
+        }
+      >
+        Each browser will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks keep working.
+      </Dialog>
+      <NavRow label="Agent trust" summary="Review installation and startup permissions in Integrations" onOpen={openIntegrations} />
     </>
   );
 }
@@ -437,25 +527,6 @@ const WIDTHS: Array<[Width, string]> = [
   ["default", "Default"],
   ["wide", "Wide"],
 ];
-
-/** How conversations are shown (the same data in every mode), and how wide their column is. */
-function Conversations() {
-  const { mode, width } = useViewPrefs();
-  return (
-    <div className="ui-page">
-      <SettingRow id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
-        <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
-      </SettingRow>
-      <SettingRow
-        id="set-width"
-        label="Conversation width"
-        help={`The maximum width of messages, code blocks, activity, and the composer: ${width === "wide" ? "1120px, on a wide window" : "820px, for easy reading"}.`}
-      >
-        <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
-      </SettingRow>
-    </div>
-  );
-}
 
 const SHOW_WHEN: Array<[StripShowWhen, string]> = [
   ["background", "Workbench in the background"],
@@ -491,11 +562,11 @@ function Notifications() {
         <Switch checked={prefs.enabled} state onChange={(on) => setStripPrefs({ enabled: on })} labelledBy="set-strip" />
       </SettingRow>
       <fieldset className="ui-fieldset" disabled={!prefs.enabled}>
-        <SettingRow id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
-          <Segmented value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
+        <SettingRow stack id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
+          <Segmented peers value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
         </SettingRow>
         <SettingRow id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
-          <Segmented value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
+          <Segmented peers value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
         </SettingRow>
         <SettingRow
           id="set-strip-mode"
@@ -581,6 +652,7 @@ function ShortcutRow() {
   useEffect(() => {
     if (!recording) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("dialog")) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape" && !e.ctrlKey && !e.altKey) {
@@ -596,8 +668,18 @@ function ShortcutRow() {
       setHint(null);
       apply(got);
     };
+    const cancelForDialog = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.closest("dialog")) {
+        setRecording(false);
+        setHint(null);
+      }
+    };
+    window.addEventListener("focusin", cancelForDialog, true);
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("focusin", cancelForDialog, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [recording]);
 
   if (!bridge) {
@@ -719,7 +801,10 @@ function Agents({
         setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
-      if (strict && launcherShown.current < version) throw e;
+      if (launcherShown.current < version) {
+        setReleases((old) => old.map((r) => (r.weeklyAllowance ? { ...r, weeklyAllowance: undefined } : r)));
+        if (strict) throw e;
+      }
     }
   }, []);
   // Each read that succeeds is shown, even when another fails; any failure is reported, never "updated".
@@ -795,7 +880,9 @@ function Agents({
 
   const antigravity = (l: LauncherView) => (l.integration ?? l.id) === "antigravity-acp";
   const anti = releases.find((r) => r.provider.startsWith("Antigravity"));
-  const others = launchers.filter((l) => !grok(l) && !antigravity(l));
+  const isMuse = (l: LauncherView) => l.integration === "muse-acp";
+  const museList = releases.find((r) => r.startup?.integration === "muse-acp");
+  const others = launchers.filter((l) => !grok(l) && !antigravity(l) && !isMuse(l));
   const panes = [
     {
       id: "claude",
@@ -959,10 +1046,23 @@ function Agents({
     {
       id: "muse",
       title: "Muse",
-      content: <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />,
+      content: museList ? (
+        <NativeReleasePicker
+          agent="muse"
+          releases={museList}
+          launcher={launchers.find(isMuse)}
+          busy={selecting}
+          setBusy={setSelecting}
+          onChanged={loadLaunchers}
+        >
+          {launchers.filter(isMuse).map(launch)}
+        </NativeReleasePicker>
+      ) : (
+        <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />
+      ),
     },
     ...releases
-      .filter((r) => r !== anti && r !== grokRelease)
+      .filter((r) => r !== anti && r !== museList && r !== grokRelease)
       .map((r) => ({
         id: r.provider,
         title: r.provider,
@@ -1105,7 +1205,9 @@ function NativeReleasePicker({
         ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
         : canEnable
           ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
-          : "To start a fresh Team session, finish Team setup in Integration details.";
+          : agent === "grok"
+            ? "To start a fresh Team session, finish Team setup in Integration details."
+            : "Review a Team session, enable Provider Managed billing and confirm trust before turning this on.";
 
     startupSetting = (
       <Confirm
@@ -1141,8 +1243,8 @@ function NativeReleasePicker({
                 {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
               </bdi>
             )}{" "}
-            {chosen && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns.
-            Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
+            {chosen && agent === "grok" && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can
+            start billable turns. Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
           </>
         }
         onConfirm={() => setStartup(true)}
@@ -1152,12 +1254,16 @@ function NativeReleasePicker({
   const selectionKey = JSON.stringify([revision, selected, chosen?.id, enabled, startup?.target]);
   const disabled = busy || mismatch || !chosen || !ready(chosen) || !available;
   const open = launcher?.session?.state === "open";
-  const title = agent === "antigravity" ? "Antigravity" : provider;
+  const guided = agent === "antigravity" || agent === "muse";
+  const [editingSetup, editSetup] = useState<string>();
+  const settingUp = guided && !launcher && !enabled && !unknownStartup && (!available || editingSetup === revision);
+  const title = agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
   return (
     <AgentPage
       agent={agent}
       title={title}
       connected={open}
+      weeklyAllowance={releases.weeklyAllowance}
       warn={!!startup?.warning || unknownStartup || !!releases.error}
       status={
         (open
@@ -1171,49 +1277,78 @@ function NativeReleasePicker({
               : "Not connected") + (chosen ? " · " + chosen.tenant : "")
       }
       fields={
-        <ReleaseFields
-          key={JSON.stringify([revision, selected])}
-          agent={agent}
-          releases={releases}
-          choice={choice}
-          disabled={busy || unknownStartup || !!releases.error}
-          setBusy={setBusy}
-          change={setDraft}
-        />
-      }
-      footer={
         <>
-          <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
-          {selected !== null ? (
-            <Confirm
+          {agent === "muse" && (
+            <CardHelp>
+              Muse can read workspace files. File edits and shell commands are disabled, including in Team. Each Connector action still needs approval.
+            </CardHelp>
+          )}
+          {guided && !launcher && !enabled && !unknownStartup && (
+            <NativeSetup
+              active={settingUp}
+              activate={(active) => {
+                editSetup(active ? revision : undefined);
+                if (active) setDraft(undefined);
+              }}
               key={revision}
-              label="Remove selection"
-              danger
-              disabled={busy}
-              question={
-                enabled
-                  ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
-                  : "Stop this session and remove the selection? Your billing settings will stay unchanged."
-              }
-              onConfirm={() => apply(null)}
+              agent={agent}
+              revision={revision}
+              busy={busy}
+              setBusy={setBusy}
+              refresh={onChanged}
+              available={available}
             />
-          ) : (
-            <Actions>
-              <Button
-                disabled={busy || !draft}
-                onClick={() => {
-                  setDraft(undefined);
-                  setFailure("");
-                }}
-              >
-                Cancel
-              </Button>
-              <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
-                Save changes
-              </Button>
-            </Actions>
+          )}
+          {!settingUp && (
+            <ReleaseFields
+              key={JSON.stringify([revision, selected])}
+              agent={agent}
+              releases={releases}
+              choice={choice}
+              disabled={busy || unknownStartup || !!releases.error}
+              setBusy={setBusy}
+              change={setDraft}
+            />
           )}
         </>
+      }
+      footer={
+        settingUp ? (
+          <CardHelp>Setup won’t turn on startup, grant Team roles or change billing settings.</CardHelp>
+        ) : (
+          <>
+            <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
+            {selected !== null ? (
+              <Confirm
+                key={revision}
+                label="Remove selection"
+                danger
+                disabled={busy}
+                question={
+                  enabled
+                    ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
+                    : "Stop this session and remove the selection? Your billing settings will stay unchanged."
+                }
+                onConfirm={() => apply(null)}
+              />
+            ) : (
+              <Actions>
+                <Button
+                  disabled={busy || !draft}
+                  onClick={() => {
+                    setDraft(undefined);
+                    setFailure("");
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
+                  Save changes
+                </Button>
+              </Actions>
+            )}
+          </>
+        )
       }
       details={
         <>
@@ -1228,13 +1363,13 @@ function NativeReleasePicker({
               <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
             </>
           )}
-          {!available && (
+          {!available && !guided && (
             <CardHelp>
               Awaiting independent qualification. Verify the installation, model, sign-in and workspace together in{" "}
               <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
             </CardHelp>
           )}
-          {startup && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
+          {startup && !guided && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
           {children}
           {activeTeam && (
             <CardHelp>
@@ -1280,7 +1415,7 @@ function NativeReleasePicker({
             </bdi>
             {chosen.mode && (
               <Notice tone="warning">
-                {startup ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
+                {agent === "grok" ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
                 {chosen.mode === "team"
                   ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
                   : chosen.mode === "collaboration"
