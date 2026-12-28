@@ -88,3 +88,5 @@ The owner's order: #322 first, the prototype for decisions 9 and 10 beside it, e
 ## Ledger versions
 
 #322 adds schema 51. #319 adds 52 and #318 would take 53, if they land in that order. Whichever lands later takes the next free number. The three together were merged locally on 27 December 2026 and upgraded from 50, 51 and 52 to 53 with the same resulting ledger as a new one.
+
+One retained trial ledger of the billing work already says 51 with that work's tables and none of Team's. A version number says what a ledger has only along one line of development. #322 refuses such a ledger as it stands, untouched. Its tested upgrade belongs with #318's renumbering and is not built.

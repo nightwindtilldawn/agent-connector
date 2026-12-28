@@ -116,6 +116,7 @@ Each guard was changed by hand so that it no longer held, its test was run, and 
 | No end to keep (`src/team-autonomy.ts`) | never refuses | `test/team/autonomy.test.ts`, "a form opened before a withdrawal…" |
 | A linked project folder (`src/agents/native-start.ts`) | real folders only | `test/native-start.test.ts`, "whether Claude Code wrote a transcript…" |
 | A policy's end (`src/team-autonomy.ts`) | never expires | `test/team/autonomy.test.ts`, "what changed while the engine looked…" |
+| Another line's version 51 (`src/migrations.ts`) | never refused | `test/ledger-upgrade-51.test.ts`, "a ledger another line of development made…" |
 | `autonomyFor` (`src/team-autonomy.ts`) | hides nothing | `test/team-autonomy-view.test.ts`, "…a reader is named no session it isn't told of" |
 
 ### Ledger versions and the other open branches
@@ -127,7 +128,11 @@ On 27 December 2026 the three were merged on a local scratch branch that was nev
 - #319 onto this branch: four conflicts, all two-sided additions (`src/compose.ts`, `src/migrations.ts`, `src/server.ts`, `src/working-claims-tools.ts`). `workingStateTools` takes `development` after this branch's two readers.
 - #318 onto both: `src/migrations.ts` and `CHANGELOG.md`.
 - The combined tree: lint and both typechecks clean. Ledgers at 50, 51 and 52 upgrade to 53 and equal a new one. `npm test`: 5,340 tests, 5,337 passed. Two of the three failures are timing tests that passed when run again alone (`test/app-engine.test.ts`, `test/messaging.test.ts`; screenshots were being taken on the same machine during the run). The third was this branch's own: a link to the decision record under a number #319 already holds. The record is 0011 now.
-- A ledger that ran #318's branch at its own 51 can't be upgraded by the combined tree. Whether any ledger somebody keeps ever ran it is a question for its author, asked and not yet answered.
+- **One ledger somebody keeps already says 51 with other contents.** The author of #318 looked, read-only, at the supervised trial ledger of the billing work on 27 December 2026: version 51, that work's five objects, none of Team's tables. Renumbering alone doesn't handle it. The combined tree would run no Team migration on it and then fail to make the billing objects again at 53. This branch alone would have opened it with no migration and taken Team's tables to be there.
+- **What this branch does about it:** it refuses such a ledger as it stands. Migration 51 names a table only it makes (`makes`), and `supportedVersion` refuses a ledger that claims the version without it, before anything is read or written. `test/ledger-upgrade-51.test.ts` builds a ledger shaped like that one and checks it is refused and unchanged. Switching the guard off fails that test.
+- **What is still owed, outside this branch:** a tested upgrade for that one ledger, which belongs with #318's renumbering since #318 lands last and made the variant. Until then the trial ledger stays apart, as its author asks.
+
+Round 2's finding 12 was closed in round 3 on the premise that no kept ledger has version 51. That holds for this branch's own 51, which only disposable ledgers ever ran. It does not hold for the number.
 
 This was the author's own check. An independent verification of the integrated result is still owed before any of the three merges after another.
 
