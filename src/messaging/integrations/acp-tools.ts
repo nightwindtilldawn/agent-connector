@@ -304,7 +304,9 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   const detail = [
     kind === "delete" || kind === "move" ? files.map(visible).join("\n") : "",
     ...changes.map(shown),
-    visible(described(changes.length ? unshown(tool.rawInput, changes, key) : (tool.rawInput ?? tool.content))).trim(),
+    visible(
+      call ? JSON.stringify(tool.rawInput, null, 2) : described(changes.length ? unshown(tool.rawInput, changes, key) : (tool.rawInput ?? tool.content)),
+    ).trim(),
   ]
     .filter(Boolean)
     .join("\n\n");

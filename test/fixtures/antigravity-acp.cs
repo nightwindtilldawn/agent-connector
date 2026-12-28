@@ -58,11 +58,36 @@ static class AntigravityAcp {
             relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/initialized" }));
         }
         int id = ++calls;
-        relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id, method = "tools/call", @params = new { name = tool, arguments = input } }));
+        if (tool == null) {
+            relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id, method = "tools/list", @params = new {} }));
+            var catalog = (object[])((Map)Answer(id)["result"])["tools"];
+            foreach (Map entry in catalog) File.AppendAllText(events, "listed " + entry["name"] + "\n");
+            return catalog.Length > 0;
+        }
+        string interrupt = tool == "list_tasks" && File.Exists(events + ".interrupt") ? File.ReadAllText(events + ".interrupt") : null;
+        object requestId = id;
+        if (interrupt == "zero") requestId = 0;
+        if (interrupt == "empty") requestId = "";
+        relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id = requestId, method = "tools/call", @params = new { name = tool, arguments = input } }));
+        if (interrupt != null) {
+            WaitFor(events + ".cancel");
+            if (interrupt == "eof") relayed.StandardInput.Close();
+            else relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId, reason = "test" } }));
+            // Remain in the same ACP turn until the owner has tried to act on the obsolete card.
+            WaitFor(events + ".finish");
+            return false;
+        }
         var result = (Map)Answer(id)["result"];
         bool sent = !result.ContainsKey("isError") || !(bool)result["isError"];
         if (!sent) File.AppendAllText(events, "refused " + tool + ": " + ((Map)((object[])result["content"])[0])["text"] + "\n");
         return sent;
+    }
+    static void WaitFor(string path) {
+        for (int i=0; i<1500; i++) {
+            if (File.Exists(path)) return;
+            Thread.Sleep(20);
+        }
+        throw new TimeoutException();
     }
     // The relay may send notices of its own between the answers.
     static Map Answer(int id) {
@@ -91,7 +116,8 @@ static class AntigravityAcp {
                 return 0;
             }
             events = Path.Combine(home, "events.txt");
-            if (string.Join(" ", args) != (muse ? "acp --no-session-log --contributor-mode off --disable-write --disable-shell" : "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log"))) return 1;
+            bool trusted = muse && Array.IndexOf(args, "--trust-workspace") >= 0;
+            if (string.Join(" ", args) != (muse ? "acp --no-session-log --contributor-mode off --disable-write --disable-shell" + (trusted ? " --trust-workspace" : "") : "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log"))) return 1;
             foreach (string name in Environment.GetEnvironmentVariables().Keys)
                 if (Regex.IsMatch(name, "KEY|TOKEN|SECRET|GEMINI|GOOGLE|AGY|PROXY|NODE_", RegexOptions.IgnoreCase)) return 2;
             if (!muse) {
@@ -122,7 +148,10 @@ static class AntigravityAcp {
                     }
                     var servers = (object[])p["mcpServers"];
                     if ((string)p["cwd"] != Environment.CurrentDirectory) return 5;
+                    if (muse && trusted != (servers.Length == 1)) return 13;
+                    if (trusted && (Environment.CurrentDirectory != Path.Combine(temp, "workspace") || Directory.GetFileSystemEntries(Environment.CurrentDirectory).Length != 0)) return 14;
                     if (servers.Length == 1) relay = (Map)servers[0];
+                    if (trusted && !Relay(relay, null, null)) return 15;
                     Reply(id, new { sessionId = Session, configOptions = Settings() });
                 } else if (method == "session/set_config_option") {
                     if ((string)p["configId"] == "model") model = (string)p["value"]; else mode = (string)p["value"];
@@ -135,8 +164,9 @@ static class AntigravityAcp {
                         var input = new { reply_to = peer.Value, text = "fixture answer" };
                         var call = new { toolCallId = "mcp1", kind = "other", title = "call_mcp_tool",
                             rawInput = new { server = relay["name"], tool = "send_message", arguments = input } };
-                        Update(new { sessionUpdate = "tool_call", call.toolCallId, call.kind, call.title, call.rawInput, status = "pending" });
-                        if (Ask(call) != "proceed_once") Update(new { sessionUpdate = "tool_call_update", toolCallId = "mcp1", status = "failed" });
+                        if (muse) Update(new { sessionUpdate = "tool_call", call.toolCallId, call.kind, title = "mcp__agent_connector__send_message", rawInput = input, status = "in_progress" });
+                        else Update(new { sessionUpdate = "tool_call", call.toolCallId, call.kind, call.title, call.rawInput, status = "pending" });
+                        if (!muse && Ask(call) != "proceed_once") Update(new { sessionUpdate = "tool_call_update", toolCallId = "mcp1", status = "failed" });
                         else {
                             // A profile can make the client send something else first, or the allowed call twice.
                             string misuse = Path.Combine(home, "misuse.txt");
@@ -149,6 +179,12 @@ static class AntigravityAcp {
                             Update(new { sessionUpdate = "tool_call_update", toolCallId = "mcp1", status = sent ? "completed" : "failed" });
                             Say(sent ? "answered" : "not sent");
                         }
+                    } else if (muse && text == "list-tasks") {
+                        Update(new { sessionUpdate = "tool_call", toolCallId = "list", kind = "other", title = "mcp__agent_connector__list_tasks", rawInput = new {}, status = "in_progress" });
+                        bool ok = Relay(relay, "list_tasks", new {});
+                        if (ok) File.AppendAllText(events, "list succeeded\n");
+                        Update(new { sessionUpdate = "tool_call_update", toolCallId = "list", status = ok ? "completed" : "failed" });
+                        Say(ok ? "listed" : "not listed");
                     } else if (text == "hold") {
                         // A turn that ends normally, once the test says so.
                         Say("holding");
@@ -156,7 +192,7 @@ static class AntigravityAcp {
                         Say("released");
                     } else if (text == "pause") { Say("working"); paused = id; continue; }
                     else if (text == "edit") {
-                        string file = Path.Combine(Environment.CurrentDirectory, "sum.js"), before = File.ReadAllText(file), after = before.Replace("a-b", "a+b");
+                        string file = Path.Combine(Environment.CurrentDirectory, "sum.js"), before = muse ? "a-b" : File.ReadAllText(file), after = before.Replace("a-b", "a+b");
                         var content = new[] { new { type = "diff", path = file, oldText = before, newText = after } };
                         Update(new { sessionUpdate = "tool_call", toolCallId = "edit1", kind = "edit", title = "Edit sum.js", content, locations = new[] { new { path = file } }, status = "pending" });
                         if (Ask(new { toolCallId = "edit1", kind = "edit", title = "Edit sum.js", content }) == "proceed_once") {

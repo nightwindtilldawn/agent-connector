@@ -16,7 +16,7 @@ import { setupRoot } from "./setup-downloads.ts";
 // The installed ACP and account hosts use XDG_CONFIG_HOME/muse. The older
 // scripted MSP fixture has a separate .muse assumption.
 const museData = (home: string) => join(home, "muse");
-const protocol = "muse-acp/3";
+const protocol = "muse-acp/4";
 export const museAccountTag = (label: string) => fingerprint([protocol, "accountLogin", label]).slice(0, 32);
 export async function checkedMuseAccount(executable: string, build: string, home: string, signal: AbortSignal, check: () => void) {
   const job = stagedPipes({
@@ -42,13 +42,15 @@ export async function checkedMuseAccount(executable: string, build: string, home
 // promptUnmatched alone lets Muse write workspace files without asking.
 // These are host restrictions, fixed before any session (including discovery).
 const args = () => ["acp", "--no-session-log", "--contributor-mode", "off", "--disable-write", "--disable-shell"];
+// Muse starts session MCP only for a trusted cwd. Never opt the owner's project into that trust.
+const privatePeerArguments = () => [...args(), "--trust-workspace"];
 const provider = "muse",
   integration = "muse-acp",
   image = "muse.exe",
   name = "Muse Code";
 const subject = (r: NativeRelease) => {
   const { expires, ...binding } = acpRelease.parse(r);
-  return fingerprint([protocol, args(), binding]);
+  return fingerprint([protocol, args(), privatePeerArguments(), binding]);
 };
 function profile(r: NativeRelease, mode: NativeConversation = "owner") {
   if (mode === "coding" || !Object.hasOwn(scope, mode)) throw Error("Unsupported session type.");
@@ -78,9 +80,10 @@ function profile(r: NativeRelease, mode: NativeConversation = "owner") {
     disclosure:
       "Muse runs as your Windows user. Connector checks the browser account label before each prompt. It cannot verify plan coverage or detect changes during a turn. A turn can incur charges and retries. Contributor Mode is requested off. " +
       "Workspace writes and shell commands are disabled. " +
-      (mode === "team"
-        ? "Approved agents may start billable turns. Ordinary workspace reads need no card. Approve each Connector tool separately. Team roles require a separate assignment."
-        : scope[mode]),
+      (mode === "owner"
+        ? scope[mode]
+        : "Approved agents may start billable turns. Muse trusts a separate empty folder for Connector tools. The selected project identifies the session. Approve each Connector tool separately." +
+          (mode === "team" ? " Team roles require a separate assignment." : "")),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, provider, integration, "installed", true, mode) };
 }
@@ -98,12 +101,24 @@ export function plainMuse(home: string, workspace: string) {
   return (
     home === join(setupRoot("muse"), "home") &&
     !overlapping(home, workspace) &&
-    !["config.toml", "config.json", "settings.json", "hooks.json", "mcp.json", "rules", "permissions.json"].some((file) =>
-      existsSync(join(museData(home), file)),
-    ) &&
+    ![
+      "config.toml",
+      "config.json",
+      "settings.json",
+      "hooks.json",
+      "mcp.json",
+      "mcp_servers.json",
+      "mcp_servers",
+      "hooks",
+      "AGENTS.md",
+      "MUSE.md",
+      "rules",
+      "permissions.json",
+    ].some((file) => existsSync(join(museData(home), file))) &&
     bundledOnly(join(museData(home), "plugins"), "cache", "builtin") &&
     bundledOnly(join(museData(home), "skills"), "bundled", "built-in~unavailable") &&
-    !existsSync(join(home, ".muse", "settings.json")) &&
+    !["settings.json", "mcp.json", "mcp_servers.json", "rules", "skills", "hooks.json"].some((entry) => existsSync(join(home, ".muse", entry))) &&
+    ![".agents", "AGENTS.md", "MUSE.md"].some((entry) => existsSync(join(home, entry))) &&
     !existsSync(join(workspace, ".muse"))
   );
 }
@@ -161,11 +176,13 @@ export const museClient: AcpClient = {
   account: checkedMuseAccount,
   environment: museEnvironment,
   arguments: args,
+  privatePeerArguments,
   dialect: {
     agent: integration,
     name,
     askingMode: "promptUnmatched",
     readOnlyWorkspace: true,
+    approveAtRelay: true,
     relay: { name, launchEnv: "AGENT_CONNECTOR_MUSE_LAUNCH", evidence: "owned-muse-process-and-relay" },
   },
 };
