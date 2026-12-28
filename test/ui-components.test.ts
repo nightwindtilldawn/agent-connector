@@ -244,6 +244,10 @@ test("the local directory preserves every Settings entry and resolves existing n
   for (const [query, id] of Object.entries({
     General: "general",
     Notifications: "notifications",
+    "Display mode": "notifications",
+    "Show when": "notifications",
+    "Working sessions": "notifications",
+    "Dark mode": "general",
     " RAW   LOGS ": "conversations",
     "sign out": "browsers",
     "Claude hooks": "agents",

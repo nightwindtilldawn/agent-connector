@@ -1,4 +1,4 @@
-// Run on the same synthetic engine as the other Settings checks. An older --web build gives baseline captures.
+// Run on the same synthetic engine as the other Settings checks. Use --preferences-baseline with an older --web build.
 const assert = require("node:assert/strict");
 module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   const key = async (keyCode) => {
@@ -34,7 +34,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   };
   w.webContents.debugger.attach("1.3");
   await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-  let modern = false;
+  const modern = !process.env.UI_PREVIEW_BASELINE;
   for (const [width, height, zoom, theme] of [
     [1280, 860, 1, "light"],
     [640, 820, 1, "dark"],
@@ -50,7 +50,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     w.webContents.setZoomFactor(zoom);
     await click("[aria-label=Settings]");
     await active("general");
-    modern = await run("!!document.querySelector('.settings-browse')");
+    assert.equal(await run("!!document.querySelector('.settings-browse')"), modern, "Browse all must be present unless capturing an explicit baseline");
     console.log(prefix, await run("[innerWidth,innerHeight]"), modern);
     await snap(prefix + "-general");
     if (modern) {
@@ -73,7 +73,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     } else await click("#settings-tab-conversations");
     await active("conversations");
     await snap(prefix + "-conversations");
-    if (modern) await navigate("hotkey");
+    if (modern) await navigate("Display mode");
     else await click("#settings-tab-notifications");
     await active("notifications");
     await snap(prefix + "-notifications");

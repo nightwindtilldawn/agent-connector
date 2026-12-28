@@ -8,7 +8,7 @@ export const settingsRoutes = [
     group: "Preferences",
     title: "Appearance",
     summary: "Theme and Windows color scheme",
-    terms: "system light dark mode colors general display",
+    terms: "system light dark mode colors general",
   },
   {
     id: "conversations",
@@ -22,7 +22,7 @@ export const settingsRoutes = [
     group: "Preferences",
     title: "Waiting strip",
     summary: "Desktop notifications and keyboard shortcut",
-    terms: "hotkey position screen corner working finished turns plan limits",
+    terms: "hotkey show when position screen corner display mode working sessions finished turns plan limits adaptive compact counter expanded list",
   },
   { id: "browsers", group: "Management", title: "Browser access", summary: "Sign out paired browsers", terms: "security sign-out devices revoke" },
   {

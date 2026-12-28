@@ -355,6 +355,7 @@ Keep one entry per section in `web/src/settings-routes.ts`. The rail, compact ta
 Use public labels and aliases only. Searching never fetches account data. The selection, Back and Close must all respect
 the existing editor guards. Limits and retention have separate drafts. Capture and test the pilot after building the web app
 with `node experiments/ui-components/capture.mjs --preferences-only --out dist/preferences`.
+For comparison only, add `--preferences-baseline --web <older-build> --label before`.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
 only shrink. The test counts references per file, including in files that already use a class. It also counts
