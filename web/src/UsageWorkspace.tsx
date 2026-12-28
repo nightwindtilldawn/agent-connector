@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { NativeReleaseView } from "../../src/api-types.ts";
 import { AGENTS, api } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { Period, SourceReport, UsageCard, UsageContext } from "./AgentUsage.tsx";
 import { LimitsPanel, type usePlanLimits } from "./Limits.tsx";
 import { amount, aggregate, usageEdges } from "./agent-usage.ts";
-import { usageSources, isBuildRelease } from "./usage-sources.ts";
+import { usageSources, integrationForSource, isBuildRelease } from "./usage-sources.ts";
 import { describeRule, dollars } from "./billing-draft.ts";
 import { useUsage } from "./usageRead.ts";
 import { costText } from "./UsageAccount.tsx";
-import { Actions, Button, CardHelp, ChevronLeftIcon, IconButton, Notice, Segmented, Spinner } from "./ui/index.ts";
+import { SettingsLinks, Jump } from "./SettingsLinks.tsx";
+import { UsageChart, type Metric } from "./UsageChart.tsx";
+import { Button, CardHelp, Notice, Segmented, Spinner } from "./ui/index.ts";
 import "./usage-workspace.css";
 
-type Limits = ReturnType<typeof usePlanLimits>;
-type Props = { changes: EventTarget; limits: Limits; onBack: () => void; onBilling: () => void };
+export type Limits = ReturnType<typeof usePlanLimits>;
+type Props = {
+  changes: EventTarget;
+  limits: Limits;
+  source?: string;
+  open: (id?: string) => void;
+  view: (typeof views)[number][0];
+  select: (value: (typeof views)[number][0]) => void;
+  onBilling: () => void;
+};
 const views = [
   ["activity", "Activity"],
   ["allowance", "Allowances"],
@@ -127,6 +137,7 @@ function Activity({
   const { value: current, updatedAt, request, loading, failure } = useUsage(changes, read);
   const usage = current?.usage;
   const total = usage && aggregate(usage.models);
+  const [metric, pick] = useState<Metric>("tokens");
   const [refresh, tick] = useState(0);
   return (
     <UsageContext.Provider
@@ -188,6 +199,12 @@ function Activity({
                   <strong>{costText(usage.charges)}</strong>
                 </div>
               </div>
+              {total && (
+                <div className="usage-content">
+                  <h3>{days === 1 ? "Hourly" : "Daily"} tokens</h3>
+                  <UsageChart metric={metric} pick={pick} rows={usage.models} total={total} edges={current?.edges ?? []} hourly={days === 1} exact={false} />
+                </div>
+              )}
               <CardHelp>
                 {!total && "No token activity recorded in this period. "}Only reported activity is included. Other costs may appear on your bill.
               </CardHelp>
@@ -213,39 +230,33 @@ function Activity({
   );
 }
 
-export function UsageWorkspace({ changes, limits, onBack, onBilling }: Props) {
-  const [days, setDays] = useState(7);
-  const [view, select] = useState<(typeof views)[number][0]>("activity");
-  const [source, setSource] = useState<string>();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const page = useRef<HTMLElement>(null);
+export function UsageWorkspace({ changes, limits, onBilling, view, select, source, open }: Props) {
+  const { days, setDays } = useContext(SettingsLinks);
+  const page = useRef<HTMLDivElement>(null);
   const from = useRef<{ id: string; top: number } | null>(null);
   useEffect(() => {
-    if (!source && from.current) {
-      const { top, id } = from.current;
-      const trigger = Array.from(page.current?.querySelectorAll<HTMLButtonElement>(".agent-usage") ?? []).find((b) => b.dataset.usageSource === id);
-      from.current = null;
-      if (page.current) page.current.scrollTop = top;
-      if (trigger) {
-        trigger.focus({ preventScroll: true });
-        return;
+    const root = page.current,
+      panel = root?.closest<HTMLElement>(".settings-panel");
+    if (!root || !panel) return;
+    if (source) {
+      if (from.current) {
+        panel.scrollTop = 0;
+        panel.querySelector<HTMLElement>(".manage-back")?.focus({ preventScroll: true });
       }
+      return;
     }
-    heading.current?.focus();
-    if (page.current) page.current.scrollTop = 0;
+    if (!from.current) return;
+    const { top, id } = from.current;
+    const trigger = Array.from(root.querySelectorAll<HTMLButtonElement>(".agent-usage")).find((b) => b.dataset.usageSource === id);
+    if (!trigger) return;
+    from.current = null;
+    panel.scrollTop = top;
+    trigger.focus({ preventScroll: true });
+    trigger.scrollIntoView({ block: "nearest" });
   }, [source]);
   return (
-    <main className="usage-workspace" ref={page}>
+    <div className="usage-workspace" ref={page}>
       <div className="usage-shell">
-        <div className="usage-heading">
-          <IconButton label={source ? "Back to usage" : "Back"} icon={<ChevronLeftIcon />} onClick={() => (source ? setSource(undefined) : onBack())} />
-          <h1 tabIndex={-1} ref={heading}>
-            Usage
-          </h1>
-          <Actions>
-            <Button onClick={onBilling}>Billing settings</Button>
-          </Actions>
-        </div>
         {!source && <Segmented peers label="Usage view" value={view} options={views} onChange={select} />}
         <div className="usage-page agent-report">
           {view === "budget" ? (
@@ -254,23 +265,25 @@ export function UsageWorkspace({ changes, limits, onBack, onBilling }: Props) {
             <LimitsPanel {...limits} refresh={false} onRead={limits.reread} />
           ) : (
             <Activity
+              changes={changes}
               days={days}
               setDays={setDays}
               limits={limits}
-              changes={changes}
               source={source}
               open={(id) => {
-                if (page.current)
-                  from.current = {
-                    id,
-                    top: page.current.scrollTop,
-                  };
-                setSource(id);
+                from.current = { id, top: page.current?.closest(".settings-panel")?.scrollTop ?? 0 };
+                open(id);
               }}
             />
           )}
         </div>
+        <div className="ui-stack">
+          <Button data-return="usage-billing" onClick={onBilling}>
+            Billing settings
+          </Button>
+          {source && integrationForSource(source) && <Jump to="agents" mark="integrations" label="Integration settings" />}
+        </div>
       </div>
-    </main>
+    </div>
   );
 }

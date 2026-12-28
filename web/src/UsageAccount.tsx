@@ -98,7 +98,7 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
 }
 
 type Weekly = NativeReleaseView["weeklyAllowance"];
-function BuildAllowance({ reading }: { reading: Weekly }) {
+export function BuildAllowance({ reading }: { reading: Weekly }) {
   const [, refresh] = useState(0);
   useEffect(() => {
     if (!reading) return;

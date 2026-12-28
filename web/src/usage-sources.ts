@@ -18,3 +18,25 @@ export function usageSources(known: string[], usage: AgentUsage) {
   }
   return { ids: [...ids], usage, chargesBySource };
 }
+
+// A report uses the exact session source. A shared settings page may use a
+// different id. Grok CLI has no Build configuration or shared allowance.
+export function integrationForSource(source: string) {
+  switch (source) {
+    case "claude":
+    case "codex":
+    case "deepseek":
+    case "antigravity":
+      return source;
+    case "grok-acp":
+      return "grok";
+    case "antigravity-acp":
+      return "antigravity";
+    case "muse-acp":
+      return "muse";
+  }
+}
+
+export function sourceForIntegration(provider: string) {
+  return provider === "grok" ? "grok-acp" : provider === "muse" ? "muse-acp" : provider;
+}

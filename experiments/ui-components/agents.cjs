@@ -13,10 +13,13 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await sleep(85);
   };
   const page = async (agent) => {
-    await click("document.querySelector('.agent-nav [data-agent=" + agent + "]')");
+    if(await run("!!document.querySelector('.agent-select .ui-picker')?.offsetWidth")){
+      await click("document.querySelector('.agent-select .ui-picker')");
+      await click("document.querySelector('.agent-select [role=option][value="+agent+"]')");
+    } else await click("document.querySelector('.agent-nav [data-agent=" + agent + "]')");
     await wait(active + ".querySelector('[data-profile=" + agent + "]')");
   };
-  const button = (text) => "[..." + active + ".querySelectorAll('button')].find(b=>b.getClientRects().length&&b.textContent.includes('" + text + "'))";
+  const button = (text) => "[...(document.querySelector('.usage-page')??" + active + ").querySelectorAll('button')].find(b=>b.getClientRects().length&&b.textContent.includes('" + text + "'))";
   w.webContents.debugger.attach("1.3");
   await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   for (const theme of ["dark", "light"]) {
@@ -110,7 +113,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       await wait(button(after));
       if (after === "Last 30 days") {
         const tree = await w.webContents.debugger.sendCommand("Accessibility.getFullAXTree");
-        const name = tree.nodes.find((n) => n.role?.value === "button" && n.name?.value?.startsWith("API usage"))?.name?.value;
+        const name = tree.nodes.find((n) => n.role?.value === "button" && n.name?.value?.startsWith("View usage"))?.name?.value;
         if (!name?.includes("Tokens") || !name.includes("Requests") || !name.includes("Extra cost") || /Recorded tokens|unknown/.test(name))
           throw Error("No compact usage summary: " + name);
       }
@@ -154,44 +157,38 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await shot(theme + "-types");
     key("Escape");
     await wait("!document.querySelector('dialog[open]')");
-    const report=active+".querySelector('.usage-page')";
-    const card=active+".querySelector('.agent-usage')";
-    const back=active+".querySelector('[data-usage-back]')";
+    const report="document.querySelector('.usage-page')";
+    const card=active+"?.querySelector('[data-return^=usage-]')";
+    const back="document.querySelector('.manage-back')";
     const chart=report+".querySelector('[role=slider]')";
+    await run(card+".focus();void 0");
     await click(card);
     await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('300')", "Build totals and shared allowance are separate from CLI");
-    await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-build-usage");
-    const source=report+".querySelector('.usage-source')";
-    await run(source+".querySelector('[aria-checked=true]').focus()");
-    key("Right");
-    await wait(report+".innerText.includes('42% used at last reading') && "+report+".innerText.includes('Account refresh failed') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('$1.23')", "Cached CLI quota is marked stale");
-    await shot(theme+"-cli-usage");
-    // Advance only this synthetic renderer past the cache deadline.
+    // CLI is now a separate source, exercised independently in usage.cjs.
     await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
-    key("Left");
+    await click(button("Refresh"));
     await wait(report+".innerText.includes('No current shared reading') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used')");
     await shot(theme+"-build-expired");
     await run("Date.now=window.savedNow;delete window.savedNow;void 0");
-    await click("document.querySelector('[aria-label=\"Refresh agent status\"]')");
+    await click(button("Refresh"));
     await wait(report+".innerText.includes('25% used')");
-    await run(back+".focus()");
-    await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
+    await wait("!!"+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-usage");
     await click(button("By session type"));
     await wait(report+".innerText.includes('Unclassified')");
     await shot(theme + "-sessions");
     key("Escape");
-    await wait("!"+report+"&&document.activeElement==="+card);
+    await wait("!"+report+"&&!!"+card+"&&document.activeElement==="+card);
     await page("codex");
-    const picker=active+".querySelector('[name=usage-model]')";
-    await click(picker);
-    await click(active+".querySelector('[role=option][value=codex-preview]')");
+    const picker=report+".querySelector('[name=usage-model]')";
     await run(card+".focus()");
     key("Enter");
+    await click(picker);
+    await click(report+".querySelector('[role=option][value=codex-preview]')");
     await wait(report+"?.querySelector('[name=usage-model]')?.value==='codex-preview'");
     await shot(theme+"-filtered");
-    const refresh="document.querySelector('[aria-label=\"Refresh agent status\"]')";
+    const refresh=button("Refresh");
     failRead("/api/stats");
     await click(refresh);
     await wait(report+".innerText.includes('Refresh failed.')");
@@ -227,10 +224,10 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'");
       await shot(theme+"-filter-"+period.replaceAll(" ","-"));
     }
-    await click(back);
-    await wait("document.activeElement==="+card+"&&"+picker+".value==='codex-preview'");
     await click(picker);
-    await click(active+".querySelector('[role=option][value=\"\"]')");
+    await click(report+".querySelector('[role=option][value=\"\"]')");
+    await click(back);
+    await wait("!!"+card+"&&document.activeElement==="+card);
     await page("grok");
     await click(button("Save changes"));
     await shot(theme + "-review");
@@ -274,7 +271,8 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
         console.log("layout",label,JSON.stringify(layout));
         if (bad.length) failures.push([label, bad]);
         await shot(label);
-        const savedScroll=await run(active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop");
+        await run(card+".focus();void 0");
+        const savedScroll=await run("document.querySelector('.settings-panel').scrollTop");
         await click(card);
         await wait(report+"?.innerText.includes('Token usage')");
         const spill=await run("[..."+report+".querySelectorAll('.usage-content,.usage-chart,.usage-account,.usage-row,.usage-options,.usage-heading'),"+report+"].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>[e.className,e.clientWidth,e.scrollWidth])");
@@ -295,8 +293,8 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
           await shot(label+"-breakdown");
         }
         await click(back);
-        await wait("document.activeElement==="+card);
-        await wait("Math.abs("+active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop-"+savedScroll+")<=1");
+        await wait("!!"+card+"&&document.activeElement==="+card);
+        await wait("Math.abs(document.querySelector('.settings-panel').scrollTop-"+savedScroll+")<=1");
       }
     }
     w.setSize(1300, 900);

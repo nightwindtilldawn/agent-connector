@@ -1,26 +1,31 @@
+import { showsClient } from "./settings-clients.ts";
 import { createPortal } from "react-dom";
-import { useRef, createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, useId, type ReactNode, type RefObject } from "react";
 import type { RegistryView, AgentUsage, NativeReleaseView } from "../../src/api-types.ts";
 import { api, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AgentBanner } from "./AgentBanner.tsx";
-import { UsageContext, Period, UsageCard, UsageReport, UsageModel, usageModels } from "./AgentUsage.tsx";
+import { SettingsLinks, Jump } from "./SettingsLinks.tsx";
+import { UsageSummary } from "./UsageSummary.tsx";
+import { UsageContext } from "./AgentUsage.tsx";
+import { sourceForIntegration } from "./usage-sources.ts";
 import { usageEdges } from "./agent-usage.ts";
-import { Actions, ChevronLeftIcon, Button, Dialog, Disclosure, IconButton, InfoIcon, StatusDot, CardHelp } from "./ui/index.ts";
+import { Actions, Picker, Button, Dialog, Disclosure, IconButton, InfoIcon, StatusDot, CardHelp, SettingsGroup, SettingRow } from "./ui/index.ts";
 import "./agent-workspace.css";
 
 const AccountContext = createContext<RegistryView | undefined>(undefined);
 const Pending = createContext(new Set<string>());
 export function useAgentDraft(agent: string, dirty: boolean) {
   const pending = useContext(Pending);
+  const key = agent + useId();
   useLayoutEffect(() => {
-    if (dirty) pending.add(agent);
+    if (dirty) pending.add(key);
     return () => {
-      pending.delete(agent);
+      pending.delete(key);
     };
-  }, [pending, agent, dirty]);
+  }, [pending, key, dirty]);
 }
 
 export function AgentWorkspace({
@@ -34,10 +39,9 @@ export function AgentWorkspace({
   panes: { id: string; title: string; content: ReactNode }[];
   children?: ReactNode;
 }) {
-  const [active, select] = useState("claude");
-  const current = panes.some((p) => p.id === active) ? active : panes[0].id;
-  const [days, setDays] = useState(7);
-  const [report, showReport] = useState<string>();
+  const { provider: active, select, days, setDays } = useContext(SettingsLinks);
+  const current = active;
+  const missing = !panes.some((p) => p.id === active);
   const [quotaFailed, failQuota] = useState(false);
   const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean; days?: number; loading?: boolean }>({ edges: [] });
   const [registry, setRegistry] = useState<RegistryView>(),
@@ -103,14 +107,24 @@ export function AgentWorkspace({
             setDays,
             quotas,
             quotaFailed,
-            report,
-            showReport,
             refreshing: refreshing || !!reading.loading,
           }}
         >
-          <div className="agent-workspace">
-            <nav aria-label="Integrations" className="agent-nav">
-              <strong>Integrations</strong>
+          <div
+            aria-busy={refreshing || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
+            className={"agent-workspace" + (panes.length > 6 ? " agent-many" : "")}
+          >
+            <div className="agent-select">
+              {!missing && <AgentLogo agent={current} size={23} />}
+              <Picker
+                label="Provider"
+                name="integrations"
+                value={current}
+                onChange={select}
+                options={(missing ? [{ id: current, title: "Unavailable" }, ...panes] : panes).map((p) => ({ id: p.id, label: p.title }))}
+              />
+            </div>
+            <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
               {panes.map(({ id, title }) => (
                 <Button
                   variant="quiet"
@@ -127,7 +141,6 @@ export function AgentWorkspace({
                     e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
                   }}
                   onClick={(e) => {
-                    showReport(undefined);
                     select(id);
                     e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
                   }}
@@ -138,6 +151,7 @@ export function AgentWorkspace({
               ))}
             </nav>
             <div className="agent-panes">
+              {missing && !refreshing && <CardHelp>This integration is unavailable. Choose another provider above to see its settings.</CardHelp>}
               {children}
               {panes.map((p) => (
                 <div className="agent-pane" key={p.id} hidden={current !== p.id}>
@@ -204,8 +218,9 @@ export function AgentPage({
   status,
   connected,
   warn,
-  weeklyAllowance,
   fields,
+  usageCard,
+  weeklyAllowance,
   children,
   details,
   footer,
@@ -215,8 +230,10 @@ export function AgentPage({
   status: string;
   connected?: boolean;
   warn?: boolean;
-  weeklyAllowance?: NativeReleaseView["weeklyAllowance"];
   fields?: ReactNode;
+  /** For routes that account through a dedicated ledger, separate from imported session usage. */
+  usageCard?: ReactNode;
+  weeklyAllowance?: NativeReleaseView["weeklyAllowance"];
   children?: ReactNode;
   details: ReactNode;
   footer?: ReactNode;
@@ -228,135 +245,76 @@ export function AgentPage({
     agent !== "grok" && accounts.length === 1 && !accounts[0].readError
       ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved")?.value
       : undefined;
-  const installations = registry?.clients?.installations.filter((i) => i.harness === agent || i.harness === agent + "-native") ?? [];
+  const installations = registry?.clients?.installations.filter((i) => showsClient(agent, i.harness)) ?? [];
   const profile = profileFor(agent);
-  const { usage, report, showReport, failed } = useContext(UsageContext);
-  const [filter, setFilter] = useState("");
-  const source = agent === "grok" ? "grok-acp" : agent;
-  const observed = usageModels(usage, source, filter);
-  // The controls stay mounted behind the report. Short windows scroll the
-  // entire profile, so remember the position before hiding either surface.
-  const opened = report === agent;
-  const back = useRef<HTMLButtonElement>(null);
-  const card = useRef<HTMLButtonElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const previous = useRef(0);
-  const returning = useRef(false);
-  useLayoutEffect(() => {
-    const inner = scroll.current;
-    if (!inner) return;
-    const outer = inner.parentElement!;
-    if (opened) {
-      outer.scrollTop = 0;
-      back.current?.focus({ preventScroll: true });
-    } else if (returning.current) {
-      returning.current = false;
-      inner.scrollTop = previous.current;
-      outer.scrollTop = previous.current;
-      card.current?.focus({ preventScroll: true });
-    }
-  }, [opened]);
+
+  const { go } = useContext(SettingsLinks);
   return (
     <section aria-label={title} className="agent-profile" data-profile={agent}>
-      {opened && (
-        <div className="agent-scroll usage-page">
-          <div className="agent-hero">
-            <AgentBanner />
-            <div className="agent-mark">
-              <AgentLogo agent={agent} size={34} />
-            </div>
-            <div>
-              <h3>{agent === "grok" ? "Grok" : title} usage</h3>
-              <Button
-                ref={back}
-                variant="quiet"
-                data-usage-back=""
-                onClick={() => {
-                  returning.current = true;
-                  showReport(undefined);
-                }}
-              >
-                <ChevronLeftIcon /> Agent settings
-              </Button>
-            </div>
-          </div>
-          <UsageReport agent={source} weeklyAllowance={weeklyAllowance} filter={filter} setFilter={setFilter} />
+      <div className="agent-hero">
+        <AgentBanner agent={agent} />
+        <div className="agent-mark" aria-hidden="true">
+          <AgentLogo agent={agent} size={42} />
         </div>
-      )}
-      <div className="agent-scroll" ref={scroll} hidden={opened}>
-        <div className="agent-hero">
-          <AgentBanner />
-          <div className="agent-mark">
-            <span aria-hidden="true">
-              <AgentLogo agent={agent} size={34} />
-            </span>
-          </div>
-          <div>
-            <h3>{title}</h3>
-            <span>
-              <StatusDot tone={warn ? "warning" : connected ? "success" : "neutral"} />
-              {status}
-              {plan && " · " + plan}
-            </span>
-          </div>
-        </div>
-        <div className="agent-body">
-          <div className="agent-session-actions" ref={setSessionSlot} />
-          {fields ?? (
-            <>
-              <div className="agent-heading">
-                Usage and sessions
-                <Period />
-              </div>
-              <div className="agent-fields">
-                <div>
-                  <strong>Model usage</strong>
-                  {observed.length ? (
-                    <UsageModel models={observed} filter={filter} setFilter={setFilter} />
-                  ) : (
-                    <div className="agent-read">{failed || profile.unavailable ? "Unavailable" : usage ? "No recorded models" : "Reading…"}</div>
-                  )}
-                </div>
-                <div>
-                  <strong>
-                    Session type <SessionInfo />
-                  </strong>
-                  <div className="agent-read">{profile.sessions}</div>
-                </div>
-              </div>
-              <CardHelp>{profile.hint}</CardHelp>
-            </>
-          )}
-          <UsageCard
-            agent={source}
-            filter={filter}
-            trigger={card}
-            onOpen={() => {
-              const inner = scroll.current!;
-              previous.current = inner.scrollTop + inner.parentElement!.scrollTop;
-              showReport(agent);
-            }}
-          />
-          {children}
-          <Disclosure className="agent-details" summary="Integration details" chevron="end">
-            {accounts.map((a) => (
-              <CardHelp key={a.label ?? a.agent}>
-                {agent === "grok" && "Grok CLI · "}
-                {a.label ?? "Account"} · {a.readError ?? a.facts.find((f) => f.field === "plan")?.status ?? "Plan unknown"}
-              </CardHelp>
-            ))}
-            {installations.map((i) => (
-              <CardHelp key={i.slot}>
-                {i.displayHarness ?? i.harness} · {i.version} · {i.state}
-              </CardHelp>
-            ))}
-            <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
-          </Disclosure>
+        <div>
+          <h3>{title}</h3>
+          <span>
+            <StatusDot tone={warn ? "warning" : connected ? "success" : "neutral"} />
+            {status}
+            {plan && " · " + plan}
+          </span>
         </div>
       </div>
-      <footer hidden={opened} className="agent-footer">
-        {footer ?? <CardHelp>Manage this integration in its client.</CardHelp>}
-      </footer>
+      <div className="agent-body management-grid">
+        <div className="manage-stack">
+          <SettingsGroup id={agent + "-configuration"} title="Configuration">
+            <div className="agent-session-actions" ref={setSessionSlot} />
+            {fields ?? (
+              <>
+                <SettingRow
+                  id={agent + "-model"}
+                  label="Model"
+                  help={profile.unavailable ? "No approved launcher" : agent === "claude" || agent === "codex" ? "For new sessions" : "Managed by the client"}
+                >
+                  <span>{profile.unavailable ? "Unavailable" : agent === "claude" || agent === "codex" ? "Choose in New session" : "Client default"}</span>
+                </SettingRow>
+                <SettingRow
+                  id={agent + "-sessions"}
+                  label={
+                    <span className="ui-topic">
+                      Session type <SessionInfo />
+                    </span>
+                  }
+                >
+                  {profile.sessions}
+                </SettingRow>
+              </>
+            )}
+            {children}
+            <Disclosure className="agent-details" summary="Integration details" chevron="end">
+              {accounts.map((a) => (
+                <CardHelp key={a.label ?? a.agent}>
+                  {a.label ?? "Account"} · {a.readError ?? a.facts.find((f) => f.field === "plan")?.status ?? "Plan unknown"}
+                </CardHelp>
+              ))}
+              {installations.map((i) => (
+                <CardHelp key={i.slot}>
+                  {i.displayHarness ?? i.harness} · {i.version} · {i.state}
+                </CardHelp>
+              ))}
+              <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
+            </Disclosure>
+          </SettingsGroup>
+          {footer && <footer className="agent-footer">{footer}</footer>}
+        </div>
+        <div className="manage-stack">
+          {usageCard ?? <UsageSummary agent={sourceForIntegration(agent)} weeklyAllowance={weeklyAllowance} onOpen={() => go("usage", agent)} />}
+          <SettingsGroup id={agent + "-related"} title="Related">
+            <Jump to="messaging" mark="access" label="Access rules" agent={agent} />
+            <Jump to="capabilities" mark="diagnostics" label="Diagnostics" agent={agent} detail={warn ? "Check setup" : undefined} />
+          </SettingsGroup>
+        </div>
+      </div>
     </section>
   );
 }

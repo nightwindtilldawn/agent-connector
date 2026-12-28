@@ -20,7 +20,7 @@ export const UsageContext = createContext<{
   quotaFailed?: boolean;
   refreshing?: boolean;
   report?: string;
-  showReport: (agent?: string) => void;
+  showReport?: (agent?: string) => void;
 }>({ days: 7, setDays: () => {}, edges: [], showReport: () => {} });
 
 const ranges = [
@@ -46,7 +46,7 @@ export function Period() {
     </Menu>
   );
 }
-function Trend({ rows }: { rows: ModelUsage[] }) {
+export function Trend({ rows }: { rows: ModelUsage[] }) {
   const { edges } = useContext(UsageContext),
     id = useId();
   if (!rows.length) return null;

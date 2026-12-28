@@ -282,7 +282,18 @@ export const messaging = {
   post: <T>(route: string, body: unknown = {}) => post<T>("/api/v1/messaging/" + route, body),
 };
 
+const CLAUDE_AGENT = "/api/v1/workbench/claude-agent";
 export const api = {
+  async claudeAgent(signal: AbortSignal) {
+    try {
+      return await get<import("../../src/api-routes/workbench.ts").ClaudeView | { available: false }>(CLAUDE_AGENT, signal);
+    } catch (e) {
+      if (e instanceof ApiReadError && e.status === 404) return { available: false as const };
+      throw e;
+    }
+  },
+  changeClaudeAgent: (body: import("../../src/api-routes/workbench.ts").ClaudeAction, signal: AbortSignal) =>
+    post<import("../../src/api-routes/workbench.ts").ClaudeView>(CLAUDE_AGENT, body, signal),
   sessionMemory: (enrollment: string, action: SessionMemoryAction, signal?: AbortSignal) =>
     post<import("../../src/api-types.ts").SessionMemoryView>("/api/v1/knowledge/session-memory", { enrollment, ...action }, signal),
   billing: (signal?: AbortSignal) => get<import("../../src/billing-types.ts").BillingView>("/api/v1/billing", signal),

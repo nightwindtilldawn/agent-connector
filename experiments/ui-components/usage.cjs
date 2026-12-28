@@ -60,7 +60,8 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await wait(q(".settings-directory")+"?.textContent.includes('No matching settings')");
       keyboard("Escape");
       await wait("!"+search);
-      await click(q("#settings-tab-billing"));
+      await click(q("#settings-tab-messaging"));
+      await click(q("[data-return^=billing-]"));
       await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
       if(await run(q(".settings-panel")+".textContent.includes('Open Usage')"))throw Error("Detour during a suspended session draft");
       await click(q('[aria-label="Close settings"]'));
@@ -72,7 +73,11 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       console.log("Suspended named New session retained");
     }
     await click(q("[aria-label=Settings]"));
-    await click(q("#settings-tab-billing"));
+    if(label==="before")await click(q("#settings-tab-billing"));
+    else {
+      await click(q("#settings-tab-usage"));
+      await click(button("Billing settings",".usage-shell"));
+    }
     await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
     await check(id+"-billing");
     if(label==="before"){
@@ -97,12 +102,13 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await click(button("Grok Build",".usage-shell"));
     await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('300')");
     await check(id+"-build");
-    await click(q('[aria-label="Back to usage"]'));
+    await click(q('.manage-back'));
     await wait("document.activeElement?.textContent.includes('Grok Build')");
     await click(button("Grok CLI",".usage-shell"));
     await wait(text+"?.includes('42% used at last reading') && !"+text+".includes('$1.23')");
+    await wait("!"+button("Integration settings",".usage-shell"),"CLI never links to Build settings");
     await check(id+"-cli");
-    await click(q('[aria-label="Back to usage"]'));
+    await click(q('.manage-back'));
     await run(q('.usage-shell [aria-checked=true]')+".focus()");
     keyboard("Right");
     await wait(q(".usage-shell .limits-agent"));
@@ -111,8 +117,8 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait(q(".usage-budget"));
     await check(id+"-budget");
     await click(button("Billing settings",".usage-shell"));
-    await wait(q("#settings-tab-billing[aria-selected=true]"));
-    await click(q('[aria-label="Close settings"]'));
+    await wait(q(".modal.settings[data-section=billing]"));
+    await click(q(".manage-back"));
     await wait(q(".usage-budget"));
     await click(button("Activity",".usage-shell"));
     await wait(q(".usage-totals"));
@@ -124,9 +130,9 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         await check(id+"-"+mode);
       }
     }
-    await click(q('.usage-shell [aria-label=Back]'));
+    await click(q('.manage-back'));
     await wait("!"+usage);
-    await wait(q("#settings-tab-billing[aria-selected=true]"));
+    await wait(q(".modal.settings[data-section=billing]"));
     await click(q('[aria-label="Close settings"]'));
     if(theme==="light"&&width===1280){
       await click(q('[aria-label=Statistics]'));
@@ -135,7 +141,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await run(period+".selectedIndex=0;"+period+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await click(button('Usage','.stats-controls'));
       await wait(usage);
-      await click(q('.usage-shell [aria-label=Back]'));
+      await click(q('.manage-back'));
       await wait("!"+usage+" && "+period+"?.selectedIndex===0 && document.activeElement.textContent==='Usage'");
       console.log("Statistics range and focus retained");
     }

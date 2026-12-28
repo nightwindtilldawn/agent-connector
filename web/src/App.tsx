@@ -30,7 +30,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { PausedNotice } from "./PausedNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
-import { UsageWorkspace } from "./UsageWorkspace.tsx";
+import { ClaudePage } from "./ClaudeSession.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
 
@@ -56,6 +56,7 @@ function linkedKey() {
 /** The view the address names. Team is its own destination, beside the ones the workbench's own addresses name. */
 function linkedView() {
   const url = new URL(window.location.href);
+  if (url.searchParams.get("view") === "claude-agent" && !url.searchParams.get("session")) return "claude-agent";
   return url.searchParams.get("view") === "team" && !url.searchParams.get("session") ? "team" : viewAt(url);
 }
 
@@ -114,12 +115,12 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team" | "usage", fromSettings?: SettingsSection) => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team" | "usage" | "claude-agent") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     url.searchParams.set("view", next);
-    window.history.pushState(next === "usage" ? { usageBack: true, fromSettings, fromStats: linkedView() === "stats" } : null, "", url);
+    window.history.pushState(next === "usage" ? { usageBack: true, fromStats: linkedView() === "stats" } : null, "", url);
     setSelected(null);
     setDrawer(null);
     setView(next);
@@ -184,14 +185,17 @@ export function App() {
     setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
   const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
+  const [usageSection, setUsageSection] = useState<SettingsSection>("usage");
+  const [settingsProvider, scopeSettings] = useState<string>();
   const [settingsOverDraft, setSettingsOverDraft] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(
-    (section?: SettingsSection, suspended = false) => {
+    (section?: SettingsSection, suspended = false, provider?: string) => {
       if (settingsOpen) return;
       if (section) setSettingsSection(section);
+      scopeSettings(provider ?? (section === "capabilities" ? "all" : undefined));
       setSettingsOverDraft(suspended);
       setSettingsOpen(true);
     },
@@ -311,8 +315,11 @@ export function App() {
   // Keep the Statistics filters while exploring Usage. React suspends its reads
   // and focus observers for the entire detour.
   const visitingUsage = view === "usage";
+  useEffect(() => {
+    if (!visitingUsage) setUsageSection("usage");
+  }, [visitingUsage]);
   const keepStats = visitingUsage && window.history.state?.fromStats === true;
-  const inWorkspace = view === "home" || view === "workspace" || view === "team";
+  const inWorkspace = view === "home" || view === "workspace" || view === "team" || view === "claude-agent";
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);
@@ -422,22 +429,30 @@ export function App() {
         {announcement}
       </span>
       <SettingsDialog
-        onOpenUsage={
-          view === "usage" || settingsOverDraft
-            ? undefined
-            : () => {
-                closeSettings();
-                openView("usage", settingsSection);
-              }
-        }
+        limits={limits}
+        key={visitingUsage ? "report" : "settings"}
+        usageEntry={visitingUsage}
+        suspended={!visitingUsage && settingsOverDraft}
+        initialProvider={visitingUsage ? "all" : settingsProvider}
+        onClaude={() => {
+          closeSettings();
+          openView("claude-agent");
+        }}
         onOpenSession={(key) => {
           closeSettings();
           openSession(key);
         }}
-        open={settingsOpen}
-        onClose={closeSettings}
-        section={settingsSection}
-        onSection={setSettingsSection}
+        open={settingsOpen || visitingUsage}
+        onClose={
+          visitingUsage
+            ? () => {
+                if (window.history.state?.usageBack) window.history.back();
+                else openView("workspace");
+              }
+            : closeSettings
+        }
+        section={visitingUsage ? usageSection : settingsSection}
+        onSection={visitingUsage ? setUsageSection : setSettingsSection}
         theme={theme}
         setTheme={setTheme}
         hooks={hooks}
@@ -447,7 +462,9 @@ export function App() {
       <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
-      {inWorkspace ? (
+      {view === "claude-agent" ? (
+        <ClaudePage back={() => openView("workspace")} settingsOpen={settingsOpen} />
+      ) : inWorkspace ? (
         <Workbench
           onLanding={view === "home" ? land : undefined}
           changes={changes}
@@ -561,19 +578,6 @@ export function App() {
             </>
           )}
         </Activity>
-      )}
-      {visitingUsage && (
-        <UsageWorkspace
-          changes={changes}
-          limits={limits}
-          onBilling={() => openSettings("billing")}
-          onBack={() => {
-            const origin = window.history.state;
-            if (!origin?.usageBack) return openView("workspace");
-            window.history.back();
-            if (origin.fromSettings) openSettings(origin.fromSettings);
-          }}
-        />
       )}
     </div>
   );

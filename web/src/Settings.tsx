@@ -7,26 +7,20 @@
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-  type ReactNode,
-} from "react";
-import { isBuildRelease } from "./usage-sources.ts";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { SettingsDirectory } from "./SettingsDirectory.tsx";
-import { settingsRoutes, type SettingsSection } from "./settings-routes.ts";
+import type { SettingsSection } from "./settings-routes.ts";
 export type { SettingsSection } from "./settings-routes.ts";
 import "./settings-navigation.css";
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
+import { ClaudeSettings, useClaudeSession } from "./ClaudeSession.tsx";
+import { Mark, navigation, destination, SettingsLinks, ProviderChoice, Jump, providerTitle } from "./SettingsLinks.tsx";
+import { UsageWorkspace, type Limits } from "./UsageWorkspace.tsx";
 import { NativeSetup } from "./NativeSetup.tsx";
+import { integrationForSource, sourceForIntegration, isBuildRelease } from "./usage-sources.ts";
+import { ApiSetupLink } from "./ApiSetupLink.tsx";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
@@ -61,6 +55,7 @@ import {
   Footnote,
   IconButton,
   NavRow,
+  SettingsGroup,
   Notice,
   NumberField,
   Segmented,
@@ -126,82 +121,21 @@ export interface Subpage {
 export type LeaveGuard = (proceed: () => void) => void;
 
 function focusCategory(list: HTMLDivElement | null) {
-  const selected = list?.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
-  selected?.focus({ preventScroll: true });
+  const button = list?.querySelector<HTMLButtonElement>("[aria-current=page]");
+  if (button?.offsetWidth) button.focus({ preventScroll: true });
+  else list?.closest(".settings")?.querySelector<HTMLButtonElement>(".settings-menu")?.focus();
 }
-
-/**
- * The selected category's background and accent bar: one element that slides to the selected tab. Its place
- * and size are read from the tab itself, so they follow the layout (fonts, scaling, the narrow row layout).
- * A change of section moves it with a CSS transition, which picks up from wherever it is when a newer change
- * comes; a change of layout (resizing, scaling) puts it in place at once. Nothing waits for it.
- */
-function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefObject<HTMLSpanElement | null>, open: boolean, section: string) {
-  const placed = useRef(false);
-  const [orientation, setOrientation] = useState<"horizontal" | "vertical">("vertical");
-  const place = useCallback(
-    (animate: boolean) => {
-      const bar = indicator.current;
-      const tabs = list.current;
-      const tab = tabs?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
-      if (!bar || !tab || !tabs?.clientWidth) return;
-      // Read the actual layout, including the narrow row, so assistive technology and arrows follow the same axis.
-      setOrientation(getComputedStyle(tabs).flexDirection === "row" ? "horizontal" : "vertical");
-      if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
-        tabs.scrollLeft = tab.offsetLeft - (tabs.clientWidth - tab.offsetWidth) / 2;
-      if (tab.offsetTop < tabs.scrollTop || tab.offsetTop + tab.offsetHeight > tabs.scrollTop + tabs.clientHeight)
-        tabs.scrollTop = tab.offsetTop - (tabs.clientHeight - tab.offsetHeight) / 2;
-      // offset* are layout positions within the list, untouched by transforms (the dialog's, or the bar's own).
-      const style = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
-      if (!animate || !placed.current) {
-        bar.style.transition = "none";
-        bar.style.transform = style;
-        bar.style.width = `${tab.offsetWidth}px`;
-        bar.style.height = `${tab.offsetHeight}px`;
-        void bar.offsetWidth; // apply the jump before the transition comes back
-        bar.style.transition = "";
-        placed.current = true;
-        bar.dataset.ready = "";
-        return;
-      }
-      bar.style.transform = style;
-      bar.style.width = `${tab.offsetWidth}px`;
-      bar.style.height = `${tab.offsetHeight}px`;
-    },
-    [list, indicator],
-  );
-  useLayoutEffect(() => {
-    if (!open) {
-      placed.current = false;
-      return;
-    }
-    place(true);
-  }, [open, section, place]);
-  useEffect(() => {
-    if (!open || !list.current) return;
-    // The list resized (window, scaling, the narrow layout): jump. Only a tab resized (the selected one turns
-    // bold in the row layout): keep moving towards it.
-    const box = list.current;
-    let size = "";
-    const watch = new ResizeObserver(() => {
-      const now = `${box.clientWidth}x${box.clientHeight}`;
-      place(now === size);
-      size = now;
-    });
-    watch.observe(box);
-    for (const tab of box.querySelectorAll("[role=tab]")) watch.observe(tab);
-    return () => watch.disconnect();
-  }, [open, place, list]);
-  return orientation;
-}
-
 export function SettingsDialog({
-  onOpenUsage,
+  initialProvider,
+  limits,
+  suspended,
+  usageEntry,
   open,
   onClose,
   section,
   onSection,
   onOpenSession,
+  onClaude,
   changes,
   theme,
   setTheme,
@@ -210,9 +144,13 @@ export function SettingsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  initialProvider?: string;
+  limits: Limits;
+  suspended?: boolean;
+  usageEntry?: boolean;
   section: SettingsSection;
-  onOpenUsage?: () => void;
   onOpenSession: (key: string) => void;
+  onClaude: () => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
   theme: Theme;
@@ -224,8 +162,23 @@ export function SettingsDialog({
   const opener = useRef<Element | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const tabList = useRef<HTMLDivElement>(null);
-  const indicator = useRef<HTMLSpanElement>(null);
-  const orientation = useNavIndicator(tabList, indicator, open, section);
+  const [menu, openMenu] = useState(false);
+  const [provider, select] = useState(initialProvider ?? "claude");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: initialize once per opening, not on page navigation
+  useLayoutEffect(() => {
+    if (open) {
+      const report = section === "usage" && initialProvider !== "all" ? initialProvider : undefined;
+      select(section === "usage" ? ((report && integrationForSource(report)) ?? "all") : (initialProvider ?? (section === "capabilities" ? "all" : "claude")));
+      setSource(report);
+      setUsageView("activity");
+    }
+  }, [open, initialProvider]);
+  useLayoutEffect(() => {
+    if (open && (section === "agents" || section === "messaging")) select((id) => (id === "all" ? "claude" : id));
+  }, [open, section]);
+  const [days, setDays] = useState(7);
+  const [usageView, setUsageView] = useState<"activity" | "allowance" | "budget">("activity");
+  const [source, setSource] = useState<string>();
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
   // The header's slot for the page's own controls (SettingsHeaderActions, PageRefresh).
@@ -241,31 +194,60 @@ export function SettingsDialog({
     if (guard.current) guard.current(proceed);
     else proceed();
   }, []);
-  const openUsage = onOpenUsage ? () => leave(onOpenUsage) : undefined;
   const close = useCallback(() => leave(onClose), [leave, onClose]);
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
-  const [history, setHistory] = useState<{ id: SettingsSection; scroll: number }[]>([]);
-  const restore = useRef(0);
+  const [history, setHistory] = useState<
+    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string }[]
+  >([]);
   const last = history.at(-1);
+  const restore = useRef({ scroll: 0, focus: "" });
   const [landing, setLanding] = useState<string>();
-  const choose = (s: SettingsSection, back = false, target?: string) => {
-    if (s === section) {
-      if (target)
-        leave(() => {
-          sub?.back();
-          setLanding(target);
-        });
+  const [revision, revise] = useState(0);
+  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false) {
+    openMenu(false);
+    const next = agent ?? (direct && (to === "usage" || to === "capabilities") ? "all" : provider);
+    if (to === "usage" && suspended) return;
+    const selected = next === "all" && ["agents", "messaging"].includes(to) ? "claude" : next;
+    if (!sub && to === section && selected === provider && !target && !back && !(to === "usage" && source)) {
+      if (direct) setHistory([]);
       return;
     }
+    const here = panel.current;
+    const entry = {
+      id: section,
+      provider,
+      source,
+      usageView,
+      scroll: here?.scrollTop ?? 0,
+      focus: document.activeElement?.getAttribute("data-return") ?? "",
+    };
     leave(() => {
-      const scroll = panel.current?.scrollTop ?? 0;
-      restore.current = back && last?.id === s ? last.scroll : 0;
-      setHistory((stack) => (back ? stack.slice(0, -1) : [...stack.slice(-49), { id: section, scroll }]));
-      if (target) setLanding(target);
-      else focusTab.current = s;
-      onSection(s);
+      restore.current = back && last ? last : { scroll: 0, focus: "" };
+      setHistory((h) => (back ? h.slice(0, -1) : direct ? [] : [...h.slice(-39), entry]));
+      if (sub) {
+        sub.back();
+        setSub(null);
+      }
+      setLanding(target);
+      select(selected);
+      if (to === "usage") {
+        setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
+        setUsageView(back && last ? last.usageView : "activity");
+      }
+      if (to === section) revise((v) => v + 1);
+      onSection(to);
+      focusTab.current = to;
     });
+  }
+  const backAction = useRef<() => void>(close);
+  backAction.current = () => {
+    if (sub) sub.back();
+    else if (section === "usage" && source && (!last || last.id !== "agents")) {
+      setSource(undefined);
+      select("all");
+    } else if (last) choose(last.id, last.provider, false, undefined, true);
+    else close();
   };
   // A deferred navigation (after Discard or Save) can commit after the next frame. Follow the actual selection.
   useLayoutEffect(() => {
@@ -278,23 +260,62 @@ export function SettingsDialog({
   useEffect(() => {
     if (sub?.title) subHeading.current?.focus();
   }, [sub?.title]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
+  // A provider list or the originating control may arrive after the page mounts.
+  // Stop looking on navigation or the first indication of manual navigation.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: nested views also start a new visit
   useLayoutEffect(() => {
-    if (panel.current) panel.current.scrollTop = restore.current;
-    restore.current = 0;
-  }, [section, sub?.title]);
-  useLayoutEffect(() => {
-    if (!landing || sub) return;
-    const row = document.getElementById(landing)?.closest(".ui-row");
-    const control = row?.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row?.querySelector<HTMLElement>("button,input");
-    control?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: "nearest" });
-    setLanding(undefined);
-  }, [landing, sub]);
+    const root = panel.current;
+    if (!root) return;
+    const { scroll, focus } = restore.current;
+    restore.current = { scroll: 0, focus: "" };
+    const target = sub || landing?.startsWith("ms-open-") ? undefined : (landing ?? (section === "notifications" ? "main-notifications" : undefined));
+    if (landing) setLanding(undefined);
+    root.scrollTop = scroll;
+    if (!target && !focus && !scroll) return;
+    const stop = new AbortController();
+    const observer = new MutationObserver(attempt);
+    function cancel() {
+      stop.abort();
+      observer.disconnect();
+    }
+    function attempt() {
+      if (!root) return;
+      if (target) {
+        const item = document.getElementById(target);
+        if (!item || !root.contains(item)) return;
+        const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
+        const control = row.matches("button,summary,input")
+          ? row
+          : (row.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row.querySelector<HTMLElement>("button,input"));
+        cancel();
+        const details = row.closest("details");
+        if (details) details.open = true;
+        control?.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      const origin = Array.from(root.querySelectorAll<HTMLElement>("[data-return]")).find((el) => el.dataset.return === focus && el.offsetWidth);
+      if (focus && (!origin || origin.closest('[aria-busy="true"]'))) return;
+      root.scrollTop = scroll;
+      if (!origin && root.scrollTop + 1 < scroll) return;
+      cancel();
+      origin?.focus({ preventScroll: true });
+      if (origin) {
+        const rect = origin.getBoundingClientRect(),
+          bounds = root.getBoundingClientRect();
+        if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) origin.scrollIntoView({ block: "nearest" });
+      }
+    }
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open", "aria-busy"] });
+    for (const event of ["pointerdown", "keydown", "wheel"]) document.addEventListener(event, cancel, { capture: true, signal: stop.signal });
+    attempt();
+    return cancel;
+  }, [section, sub?.title, revision]);
 
   useEffect(() => {
     if (!open) {
       setHistory([]);
+      openMenu(false);
       return;
     }
     opener.current = document.activeElement;
@@ -302,14 +323,17 @@ export function SettingsDialog({
     const keys = (e: KeyboardEvent) => {
       // A native confirmation inside Settings owns its own Escape, Tab and focus return.
       if (dialog.current?.querySelector("dialog[open]")) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        dialog.current?.querySelector<HTMLButtonElement>(".settings-browse")?.click();
+        return;
+      }
       if (e.key === "Escape") {
         // The innermost layer takes Escape first: a tooltip showing (WCAG 1.4.13), or an inline confirmation, which
         // cancels itself and consumes the key. Only the next Escape closes Settings.
         if (tooltipOpen() || e.defaultPrevented) return;
         e.preventDefault();
-        const back = dialog.current?.querySelector<HTMLButtonElement>(".agent-pane:not([hidden]) [data-usage-back]");
-        if (back) back.click();
-        else close();
+        backAction.current();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
         const items = [
@@ -334,122 +358,180 @@ export function SettingsDialog({
       document.removeEventListener("keydown", keys);
       (opener.current as HTMLElement | null)?.focus?.();
     };
-  }, [open, close]);
+  }, [open]);
   if (!open) return null;
-  const navKeys = (e: ReactKeyboardEvent) => {
-    const horizontal = orientation === "horizontal";
-    const available = settingsRoutes.filter(({ id }) => tabList.current?.querySelector(`#settings-tab-${id}:enabled`));
-    const at = available.findIndex(({ id }) => id === section);
-    if (at < 0) return;
-    const to =
-      e.key === (horizontal ? "ArrowRight" : "ArrowDown")
-        ? (at + 1) % available.length
-        : e.key === (horizontal ? "ArrowLeft" : "ArrowUp")
-          ? (at + available.length - 1) % available.length
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? available.length - 1
-              : -1;
-    if (to < 0) return;
-    e.preventDefault();
-    choose(available[to].id);
-  };
-  const title = settingsRoutes.find((r) => r.id === section)?.title ?? "";
+
+  const current = section === "notifications" ? "general" : section === "billing" ? "usage" : section;
+  const nav = (mobile = false) => (
+    <nav aria-label="Main navigation" className="management-nav">
+      <Button
+        variant="quiet"
+        icon={<Mark name="work" />}
+        onClick={() => {
+          openMenu(false);
+          close();
+        }}
+      >
+        Workbench
+      </Button>
+      <span className="manage-label">Manage</span>
+      {navigation
+        .filter(([id]) => id !== "usage" || !suspended)
+        .map(([id, mark, name]) => (
+          <Button
+            key={id}
+            id={mobile ? undefined : "settings-tab-" + id}
+            variant="quiet"
+            icon={<Mark name={mark} />}
+            aria-current={current === id ? "page" : undefined}
+            onClick={() => choose(id, undefined, true)}
+          >
+            {name}
+          </Button>
+        ))}
+    </nav>
+  );
+  const dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   return (
-    <div className="modal-backdrop settings-frame" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal settings" data-section={section} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
-        <nav className="settings-nav" aria-label="Settings categories">
-          <div className="settings-top">
-            <div className="settings-origin">
-              {!sub && last && (
-                <IconButton
-                  label={`Back to ${settingsRoutes.find((r) => r.id === last.id)?.title}`}
-                  icon={<ChevronLeftIcon />}
-                  onClick={() => choose(last.id, true)}
-                />
-              )}
-              <h2 id="settings-title">Settings</h2>
+    <SettingsLinks.Provider value={{ provider, select, go: choose, days, setDays, suspended }}>
+      <div className="modal-backdrop settings-frame" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+        <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" data-section={section} ref={dialog}>
+          <header className="manage-header">
+            <div>
+              <IconButton className="settings-menu" label="Navigation" icon={<Mark name="menu" />} onClick={() => openMenu(true)} />
+              <Mark name="brand" />
+              <strong>Agent Connector</strong>
             </div>
-            <SettingsDirectory usage={openUsage} choose={(s, target) => choose(s, false, target)} />
-          </div>
-          <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
-            <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
-            {settingsRoutes.map(({ id: value, title: label, group }, index) => (
-              <Fragment key={value}>
-                {group !== settingsRoutes[index - 1]?.group && (
-                  <span aria-hidden="true" className="settings-group-label">
-                    {group}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  id={`settings-tab-${value}`}
-                  role="tab"
-                  aria-selected={section === value}
-                  aria-controls="settings-panel"
-                  tabIndex={section === value ? 0 : -1}
-                  className={section === value ? "on" : ""}
-                  onClick={() => choose(value)}
-                >
-                  {label}
-                </button>
-              </Fragment>
-            ))}
-          </div>
-        </nav>
-        <div className="settings-main">
-          <div className="settings-head">
-            {sub ? (
-              <div className="settings-crumbs">
-                <IconButton label={`Back to ${title}`} icon={<ChevronLeftIcon />} onClick={sub.back} />
-                <span className="settings-crumb-parent">{title}</span>
-                <span className="settings-crumb-sep" aria-hidden="true">
-                  /
-                </span>
-                <h3 ref={subHeading} tabIndex={-1} className="settings-sub-title">
-                  {sub.title}
-                </h3>
-              </div>
-            ) : (
-              <div className="settings-crumbs settings-back">
-                <h3>{title}</h3>
-              </div>
-            )}
-            <div className="settings-head-end">
-              <div className="settings-head-actions" ref={setHeaderSlot} />
+            <SettingsDirectory suspended={suspended} choose={(id, target, client) => choose(id, client, false, target)} />
+            <div>
+              <IconButton
+                className="settings-theme"
+                label={dark ? "Use light theme" : "Use dark theme"}
+                icon={<Mark name={dark ? "sun" : "moon"} />}
+                onClick={() => setTheme(dark ? "light" : "dark")}
+              />
               <IconButton label="Close settings" icon={<CloseIcon />} onClick={close} />
             </div>
+          </header>
+          <div
+            className="management-rail"
+            ref={tabList}
+            onKeyDown={(e) => {
+              const items = Array.from(e.currentTarget.querySelectorAll("button"));
+              const at = items.indexOf(e.target as HTMLButtonElement);
+              const to =
+                e.key === "Home"
+                  ? 0
+                  : e.key === "End"
+                    ? items.length - 1
+                    : e.key === "ArrowDown"
+                      ? (at + 1) % items.length
+                      : e.key === "ArrowUp"
+                        ? (at + items.length - 1) % items.length
+                        : -1;
+              if (to >= 0) {
+                e.preventDefault();
+                items[to]?.focus();
+              }
+            }}
+          >
+            {nav()}
           </div>
-          <SettingsHeaderSlot.Provider value={headerSlot}>
-            <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
-              {section === "general" && <General theme={theme} setTheme={setTheme} />}
-              {section === "notifications" && <Notifications />}
-              {section === "messaging" && (
-                <>
-                  {!sub && <AccessOverview openIntegrations={() => choose("agents")} />}
-                  <MessagingSettings onSubpage={setSub} />
-                </>
-              )}
-              {section === "billing" && (
-                <>
-                  {openUsage && <NavRow label="Open Usage" summary="Compare providers, allowances and budget consumption" onOpen={openUsage} />}
-                  <BillingSettings ref={guard} />
-                </>
-              )}
-              {section === "capabilities" && <RegistrySettings changes={changes} />}
-              {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-              {section === "agents" && (
-                <Agents guard={guard} changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={(key) => leave(() => onOpenSession(key))} />
-              )}
+          <Dialog open={menu} stepEscape title="Navigation" onClose={() => openMenu(false)}>
+            {nav(true)}
+          </Dialog>
+          <div className="settings-panel" id="settings-panel" ref={panel}>
+            <div className="management-page">
+              {sub || last || (section === "usage" && (usageEntry || source)) ? (
+                <Button variant="quiet" className="manage-back" icon={<ChevronLeftIcon />} onClick={() => backAction.current()}>
+                  {section === "usage" && source && last?.id !== "agents"
+                    ? "Back to usage"
+                    : sub || last
+                      ? "Back to " + destination(sub ? section : last!.id)
+                      : "Back"}
+                </Button>
+              ) : null}
+              <div className="manage-title">
+                <h2 id="settings-title" tabIndex={-1} ref={subHeading}>
+                  {sub?.title ?? destination(section)}
+                </h2>
+                <div className="manage-actions">
+                  {!sub && ["messaging", "capabilities"].includes(section) && <ProviderChoice all={section !== "messaging"} />}
+                  <div className="settings-head-actions" ref={setHeaderSlot} />
+                </div>
+              </div>
+              <SettingsHeaderSlot.Provider value={headerSlot}>
+                <div className="management-content" key={revision}>
+                  {(section === "general" || section === "notifications") && (
+                    <div className="manage-stack">
+                      <SettingsGroup id="main-general" title="General">
+                        <General theme={theme} setTheme={setTheme} />
+                      </SettingsGroup>
+                      <SettingsGroup id="main-notifications" title="Notifications">
+                        <Notifications />
+                      </SettingsGroup>
+                    </div>
+                  )}
+                  {section === "messaging" && (
+                    <>
+                      {!sub && (
+                        <div className="manage-stack">
+                          <SettingsGroup id="access-rules" title="Permissions">
+                            <Jump to="agents" label="Approval routing" agent={provider} detail={providerTitle(provider)} />
+                            <AccessOverview openIntegrations={() => choose("agents")} />
+                          </SettingsGroup>
+                          <SettingsGroup id="access-budget" title="API spending">
+                            <ApiSetupLink key={provider} agent={provider} />
+                            <Jump to="billing" mark="wallet" label="Spending limits and billing rules" />
+                            <Jump to="usage" mark="usage" label="Usage and charges" />
+                          </SettingsGroup>
+                          <h3>Agent messaging</h3>
+                        </div>
+                      )}
+                      <MessagingSettings onSubpage={setSub} initialTarget={landing} />
+                    </>
+                  )}
+                  {section === "usage" && (
+                    <UsageWorkspace
+                      changes={changes}
+                      limits={limits}
+                      view={usageView}
+                      select={setUsageView}
+                      source={source}
+                      open={(id) => {
+                        setSource(id);
+                        select((id && integrationForSource(id)) ?? "all");
+                      }}
+                      onBilling={() => choose("billing")}
+                    />
+                  )}
+                  {section === "billing" && (
+                    <div className="manage-stack">
+                      {!suspended && <Jump to="usage" agent="all" mark="usage" label="Open Usage" />}
+                      <BillingSettings ref={guard} />
+                    </div>
+                  )}
+                  {section === "capabilities" && <RegistrySettings changes={changes} />}
+                  {section === "knowledge" && <KnowledgeSettings changes={changes} />}
+                  {section === "agents" && (
+                    <Agents
+                      guard={guard}
+                      changes={changes}
+                      hooks={hooks}
+                      setHooks={setHooks}
+                      onOpenSession={(key) => leave(() => onOpenSession(key))}
+                      onClaude={() => leave(onClaude)}
+                    />
+                  )}
+                </div>
+              </SettingsHeaderSlot.Provider>
             </div>
-          </SettingsHeaderSlot.Provider>
+          </div>
         </div>
       </div>
-    </div>
+    </SettingsLinks.Provider>
   );
 }
-
 function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
   const { mode, width } = useViewPrefs();
   return (
@@ -647,15 +729,18 @@ function ShortcutRow() {
     };
   }, [bridge]);
 
-  const apply = async (accelerator: string | null) => {
-    if (!bridge) return;
-    setBusy(true);
-    try {
-      setStatus(await bridge.set(accelerator));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const apply = useCallback(
+    async (accelerator: string | null) => {
+      if (!bridge) return;
+      setBusy(true);
+      try {
+        setStatus(await bridge.set(accelerator));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [bridge],
+  );
 
   // While recording, the next full combination is the new shortcut; Escape cancels.
   useEffect(() => {
@@ -689,7 +774,7 @@ function ShortcutRow() {
       window.removeEventListener("focusin", cancelForDialog, true);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [recording]);
+  }, [recording, apply]);
 
   if (!bridge) {
     return (
@@ -779,18 +864,22 @@ function Agents({
   hooks,
   setHooks,
   onOpenSession,
+  onClaude,
 }: {
   guard: RefObject<LeaveGuard | null>;
   changes: EventTarget;
   hooks: Hooks | null;
   setHooks: (h: Hooks) => void;
   onOpenSession: (key: string) => void;
+  onClaude: () => void;
 }) {
+  const claudeSession = useClaudeSession();
+  const readClaude = claudeSession.read;
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
   const [releases, setReleases] = useState<NativeReleaseView[]>([]);
   const [selecting, setSelecting] = useState(false);
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState(true);
   const [problem, setProblem] = useState("");
   // Each read of the launched sessions is numbered. `launcherShown` is the newest one whose answer is on the page:
   // an older answer never replaces a newer one.
@@ -821,10 +910,10 @@ function Agents({
     setChecking(true);
     setProblem("");
     try {
-      const [h, i, l] = await Promise.allSettled([api.hooks(), api.integrations(), loadLaunchers(true)]);
+      const [h, i, l, c] = await Promise.allSettled([api.hooks(), api.integrations(), loadLaunchers(true), readClaude()]);
       if (h.status === "fulfilled") setHooks(h.value);
       if (i.status === "fulfilled") setIntegrations(i.value);
-      const failed = [h, i, l].find((r) => r.status === "rejected");
+      const failed = [h, i, l, c].find((r) => r.status === "rejected");
       if (failed) {
         setProblem(`Couldn't read every agent's state: ${(failed.reason as Error).message}`);
         return false;
@@ -833,7 +922,7 @@ function Agents({
     } finally {
       setChecking(false);
     }
-  }, [setHooks, loadLaunchers]);
+  }, [setHooks, loadLaunchers, readClaude]);
   // Entering the page reads every agent's state.
   useEffect(() => {
     void refresh();
@@ -918,12 +1007,21 @@ function Agents({
                 Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
               </p>
               {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
-              <ApiAgentCard />{" "}
+              {!claudeSession.view && <ApiAgentCard />}
             </>
           }
         />
       ),
     },
+    ...(claudeSession.view
+      ? [
+          {
+            id: "claude-agent",
+            title: "Claude Agent",
+            content: <ClaudeSettings session={claudeSession} view={claudeSession.view} onClaude={onClaude} />,
+          },
+        ]
+      : []),
     {
       id: "codex",
       title: "Codex",
@@ -1088,7 +1186,7 @@ function Agents({
       <PageRefresh
         label="Refresh agent status"
         busy={checking}
-        disabled={selecting}
+        disabled={selecting || claudeSession.busy}
         refresh={refresh}
         progress="Checking agents…"
         done="Agent status updated."
@@ -1501,6 +1599,10 @@ function LimitForm<T extends SessionLimits | SessionDuration>({
   fields: [keyof T & string, string, string][];
 }) {
   const [draft, setDraft] = useState(values);
+  useAgentDraft(
+    launcher.id,
+    fields.some(([key]) => draft[key] !== values[key]),
+  );
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   // A refresh with the same saved limits must preserve the owner's draft.
@@ -1863,7 +1965,7 @@ function LauncherCard({
             <FieldMessage tone="warning">The selected setup needs a new check. Refresh agent status or remove the selection.</FieldMessage>
           ) : (
             !native.billingReady && (
-              <CardHelp>Review this provider in Usage &amp; Billing. Provider Managed requires your explicit acceptance of possible charges.</CardHelp>
+              <CardHelp>Review this provider in Usage → Spending controls. Provider Managed requires your explicit acceptance of possible charges.</CardHelp>
             )
           )}
         </CardSection>
@@ -2082,7 +2184,8 @@ function AgentCard({
         </>
       }
       footer={
-        hook && (
+        hook &&
+        (pending || busy) && (
           <>
             <CardHelp>{pending ? "Unsaved changes" : "Approval settings"}</CardHelp>
             <Actions>
