@@ -60,7 +60,7 @@ test("a finished branch is integrated and its result read, and a refusal is answ
     reason: "Another session works on that branch.",
   });
   assert.equal((await call(ALPHA, { action: "integrate" })).code, "refused");
-  assert.equal((await call(ALPHA, { action: "complete", branch: "one", commit: at.replace(/^./, "0") })).code, "stale");
+  assert.equal((await call(ALPHA, { action: "complete", branch: "one", commit: at.replace(/^./, (digit) => (digit === "0" ? "1" : "0")) })).code, "stale");
   assert.equal((await call(ALPHA, { action: "complete", branch: "one" })).code, "invalid");
   assert.equal((await call(ALPHA, { action: "complete", branch: "one", commit: at })).branch.state, "complete");
   const { integration } = await call(ALPHA, { action: "integrate" });
