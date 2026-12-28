@@ -24,6 +24,8 @@ export interface NativeReleases {
   stopStarting?(): void;
   /** Routing a stop must never require a read of the catalog, startup table or profile. */
   revision(): string;
+  /** Desktop setup can change the catalog only with no live selection or saved start. */
+  setup?<T>(revision: string, job: () => Promise<T>, reviewing?: boolean): Promise<T>;
   view(): NativeReleaseView;
   change(raw: unknown): Promise<void>;
   active(): SessionLauncher | undefined;
@@ -63,20 +65,26 @@ export function nativeReleases(
     busy = false;
   let error: string | undefined;
   let active: (Prepared & Choice & { id: string; current(): boolean; revoke(): void }) | undefined;
-  try {
-    for (const entry of catalogAt(file, policy)) {
-      const release = Object.freeze(entry);
-      catalog.push(policy.id(release));
-      for (const mode of modes) {
-        const id = selectionFor(policy, release, mode);
-        if (choices.has(id)) throw Error();
-        choices.set(id, { release, mode });
-      }
-    }
-  } catch {
+  function loadCatalog() {
+    catalog.length = 0;
     choices.clear();
-    error = "The native release list is invalid. Review the qualification records and restart the engine.";
+    error = undefined;
+    try {
+      for (const entry of catalogAt(file, policy)) {
+        const release = Object.freeze(entry);
+        catalog.push(policy.id(release));
+        for (const mode of modes) {
+          const id = selectionFor(policy, release, mode);
+          if (choices.has(id)) throw Error();
+          choices.set(id, { release, mode });
+        }
+      }
+    } catch {
+      choices.clear();
+      error = "The native release list is invalid. Review the qualification records and restart the engine.";
+    }
   }
+  loadCatalog();
   const snapshot = () => {
     try {
       return catalogAt(file, policy).map(policy.id).join(",") === catalog.join(",");
@@ -152,6 +160,23 @@ export function nativeReleases(
       },
     }),
     revision: () => revision,
+    async setup(expected, job, reviewing = false) {
+      if (expected !== revision || active || stored() || stopping || checkingModels || busy || error || !snapshot())
+        throw Error("Remove selection before setup.");
+      busy = true;
+      let completed = false;
+      try {
+        const result = await job();
+        completed = true;
+        return result;
+      } finally {
+        if ((completed && reviewing) || !snapshot()) {
+          loadCatalog();
+          revision = randomUUID();
+        }
+        busy = false;
+      }
+    },
     legacy: policy === grokPolicy,
     ...(team && {
       forgetStartup,

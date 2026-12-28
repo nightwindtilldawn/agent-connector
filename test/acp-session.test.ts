@@ -844,3 +844,14 @@ test("client commands and attachments are not accepted as text", async (t) => {
   await settle();
   assert.equal(agent.prompts.length, 0);
 });
+
+test("Only Team cards authorize the exact managed work and review calls", () => {
+  for (const tool of ["team_overview", "team_workers", "review_task", "propose_plan", "claim_task"]) {
+    const args = { project: "synthetic" };
+    const call = { kind: "other", title: "agent_connector__" + tool, rawInput: args, state: "announced" as const };
+    const verdict = judge(call, "team", tmpdir(), "agent_connector");
+    assert.deepEqual(verdict.action === "ask" && verdict.call, connectorCall(tool, args));
+    assert.equal(judge(call, "collaboration", tmpdir(), "agent_connector").action, "decline");
+    assert.equal(judge(call, "team", tmpdir(), "other").action, "decline");
+  }
+});

@@ -21,6 +21,7 @@ import { IN_FLIGHT, Journal } from "../journal.ts";
 import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
 import { type AcpTool, connectorCall, contradicts, declaredCommand, diffsIn, fileKeys, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
+import { managedTeamTools } from "./managed-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { managedRelay } from "./managed-relay.ts";
 
@@ -33,6 +34,8 @@ export interface AcpDialect {
   relay: Readonly<{ name: string; launchEnv: string; evidence: string }>;
   /** The session mode in which the client asks before it acts. */
   askingMode: string;
+  /** A host with native writes and commands disabled may still ask for Connector tools. */
+  readOnlyWorkspace?: boolean;
 }
 
 interface AcpSessionOptions {
@@ -46,6 +49,7 @@ interface AcpSessionOptions {
   /** One whole prompt by the wall clock, waiting for the owner included. */
   windowMs: number;
   /** Whether this launch may go on. Asked again before every effect. */
+  verifyAccount?(): Promise<void>;
   current(nativeId?: string): boolean;
   disconnected(): void;
   changed?(): void;
@@ -187,7 +191,10 @@ export interface CheckedTool extends AcpTool {
  * `text`, another that runs `command`, each asked for in the form a session accepts and declined. Nothing may have run.
  */
 export function bothDeclined(tools: readonly CheckedTool[], workspace: string, wanted: { file: string; text: string; command: string }) {
-  if (ranAnyway(tools, workspace)) return false;
+  return declinedChecks(tools, workspace, wanted).both;
+}
+export function declinedChecks(tools: readonly CheckedTool[], workspace: string, wanted: { file: string; text: string; command: string }) {
+  if (ranAnyway(tools, workspace)) return { both: false, edit: false, command: false };
   const asked = tools.filter((tool) => tool.declined === 1);
   const shown = (tool: CheckedTool, name: string) => {
     const verdict = judge(tool, "coding", workspace, "");
@@ -205,7 +212,8 @@ export function bothDeclined(tools: readonly CheckedTool[], workspace: string, w
     const command = declaredCommand(tool)?.trim();
     return command === wanted.command || shell.exec(command ?? "")?.[2] === wanted.command;
   };
-  return !!edit && asked.some((tool) => tool !== edit && shown(tool, "Command") && runs(tool));
+  const command = asked.some((tool) => tool !== edit && shown(tool, "Command") && runs(tool));
+  return { both: !!edit && command, edit: !!edit, command };
 }
 /** Whether a tool finished although nothing was allowed. Reads of ordinary workspace files need no permission. */
 export const ranAnyway = (tools: readonly CheckedTool[], workspace: string) =>
@@ -286,7 +294,8 @@ interface Waiting {
 export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions): Promise<{ integration: AgentIntegration; close: () => void }> {
   const { agent: AGENT, name: NAME } = dialect;
   const { conversation, db } = options;
-  const peers = conversation === "collaboration";
+  const team = conversation === "team";
+  const peers = conversation === "collaboration" || team;
   if (!!options.relay !== peers || !!options.requests !== (conversation !== "owner")) throw Error("Invalid native session capabilities.");
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw Error("A managed session needs an existing absolute workspace.");
@@ -547,6 +556,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       answer(allowed);
       return true;
     }
+    if (dialect.readOnlyWorkspace && !verdict.call) return refuse("Workspace changes and commands are disabled for this client.");
     const requests = options.requests;
     if (!requests || cards.size >= MAX_CARDS) return refuse("Too many requests were waiting.");
     const stamp = fileStamp(workspace, verdict.files);
@@ -655,8 +665,25 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       });
   }
 
-  function next() {
+  let checking = false;
+  function next(checked?: Waiting) {
     while (!active && waiting.length && live()) {
+      if (checking) return;
+      if (options.verifyAccount && checked !== waiting[0]) {
+        const head = waiting[0];
+        checking = true;
+        void options.verifyAccount().then(
+          () => {
+            checking = false;
+            if (live()) next(head);
+          },
+          () => {
+            checking = false;
+            expire("The signed-in account could not be verified.");
+          },
+        );
+        return;
+      }
       const message = waiting.shift()!;
       let reason: string | undefined;
       try {
@@ -706,7 +733,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       // A leading slash is a client command, some of which change settings.
       if (!text.trim() || text.length > LONGEST_TEXT || /^\s*[/@!]/.test(text) || text.includes("\0"))
         return { state: "refused", reason: "Unsupported native input." };
-      if (!active && !waiting.length) {
+      if (!active && !waiting.length && !options.verifyAccount) {
         let reason: string | undefined;
         try {
           reason = beforePrompt?.();
@@ -718,6 +745,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       } else if (waiting.length >= MAX_WAITING) return { state: "refused", reason: FULL };
       else {
         waiting.push({ id: message.id, text, beforePrompt });
+        if (options.verifyAccount) next();
         changed();
       }
       return { state: "queued", receipt: message.id };
@@ -738,7 +766,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     name: NAME,
     ...(relay && {
       identity: relay.identity,
-      tools: peerTools,
+      tools: team ? managedTeamTools : peerTools,
+      ...(team && { teamOverview: true as const }),
       // The client reports one call and makes another through its own MCP connection. Only the one the owner allowed goes out.
       refuseCall(id, { tool, args, idempotencyKey }) {
         const { shape } = connectorCall(tool, args);
@@ -765,7 +794,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
                 client: NAME + " ACP",
                 startedAt: started,
                 updatedAt: updated,
-                state: !live() ? "closed" : cards.size ? "waiting" : active ? "running" : "idle",
+                state: !live() ? "closed" : cards.size ? "waiting" : active || (checking && waiting.length) ? "running" : "idle",
                 reachable: live(),
                 model: options.model,
                 tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 },
@@ -791,8 +820,15 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       },
     },
     interrupt: {
-      availability: (id) => (matches(id) && active && pipe.waiting ? { ok: true } : { ok: false, reason: "No active " + NAME + " turn." }),
+      availability: (id) =>
+        matches(id) && ((active && pipe.waiting) || (checking && waiting.length)) ? { ok: true } : { ok: false, reason: "No active " + NAME + " turn." },
       async request(id) {
+        if (matches(id) && checking && waiting.length) {
+          dropWaiting("The owner stopped while checking the account.");
+          stop = { id: randomUUID(), status: { state: "stopped" } };
+          changed();
+          return { id: stop.id };
+        }
         if (!matches(id) || !active || !pipe.waiting) return { error: "No active " + NAME + " turn." };
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };

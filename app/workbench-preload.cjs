@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("agentConnector", {
   /** The theme the page shows ("light" or "dark"), so the title bar's controls match it. */
   theme: { set: (theme) => ipcRenderer.send("theme:set", String(theme)) },
+  setupAgent: (request) => ipcRenderer.invoke("agents:setup", request),
   shortcut: {
     /** The shortcut that works now, and the last problem, if any. */
     get: () => ipcRenderer.invoke("shortcut:get"),

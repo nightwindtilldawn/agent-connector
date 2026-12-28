@@ -25,6 +25,13 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     holdHooks();
     await run('localStorage.setItem("theme","' + theme + '");location.reload();void 0');
     await sleep(480);
+    await run(`window.setupChecks=[]; window.agentConnector={setupAgent:async r=>{
+      if(r.agent!=="muse"||r.revision!=="preview-muse"||r.workspace!=="C:\\\\Example") throw Error("Wrong setup target");
+      if(r.action==="models"&&window.signedOut)return {value:{ticket:"signed-out",models:[]}};
+      if(r.action==="review")return {value:{cancelled:true}};
+      window.setupChecks.push(r);
+      return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{})}};
+    }};void 0`);
     await click("document.querySelector('[aria-label=Settings]')");
     await click("document.querySelector('#settings-tab-agents')");
     for (const name of ["claude", "codex"]) {
@@ -34,6 +41,32 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     }
     releaseHooks();
     await wait(active + ".querySelector('[aria-labelledby=agent-codex-approvals]')");
+    await page("muse");
+    const fill=async (name,value)=>run(`(() => {
+      const el=document.querySelector('input[name="'+${JSON.stringify(name)}+'"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,${JSON.stringify(value)});
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+    })()`);
+    await fill("muse-folder","C:\\Example");
+    await click(button("Check installation"));
+    await run("window.signedOut=true;void 0");
+    await click(button("Load models"));
+    await wait(active+".innerText.includes('No prompt sent')");
+    if(!await run(active+".innerText.includes('Team')&&"+active+".innerText.includes('Where to find Muse API keys')"))throw Error("Missing subscription-free setup");
+    await shot(theme+"-signed-out");
+    await run("window.signedOut=false;void 0");
+    await click(button("Load models"));
+    await wait("!"+button("Test reply")+".disabled");
+    await shot(theme+"-guided");
+    await click(button("Test reply"));
+    await wait(active+".innerText.includes('File edits and shell commands are disabled')");
+    await click(button("Test read-only access"));
+    await wait(button("Review and save"));
+    if(!await run("window.setupChecks.map(r=>r.action).join(',')==='check,models,reply,tools'&&window.setupChecks.slice(2).every(r=>r.target.mode==='team')")) throw Error("Review or access applied before confirmation");
+    await click(button("Review and save"));
+    await wait(active+".innerText.includes('Cancelled.')");
+    await wait(button("Review and save"));
+    await click(button("Start over"));
     await page("antigravity");
     await wait(button("Close session"));
     const visible = await run(

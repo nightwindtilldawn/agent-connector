@@ -5,6 +5,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, rea
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
+import { managedTeamTools } from "./managed-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { LARGEST_READ, workspaceRead } from "./grok-read.ts";
 
@@ -52,16 +53,16 @@ export function declaredCommand({ title, rawInput }: AcpTool): string | undefine
  * The Connector call a client says it wants to make: one server field, one tool field and one field of arguments, or
  * the arguments alone under the tool's full name. What is really sent must match it (acp-session.ts).
  */
-export function namedCall({ title, rawInput }: AcpTool, server: string): ConnectorCall | undefined {
+export function namedCall({ title, rawInput }: AcpTool, server: string, allowed: readonly string[] = peerTools): ConnectorCall | undefined {
   const input = object(rawInput);
   if (!input) return;
-  const full = peerTools.find((name) => ["__", "_", "/", ".", ":"].some((mark) => [server + mark + name, "mcp" + mark + server + mark + name].includes(title)));
+  const full = allowed.find((name) => ["__", "_", "/", ".", ":"].some((mark) => [server + mark + name, "mcp" + mark + server + mark + name].includes(title)));
   const servers = valuesOf(input, SERVER_FIELDS),
     tools = valuesOf(input, TOOL_FIELDS),
     given = valuesOf(input, ARGUMENT_FIELDS);
   // The arguments alone declare nothing else.
-  if (!servers.length && !tools.length && !given.length) return full && connectorCall(full, input);
-  const tool = peerTools.find((name) => name === tools[0]);
+  if (!servers.length && !tools.length && !given.length) return full ? connectorCall(full, input) : undefined;
+  const tool = allowed.find((name) => name === tools[0]);
   const nested = Object.values(input).filter((value) => value !== null && typeof value === "object");
   if (servers.length !== 1 || servers[0] !== server || tools.length !== 1 || !tool || (full && full !== tool)) return;
   if (given.length !== 1 || !object(given[0]) || nested.length !== 1) return;
@@ -283,9 +284,11 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
       : declined("Only ordinary files up to 1 MB inside this workspace can be read. Links, hidden files and files that look like secrets are excluded.");
   }
   if (kind === "switch_mode") return declined("The session keeps asking before every action.");
-  const coding = conversation === "coding";
-  const call = conversation === "collaboration" && !Object.hasOwn(NAMES, kind) ? namedCall(tool, server) : undefined;
-  if (!coding && !call) return declined("This session type cannot edit files, run commands or use this tool.");
+  const team = conversation === "team";
+  const coding = conversation === "coding" || team;
+  const call =
+    (team || conversation === "collaboration") && !Object.hasOwn(NAMES, kind) ? namedCall(tool, server, team ? managedTeamTools : peerTools) : undefined;
+  if ((!coding || (team && !Object.hasOwn(NAMES, kind))) && !call) return declined("This session type cannot edit files, run commands or use this tool.");
   let files: string[] = [];
   if (kind === "edit" || kind === "delete" || kind === "move") {
     const paths = affected(tool, changes, key);

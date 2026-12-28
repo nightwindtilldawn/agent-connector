@@ -16,6 +16,7 @@ import { AGENTS, type Session } from "./api.ts";
 /** Each agent's mark: an image as drawn, or a one-colour mask filled with `tint`. */
 const MARKS: Record<string, { src: string; tint?: string }> = {
   muse: { src: muse },
+  "muse-acp": { src: muse },
   gemini: { src: gemini },
   composer: { src: composer },
   claude: { src: claude },

@@ -98,6 +98,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Added guided Windows setup for Antigravity CLI and Muse Code in Settings → Agents. Team sessions use the existing permission cards, trust checks and billing rules. Setup remains visible without paid access. Sign-in opens its own console. Managed Muse sessions disable file writes and shell commands, and verify read-only behavior in disposable folders.
+
 - The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.
   Concurrent requests share synchronized commits. Restarting preserves outstanding amounts, and repeated
   attempts and usage reports do not count twice. Live API billing remains disabled.

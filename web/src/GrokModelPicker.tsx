@@ -186,8 +186,7 @@ export function ReleaseFields({
             }}
           />
           <small>
-            {descriptions[mode] ?? "No reviewed session available."}{" "}
-            {!modes.includes("team") && mode !== "team" && (grok ? "Team requires a separate review." : "This client has no approved Team tools.")}
+            {descriptions[mode] ?? "No reviewed session available."} {!modes.includes("team") && mode !== "team" && "Team requires a separate review."}
           </small>
         </div>
       </div>
