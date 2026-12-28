@@ -1036,6 +1036,7 @@ async function real(scope: { after(fn: () => void): void }) {
     const first = schema();
     const plan = await measured(() => planDeployment(history, ask, next));
     const d = await carryOut(carry, plan.value.id);
+    if (d.state !== "done") throw new Error(`The deployment is ${d.state}: ${d.detail} ${JSON.stringify(d.checksAfter.filter((c) => !c.ok))}`);
     const upgraded = schema();
     await wait(500);
     name("since");

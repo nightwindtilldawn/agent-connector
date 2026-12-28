@@ -1,0 +1,516 @@
+{
+  "experiment": "rollback-held",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what another program wrote before the gate was opened is there at the end",
+      "held": false,
+      "measured": [
+        "restoration, data: begun +350 with ledger.db open, writes the ledger: done",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, writes the setting: done"
+      ]
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": false,
+      "measured": [
+        "restoration, data: begun +350 with ledger.db open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: begun +350 with ledger.db open, damages a file of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages a file of the run's checkpoint: failed"
+      ]
+    },
+    {
+      "what": "files that aren't the application's, beside those it replaces, are left alone",
+      "held": false,
+      "measured": [
+        "restoration, data: begun +350 with ledger.db open, nothing more: done",
+        "restoration, data: begun +350 with ledger.db open, writes the ledger: done",
+        "restoration, data: begun +350 with ledger.db open, writes the setting: stopped: session-limits.json was written by somebody else me",
+        "restoration, data: begun +350 with ledger.db open, changes the ledger that is prepared: stopped: Not in place as prepared: ledger.db. It isn't finis",
+        "restoration, data: begun +350 with ledger.db open, changes the setting that is prepared: stopped: Not in place as prepared: session-limits.json. It i",
+        "restoration, data: begun +350 with ledger.db open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: begun +350 with ledger.db open, damages a file of the run's checkpoint: failed",
+        "restoration, data: begun +350 with ledger.db open, moves the checkout: stopped: The installation is at ae9320ae, and this left it a",
+        "restoration, data: begun +350 with ledger.db open, edits a file of the installation: stopped: Files of the installation were changed by somebody ",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, nothing more: done",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, writes the ledger: stopped: Not in place as prepared: ledger.db. It isn't finis",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, writes the setting: done",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, changes the ledger that is prepared: done",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, changes the setting that is prepared: stopped: Not in place as prepared: session-limits.json. It i",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages a file of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, moves the checkout: stopped: The installation is at ae469f57, and this left it a",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, edits a file of the installation: stopped: Files of the installation were changed by somebody "
+      ]
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said",
+      "held": false,
+      "measured": [
+        "restoration, data: begun +350 with ledger.db open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: begun +350 with ledger.db open, damages a file of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages the ledger of the run's checkpoint: failed",
+        "restoration, data: the ledger is replaced +350 with session-limits.json open, damages a file of the run's checkpoint: failed"
+      ]
+    },
+    {
+      "what": "where it stops, nothing runs",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "most of it came before the gate was opened",
+      "held": true,
+      "measured": [
+        18,
+        18
+      ]
+    }
+  ],
+  "results": {
+    "cases": 18,
+    "when": {
+      "before": 18,
+      "after": 0,
+      "later": 0
+    },
+    "done": 5,
+    "undone": 0,
+    "failed": 4,
+    "stopped": 9,
+    "lost": 2,
+    "openedOnSomethingElse": 4,
+    "consumed": 18,
+    "each": [
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "done",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "983e63dac369b5159a25c74e3dbdcf5f559c1467",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "done",
+        "when": "before",
+        "kept": false,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "983e63dac369b5159a25c74e3dbdcf5f559c1467",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "stopped: session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "changes the ledger that is prepared",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "555e226032f9",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "changes the setting that is prepared",
+        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "983e63dac369b5159a25c74e3dbdcf5f559c1467",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "49c65a50b844044a6abf580a2a4bb6fc3514520b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "stopped: The installation is at ae9320ae, and this left it at 49c65a50. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "done",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "49c65a50b844044a6abf580a2a4bb6fc3514520b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "done",
+        "when": "before",
+        "kept": false,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d44b73f7560ab1a1b4526a6f6f4402e4f3f113ec",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "changes the ledger that is prepared",
+        "state": "done",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "876bf75ec94a7478dbfd265dfd155a475293d7d0",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "changes the setting that is prepared",
+        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "95c3309486a7cad83961dd31205bbcd45a7c7f64",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "95c3309486a7cad83961dd31205bbcd45a7c7f64",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "stopped: The installation is at ae469f57, and this left it at 95c33094. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      }
+    ]
+  }
+}

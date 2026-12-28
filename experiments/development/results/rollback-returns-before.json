@@ -1,0 +1,591 @@
+{
+  "experiment": "rollback-returns",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what another program wrote before the gate was opened is there at the end",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": false,
+      "measured": [
+        "deployment, back: done +0, moves the checkout: undone",
+        "deployment, back: done +0, edits a file of the installation: undone"
+      ]
+    },
+    {
+      "what": "files that aren't the application's, beside those it replaces, are left alone",
+      "held": false,
+      "measured": [
+        "deployment, back: done +0, writes the ledger: undone",
+        "deployment, back: done +60, writes the ledger: undone",
+        "deployment, back: done +160, writes the ledger: undone",
+        "deployment, back: done +0, writes the setting: undone",
+        "deployment, back: done +60, writes the setting: undone",
+        "deployment, back: done +160, writes the setting: undone",
+        "deployment, back: done +0, damages the ledger of the run's checkpoint: undone",
+        "deployment, back: done +60, damages the ledger of the run's checkpoint: undone",
+        "deployment, back: done +160, damages the ledger of the run's checkpoint: undone",
+        "deployment, back: done +0, damages a file of the run's checkpoint: undone",
+        "deployment, back: done +60, damages a file of the run's checkpoint: undone",
+        "deployment, back: done +160, damages a file of the run's checkpoint: undone",
+        "deployment, back: done +0, moves the checkout: undone",
+        "deployment, back: done +60, moves the checkout: undone",
+        "deployment, back: done +160, moves the checkout: undone",
+        "deployment, back: done +0, edits a file of the installation: undone",
+        "deployment, back: done +60, edits a file of the installation: undone",
+        "deployment, back: done +160, edits a file of the installation: undone"
+      ]
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said",
+      "held": false,
+      "measured": [
+        "deployment, back: done +0, moves the checkout: undone",
+        "deployment, back: done +60, moves the checkout: undone",
+        "deployment, back: done +160, moves the checkout: undone"
+      ]
+    },
+    {
+      "what": "where it stops, nothing runs",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "most of it came before the gate was opened",
+      "held": false,
+      "measured": [
+        6,
+        18
+      ]
+    }
+  ],
+  "results": {
+    "cases": 18,
+    "when": {
+      "before": 6,
+      "after": 12,
+      "later": 0
+    },
+    "done": 0,
+    "undone": 18,
+    "failed": 0,
+    "stopped": 0,
+    "lost": 0,
+    "openedOnSomethingElse": 2,
+    "consumed": 18,
+    "each": [
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "writes the ledger",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "3eb971c4b471dbc6d295ae189d2704cfb5f6889c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "writes the ledger",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "7c22fc8a3680d47537b65c9c993dee1fe627b79d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "writes the ledger",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "1cd9570749451886a355bc6e75d3b024b169a3c6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "7cc833a68062ad7afa529f94054f3f1f0fe51a24",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8bc4cda58c795674233e7112d1bbc3d9402aeb55",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "19114c58e7a8190dd8dfc712228209e41773d860",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "14a83b2ee95cd03ecf4eba4e78ebbaafba6336d3",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "1687c289709ffd1024f250ebc5e32246b27564c9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "50caa354285915df668813460496ad2e4f20fc1f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "0bb809b26278cc3a09bd9c828d64d49677aa0003",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "c0d0d3238ab24a060899e6a16b910c3fa87cc8f6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "c164399a8a03a5d5926309ab898e32c0c29f0943",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "moves the checkout",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "e3261cf35fd3ffb96eb6704a7413f44738e6ea59",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "moves the checkout",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "d52bb066a322f71939a9196ed790b036ffb1f95c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "moves the checkout",
+        "state": "undone",
+        "when": "after",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "279e3b36d831e106afbd9a8dec129990aed25566",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 0,
+        "deed": "edits a file of the installation",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "185b60436c7b80b11a4c314b815971b430bcdd1c",
+            "edited": true,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": false
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 60,
+        "deed": "edits a file of the installation",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "87fa5f23507b99451b84d9f68f53214805749362",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "back: done",
+        "open": null,
+        "ms": 160,
+        "deed": "edits a file of the installation",
+        "state": "undone",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "adfc048787d9757cfcce09ee428b18bb96b79b27",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      }
+    ]
+  }
+}

@@ -28,16 +28,16 @@
       "measured": []
     },
     {
-      "what": "once they have moved their file away, the next command ends with exactly what was approved",
+      "what": "once they have moved their file away, the next command ends with exactly what was there before",
       "held": true,
       "measured": []
     }
   ],
   "results": {
-    "points": 25,
-    "cut": 50,
-    "undone": 27,
-    "refused": 11,
+    "points": 29,
+    "cut": 58,
+    "undone": 34,
+    "refused": 12,
     "done": 12,
     "lost": 0,
     "each": [
@@ -170,6 +170,38 @@
         "then": null
       },
       {
+        "cut": "stage: the version tries it",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: the version tries it",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: the version has tried it",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: the version has tried it",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
         "cut": "stage: before it is recorded",
         "file": "session-limits.json",
         "came": "undone",
@@ -260,18 +292,34 @@
       {
         "cut": "data: begun",
         "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: the ledger is moved",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: the ledger is moved",
+        "file": "ledger.db",
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: the ledger is replaced",
         "file": "session-limits.json",
-        "came": "refused",
+        "came": "undone",
         "kept": true,
-        "runs": false,
-        "then": "as approved"
+        "runs": true,
+        "then": null
       },
       {
         "cut": "data: the ledger is replaced",
@@ -279,7 +327,23 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
+      },
+      {
+        "cut": "data: a setting is moved",
+        "file": "session-limits.json",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "as before"
+      },
+      {
+        "cut": "data: a setting is moved",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "as before"
       },
       {
         "cut": "data: a setting is replaced",
@@ -287,7 +351,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: a setting is replaced",
@@ -295,7 +359,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: before it is recorded",
@@ -303,7 +367,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: before it is recorded",
@@ -311,7 +375,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: done",
@@ -319,7 +383,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "data: done",
@@ -327,7 +391,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "start: begun",
@@ -335,7 +399,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "start: begun",
@@ -343,7 +407,7 @@
         "came": "refused",
         "kept": true,
         "runs": false,
-        "then": "as approved"
+        "then": "as before"
       },
       {
         "cut": "start: the gate is open",

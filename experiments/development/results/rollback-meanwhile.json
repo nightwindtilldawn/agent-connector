@@ -26,10 +26,15 @@
       "what": "it ends as approved, or with the version and the schema from before, or stops and says why",
       "held": true,
       "measured": []
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": true,
+      "measured": []
     }
   ],
   "results": {
-    "cases": 83,
+    "cases": 99,
     "inTheCheckpoint": {
       "of": 20,
       "done": 16,
@@ -38,11 +43,11 @@
       "stopped": 0
     },
     "later": {
-      "of": 63,
+      "of": 79,
       "done": 0,
-      "undone": 47,
+      "undone": 67,
       "failed": 0,
-      "stopped": 16
+      "stopped": 12
     },
     "lost": 0,
     "startedOnUntried": 0,
@@ -55,7 +60,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -65,7 +84,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -75,7 +108,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -85,7 +132,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "defe10e944f409a3a2468172ff44fb9a6bce6a60",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -95,7 +156,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "2ae345103f9f31ae39830fbd48d08ad340eecfee",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -105,7 +180,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "2ae345103f9f31ae39830fbd48d08ad340eecfee",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -115,7 +204,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "b5a54961d8f1e4dcdd6480770d1dbe69a73ddd30",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -125,7 +228,21 @@
         "aside": true,
         "started": true,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "59583d510b1af4d23dc94a835873b6abb05efced",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -135,7 +252,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "c71a217884b2ead032bfb8eca3c8e2b8f69ea66d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -145,7 +276,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -155,7 +300,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -165,7 +324,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -175,7 +348,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "02e491dd3c180946cbaa2cb8640b2a7203313137",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -185,7 +372,117 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "02e491dd3c180946cbaa2cb8640b2a7203313137",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "49c5129ec4b254d6a2c4262ae8e6e5671bc887e8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "5a1a72021145bfd23e75ab57bd88c5703ae3762e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "5a1a72021145bfd23e75ab57bd88c5703ae3762e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "2b9ffe5da35164443704ff9829dc5cbced83b50a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -195,7 +492,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "dceea125699fda57c78ffa799dd2d6d40a33ca92",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -205,7 +516,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "dceea125699fda57c78ffa799dd2d6d40a33ca92",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -215,7 +540,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "6f0ef7597a2b7da7f71e855d06b49c6191f52ec6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -225,7 +564,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "dbd58dced26c96035732e31e22f36f97aec2ac3c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -235,7 +588,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "ed8b5062fa4e3190a973754d1872bc3501141aa9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -245,7 +612,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "e36ef32e2235d9fa98b663fefa5fc2c3c23b1a51",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -255,7 +636,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "abffc98a5462c4f9622f00a431cf4274835cf90e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -265,7 +660,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a09600e0c22c0848d8660fbb3854e508089cb955",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -275,7 +684,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "0f25d5a60a33078cde87c747b8dbbc0a26cfab0a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -285,7 +708,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "720a760cd2c159b66fd79b7afc57fc5e921ff9b7",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -295,7 +732,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "6a66a0bee22e0a49bb836e0b54b51f2d0299d42d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -305,7 +756,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a361c9ea98fc50ccbaf4bfcc6770544576e32376",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -315,7 +780,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "4ca857b067c93535976a30148e6a4fe021fab153",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -325,7 +804,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "08425752ad6152a1b40e196d3fd8f97b38d4eb19",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -335,7 +828,21 @@
         "aside": true,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "6d20e328add2fa4b61808ee7a9aec25bfdb7c57b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -345,7 +852,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "df105abe5e84faa11911d111ebea6e2bacf459f2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -355,7 +876,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "46830a5e0aef0826807d647a57635098ea5b3d38",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -365,7 +900,21 @@
         "aside": true,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "243d4ddb4e49cf0f215984baee4e645eea024c92",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -375,7 +924,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d842aa81733834783652ed43a441c31c864736e5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -385,7 +948,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "11d6dbcf09682a9cfd676fd85af34b4989423540",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -395,7 +972,21 @@
         "aside": true,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f1f1e790340da568ae7371e1ac6fee5d20fd6694",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -405,7 +996,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "399cf3b3f7b4da8c269bfd848bba1b7c46fd7933",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -415,7 +1020,21 @@
         "aside": true,
         "started": false,
         "kept": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "075d82b9f108dbd61ac3f240b58247d03d352cfa",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -425,7 +1044,21 @@
         "aside": true,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "40585cee393da836d1a3521bc045ac8b182dd00c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -435,7 +1068,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "71aaedb8811aa4b2387bcbd59de75305d25b6d00",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -445,7 +1092,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "99971e93eee66f59157594ac34f2f9b43f619dfb",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -455,7 +1116,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bd647b9aeb66ade13ddd1d7290587100ec65ba62",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -465,7 +1140,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "490a967dfba9b2869d9bcae1323249ac5d7a651e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -475,7 +1164,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b8d502447a7b8673e89add4c6dc7901c9da28bce",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -485,7 +1188,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -495,7 +1212,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -505,7 +1236,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -515,7 +1260,165 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "03c9b663574eb0c4c2a32d5b8ca4e4567db0e42c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "03c9b663574eb0c4c2a32d5b8ca4e4567db0e42c",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9132dded939f63ab120b5c5fcf9ea863ccc2a404",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "9132dded939f63ab120b5c5fcf9ea863ccc2a404",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "76877e3af18219e407a28df06a7d22bcbfe61ec2",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "76877e3af18219e407a28df06a7d22bcbfe61ec2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -525,7 +1428,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "b99f1ed85737254d6eb3614a1d0f5d2d26c29e6c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -535,7 +1452,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b99f1ed85737254d6eb3614a1d0f5d2d26c29e6c",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -545,7 +1476,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "86dfe729a6168be48d8e00bfb0f169846bdf643a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -555,7 +1500,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "86dfe729a6168be48d8e00bfb0f169846bdf643a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -565,7 +1524,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "eced8c934eee88611cc1bfdfafb2e8f09ccdfeca",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -575,7 +1548,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "eced8c934eee88611cc1bfdfafb2e8f09ccdfeca",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -585,7 +1572,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "75eaddf119c305526758d6bbfc8ff620603c5099",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -595,7 +1596,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "75eaddf119c305526758d6bbfc8ff620603c5099",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -605,7 +1620,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "551471dc3a07391c06d640858c453e8811c371e1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -615,7 +1644,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "551471dc3a07391c06d640858c453e8811c371e1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -625,7 +1668,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a9619412e1d5608322c885224482fbbc37116adf",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -635,7 +1692,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a9619412e1d5608322c885224482fbbc37116adf",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -645,7 +1716,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "9e2238a26d27e6e72085aecf967ea0fff6c4aaee",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -655,7 +1740,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9e2238a26d27e6e72085aecf967ea0fff6c4aaee",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -665,17 +1764,45 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: begun",
         "file": "ledger.db",
-        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "neither"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -685,7 +1812,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -695,157 +1836,417 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "1bd56cb1b5eb4e08df8d83eecdcc06064f7e08bf",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "ledger.db",
+        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-Q9HuHR\\ledger.db was made by somebody else at that moment. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8e63c32bca4277f31f281199ad9bd9402c774d08",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8e63c32bca4277f31f281199ad9bd9402c774d08",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "file": "ledger.db",
-        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "file": "session-limits.json",
-        "state": "stopped: session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "275e4ab733876cbcc657c731d2a17532c74f10be",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "file": "kept-records.db",
-        "state": "stopped: Not in place as prepared: kept-records.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d2d873d2bebdd0e3bfa58e8c8ae9e38f21c64e2d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "session-limits.json",
+        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-c0kIsE\\session-limits.json was made by somebody else at that moment. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "870af53cfb02697de58593f5dca08bd02fdc6193",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: a setting is replaced",
         "file": "ledger.db",
-        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: a setting is replaced",
         "file": "session-limits.json",
-        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: a setting is replaced",
         "file": "kept-records.db",
-        "state": "stopped: Not in place as prepared: kept-records.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d827b35a5a428f13211ce819a5aef9d9cd0ce7ed",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "file": "ledger.db",
-        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "file": "session-limits.json",
-        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "file": "kept-records.db",
-        "state": "stopped: Not in place as prepared: kept-records.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5afa4fc652a335f027cd66997f762066b9d90022",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "file": "ledger.db",
-        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "file": "session-limits.json",
-        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "file": "kept-records.db",
-        "state": "stopped: Not in place as prepared: kept-records.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d5a868a8d5d112574afdc927486424ef815f0b23",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "file": "ledger.db",
-        "state": "stopped: Not in place as prepared: ledger.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "file": "session-limits.json",
-        "state": "stopped: Not in place as prepared: session-limits.json. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "file": "kept-records.db",
-        "state": "stopped: Not in place as prepared: kept-records.db. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "undone",
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "approved"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e9c94bf134137f5536136171edffda39172032e2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -855,7 +2256,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -865,7 +2280,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -875,7 +2304,21 @@
         "aside": false,
         "started": null,
         "kept": true,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       }
     ]
   }

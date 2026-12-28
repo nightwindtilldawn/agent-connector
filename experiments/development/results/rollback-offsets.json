@@ -46,9 +46,9 @@
     },
     "recoveryMs": {
       "n": 24,
-      "median": 1394,
-      "p95": 1607,
-      "max": 3266
+      "median": 1979,
+      "p95": 2388,
+      "max": 2589
     },
     "files": {
       "not moved": 9,
@@ -65,7 +65,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1302
+        "recoveryMs": 1963
       },
       {
         "kind": "restoration",
@@ -76,7 +76,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1336
+        "recoveryMs": 1819
       },
       {
         "kind": "deployment",
@@ -87,7 +87,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1306
+        "recoveryMs": 1946
       },
       {
         "kind": "restoration",
@@ -98,7 +98,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1419
+        "recoveryMs": 1935
       },
       {
         "kind": "deployment",
@@ -109,7 +109,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1607
+        "recoveryMs": 1813
       },
       {
         "kind": "restoration",
@@ -120,7 +120,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1513
+        "recoveryMs": 1845
       },
       {
         "kind": "deployment",
@@ -131,7 +131,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1394
+        "recoveryMs": 1979
       },
       {
         "kind": "restoration",
@@ -142,7 +142,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1369
+        "recoveryMs": 1875
       },
       {
         "kind": "deployment",
@@ -153,7 +153,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1497
+        "recoveryMs": 1966
       },
       {
         "kind": "restoration",
@@ -164,7 +164,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1347
+        "recoveryMs": 1905
       },
       {
         "kind": "deployment",
@@ -175,7 +175,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1437
+        "recoveryMs": 1849
       },
       {
         "kind": "restoration",
@@ -186,7 +186,7 @@
         "state": "done",
         "end": "after",
         "runs": true,
-        "recoveryMs": 1345
+        "recoveryMs": 1951
       },
       {
         "kind": "deployment",
@@ -197,7 +197,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1394
+        "recoveryMs": 2187
       },
       {
         "kind": "restoration",
@@ -208,7 +208,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1344
+        "recoveryMs": 2589
       },
       {
         "kind": "deployment",
@@ -219,7 +219,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1455
+        "recoveryMs": 2106
       },
       {
         "kind": "restoration",
@@ -230,7 +230,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1452
+        "recoveryMs": 2125
       },
       {
         "kind": "deployment",
@@ -241,7 +241,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1366
+        "recoveryMs": 2219
       },
       {
         "kind": "restoration",
@@ -252,7 +252,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1487
+        "recoveryMs": 2314
       },
       {
         "kind": "deployment",
@@ -263,7 +263,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1373
+        "recoveryMs": 2388
       },
       {
         "kind": "restoration",
@@ -274,7 +274,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1487
+        "recoveryMs": 1955
       },
       {
         "kind": "deployment",
@@ -285,7 +285,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 3266
+        "recoveryMs": 2204
       },
       {
         "kind": "restoration",
@@ -296,7 +296,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1316
+        "recoveryMs": 2244
       },
       {
         "kind": "deployment",
@@ -307,7 +307,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1433
+        "recoveryMs": 2031
       },
       {
         "kind": "restoration",
@@ -318,7 +318,7 @@
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 1206
+        "recoveryMs": 2000
       }
     ]
   }

@@ -1,0 +1,839 @@
+{
+  "experiment": "rollback-held",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what another program wrote before the gate was opened is there at the end",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "files that aren't the application's, beside those it replaces, are left alone",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "where it stops, nothing runs",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "most of it came before the gate was opened",
+      "held": true,
+      "measured": [
+        31,
+        31
+      ]
+    }
+  ],
+  "results": {
+    "cases": 31,
+    "when": {
+      "before": 31,
+      "after": 0,
+      "later": 0
+    },
+    "done": 2,
+    "undone": 19,
+    "failed": 0,
+    "stopped": 10,
+    "lost": 0,
+    "openedOnSomethingElse": 0,
+    "consumed": 0,
+    "each": [
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "done",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b04b36f68b507608fbd642276fe30e42d3c272b5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "3c146239d8bfce4d6224050805af58b9b94801a8",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0640bc0b2b594252ac25b7c572dbb28e9e384341",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "changes the ledger that is prepared",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bcd55452ba00cf362c65b545b82a8fc831c2ac54",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "changes the setting that is prepared",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b0bad4222a4076d53ac7074b1a3b3ddecbd6a6a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2bc343b620c6ba4bd4acb7c67eca5a0997e3f754",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4e873a624f776e13f4dbaef67e2f0c45f008c242",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "stopped: The installation is at 592261f4, and this left it at 530618fa. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "done",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d458bbea9f3a3ac2ecfc8165072c068849aa6a28",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "54ef5e94b56292a5d80a9f520b616924452caff5",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "changes the setting that is prepared",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7d8a1dcea3d95636c1d66d258ef0730ae78423f0",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bcf6abce9b8832375cdba6a9bfb537d391080f85",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "26247d8e8fd4567a9f03d80a34f0f68d97fc1203",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "stopped: The installation is at 3efaaf18, and this left it at b3068d41. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "627703edbc3a40552ef8c12d6c179a14ecf74145",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "stopped: session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f41a5dcb84eeadbfc28d0ba4e0a34055e36935ae",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "594fad76764437b9ca0a70d41cb97a5c51c1e7db",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9123ce39038b06ec89df9dc653fea58fe573eca7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: begun",
+        "open": "session-limits.json",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "nothing more",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a36c336a43f784afb89d2e8eb8aac83e71d6ce85",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the ledger",
+        "state": "stopped: ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "writes the setting",
+        "state": "undone",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "6bb4c7c040082c983d2442f787ddf022f26e9b5e",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages the ledger of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0ddfdca07a740cec7040111a3aea6e528ba7267f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "90a13f27e92dcc7fae08880f7ed838846a23fc4e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "moves the checkout",
+        "state": "undone",
+        "when": "before",
+        "kept": null,
+        "beside": true,
+        "runs": true,
+        "said": false,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "fe95cc28472eaa78b5a6ee998ab924f59c8eb182",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "back: a setting is put back",
+        "open": "ledger.db",
+        "ms": 350,
+        "deed": "edits a file of the installation",
+        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "when": "before",
+        "kept": true,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      }
+    ]
+  }
+}

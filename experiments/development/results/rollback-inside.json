@@ -13,7 +13,7 @@
       "measured": []
     },
     {
-      "what": "no version is tried on a checkpoint that somebody changed, and started then",
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
       "held": true,
       "measured": []
     },
@@ -34,23 +34,24 @@
     }
   ],
   "results": {
-    "cases": 112,
+    "cases": 138,
     "whatItPutAside": {
-      "of": 60,
+      "of": 72,
       "done": 0,
-      "undone": 34,
-      "failed": 26,
+      "undone": 56,
+      "failed": 16,
       "stopped": 0
     },
     "theOthers": {
-      "of": 52,
-      "done": 34,
-      "undone": 18,
+      "of": 66,
+      "done": 40,
+      "undone": 26,
       "failed": 0,
       "stopped": 0
     },
     "arrived": 0,
-    "triedOnAChangedOne": 0,
+    "openedForTheApprovedVersion": 56,
+    "onSomethingElse": 0,
     "doneWithNoWayBack": 0,
     "unsaid": 0,
     "each": [
@@ -63,7 +64,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "006886f1bd4c31ad5459c70d4e390aa1388b2043",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -74,7 +89,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "006886f1bd4c31ad5459c70d4e390aa1388b2043",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -85,7 +114,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "006886f1bd4c31ad5459c70d4e390aa1388b2043",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -96,7 +139,121 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ac4b11522e691dc5092524bfeaa8d1809e0a8b05",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c3c28d881143",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ac4b11522e691dc5092524bfeaa8d1809e0a8b05",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "540b05fd4a986094f7b9e0e68092e65dea4d6e27",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "76fe3575e1af3b5530aa9a95536af2cf54d414d5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "4107167efdcc13e6e76f68ff1cb558ca2b5cd3aa",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -107,7 +264,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "79ecdcff2a194e6cfd4b5e94a39303e86310dfc0",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -118,7 +289,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a59daf0cf340c8651c55fb2f2fa73e854d3cc71c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -129,7 +314,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "1bba3cd8e03ca8bbbcb344be7f2de220cfe54517",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -140,7 +339,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "da6ab52f604ac13331bf5fac0e86cbaf19bd3769",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -151,7 +364,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "33ffef5e153d9d52e1c80b51a6a70b35a24437e1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -162,7 +389,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ce114cf92a6a1aa59f293278136da3f4246e9d9e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -173,7 +414,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "dd0e18d93360cced83ea33e27a78edc5e43ec242",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -184,7 +439,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "7982e41abf0a18b1dc8c85c596d8956a53bb1af9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -195,7 +464,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "03c1a6b0383738eb90214825b364dae1ec15fe90",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -206,7 +489,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a377c0cf3549e3822489e862d9347e6a83bd271b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -217,7 +514,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "e3c557dec9b1523843652eaa6cda44b6182343b4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -228,7 +539,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "9cd6d5b03cffa0ad58eabd72fc751eedee719b94",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -239,7 +564,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8b488a6d38609e4488e44a818d5dd4d839f1e5c2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -250,7 +589,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "de4c7c1a6bed1959c42dc6a8261b9b304b6053fb",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -261,7 +614,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "378b361924d6a782a414a180e0d106df6f6eae44",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -272,7 +639,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "62370c0a9b5237ccfbcfd841424c1ba25f153888",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -283,7 +664,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "064d127ad1e4e55f4d3f6830e689ac92eff78ff2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -294,7 +689,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "94c805e35f1e331f3a5c8c6b4c51ed35cef71b3c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -305,7 +714,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "6a9489fd00eb572b826f94f4440b2756e01fe3ac",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "deployment",
@@ -316,7 +739,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "5bde76b6fe9cdbaa4c641b9bef365574d648f5dc",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -327,7 +764,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "6d2e268005ade210263ec5818a2c4cfaf8c9bcb9",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -338,7 +789,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8e42001217fbabea4b40d6198a68975637f0bec2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -349,7 +814,21 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ea3fedf186d6fcd7de57ce4e3b1fe8f70476d618",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -360,7 +839,21 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "295ecfb3b890710d506541f391efe8af0efc7f48",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -371,7 +864,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "74dd08dd743bfb39a4cdb5357527c101e29b45b7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -382,7 +889,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "17c5b2bce9e33c364024963a0f00d3ae644f9e0a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -393,7 +914,21 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bf12b2ebe83c81c0d900c7bcda1e0105166d9854",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -404,7 +939,321 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bf12b2ebe83c81c0d900c7bcda1e0105166d9854",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d7b17ac5f2ba6922bc60240fc267d50b399ee61c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "02d509db1fe629cce39688774d8586392268058b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "555e226032f9",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "98dca7f5d7d1d69b020d04b9fec5aadbae90d779",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "476e10694488cf46dc710a216019cc8ee4b72c90",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c449e18bbf5b293031997d5a126fb7b143f92af1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c449e18bbf5b293031997d5a126fb7b143f92af1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "cd89e0eb71589f6aa33a289a2cf55f596842a3eb",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "72453dd50764527d55b17fc7087c8bc28d3a1419",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "6c2673394fe54eb9dd3234b9b6fc9795da4d6442",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "15c04625f4765db05a39462f9fb216df48a5dec6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "42e2786b1e45f1f4b5c20c563b2ccc9107dec57c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "edf923c67227a8da040df56e3a95d94e7c8c2c7b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -415,7 +1264,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9ed2b28481599a8420e1a29d7d87632af2255e23",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -426,7 +1289,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8be280d0a260b7827775125a55f6717f6b3b2136",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -437,7 +1314,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "45686352e3ac2ffe8fd850a60a68aa50222bc49f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "da3aa108eb4c54951f916627f364d1fb4bd382a1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -448,18 +1364,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "94fdf4d98e3af9fca4c67b94ab06da5a1d803dfe",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "stage: before it is recorded",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "94fdf4d98e3af9fca4c67b94ab06da5a1d803dfe",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -470,7 +1414,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7b33566aea5d4c0966458d0dfbc35b4563e47c32",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -481,7 +1439,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5c119310c4e53364d138215408cc128280b65ad3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -492,7 +1464,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5c119310c4e53364d138215408cc128280b65ad3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f3afd0b4104ed88b90085f95024c3445c5fae70b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -503,18 +1514,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "6adf4c4a2335343569fca0c2985a31aa7b735e9e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "stage: done",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "6adf4c4a2335343569fca0c2985a31aa7b735e9e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -525,7 +1564,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e4d3ad3eedba63809b74eacb9638028c06eda3b5",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -536,7 +1589,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "51f3c4462cb332f10eb263882fd644ee146e84ad",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -547,7 +1614,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "51f3c4462cb332f10eb263882fd644ee146e84ad",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "522748985af240434c74056946bcf5eae294bf6f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -558,18 +1664,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "55d174a5f16f3d4ccf9c90cecef03267da5cdffe",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "code: begun",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "55d174a5f16f3d4ccf9c90cecef03267da5cdffe",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -580,7 +1714,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "c375a0c0da8816339b7f0b3aed231c3f256770b1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -591,7 +1739,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f09b2a9c7f11a87dbb478fc3ce6ed4fdab512873",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -602,7 +1764,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f09b2a9c7f11a87dbb478fc3ce6ed4fdab512873",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "42f19484168514dfe8ba03af5d3bd5b472a1135f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -613,18 +1814,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9d2d23bb21b36e9965038994272584f13639bbb2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "code: before it is recorded",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9d2d23bb21b36e9965038994272584f13639bbb2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -635,7 +1864,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "83aaa0ead7d5e362f93e8d761a9adf27f0c7db53",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -646,7 +1889,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8ca3e5b541909d31eea64f61eaf2b436872678df",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -657,7 +1914,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8ca3e5b541909d31eea64f61eaf2b436872678df",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f35546efdd36e17f831410362bfd36fba7f24f6f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -668,18 +1964,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b8c535a8f3e3605bfdafae5b446466f93b103aa6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "code: done",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b8c535a8f3e3605bfdafae5b446466f93b103aa6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -690,7 +2014,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b4a8651ede6b407a9fe5449f81be64a7e8278261",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -701,7 +2039,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b65aa59f3f2d267202ab5fd87d4e3c21bd61a991",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -712,7 +2064,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b65aa59f3f2d267202ab5fd87d4e3c21bd61a991",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "efeec065630b3b0ba641fe58115221820f9fce4f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -723,51 +2114,271 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b5813df7fc3aeb75e65fd613b037f4bde1136e98",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: begun",
         "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "313a794792772f1c2efab74970af9c1c07de3fff",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "323b5a08aecc11fee0dca2e85d9638cec4cbc384",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0776da00bb064dc52e9b9f5ed85ea35fcad9548a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the ledger it prepared",
         "state": "undone",
         "arrived": false,
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0776da00bb064dc52e9b9f5ed85ea35fcad9548a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
-        "point": "data: the ledger is replaced",
-        "what": "the ledger it put aside",
-        "state": "failed",
+        "point": "data: the ledger is moved",
+        "what": "the setting it prepared",
+        "state": "undone",
         "arrived": false,
-        "whole": false,
-        "said": true,
-        "back": false,
-        "is": "approved"
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0383951be00f26c31c3d55b535db488ada207684",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
-        "point": "data: the ledger is replaced",
-        "what": "the setting it put aside",
-        "state": "failed",
-        "arrived": false,
-        "whole": false,
-        "said": true,
-        "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "data: the ledger is replaced",
-        "what": "the ledger it prepared",
+        "point": "data: the ledger is moved",
+        "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "8f62eb72779fcb4c5ea2ca307943074c55839387",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "8f62eb72779fcb4c5ea2ca307943074c55839387",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee9ced3cc242e37cc3f355bf7ba6f5addcf7d29e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8b223cf59e22772f0452914a6271aa37143e3072",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b08f7b8e599abab7e17b8070539d9db6ffc23735",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -778,7 +2389,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "58fb15751cbd74de7d914a14bbb1c48dd97bd4e9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -789,40 +2414,196 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a0c3058befecc6f6eceea77f29f966bb4e7c1d79",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
-        "point": "data: a setting is replaced",
+        "point": "data: a setting is moved",
         "what": "the ledger it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "fcddbafc769e859eef13a6c89e0735961f19d774",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
-        "point": "data: a setting is replaced",
+        "point": "data: a setting is moved",
         "what": "the setting it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "86a6bdd8ed03db0ba031a0a0d531bbc88263419a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
-        "point": "data: a setting is replaced",
-        "what": "the ledger it prepared",
+        "point": "data: a setting is moved",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "86a6bdd8ed03db0ba031a0a0d531bbc88263419a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "de37bad6612ef4b0a185df12565250bbc511165e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "ac31016de0b979ff97b9ce07f059c75cfccdbd18",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4df7d350289ab6859386a22b79d048946b42f541",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4df7d350289ab6859386a22b79d048946b42f541",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -833,7 +2614,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "27907f4412fca8ab6db25c04ca2ae5ac89c6b489",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -844,40 +2639,71 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "124c890eccc0d91e9e88500df561f82a7821cd89",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "what": "the ledger it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a5c26f6f91403c95143a23cbb35dbcd8304d6dba",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: before it is recorded",
         "what": "the setting it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "data: before it is recorded",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "c7e236c2e51d4e84af10bb19372f67565bd639cd",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -888,7 +2714,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "e4a09130cb8164ef52d6a1ab9b794194f10d9584",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -899,40 +2739,71 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d839ace1a8418ca34767e394fd54d5ef697dc448",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "what": "the ledger it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "c71a5bea9c809dfbcc8aa6049d56d96ea043e446",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "data: done",
         "what": "the setting it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "data: done",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a1a7261e7fb9d9b7168eb2b668d33c4cbe368f19",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -943,7 +2814,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7407c021723e9a62c0f687b16a0c84e0ecf28c22",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -954,40 +2839,71 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c6f5f6c101c89887d62d6aa1b266e645025a636d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "what": "the ledger it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "61b098eaa962bad13f419f646880601637f0a636",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "start: begun",
         "what": "the setting it put aside",
-        "state": "failed",
+        "state": "undone",
         "arrived": false,
         "whole": false,
         "said": true,
-        "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "start: begun",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "190dcfb5d2cd21a965800171467461e2382a17f5",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -998,7 +2914,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "61b6f5b1eb088dd7137858a3c1b52a718c62b0eb",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1009,7 +2939,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "147e834966d42b7daef66b5be8b849e15de70305",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1020,7 +2964,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "5ec3c0913d2741709f77b503e63709ffba5b8490",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1031,40 +2989,71 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "fee60add71ecf90fbf3d8100a42564a5a37af6dc",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "start: the gate is open",
-        "what": "the ledger it prepared",
+        "what": "the ledger to go back to",
         "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "de92d3aa61335bc09821e6dfe90b0501487feb27",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "start: the gate is open",
-        "what": "the ledger to go back to",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "start: the gate is open",
         "what": "the setting to go back to",
         "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d74e37029e8e7045d32387d160478f662940df7d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1075,7 +3064,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "5b1185bcd64e5065b2ed230739d277e5fac85595",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1086,18 +3089,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "start: before it is recorded",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "899896ddfabcd7860f335a86c87b3238b77533cf",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1108,7 +3114,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c53addce51fd010f6ce75ace40d5a2c8b5793c83",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1119,7 +3139,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a48a52285a59ab57f0d4bb18ef02399f82bd67f3",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1130,7 +3164,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a958ffab963dd21d3045c4bd63ff25d61d161486",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1141,18 +3189,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "start: done",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "18e39763a82b5ccbf466fae094d0acc7fefbee8c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1163,7 +3214,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a6f6f8a52ba971d6c0bc0c3fb4c80401ffe2d8a0",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1174,7 +3239,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "184503c1d378e849eef420c2920bab05e3ecd046",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1185,7 +3264,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "ebbdfa9e24e89cb5c0aefe6b9fb82b6d30a06bb2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1196,18 +3289,21 @@
         "whole": false,
         "said": true,
         "back": false,
-        "is": "approved"
-      },
-      {
-        "kind": "restoration",
-        "point": "verify: begun",
-        "what": "the ledger it prepared",
-        "state": "done",
-        "arrived": false,
-        "whole": true,
-        "said": false,
-        "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "733d53f0d98e5b82304c367ce064b78fcf7e6742",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1218,7 +3314,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7d2080004190c325a18a57b743385c965930703c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1229,7 +3339,21 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "656cee2eecfe8b7acd0b999cd5447c1489e5b983",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1240,7 +3364,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d6b96d84ac23fa9ccd00c011382f3fa60053638d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1251,7 +3389,21 @@
         "whole": false,
         "said": true,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee415fdce49016ea19b1ed547a4ff513b11fe5e2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1262,7 +3414,46 @@
         "whole": true,
         "said": false,
         "back": null,
-        "is": "before"
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9ccf65cdbf09ffb0591c5ee7f3b715920638304c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "15f4df4a942542205f713894689b92c2f5971775",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
@@ -1273,18 +3464,46 @@
         "whole": true,
         "said": false,
         "back": true,
-        "is": "approved"
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "775eaafd630cbc63544f6ce29cf7df7578543d15",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       },
       {
         "kind": "restoration",
         "point": "the owner is asked again",
         "what": "the setting to go back to",
-        "state": "undone",
+        "state": "done",
         "arrived": false,
         "whole": true,
         "said": false,
-        "back": null,
-        "is": "before"
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9c93ed25de217fa8ee378338b4b9ac88ab2e3c89",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "right": true
+          }
+        }
       }
     ]
   }
