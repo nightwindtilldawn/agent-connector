@@ -54,7 +54,7 @@ import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
-import { leadingRefusal, type TeamRuns } from "./team-runs.ts";
+import { leadingRefusal, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import type { Organizer } from "./organize.ts";
@@ -300,6 +300,7 @@ export function startServer({
     return replies && { replies, id: key.slice(at + 1) };
   };
   const desktopSession = (key: string) => integrations.get(key.split(":", 1)[0])?.workbench?.desktopOnly === true;
+  const desktopOnlyAgents = () => integrations.all().flatMap((i) => (i.workbench?.desktopOnly === true ? [i.id] : []));
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -806,7 +807,7 @@ export function startServer({
             if (!scoped && execution?.mode === "workstreams")
               return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
             const includeHistory = scoped && !!execution?.revision;
-            return json(res, 200, {
+            const answer = {
               ...(scoped && execution && { execution }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
@@ -821,7 +822,10 @@ export function startServer({
                 planBlocked: teamRuns.planBlocked(run.id),
                 planStalled: workClaims?.planStalled(run.id) ?? null,
               })),
-            });
+            };
+            // A browser isn't told of a session only the desktop app shows, here as in the list of sessions: who leads,
+            // works on and reviews a task is named by a stand-in where it is such a session.
+            return json(res, 200, desktopOwner ? answer : withoutSessionsOf(answer, desktopOnlyAgents()));
           }
           // A project's sessions and where each is shown (src/organize.ts), whether or not they are in a run; and the owner's
           // word on what waits or was placed. Placing by hand stays with the workstreams.

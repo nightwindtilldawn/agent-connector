@@ -43,7 +43,18 @@ import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { approvedRunTaskOf, freeMemoryMb, leadingRefusal, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
+import {
+  approvedRunTaskOf,
+  freeMemoryMb,
+  leadingRefusal,
+  runTaskOf,
+  TEAM_REFUSALS,
+  TeamRuns,
+  TURN_LIMIT_MAX,
+  wakeHold,
+  withoutSessionsOf,
+} from "../src/team-runs.ts";
+import { DESKTOP_ONLY_SESSION } from "../src/api-types.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
@@ -5030,4 +5041,43 @@ test("a session named by its folder's short name at one look and its long one at
   const sending = s.send(who("alpha", "a2", realpathSync.native(P1)), toB2, "the same folder");
   g.open();
   assert.deepEqual([(await sending).state, s.runs.run(run.id)!.turnsUsed], ["queued", 1]);
+});
+
+test("an answer for a browser names a session only the desktop app shows by a stand-in, wherever it is named, and never by its id", () => {
+  const answer = {
+    pausedAll: { paused: false, at: 0 },
+    runs: [
+      {
+        id: "run-1",
+        goal: "Ship it with quiet:abc in mind.",
+        leaderSession: "quiet:lead-1",
+        tasks: [
+          { task: "t-a", agent: "quiet:work-1", reviewer: "loud:rev-1" },
+          { task: "t-b", agent: "quiet:work-1", reviewer: "quiet:lead-1" },
+        ],
+        work: [{ claim: { session: "quiet:work-1", state: "active" }, note: "Handed over to quiet:work-2, then asked loud:rev-1." }],
+        counts: { "quiet:work-1": 2, "loud:rev-1": 1 },
+        limit: 30,
+        ended: null,
+      },
+    ],
+  };
+  const told = withoutSessionsOf(answer, ["quiet", "silent"]);
+  const text = JSON.stringify(told);
+  // No id of such a session is left anywhere: in a field, in a sentence, or as a key.
+  for (const id of ["lead-1", "work-1", "work-2", "abc"]) assert.equal(text.includes(id), false, id);
+  const [run] = told.runs;
+  // The same session reads the same everywhere, another reads as another, and each stand-in is one the page knows.
+  assert.equal(run.tasks[0].agent, run.tasks[1].agent);
+  assert.equal(run.tasks[1].reviewer, run.leaderSession);
+  assert.notEqual(run.tasks[0].agent, run.leaderSession);
+  for (const standIn of [run.leaderSession, run.tasks[0].agent]) assert.match(standIn, DESKTOP_ONLY_SESSION);
+  assert.equal(run.work[0].claim.session, run.tasks[0].agent);
+  assert.match(run.work[0].note, /^Handed over to quiet:desktop-only-\d+, then asked loud:rev-1\.$/);
+  assert.deepEqual(Object.keys(run.counts), [run.tasks[0].agent, "loud:rev-1"]);
+  // Everything else is as it was: other agents' sessions, numbers, nulls, and words that only look alike.
+  assert.deepEqual([run.tasks[0].reviewer, run.limit, run.ended, run.id, told.pausedAll], ["loud:rev-1", 30, null, "run-1", { paused: false, at: 0 }]);
+  assert.equal(withoutSessionsOf({ note: "Be quiet: nobody is here. unquiet:abc stays." }, ["quiet"]).note, "Be quiet: nobody is here. unquiet:abc stays.");
+  // With no such agent the answer is the very same one.
+  assert.equal(withoutSessionsOf(answer, []), answer);
 });

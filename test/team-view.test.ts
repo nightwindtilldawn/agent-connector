@@ -225,6 +225,10 @@ test("the leader's line says who leads, how it assigns, and what to do when it c
   assert.equal(leaderState(gone).label, "Leader not listed");
   assert.equal(sessionName(data, "codex:sample-auth"), "Codex · Auth");
   assert.equal(sessionName(data, "grok:unknown"), "grok:unknown");
+  // A browser is told of a session only the desktop app shows by a stand-in with a number: it is named as that, and
+  // two of them stay two.
+  assert.equal(sessionName(data, "grok:desktop-only-1"), "A session only the desktop app shows · 1");
+  assert.equal(sessionName(data, "grok:desktop-only-2"), "A session only the desktop app shows · 2");
 });
 
 test("Needs you lists plans, permissions, blockers, changed tasks, disagreements, confirmations and uncertain wake-ups", () => {

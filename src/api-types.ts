@@ -1158,6 +1158,12 @@ export interface OfferView {
  * It names the task revision it was written against, and a criterion by its position, counted from
  * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
  */
+/**
+ * How a browser is told of a session only the desktop app shows, where an answer about a run names one: its agent and
+ * a number that tells it from another such session in the same answer. Never its id.
+ */
+export const DESKTOP_ONLY_SESSION = /^[\w-]{1,40}:desktop-only-(\d+)$/;
+
 export const REPORT_SCHEMA = "report/1";
 export const PROGRESS_CRITERION_STATUSES = ["in-progress", "met"] as const;
 export const COMPLETION_CRITERION_STATUSES = ["met", "not-applicable"] as const;

@@ -888,6 +888,12 @@ export class TeamRuns {
       // As when the owner names a reviewer: a review of the task another session had taken up ends here.
       this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff });
       this.deps.acted?.(r.id);
+      // Those two settle what is due once more, each at its own later reading of the clock. A claim that ran out
+      // between the first settlement and theirs is no longer the one the owner adopted the task with: then nothing
+      // was adopted, and the run offers nothing on a claim that lapsed inside this very act.
+      const still = this.db.prepare("SELECT id FROM work_claims WHERE task = ? AND state = 'active'").get(task) as { id: string } | undefined;
+      if ((still?.id ?? null) !== (held?.id ?? null))
+        throw new ClaimError("stale", "The claim on the task ended while it was being adopted. Nothing changed. Read it again.");
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });
   }
@@ -1485,6 +1491,31 @@ export interface WakeLimits {
 
 /** Free memory now, in megabytes, as the operating system reports it. */
 export const freeMemoryMb = () => Math.floor(freemem() / (1024 * 1024));
+
+/**
+ * An answer about a project's runs for a reader that isn't told of some agents' sessions (a browser, of those only the
+ * desktop app shows): every such session is named by a stand-in, wherever in the answer it is named and also inside a
+ * sentence, and never by its id. The stand-in says its agent and a number that tells it from another such session of
+ * the same answer (DESKTOP_ONLY_SESSION), so two of them are still two. With no such agent the answer is as it was.
+ */
+export function withoutSessionsOf<T>(answer: T, agents: readonly string[]): T {
+  if (!agents.length) return answer;
+  const named = new RegExp(`(?<![\\w-])(${agents.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):[\\w-]{1,128}`, "g");
+  const standIns = new Map<string, string>();
+  const text = (s: string) =>
+    s.replace(named, (key, agent: string) => {
+      const known = standIns.get(key) ?? `${agent}:desktop-only-${standIns.size + 1}`;
+      standIns.set(key, known);
+      return known;
+    });
+  const told = (v: unknown): unknown => {
+    if (typeof v === "string") return text(v);
+    if (Array.isArray(v)) return v.map(told);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), told(x)]));
+    return v;
+  };
+  return told(answer) as T;
+}
 
 /**
  * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory is below

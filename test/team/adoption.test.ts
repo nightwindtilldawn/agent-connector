@@ -3,13 +3,14 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Script } from "./agents.ts";
-import { rehearse } from "./harness.ts";
-import { leader, worker } from "./scripts.ts";
+import type { Script, ToolAnswer } from "./agents.ts";
+import { type Harness, rehearse, STEADY } from "./harness.ts";
+import { leader, reviewer, worker } from "./scripts.ts";
 import { chainIn, night, twoStreams } from "./streams.ts";
-import { finish, goalToPlan, setUpTeam } from "./team.ts";
+import { finish, goalToPlan, setUpTeam, type Team } from "./team.ts";
 
 const OLD = "old-report";
+const THIRD = "eeeeeeee-0000-4000-8000-000000000005";
 
 test("Team adoption: a workstream's run adopts nothing from outside its workstream, and another workstream's task stays where it is", () =>
   rehearse(async (h) => {
@@ -97,57 +98,62 @@ test("Team adoption: a task somebody asked to hold, and a task that isn't open, 
     assert.equal((db.prepare("SELECT count(*) AS n FROM work_claim_requests WHERE task = 'asked-for' AND state = 'pending'").get() as { n: number }).n, 1);
   }));
 
+/**
+ * Before any run: the owner's own task, taken by the team's worker with the owner's approval, and reported on by its
+ * holder. Answers what the owner then reads of it: its revision and the claim on it.
+ */
+async function underWay(h: Harness, team: Team) {
+  const { owner } = h;
+  const rows = <T>(sql: string, ...args: string[]) => h.parts.db.prepare(sql).all(...args) as T[];
+  owner.phase = "setup";
+  await owner.createTasks([
+    {
+      id: OLD,
+      title: "Finish the old report",
+      objective: "The report that was begun last week.",
+      project: team.project,
+      acceptance: ["It names the year", "It names who wrote it"],
+      evidence: [],
+    },
+    { id: "untouched", title: "Something else", objective: "Not for this run.", project: team.project, acceptance: ["Done"], evidence: [] },
+  ]);
+  let noted = false;
+  const begins: Script = async (turn) => {
+    const view = (await turn.call("list_tasks")).result;
+    const task = (view?.tasks as Array<{ id: string; request?: unknown; claim?: { id?: string } | null }> | undefined)?.find((t) => t.id === OLD);
+    if (!task) return;
+    if (task.claim?.id && !noted) {
+      const said = await turn.call("report_progress", { claim: task.claim.id, progress: "in_progress", note: "Half of it is written." });
+      noted = said.ok && said.result?.ok === true;
+    } else if (!task.claim && !task.request) await turn.call("claim_task", { task: OLD });
+  };
+  h.agents.script(team.worker, begins);
+  await owner.say(team.worker, "There is work for you on the board.");
+  await h.settle();
+  const asked = ((await owner.board()).tasks as any[]).find((t) => t.id === OLD).requests[0];
+  assert.ok(asked, "the session asked for the task");
+  await owner.approveRequest(asked.id);
+  await owner.say(team.worker, "You hold the task now.");
+  await h.settle();
+  assert.equal(noted, true);
+  const [claim] = rows<{ id: string; session: string; state: string; notes: number }>("SELECT id, session, state, notes FROM work_claims WHERE task = ?", OLD);
+  assert.deepEqual({ ...claim }, { id: claim.id, session: team.worker, state: "active", notes: 1 });
+  const revision = Number((h.parts.db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(OLD) as { revision: number }).revision);
+  return { claim, revision };
+}
+
 test("Team adoption: a task under way joins a run as it is, with its holder, its claim and its history, and is finished there once", () =>
   rehearse(async (h) => {
     const { owner } = h;
     const team = await setUpTeam(h, { firstContactApproval: false });
     const { db } = h.parts;
     const rows = <T>(sql: string, ...args: string[]) => db.prepare(sql).all(...args) as T[];
-    // What the owner read of the task goes with every try: its revision and the claim on it. Set once it is held.
-    let read: Record<string, unknown> = {};
-    const adopt = (body: Record<string, unknown>) => h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", ...read, ...body });
-
-    // Before any run: the owner's own task, taken with the owner's approval, and reported on by its holder.
-    owner.phase = "setup";
-    await owner.createTasks([
-      {
-        id: OLD,
-        title: "Finish the old report",
-        objective: "The report that was begun last week.",
-        project: team.project,
-        acceptance: ["It names the year", "It names who wrote it"],
-        evidence: [],
-      },
-      { id: "untouched", title: "Something else", objective: "Not for this run.", project: team.project, acceptance: ["Done"], evidence: [] },
-    ]);
-    let noted = false;
-    const begins: Script = async (turn) => {
-      const view = (await turn.call("list_tasks")).result;
-      const task = (view?.tasks as Array<{ id: string; request?: unknown; claim?: { id?: string } | null }> | undefined)?.find((t) => t.id === OLD);
-      if (!task) return;
-      if (task.claim?.id && !noted) {
-        const said = await turn.call("report_progress", { claim: task.claim.id, progress: "in_progress", note: "Half of it is written." });
-        noted = said.ok && said.result?.ok === true;
-      } else if (!task.claim && !task.request) await turn.call("claim_task", { task: OLD });
-    };
-    h.agents.script(team.worker, begins);
-    await owner.say(team.worker, "There is work for you on the board.");
-    await h.settle();
-    const asked = ((await owner.board()).tasks as any[]).find((t) => t.id === OLD).requests[0];
-    assert.ok(asked, "the session asked for the task");
-    await owner.approveRequest(asked.id);
-    await owner.say(team.worker, "You hold the task now.");
-    await h.settle();
-    assert.equal(noted, true);
-    const [claim] = rows<{ id: string; session: string; state: string; notes: number }>(
-      "SELECT id, session, state, notes FROM work_claims WHERE task = ?",
-      OLD,
-    );
-    assert.deepEqual({ ...claim }, { id: claim.id, session: team.worker, state: "active", notes: 1 });
+    const { claim, revision } = await underWay(h, team);
     const history = () => rows<{ seq: number; action: string }>("SELECT seq, action FROM work_events WHERE task = ? ORDER BY seq", OLD);
     const before = history();
-    const revision = Number((db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(OLD) as { revision: number }).revision);
-    read = { revision, claim: claim.id };
+    // What the owner read of the task goes with every try: its revision and the claim on it.
+    const read: Record<string, unknown> = { revision, claim: claim.id };
+    const adopt = (body: Record<string, unknown>) => h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", ...read, ...body });
 
     // The run: one goal, one plan. From here the worker is the rehearsal's ordinary worker.
     owner.phase = "run";
@@ -234,4 +240,126 @@ test("Team adoption: a task under way joins a run as it is, with its holder, its
     const [event] = rows<{ actor: string; detail: string }>("SELECT actor, detail FROM team_run_events WHERE run = ? AND action = 'adopt-task'", run.id);
     assert.equal(event.actor, "owner");
     assert.deepEqual(JSON.parse(event.detail).claim, claim.id);
+  }));
+
+test("Team adoption: a claim that runs out while the task is being adopted leaves nothing adopted", () =>
+  rehearse(async (h) => {
+    const { owner } = h;
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const rows = <T>(sql: string, ...args: string[]) => h.parts.db.prepare(sql).all(...args) as T[];
+    const { claim, revision } = await underWay(h, team);
+    owner.phase = "run";
+    const { run, card } = await goalToPlan(h, team);
+    await owner.approvePlan(card.plan);
+    const before = rows("SELECT seq FROM work_events WHERE task = ?", OLD).length;
+
+    // The act settles what is due more than once, each time at its own reading of the clock. Here a day passes between
+    // the first of them, where the claim stood and was the one the owner read, and the next: the claim's time is up.
+    const runs = h.parts.teamRuns as unknown as { deps: { reviewerChanged: (change: unknown) => void } };
+    const real = runs.deps.reviewerChanged;
+    let inside = 0;
+    runs.deps.reviewerChanged = (change) => {
+      if (!inside++) h.advance(25 * 60 * 60_000);
+      real(change);
+    };
+    const tried = await h.workbench("POST", "/api/v1/working-state/runs", {
+      action: "adopt-task",
+      run: run.id,
+      task: OLD,
+      revision,
+      claim: claim.id,
+      reviewer: team.reviewer,
+    });
+    runs.deps.reviewerChanged = real;
+    assert.deepEqual([tried.status, tried.body.code, inside], [409, "stale", 1], JSON.stringify(tried.body));
+
+    // Nothing was adopted: the task is no run's, nothing about it was written, and the run offered it to nobody.
+    assert.equal(rows("SELECT 1 FROM team_run_tasks WHERE task = ?", OLD).length, 0);
+    assert.equal(rows("SELECT 1 FROM team_run_events WHERE run = ? AND action = 'adopt-task'", run.id).length, 0);
+    const since = rows<{ action: string; outcome: string }>("SELECT action, outcome FROM work_events WHERE task = ? ORDER BY seq", OLD).slice(before);
+    // Nothing of an adoption is on record. The claim's own end may be, where the engine settled it right after.
+    assert.deepEqual(
+      since.map((e) => `${e.action} ${e.outcome}`).filter((e) => e !== "claim-end lapsed"),
+      [],
+    );
+    assert.equal(rows("SELECT 1 FROM work_offers WHERE task = ?", OLD).length, 0);
+    // The claim ends as any claim does whose time is up, at the engine's next pass, and the task is the owner's as before.
+    await h.tick();
+    assert.deepEqual(
+      rows<{ state: string }>("SELECT state FROM work_claims WHERE id = ?", claim.id).map((c) => c.state),
+      ["lapsed"],
+    );
+    assert.equal(rows("SELECT 1 FROM work_offers WHERE task = ?", OLD).length, 0, "a lapsed claim is the owner's to decide on, as outside any run");
+    // Read again, as the page would, it is adopted with nobody holding it.
+    const again = await h.workbench("POST", "/api/v1/working-state/runs", { action: "adopt-task", run: run.id, task: OLD, revision, claim: null });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+  }));
+
+test("Team adoption: a review another session had taken up ends at the adoption, and its verdict is taken no more", () =>
+  rehearse(async (h) => {
+    const { owner } = h;
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const rows = <T>(sql: string, ...args: string[]) => h.parts.db.prepare(sql).all(...args) as T[];
+    const { claim, revision } = await underWay(h, team);
+    // A second session the owner designated to review, of another agent than the worker's.
+    const second = h.agents.open(STEADY.id, THIRD, { workspace: h.project, title: "Second reviewer", script: reviewer() });
+    await h.tick();
+    await owner.designate(team.project, second, "reviewer");
+
+    // Still before any run: the holder finishes the work and proposes it, and the team's reviewer takes the review up
+    // and gives no verdict yet.
+    h.agents.script(team.worker, worker());
+    await owner.say(team.worker, "Finish the old report.");
+    await h.settle();
+    const [proposal] = rows<{ id: string; state: string }>("SELECT id, state FROM work_proposals WHERE task = ?", OLD);
+    assert.equal(proposal?.state, "pending", "the holder proposed its work as done");
+    let taken: string | undefined;
+    let late: ToolAnswer | undefined;
+    const reviews = reviewer();
+    h.agents.script(team.reviewer, async (turn) => {
+      if (taken && !late) late = await turn.call("review_task", { review: taken, verdict: "approved", findings: [], summary: "Looked." });
+      if (taken) return reviews(turn);
+      const view = (await turn.call("list_tasks")).result;
+      const designation = (view.designations as any[]).find((d) => d.actions.some((a: any) => a.action === "review" && a.usable));
+      const answer = await turn.call("review_task", { designation: designation.id, proposal: proposal.id });
+      taken = answer.result?.review;
+    });
+    await owner.say(team.reviewer, "A proposal waits for a review.");
+    await h.settle({ idleAdvances: 0 });
+    assert.ok(taken, "the first reviewer took the review up");
+    const [first] = rows<{ session: string; state: string }>("SELECT session, state FROM work_reviews WHERE id = ?", taken);
+    assert.deepEqual({ ...first }, { session: team.reviewer, state: "active" });
+
+    // The run, and the adoption that names the second session as the task's reviewer.
+    owner.phase = "run";
+    const { run, card } = await goalToPlan(h, team);
+    await owner.approvePlan(card.plan);
+    await owner.act("adopt-task", "POST", "/api/v1/working-state/runs", {
+      action: "adopt-task",
+      run: run.id,
+      task: OLD,
+      revision,
+      claim: claim.id,
+      reviewer: second,
+    });
+    // The first session's review ended in that act, as when the owner names another reviewer, and by the owner.
+    const [ended] = rows<{ state: string; reason: string }>("SELECT state, reason FROM work_reviews WHERE id = ?", taken);
+    assert.deepEqual({ ...ended }, { state: "ended", reason: "reviewer-changed" });
+    const [by] = rows<{ actor: string }>("SELECT actor FROM work_events WHERE review = ? ORDER BY seq DESC LIMIT 1", taken);
+    assert.deepEqual(JSON.parse(by.actor), { kind: "owner" });
+
+    await night(h, 240, async () => h.parts.teamRuns.run(run.id)?.state === "ended");
+    const end = await finish(h, team.project);
+    assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
+    // Its verdict, given when it next had a turn, was refused, and it took no other review of that task.
+    assert.deepEqual([late?.result?.ok, late?.result?.code], [false, "review-ended"], JSON.stringify(late));
+    assert.deepEqual(
+      rows<{ session: string; state: string }>("SELECT session, state FROM work_reviews WHERE task = ? ORDER BY taken_at", OLD).map(
+        (r) => `${r.session} ${r.state}`,
+      ),
+      [`${team.reviewer} ended`, `${second} approved`],
+    );
+    // The task was completed as the run's, on the verdict of the reviewer the adoption named.
+    const done = end.completions.find((c) => c.task === OLD);
+    assert.deepEqual({ by: done?.by, counting: done?.counting }, { by: "engine", counting: [{ session: second, verdict: "approved" }] });
   }));

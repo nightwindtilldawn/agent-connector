@@ -3,6 +3,7 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
 import type { AutonomyAct } from "../../src/team-autonomy.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
@@ -671,6 +672,23 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
     assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, actsMax: 200 })).status, 403);
     assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 40);
+
+    // Where the leader's agent is one whose sessions only the desktop app shows, a browser's read of the project's
+    // runs names the leader by a stand-in, and the desktop app's names it as it is.
+    const runsPath = `/api/v1/working-state/runs?project=${encodeURIComponent(team.project)}`;
+    const leads = h.parts.integrations.get(STEADY.id) as { workbench?: { desktopOnly?: boolean } };
+    const before = leads.workbench;
+    assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, team.leader);
+    leads.workbench = { ...before, desktopOnly: true };
+    try {
+      const inBrowser = await browser("GET", runsPath);
+      assert.equal(inBrowser.status, 200);
+      assert.equal(JSON.stringify(inBrowser.body).includes(team.leader.split(":")[1]), false, "the browser was given the session's id");
+      assert.match(inBrowser.body.runs[0].leaderSession, DESKTOP_ONLY_SESSION);
+      assert.equal((await h.owner.runs(team.project))[0].leaderSession, team.leader);
+    } finally {
+      leads.workbench = before;
+    }
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
     for (const stale of [
       { action: "set", run: run.id, standing: true, revision: 0, ...policy },
