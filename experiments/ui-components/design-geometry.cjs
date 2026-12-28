@@ -27,7 +27,7 @@ module.exports = function measure(width) {
   near(icon.top + icon.height / 2, line.top + parseFloat(getComputedStyle(topic.firstElementChild).lineHeight) / 2, "label/icon");
   near(help.top + help.height / 2, icon.top + icon.height / 2, "target/icon");
   near(icon.height, 16, "glyph");
-  near(help.width, 24, "target");
+  check(help.width >= 24 && help.height >= 24, "help target");
   near(help.left - line.right, 6, "help gap");
   for (const group of all(".ui-peers")) {
     const c = [...group.children].map(box);
@@ -37,7 +37,7 @@ module.exports = function measure(width) {
     for (const [i, r] of c.entries()) {
       near(r.width, c[0].width, "peer width " + group.className);
       near(r.height, c[0].height, "peer height " + group.className);
-      check(r.height >= 23 && r.width >= 23, "target size");
+      check(r.height >= 24 && r.width >= 24, "target size");
       if (i) {
         if (across) near(r.top, c[0].top, "row");
         else near(r.left, c[0].left, "column");

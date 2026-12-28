@@ -8,9 +8,9 @@ body {background:var(--color-bg-canvas);color:var(--color-fg-primary);font:var(-
 .catalogue nav {margin:var(--space-4) 0;border-bottom:var(--border-width) solid var(--color-border-subtle);padding-bottom:var(--space-3)}
 .toolbar {gap:var(--gap-stack)}
 .toolbar .ui-field{width:max-content}
-.frames{align-items:flex-start;justify-content:center;gap:var(--gap-section);margin:var(--gap-section) auto}
+.frames{align-items:flex-start;justify-content:center;gap:var(--gap-section);margin:var(--space-4) auto}
 .frames section{max-width:100%;min-width:0}
-.frames iframe {display:block;border:none;outline:var(--border-width) solid var(--color-border-subtle);border-radius:var(--radius-xl);width:100%;height:max(440px,calc(100vh - 330px));box-shadow:var(--shadow-popover);margin-top:var(--space-2)}
+.frames iframe {display:block;border:none;outline:var(--border-width) solid var(--color-border-subtle);border-radius:var(--radius-xl);width:100%;height:max(440px,calc(100vh - 301px));box-shadow:var(--shadow-popover);margin-top:var(--space-2)}
 .frames h2 span {text-transform:capitalize}
 .catalogue footer{text-align:center}
 .sample {background:var(--color-bg-surface);min-height:100vh}

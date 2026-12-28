@@ -111,9 +111,17 @@ app
       win.setContentSize(1150, 800);
       await matrix(theme);
       console.log("Names");
+      // A wrapping action exchanges its normal glyph for a spinner in the same slot.
+      await js("document.querySelector('#matrix').style.width='256px'");
+      const actionBoxes = () =>
+        js("[...document.querySelectorAll('[data-example=boundary] .ui-peers:first-of-type button')].map(b=>b.getBoundingClientRect().toJSON())");
+      const resting = await actionBoxes();
+      assert.equal(resting.length, 2);
+      assert.ok(resting[1].height > 32, "exercise a wrapped label");
       await js("document.querySelector('[data-example=boundary]>button').click()");
       await until("!!document.querySelector('[data-example=boundary] [aria-busy]')");
-      assert.deepEqual(await js("(" + measure + ")(480)"), []);
+      assert.deepEqual(await actionBoxes(), resting, "busy action moved");
+      assert.deepEqual(await js("(" + measure + ")(256)"), []);
       const { nodes } = await cdp("Accessibility.getFullAXTree");
       const roles = ["button", "textbox", "radio", "checkbox", "switch", "combobox", "spinbutton", "progressbar", "radiogroup"];
       const controls = nodes.filter((n) => !n.ignored && roles.includes(n.role.value));
@@ -212,6 +220,9 @@ app
         await focus(".ui-choices input");
         await key("Right");
         await until("document.activeElement.checked && document.activeElement.value==='ask'");
+        assert.ok(
+          await js("document.querySelector('.ui-choices--list input').checked && document.querySelector('.ui-choice').getAttribute('aria-checked')==='true'"),
+        );
       }
       factor = 1;
       web.setZoomFactor(1);

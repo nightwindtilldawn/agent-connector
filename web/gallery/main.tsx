@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
-import { Actions, Badge, Button, NumberField, Segmented } from "../src/ui/index.ts";
+import { Actions, CheckIcon, Badge, Button, NumberField, Segmented } from "../src/ui/index.ts";
 import { samples } from "./examples.tsx";
 import "../src/styles.css";
 import "../src/ui/tokens.css";
@@ -131,7 +131,9 @@ function Boundary() {
       <Button onClick={() => setBusy(!busy)}>Toggle busy</Button>
       <Actions peers>
         <Button disabled>Unavailable</Button>
-        <Button busy={busy}>Save assignment</Button>
+        <Button busy={busy} icon={<CheckIcon />}>
+          Save assignment
+        </Button>
       </Actions>
       <Actions peers>
         {[1, 2, 3, 4].map((n) => (

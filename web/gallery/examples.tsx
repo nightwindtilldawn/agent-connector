@@ -119,7 +119,7 @@ function Inspector() {
         }
       >
         {action === "archive" ? (
-          <UI.Notice tone="warning">The sample workspace will leave this preview. Its files will stay in place.</UI.Notice>
+          <UI.Notice tone="warning">Archive the sample workspace “{name}”? The review actions will disappear. Files stay in place.</UI.Notice>
         ) : action === "directory" ? (
           <UI.CopyField label="Working folder" value={path.replace("platform", index ? "mobile" : "platform")} />
         ) : action === "rename" ? (
@@ -138,6 +138,8 @@ function Inspector() {
 function Controls() {
   const [filter, choose] = useState("all");
   const [picked, pick] = useState("read");
+  const [scope, setScope] = useState("read");
+  const [detail, setDetail] = useState("read");
   const [enabled, toggle] = useState(true);
   const [status, setStatus] = useState("Ready");
   return (
@@ -145,7 +147,7 @@ function Controls() {
       <h2>Actions & choices</h2>
       <UI.Actions peers>
         <UI.Button onClick={() => setStatus("Cancelled")}>Cancel</UI.Button>
-        <UI.Button variant="primary" onClick={() => setStatus("Saved")}>
+        <UI.Button variant="primary" icon={<UI.CheckIcon />} onClick={() => setStatus("Saved")}>
           Save assignment
         </UI.Button>
       </UI.Actions>
@@ -207,8 +209,8 @@ function Controls() {
       <h3 id="scope">Review scope</h3>
       <UI.ChoiceList
         labelledBy="scope"
-        value={picked}
-        onChange={pick}
+        value={scope}
+        onChange={setScope}
         options={[
           ["read", "Summary", "Read the result."],
           ["ask", "Detailed", "Include evidence."],
@@ -217,8 +219,8 @@ function Controls() {
       <UI.RadioChoices
         stacked
         label="Review detail"
-        value={picked}
-        onChoose={pick}
+        value={detail}
+        onChoose={setDetail}
         options={[
           { value: "read", label: "Summary", description: "One line per item." },
           { value: "ask", label: "Detailed", description: "Include the reviewed revision." },
