@@ -120,6 +120,34 @@ test("a session the ledger had before the upgrade is never read as one that coul
   assert.equal(Number((fresh.prepare("SELECT count(*) AS n FROM session_access").get() as { n: number }).n), 0);
 });
 
+test("a ledger another line of development made at its own version 51 is refused as it stands: nothing of Team's is assumed or added", (t) => {
+  // As the retained trial ledger of the billing work is, by its author's read-only look at it on 27 December 2026:
+  // version 51, that work's five objects, and none of Team's tables.
+  const db = openDb(":memory:", through(50));
+  t.after(() => db.close());
+  fill(db);
+  db.exec(`
+    CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY, scope TEXT NOT NULL, tariff TEXT NOT NULL, completed INTEGER, micros INTEGER, disputed INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE INDEX billing_gateway_scope ON billing_gateway_prompts(scope, completed);
+    CREATE TABLE billing_gateway_usage (task TEXT NOT NULL, attempt TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, micros INTEGER NOT NULL, PRIMARY KEY(task, attempt)) STRICT;
+    CREATE TABLE billing_gateway_statements (provider TEXT NOT NULL, scope TEXT NOT NULL, month TEXT NOT NULL, through INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(provider, scope, month, through, revision)) STRICT;
+    CREATE VIEW billing_current_statements AS SELECT * FROM billing_gateway_statements;
+    INSERT INTO billing_gateway_prompts(task, scope, tariff) VALUES ('t1', 's', 'x');
+    PRAGMA user_version = 51;
+  `);
+  const before = schema(db);
+  // Its number says 51, so no migration would run, and Team's parts would be taken to be there. It is refused instead.
+  assert.throws(() => migrate(db), /has no team_autonomy table, which version 51 adds .* another line of development and is left as it is/);
+  assert.equal(version(db), TEAM);
+  assert.deepEqual(schema(db), before);
+  assert.deepEqual(counts(db, ["billing_gateway_prompts", "sessions"]), { billing_gateway_prompts: 1, sessions: 2 });
+  // A ledger below 51 is never taken for one, whatever else it holds: it upgrades.
+  const below = openDb(":memory:", through(50));
+  t.after(() => below.close());
+  below.exec("CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY) STRICT");
+  assert.ok(migrate(below).includes(TEAM));
+});
+
 test("a ledger with Team's parts is refused by an Agent Connector that knows only 50, and is left as it is", (t) => {
   const db = openDb(":memory:");
   t.after(() => db.close());

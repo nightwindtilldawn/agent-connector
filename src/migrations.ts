@@ -19,6 +19,12 @@ export interface Migration {
   version: number;
   description: string;
   up(db: Db): void;
+  /**
+   * A table only this migration makes. Named where another line of development is known to have given the same
+   * version number to something else: a ledger that says it has this version and has no such table was made there.
+   * It is refused as it stands (supportedVersion), never run with parts it doesn't have.
+   */
+  makes?: string;
 }
 
 /**
@@ -3414,6 +3420,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 51,
     description:
       "Team: a run's autonomy policy, the record of what was done under it, what a holder waits on in the background, and what a session's turns could do to its folder",
+    // Another branch in development gave 51 to its own tables, and a ledger somebody keeps was opened with it.
+    makes: "team_autonomy",
     up(db) {
       teamAutonomySchema(db);
       teamWaitsSchema(db);
@@ -3528,6 +3536,15 @@ export function supportedVersion(db: Db, migrations: Migration[] = MIGRATIONS): 
   const current = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version) || 1;
   const latest = Math.max(1, ...migrations.map((m) => m.version));
   if (current > latest) throw new Error(`The ledger is schema version ${current}, newer than this Agent Connector (${latest}). Update Agent Connector.`);
+  // A version number says what a ledger has only along one line of development. Where a version names what it makes,
+  // a ledger that claims the version without it came from another line: nothing is read from it or written to it.
+  const absent = migrations.find(
+    (m) => m.makes && m.version <= current && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(m.makes),
+  );
+  if (absent)
+    throw new Error(
+      `The ledger says schema version ${current}, but it has no ${absent.makes} table, which version ${absent.version} adds in this Agent Connector. It was made by another line of development and is left as it is.`,
+    );
   return current;
 }
 
