@@ -34,6 +34,24 @@ function fill(db: Db) {
   const session = db.prepare("INSERT INTO sessions(key, agent, session_id, cwd, title, client, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 2)");
   session.run("codex:old-exec", "codex", "old-exec", "C:/work/one", "An earlier review", "codex_exec");
   session.run("claude:old-chat", "claude", "old-chat", "C:/work/one", "An earlier chat", null);
+  // Where the version has runs: one that goes on and one the owner stopped, with events before and after the stop.
+  // Written past the triggers that say how a run starts and ends, which are put back as they were: all that matters
+  // here is that the ledger has one of each.
+  if (!tables(db).includes("team_runs")) return;
+  const guards = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'team_runs'").all() as Array<{
+    name: string;
+    sql: string;
+  }>;
+  for (const guard of guards) db.exec(`DROP TRIGGER ${guard.name}`);
+  const run = db.prepare(
+    "INSERT INTO team_runs(id, project, goal, state, reason, turn_limit, started_at, ended_at) VALUES (?, ?, 'An earlier goal', ?, ?, 10, 1, ?)",
+  );
+  run.run("run-going", "C:/work/one", "running", null, null);
+  run.run("run-stopped", "C:/work/two", "ended", "stopped", 5);
+  for (const guard of guards) db.exec(guard.sql);
+  const event = db.prepare("INSERT INTO work_events(at, action, outcome, actor) VALUES (?, 'task-create', 'created', '{\"kind\":\"owner\"}')");
+  event.run(4);
+  event.run(6);
 }
 
 test("schema 51 is Team's, and every version from 50 on is there once, with none left out", () => {
@@ -80,9 +98,27 @@ for (const from of [35, 37, 45, 49, 50, ...LATER]) {
       sessions,
     );
     // What 51 brings.
-    for (const name of ["team_autonomy", "team_autonomy_acts", "team_autonomy_standbys", "team_waits", "session_access", "team_run_ends"])
+    for (const name of [
+      "team_autonomy",
+      "team_autonomy_acts",
+      "team_autonomy_standbys",
+      "team_waits",
+      "session_access",
+      "team_run_ends",
+      "desktop_only_agents",
+    ])
       assert.ok(tables(db).includes(name), name);
-    // Every run that had ended is given where the ledger's events stand, and no run that goes on is.
+    // A run that had ended before this version is given where the ledger's events stand at the upgrade, which is all
+    // that is known of it: an event from after its stop is before that mark too (docs/team-report.md, "Limit"). A run
+    // that goes on is given none until it ends.
+    if (had.includes("team_runs") && from < TEAM)
+      assert.deepEqual(
+        db
+          .prepare("SELECT run, events FROM team_run_ends ORDER BY run")
+          .all()
+          .map((r) => ({ ...r })),
+        [{ run: "run-stopped", events: Number((db.prepare("SELECT max(seq) AS n FROM work_events").get() as { n: number }).n) }],
+      );
     if (tables(db).includes("team_runs"))
       assert.deepEqual(
         db
@@ -163,6 +199,20 @@ test("a ledger another line of development made at its own version 51 is refused
   t.after(() => below.close());
   below.exec("CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY) STRICT");
   assert.ok(migrate(below).includes(TEAM));
+});
+
+test("a ledger a draft of version 51 made before the version had its last table is refused as it stands", (t) => {
+  // While version 51 was in development it grew by a table twice. A ledger an earlier draft made says 51, so no
+  // migration would run, and the engine would read a table that isn't there. None was kept. One restored from
+  // somewhere is refused before anything is read from it or written to it.
+  const db = openDb(":memory:", through(50));
+  t.after(() => db.close());
+  fill(db);
+  db.exec("CREATE TABLE team_autonomy (run TEXT PRIMARY KEY); PRAGMA user_version = 51;");
+  const before = schema(db);
+  assert.throws(() => supportedVersion(db), /has no desktop_only_agents table, which version 51 adds/);
+  assert.throws(() => migrate(db), /has no desktop_only_agents table/);
+  assert.deepEqual([version(db), schema(db)], [TEAM, before]);
 });
 
 test("a ledger a draft of version 51 made, whose acts named an actor, is refused as it stands", (t) => {

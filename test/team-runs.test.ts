@@ -44,10 +44,13 @@ import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import {
+  agentsLeftBehind,
   approvedRunTaskOf,
   freeMemoryMb,
   leadingRefusal,
+  rememberDesktopOnly,
   runTaskOf,
+  sessionInLedger,
   TEAM_REFUSALS,
   TeamRuns,
   TURN_LIMIT_MAX,
@@ -5157,4 +5160,44 @@ test("an answer for a browser names a session only the desktop app shows by a st
   assert.deepEqual(coordinators, { title: "Fix it (a session has it, a session leads)." });
   // With no such agent the answer is the very same one.
   assert.equal(withoutSessionsOf(answer, []), answer);
+});
+
+test("an agent that registered as desktop-only is written down, and is known from the ledger alone when the engine starts again without it", () => {
+  const db = openDb(":memory:");
+  after(() => db.close());
+  const none = () => false;
+  assert.deepEqual(agentsLeftBehind(db, none), []);
+  // The engine's wiring, as src/compose.ts has it: told of every integration as it registers.
+  const integrations = new Integrations();
+  const remember = rememberDesktopOnly(db);
+  integrations.registered = (i) => void (i.workbench?.desktopOnly === true && remember(i.id));
+  integrations.register({ id: "shown", name: "Shown everywhere" } as AgentIntegration);
+  const release = integrations.enroll({ id: "quiet", name: "Only the desktop app's", workbench: { desktopOnly: true } } as AgentIntegration);
+  integrations.enroll({ id: "quiet-too", name: "Another", workbench: { desktopOnly: true } } as AgentIntegration)();
+  release();
+  // No record names a session of either, and nothing is registered under the names: the ledger still says what
+  // they were. "Started again" is a new lookup with nothing kept in memory.
+  const accounted = (agent: string) => integrations.get(agent) !== undefined;
+  assert.deepEqual(agentsLeftBehind(db, accounted).sort(), ["quiet", "quiet-too"]);
+  const known = sessionInLedger(db);
+  assert.deepEqual([known("quiet:any-session"), known("shown:any-session"), known("other:any-session")], [true, false, false]);
+  // Registered again as an agent shown everywhere, it is accounted for and told as it is.
+  integrations.register({ id: "quiet", name: "Shown now" } as AgentIntegration);
+  assert.deepEqual(agentsLeftBehind(db, accounted), ["quiet-too"]);
+  // An agent that never registered with this ledger is known by any record of its sessions: here only a run's
+  // history of who had a task, and a policy's list.
+  const event = db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES ('r1', ?, 'owner', ?, 1)");
+  event.run("set-agent", JSON.stringify({ task: "t1", from: "had-it:s1", to: null }));
+  event.run("set-reviewer", JSON.stringify({ task: "t1", from: null, to: "reviews-it:s2" }));
+  // The policy's own table only, without the run it would be for.
+  db.exec("DROP TRIGGER team_autonomy_run");
+  db.prepare("INSERT INTO team_autonomy(run, revision, written_at, until, workers, standby, grace_ms, acts_max) VALUES ('r1', 1, 1, 2, ?, ?, 60000, 1)").run(
+    JSON.stringify(["listed:s3"]),
+    JSON.stringify(["stands-by:s4"]),
+  );
+  assert.deepEqual(agentsLeftBehind(db, accounted).sort(), ["had-it", "listed", "quiet-too", "reviews-it", "stands-by"]);
+  assert.deepEqual(
+    ["had-it:s1", "reviews-it:s2", "listed:s3", "stands-by:s4", "had-it:s9"].map((key) => known(key)),
+    [true, true, true, true, false],
+  );
 });

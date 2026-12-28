@@ -549,45 +549,66 @@ export function claudeFolderNow(session: string): string | null | undefined {
 }
 
 /**
- * How old the evidence of a process may be for claudeOpenNow. The decision that asks looks it up afresh first
- * (claudeLookAgain) and then reads it without waiting, so this is the longest that decision's own last steps may
- * take, and no reading made for anything earlier is taken.
+ * How old a lookup may be for claudeOpenNow. The decision that asks looks up first (claudeLookAgain) and then reads
+ * without waiting, so this is the longest that decision's own last steps may take.
  */
 export const OPEN_NOW_EVIDENCE_MS = 5_000;
 
+export interface OpenNowDeps {
+  lookUp?: (pids: number[]) => Promise<Map<number, ProcessStart | null> | null>;
+  now?: () => number;
+}
+
+// What claudeLookAgain found of a session, for the one decision that asked: the start time of each of its numbers,
+// null where Windows didn't say. It is no cache: nothing else reads it, nothing else writes it, and the shared
+// process evidence (what was known before, what is waiting, what failed) has no part in it.
+const lookedAgain = new Map<string, { at: number; starts: Map<number, string | null> }>();
+let lookingAgain: Promise<unknown> = Promise.resolve();
+
 /**
- * Looks up afresh, and waits for it, whose process each of a session's registered numbers is now: what
- * claudeOpenNow then reads. Whatever was known before is not asked.
+ * Looks up, and waits for it, whose process each of a session's registered numbers is now: what claudeOpenNow then
+ * reads. Always a lookup of its own, one at a time. One that failed leaves nothing, so nothing is read as open on it.
  */
-export async function claudeLookAgain(session: string, evidence: ProcessEvidence = processEvidence): Promise<void> {
-  const pids = claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.pid] : []));
-  if (pids.length) await evidence.get(pids, 0);
+export async function claudeLookAgain(session: string, deps: OpenNowDeps = {}): Promise<void> {
+  const { lookUp = (pids: number[]) => lookUpStartTimesAsync(pids), now = Date.now } = deps;
+  lookedAgain.delete(session);
+  for (const [other, looked] of lookedAgain) if (Math.abs(now() - looked.at) >= OPEN_NOW_EVIDENCE_MS) lookedAgain.delete(other);
+  const pids = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.pid] : [])))];
+  const looking = lookingAgain.then(() => (pids.length ? lookUp(pids) : new Map<number, ProcessStart | null>())).catch(() => null);
+  lookingAgain = looking;
+  const found = await looking;
+  if (found) lookedAgain.set(session, { at: now(), starts: new Map(pids.map((pid) => [pid, found.get(pid)?.start ?? null])) });
 }
 
 /**
  * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where it isn't
  * registered or no process has its number, undefined wherever that can't be told for certain: a registry that
- * couldn't be read whole, a row of the session with no start time recorded, or whose process wasn't looked up in the
- * last OPEN_NOW_EVIDENCE_MS, or two folders. One row that can't be told makes the whole answer untold, whatever the
- * others say. It looks nothing up: claudeLookAgain does, and a caller that decides on this asks that first. What is
- * left is what any reading leaves: a process that ends, and whose number another program takes, between that lookup
- * and this read.
+ * couldn't be read whole, a row of the session with no start time recorded, a row claudeLookAgain didn't look up for
+ * this session in the last OPEN_NOW_EVIDENCE_MS (none was made, it failed, or the row came after it), a row Windows
+ * didn't say the start time of, or two folders. One row that can't be told makes the whole answer untold, whatever
+ * the others say. It looks nothing up: claudeLookAgain does, and a caller that decides on this asks that first. What
+ * is left is what any reading leaves: a process that ends, and whose number another program takes, between that
+ * lookup and this read.
  */
-export function claudeOpenNow(session: string, evidence: ProcessEvidence = processEvidence): { workspace: string | null } | false | undefined {
+export function claudeOpenNow(session: string, deps: Pick<OpenNowDeps, "now"> = {}): { workspace: string | null } | false | undefined {
   // One reading of the registry says both whether it is open and where: never a second look's folder.
   const entries = claudeRegistry();
   // A file that couldn't be read may be another row of this session, in another folder.
   if (entries.incomplete) return undefined;
-  const own = entries.filter((v) => v.sessionId === session);
+  const looked = lookedAgain.get(session);
+  const starts = looked && Math.abs((deps.now ?? Date.now)() - looked.at) < OPEN_NOW_EVIDENCE_MS ? looked.starts : undefined;
   const open: Array<string | null> = [];
-  for (const v of own) {
-    if (!evidence.runs(v.pid)) continue; // no process has that number now
+  // The registry lists a row only while some process has its number.
+  for (const v of entries) {
+    if (v.sessionId !== session) continue;
     // A number alone doesn't say whose process it is. Without a start time the registry recorded as one, that
     // can't be told, and what can't be told is never taken as open: not for this row, and not for the session.
     if (typeof v.procStart !== "string" || !/^\d+$/.test(v.procStart)) return undefined;
-    const e = evidence.peek(v.pid, OPEN_NOW_EVIDENCE_MS);
-    if (e === undefined || e.kind === "unavailable") return undefined;
-    if (e.kind === "start" && sameStart(v.procStart, e.start)) open.push(v.cwd ?? null);
+    // Only what was looked up for this decision, and came back with an answer, says whose the process is.
+    const start = starts?.get(v.pid);
+    if (start == null) return undefined;
+    // Another program's process under the number: this row is no open session.
+    if (sameStart(v.procStart, start)) open.push(v.cwd ?? null);
   }
   if (!open.length) return false;
   // Two names of one folder, as its short 8.3 name and its long one, are one. Two folders are no answer.

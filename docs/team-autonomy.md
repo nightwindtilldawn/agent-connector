@@ -90,8 +90,10 @@ Each act goes through the code path the owner's own button uses, so every check 
   one whose answer is uncertain at that moment is passed over for that pass. Codex and Claude Code answer. Before
   the write the standby's own agent looks up afresh what that answer reads (`lookAgain`), so the run is given on a
   reading made for this decision and on no earlier one. Claude Code's answer needs a start time recorded for the
-  session's process and a lookup of that process no older than five seconds. Any row of the session that can't be
-  told, or a registry that couldn't be read whole, makes the answer uncertain. What is left is what any reading
+  session's process and a lookup of that process no older than five seconds. That lookup is one of its own: it asks
+  Windows directly and shares nothing with the process checks the rest of the engine keeps. Any row of the session
+  that can't be told, a lookup that failed or didn't cover a row, or a registry that couldn't be read whole, makes
+  the answer uncertain. What is left is what any reading
   leaves: a process that ends, and whose number another program takes, between that lookup and the write. A run
   given on that goes to the next standby after the grace time. The owner's own designation reads nothing more
   than it did.

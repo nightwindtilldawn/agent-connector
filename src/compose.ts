@@ -31,7 +31,7 @@ import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
-import { agentsLeftBehind, sessionInLedger, TeamRuns } from "./team-runs.ts";
+import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
@@ -127,6 +127,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // Everything handed over to a session in a project with Team on waits for a look at its folder.
   integrations.beforeHandoff = (agent, sessionId) => teamBaselines.beforeHandoff(`${agent}:${sessionId}`);
+  // What an agent was is written down when it registers: one that only the desktop app shows stays untold to a
+  // browser once it is released, and once the engine has started again without it.
+  const desktopOnly = rememberDesktopOnly(db);
+  integrations.registered = (integration) => void (integration.workbench?.desktopOnly === true && desktopOnly(integration.id));
+  for (const integration of integrations.all()) integrations.registered(integration);
   const messenger = new Messenger(db, integrations, {
     projects,
     access,

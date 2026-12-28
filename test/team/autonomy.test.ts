@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DESKTOP_ONLY_NAMED, DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
 import type { AutonomyAct } from "../../src/team-autonomy.ts";
+import { agentsLeftBehind, sessionInLedger } from "../../src/team-runs.ts";
 import { askBefore } from "../../src/transaction.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
@@ -954,6 +955,13 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     assert.equal(JSON.stringify((await h.workbench("GET", runsPath)).body).includes(named), true);
     const toBrowser = JSON.stringify((await browser("GET", runsPath)).body);
     assert.deepEqual([toBrowser.includes(named), /never-read:~desktop-only-\d+/.test(toBrowser)], [false, true]);
+    // The owner takes the task from it. No task names it now, and the run's history still says who had it: that is
+    // told the same way, where the run lists who was in it earlier.
+    assert.equal((await h.workbench("POST", "/api/v1/working-state/runs", { action: "set-agent", task: handed.id, agent: null })).status, 200);
+    assert.equal(h.parts.db.prepare("SELECT 1 FROM team_run_tasks WHERE agent = ? OR reviewer = ?").get(named, named), undefined);
+    assert.equal(JSON.stringify((await h.workbench("GET", runsPath)).body.runs[0].sessions.earlier).includes(named), true);
+    const earlier = JSON.stringify((await browser("GET", runsPath)).body);
+    assert.deepEqual([earlier.includes(named), /never-read:~desktop-only-\d+/.test(earlier)], [false, true]);
     // The agents the engine reads and the ones registered are told as ever: the leader is named as it is again.
     assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, team.leader);
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
@@ -997,6 +1005,26 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     assert.deepEqual([(await h.owner.autonomy(run.id)).stands, (await h.owner.autonomy(run.id)).why], [false, "withdrawn"]);
     assert.throws(() => act(written + 1), /No policy allows this now/);
     assert.equal((await h.owner.autonomy(run.id)).acts.length, 0);
+
+    // Sessions only a policy names, of an agent that registers as desktop-only for a while and leaves again. What
+    // the agent was is written down when it registers, so a browser is told of them no more after than before.
+    const [asWorker, asStandby] = ["only-desktop:33333333-0000-4000-8000-00000000000c", "only-desktop:33333333-0000-4000-8000-00000000000d"];
+    const release = h.parts.integrations.enroll({ id: "only-desktop", name: "Only the desktop app's", workbench: { desktopOnly: true } } as never);
+    const next = { action: "set", run: run.id, standing: false, revision: 1, minutes: 60, workers: [asWorker], standby: [asStandby] };
+    assert.equal((await h.workbench("POST", path, next)).status, 200);
+    const told = async () => {
+      const answer = (await browser("GET", `${path}?run=${run.id}`)).body;
+      return [answer.policy.workers, answer.policy.standby, JSON.stringify(answer).includes("only-desktop:3")];
+    };
+    assert.deepEqual(await told(), [[], [], false]);
+    const owners = (await h.owner.autonomy(run.id)).policy;
+    assert.deepEqual([owners?.workers, owners?.standby], [[asWorker], [asStandby]]);
+    release();
+    assert.equal(h.parts.integrations.get("only-desktop"), undefined);
+    assert.deepEqual(await told(), [[], [], false], "after it was released");
+    // The ledger alone says so, as it will once the engine has started again.
+    assert.equal(agentsLeftBehind(h.parts.db, () => false).includes("only-desktop"), true);
+    assert.equal(sessionInLedger(h.parts.db)("only-desktop:named-in-a-sentence-only"), true);
   }));
 
 test("Team autonomy: nothing is done while the run or everything is paused, and no more than the acts the owner allowed", () =>

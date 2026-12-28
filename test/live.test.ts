@@ -18,7 +18,6 @@ const {
   lookUpStartTimesAsync,
   ProcessEvidence,
   sameStart,
-  STRICT_EVIDENCE_MS,
 } = await import("../src/live.ts");
 
 const register = (name: string, v: object) => {
@@ -80,9 +79,12 @@ test("a session's folder is read from the registry as it is now, without waiting
 test("whether a session is open now is read without waiting, from a lookup made for the decision that asks; anything that can't be told is undefined", async () => {
   clearRegistry();
   let now = 1_000_000;
-  const { lookUp, stats } = fakeLookUp((pids) => new Map(pids.map((p) => [p, START])));
+  type Found = Map<number, { start: string; path: string | null } | null> | null;
+  const all = (pids: number[]): Found => new Map(pids.map((p) => [p, { start: START, path: null }]));
+  let says = all;
+  const { lookUp, stats } = fakeLookUp((pids) => says(pids));
   const gone = 2147483647;
-  const evidence = new ProcessEvidence({ lookUp, isAlive: (pid) => pid !== gone, now: () => now });
+  const evidence = { lookUp: lookUp as (pids: number[]) => Promise<Found>, now: () => now };
   mkdirSync(join(home, "sessions"));
   assert.equal(claudeOpenNow("s1", evidence), false, "a registry read whole, and no such session");
   register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: START });
@@ -92,15 +94,34 @@ test("whether a session is open now is read without waiting, from a lookup made 
   // Once it was looked up for the decision that asks, the same reading answers at once.
   await claudeLookAgain("s1", evidence);
   assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 1]);
-  // That lookup is for that decision only. A little later it is not known any more, though a strict check would
-  // still take it, and a strict check's own waiting doesn't look it up again.
+  // That lookup is for that decision only. A little later it says nothing any more.
   now += OPEN_NOW_EVIDENCE_MS + 1;
-  await evidence.get([process.pid], STRICT_EVIDENCE_MS);
   assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [undefined, 1]);
   // Looking again always looks up, whatever was known a moment before.
   await claudeLookAgain("s1", evidence);
   await claudeLookAgain("s1", evidence);
   assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 3]);
+  // It is a lookup of its own. The shared process evidence has no part in it: neither what that knows of the
+  // process from before, nor that it has no room to look anything up now, decides what is read.
+  const shared = new ProcessEvidence({ lookUp: async () => null, maxPending: 0 });
+  assert.equal((await shared.get([process.pid], 0)).get(process.pid)?.kind, "unavailable");
+  await claudeLookAgain("s1", evidence);
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 4]);
+  // A lookup that failed leaves nothing, also not what the one before it found.
+  says = () => null;
+  await claudeLookAgain("s1", evidence);
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [undefined, 5]);
+  // One Windows didn't say the process's start time in is no answer for that row.
+  says = (pids) => new Map(pids.map((p) => [p, null]));
+  await claudeLookAgain("s1", evidence);
+  assert.equal(claudeOpenNow("s1", evidence), undefined);
+  // Another session's lookup says nothing of this one.
+  says = all;
+  register("z", { pid: process.pid, sessionId: "s9", cwd: "C:\\nine", procStart: START });
+  await claudeLookAgain("s9", evidence);
+  assert.deepEqual([claudeOpenNow("s9", evidence), claudeOpenNow("s1", evidence)], [{ workspace: "C:\\nine" }, undefined]);
+  rmSync(join(home, "sessions", "z.json"));
+  await claudeLookAgain("s1", evidence);
   // The process's number belongs to another program now: closed.
   register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: "134404575024806555" });
   assert.equal(claudeOpenNow("s1", evidence), false);

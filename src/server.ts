@@ -321,6 +321,13 @@ export function startServer({
     // Asked only where a sentence in an answer reads like such a session's key.
     known: sessionKnown,
   });
+  // For one answer about working state: whether its reader is told of a session by name. The same agents as above,
+  // so what an answer leaves out of a list while an agent is registered it leaves out once the agent is released.
+  const toldOf = (desktopOwner: boolean): ((key: string) => boolean) => {
+    if (desktopOwner) return () => true;
+    const untold = new Set(untoldInBrowser().agents);
+    return (key) => !untold.has(key.split(":", 1)[0]);
+  };
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -862,14 +869,15 @@ export function startServer({
           // word on what waits or was placed. Placing by hand stays with the workstreams.
           if (organizer && path === "/api/v1/working-state/organization" && method === "GET") {
             const project = url.searchParams.get("project");
-            const visible = (key: string) => desktopOwner || !desktopSession(key);
+            const visible = toldOf(desktopOwner);
             return json(res, 200, project ? organizer.view(project, visible) : organizer.places(visible));
           }
           // Sessions a command ran by itself, such as a review from a script: where each belongs and how it ended. A read.
           if (headless && path === "/api/v1/working-state/headless" && method === "GET") {
             const project = url.searchParams.get("project");
-            const runs = headless(project ?? undefined, (key) => desktopOwner || !desktopSession(key));
-            return json(res, 200, { ...runs, runs: runs.runs.filter((r) => desktopOwner || !desktopSession(r.session)) });
+            const visible = toldOf(desktopOwner);
+            const runs = headless(project ?? undefined, visible);
+            return json(res, 200, { ...runs, runs: runs.runs.filter((r) => visible(r.session)) });
           }
           // What a project's runs did over the last hours, across its workstreams, with what waits for the owner first. A read.
           if (report && path === "/api/v1/working-state/report" && method === "GET") {
@@ -882,7 +890,7 @@ export function startServer({
               res,
               200,
               // A browser is told of no session only the desktop app shows: not by name anywhere in the report.
-              report(project, hours, { visible: (key) => desktopOwner || !desktopSession(key) }),
+              report(project, hours, { visible: toldOf(desktopOwner) }),
             );
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
@@ -983,18 +991,14 @@ export function startServer({
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
             const run = url.searchParams.get("run");
             if (!run) return json(res, 400, { error: "Name a run." });
-            return json(
-              res,
-              200,
-              autonomyFor(teamAutonomy.view(run), (key) => desktopOwner || !desktopSession(key)),
-            );
+            return json(res, 200, autonomyFor(teamAutonomy.view(run), toldOf(desktopOwner)));
           }
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
             try {
               const body = await readBody(req);
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
-              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), (key) => desktopOwner || !desktopSession(key)) });
+              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

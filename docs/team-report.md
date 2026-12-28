@@ -57,10 +57,14 @@ The report is put together for its reader.
 - **The owner, in the desktop app:** all of it.
 - **The owner, in a browser:** a session only the desktop app shows is named nowhere in it, by key or by id. Where
   the report names one, a stand-in says its agent and a number (`<agent>:~desktop-only-<n>`, which no session's key
-  can read as). Inside a goal, a title or the text, its key is taken out where it is known as a session. Text that
-  only looks like a key, as a host and its port, is left as it is. The same holds for a session of an agent the
-  ledger has records of and nothing accounts for now: one that was shown only in the desktop app and has been
-  released.
+  can read as). The same holds for a session of an agent the ledger has records of and nothing accounts for now:
+  one that was shown only in the desktop app and has been released. What an agent was is written down when it
+  registers (`desktop_only_agents`), so this holds after the engine has started again and whatever record names
+  the session. Inside a goal, a title or the text:
+  - for an agent written down as desktop-only, whatever reads as a key of its sessions is taken out. That includes
+    text that only looks like one, since no record need name a session for it to be one;
+  - for an agent known only by its records, a key is taken out where a record names it as a session, and text
+    that only looks like a key, as a host and its port, is left as it is.
 - **The coordinator:** see [team-coordinator.md](team-coordinator.md).
 
 Every act's reason is one of the engine's own fixed sentences. No agent writes one, so no reason names a session.
@@ -81,6 +85,10 @@ done names the session whose proposal was confirmed in this run while it went on
 the owner marked done by hand names nobody, also one that was confirmed, reopened and then finished by hand, and so
 does one confirmed after the run had ended. A leader the owner
 removed has no part in its run any more.
+
+**Limit:** a run that ended before ledger version 51 has no record of where the ledger's events stood at its end. It
+is given where they stood at the upgrade. Work confirmed after its end and before the upgrade is kept from its
+credit by the time of the confirmation only, so not where the computer's clock went back in between.
 
 The stretch is read whole. Runs, acts and headless runs are asked for by the stretch's own times before anything is
 counted or cut, so no number of newer runs the reader isn't shown can push out one it is. For an agent, a headless

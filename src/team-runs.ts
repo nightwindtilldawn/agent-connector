@@ -1654,31 +1654,61 @@ export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | Sess
  * name and the engine reads no logs of it. One that was only the desktop app's to show and has been released, or
  * hasn't been started since the engine was, is among them. What can't be told to be shown elsewhere isn't.
  *
- * Any record: a session the engine read, a role, a claim, an offer, a review, a run's naming of a worker or a
- * reviewer, a wake-up. A session that was only ever named for a task, and never read, counts.
+ * First, every agent written down as desktop-only when it registered (rememberDesktopOnly): that doesn't depend on
+ * which record names its sessions. Then, for an agent that never registered with this ledger, any record: a session
+ * the engine read, a role, a claim, an offer, a review, a run's naming of a worker or a reviewer now or earlier, a
+ * policy's workers and standbys, a wake-up. A session that was only ever named, and never read, counts.
  */
 export function agentsLeftBehind(db: Db, accountedFor: (agent: string) => boolean): string[] {
   // The agent of a session's key: what stands before its first colon.
   const rows = db
     .prepare(
-      `SELECT agent FROM sessions UNION SELECT integration FROM work_designations UNION SELECT integration FROM work_claims
+      `SELECT agent FROM desktop_only_agents
+       UNION SELECT agent FROM sessions UNION SELECT integration FROM work_designations UNION SELECT integration FROM work_claims
        UNION SELECT integration FROM work_offers UNION SELECT integration FROM work_reviews
        UNION SELECT substr(agent, 1, instr(agent, ':') - 1) FROM team_run_tasks WHERE agent LIKE '_%:_%'
        UNION SELECT substr(reviewer, 1, instr(reviewer, ':') - 1) FROM team_run_tasks WHERE reviewer LIKE '_%:_%'
-       UNION SELECT substr(recipient, 1, instr(recipient, ':') - 1) FROM team_wakes WHERE recipient LIKE '_%:_%'`,
+       UNION SELECT substr(recipient, 1, instr(recipient, ':') - 1) FROM team_wakes WHERE recipient LIKE '_%:_%'
+       UNION SELECT substr(n.value, 1, instr(n.value, ':') - 1) FROM (${NAMED_BY_RUNS}) n WHERE n.value LIKE '_%:_%'`,
     )
     .all() as Array<{ agent: string }>;
   return rows.map((r) => r.agent).filter((a) => typeof a === "string" && a !== "" && !accountedFor(a));
 }
 
-/** Whether working state knows a session by this key, by any of the records agentsLeftBehind goes by. */
+// Every session a run's history says was named for a task and then replaced or let go, and every session a policy
+// names: neither is in the run's tasks as they stand.
+const NAMED_BY_RUNS = `SELECT json_extract(e.detail, '$.from') AS value FROM team_run_events e WHERE e.action IN ('set-agent', 'set-reviewer')
+  UNION ALL SELECT json_extract(e.detail, '$.to') FROM team_run_events e WHERE e.action IN ('set-agent', 'set-reviewer')
+  UNION ALL SELECT j.value FROM team_autonomy p, json_each(p.workers) j
+  UNION ALL SELECT j.value FROM team_autonomy p, json_each(p.standby) j`;
+
+/**
+ * Writes down that an agent's sessions are only the desktop app's to show. Asked when one registers, so that what it
+ * was is known after it is released and after the engine has started again.
+ */
+export const rememberDesktopOnly = (db: Db) => {
+  const written = new Set<string>();
+  return (agent: string) => {
+    if (written.has(agent)) return;
+    db.prepare("INSERT OR IGNORE INTO desktop_only_agents(agent) VALUES (?)").run(agent);
+    written.add(agent);
+  };
+};
+
+/**
+ * Whether working state knows a session by this key: by any of the records agentsLeftBehind goes by, and, for an
+ * agent written down as desktop-only, whatever reads as a key of its sessions. No record need name it: a sentence
+ * that names one of that agent's sessions is told with a stand-in wherever the session itself is recorded.
+ */
 export const sessionInLedger = (db: Db) => (key: string) =>
   db
     .prepare(
-      `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
+      `SELECT 1 FROM desktop_only_agents WHERE agent = substr(?1, 1, instr(?1, ':') - 1)
+       UNION ALL SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
        UNION ALL SELECT 1 FROM work_offers WHERE session = ?1 UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1
        UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 UNION ALL SELECT 1 FROM team_run_tasks WHERE agent = ?1 OR reviewer = ?1
-       UNION ALL SELECT 1 FROM team_wakes WHERE recipient = ?1 LIMIT 1`,
+       UNION ALL SELECT 1 FROM team_wakes WHERE recipient = ?1
+       UNION ALL SELECT 1 FROM (${NAMED_BY_RUNS}) n WHERE n.value = ?1 LIMIT 1`,
     )
     .get(key) !== undefined;
 

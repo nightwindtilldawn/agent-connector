@@ -326,6 +326,8 @@ export class Integrations {
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
   replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
+  /** Told of every integration as it registers, one that can leave again included. Set by the engine's wiring. */
+  registered?: (integration: AgentIntegration) => void;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
@@ -344,6 +346,7 @@ export class Integrations {
         (session) => this.replying?.(integration.id, session),
       ) ?? integration,
     );
+    this.registered?.(integration);
     return this;
   }
 

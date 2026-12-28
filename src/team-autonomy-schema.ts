@@ -139,5 +139,10 @@ export function teamAutonomySchema(db: Db) {
     CREATE TRIGGER team_run_ends_once AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended'
       BEGIN INSERT OR IGNORE INTO team_run_ends(run, events) VALUES (NEW.id, (SELECT coalesce(max(seq), 0) FROM work_events)); END;
     CREATE TRIGGER team_run_ends_fixed BEFORE UPDATE ON team_run_ends BEGIN SELECT RAISE(ABORT, 'Where a run ended is not changed.'); END;
+
+    -- The agents whose sessions only the desktop app shows, written down when one registers. What an agent was
+    -- stays known once it is released and once the engine has started again, whatever record names its sessions
+    -- (agentsLeftBehind, src/team-runs.ts). The last table this version makes: a ledger without it is a draft's.
+    CREATE TABLE desktop_only_agents (agent TEXT PRIMARY KEY) WITHOUT ROWID;
   `);
 }
