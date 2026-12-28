@@ -61,11 +61,30 @@ export interface RosterInput {
   sessions: RosterSession[];
 }
 
+/** One agent's sessions in a group, in the group's order: what the column draws under the agent's name. */
+export interface RosterProvider {
+  agent: string;
+  sessions: RosterSession[];
+}
+
 export interface RosterGroup {
   /** A workstream's id; "project" for sessions with a part in all of it; "none" for those not organized yet. */
   id: string;
   name: string;
   sessions: RosterSession[];
+  /** The same sessions by the agent they belong to, each agent once, in the order its first session comes. */
+  providers: RosterProvider[];
+}
+
+/** A group's sessions by agent. Nothing is worked out: a session's agent is the one it came with. */
+export function byProvider(sessions: readonly RosterSession[]): RosterProvider[] {
+  const out: RosterProvider[] = [];
+  for (const s of sessions) {
+    const there = out.find((p) => p.agent === s.agent);
+    if (there) there.sessions.push(s);
+    else out.push({ agent: s.agent, sessions: [s] });
+  }
+  return out;
 }
 
 /** What the column draws: the input, its sessions in their order, and the same sessions in groups. */
@@ -87,12 +106,12 @@ export function groupRoster(workstreams: ReadonlyArray<Pick<RosterWorkstream, "i
   const known = new Set(workstreams.map((w) => w.id));
   const of = (s: RosterSession) => (s.place.workstream !== null && known.has(s.place.workstream) ? s.place.workstream : s.whole ? "project" : "none");
   const groups: RosterGroup[] = [
-    { id: "project", name: WHOLE_PROJECT, sessions: [] },
-    ...workstreams.map((w) => ({ id: w.id, name: w.name, sessions: [] as RosterSession[] })),
-    { id: "none", name: NOT_ORGANIZED, sessions: [] },
+    { id: "project", name: WHOLE_PROJECT, sessions: [], providers: [] },
+    ...workstreams.map((w) => ({ id: w.id, name: w.name, sessions: [] as RosterSession[], providers: [] as RosterProvider[] })),
+    { id: "none", name: NOT_ORGANIZED, sessions: [], providers: [] },
   ];
   for (const s of sessions) groups.find((g) => g.id === of(s))?.sessions.push(s);
-  return groups.filter((g) => g.sessions.length > 0);
+  return groups.filter((g) => g.sessions.length > 0).map((g) => ({ ...g, providers: byProvider(g.sessions) }));
 }
 
 /** The column's data from its input. The leader first, then whoever works now, then by name: the same order whenever nothing changed. */

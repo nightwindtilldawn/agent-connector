@@ -1,11 +1,11 @@
 import "./empty-homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { LaunchRefusal, NativeStarts } from "../src/native-start.ts";
+import { LaunchRefusal, NativeStarts, UNVERIFIED_MODEL } from "../src/native-start.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
@@ -14,6 +14,7 @@ import {
   claudeCommandLine,
   claudeEnvironment,
   claudeStart,
+  claudeTranscriptWritten,
   createCodexThread,
   reviewCodexThread,
   nativeEnvironment,
@@ -490,6 +491,182 @@ test("a new session takes only a model its own preview offered, and none unless 
     await assert.rejects(service.open(token, "sample", "New", model), (e) => e instanceof LaunchRefusal && /wasn't offered/.test(e.message));
   }
   assert.equal(flags.opened.length, 2);
+});
+
+// Team's worker creation through Claude Code's own adapter (docs/team-workers.md), with nothing of a real client: the
+// terminal, the client's table of live sessions and its model list are all stand-ins.
+test("whether Claude Code wrote a transcript: no such folder or file is a no, and a lookup that failed is not", (t) => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-transcripts-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = "0a1b2c3d-0000-4000-8000-000000000001";
+  // No folder of transcripts at all, then one with a project's folder and no file for this conversation.
+  assert.equal(claudeTranscriptWritten(id, home), false);
+  mkdirSync(join(home, "projects", "one-project"), { recursive: true });
+  writeFileSync(join(home, "projects", "not-a-folder"), "");
+  assert.equal(claudeTranscriptWritten(id, home), false);
+  writeFileSync(join(home, "projects", "one-project", `${id}.jsonl`), "{}\n");
+  assert.equal(claudeTranscriptWritten(id, home), true);
+  assert.equal(claudeTranscriptWritten("0a1b2c3d-0000-4000-8000-000000000002", home), false);
+  // A project's folder that is a junction to another place: a transcript written through it is found all the same.
+  const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-claude-linked-")));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const linked = "0a1b2c3d-0000-4000-8000-000000000003";
+  symlinkSync(elsewhere, join(home, "projects", "linked-project"), "junction");
+  assert.equal(claudeTranscriptWritten(linked, home), false);
+  writeFileSync(join(elsewhere, `${linked}.jsonl`), "{}\n");
+  assert.equal(claudeTranscriptWritten(linked, home), true);
+  // A lookup that fails for another reason than "there is none" answers nothing: it throws, and the caller (untouched)
+  // takes that as not blank. A name no file system takes stands in for a folder that can't be read.
+  assert.throws(() => claudeTranscriptWritten("not\0a-name", home));
+  assert.throws(() => claudeTranscriptWritten(id, "not\0a-home"));
+});
+
+test("Claude Code's adapter starts a blank worker: a new id, the reviewed model, the reviewed folder, and nothing ready before its own check-in", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-worker-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const world = {
+    installed: true,
+    checkedIn: new Set<string>(),
+    cwd: new Map<string, string>(),
+    launches: [] as Array<{ id: string; name: string; model?: string }>,
+    /** Conversations the client has written a transcript for, and whether its folder can be read at all. */
+    written: new Set<string>(),
+    readable: true,
+  };
+  const terminal = new EventEmitter();
+  const adapter = claudeStart(
+    { canReach: (id) => world.checkedIn.has(id) },
+    async (path, id, name, check, model) => {
+      check();
+      assert.equal(path, root);
+      world.launches.push({ id, name, model });
+      return terminal;
+    },
+    async () => new Map([...world.cwd].map(([id, cwd]) => [id, { cwd }])),
+    { unavailable: () => undefined, models: async () => ({ models: [{ id: "steady-1", name: "Steady" }], current: () => world.installed }) },
+    (id) => {
+      if (!world.readable) throw new Error("the folder can't be listed");
+      return world.written.has(id);
+    },
+  );
+  assert.equal(adapter.blankWorker, true);
+  // It says itself that it can't confirm the model: its contract is the narrower one, which the owner accepts or not.
+  assert.equal(adapter.modelUnverified, true);
+  const billing = { ready: true };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: { nativeStart: adapter },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => billing.ready }, (p) => (p === root ? "identity" : null));
+  const lease = async (model = "steady-1") => {
+    const token = service.preview(root).token!;
+    await service.models(token, "sample");
+    return service.delegate(root, { token, id: "sample", model, unverifiedModel: true }, Date.now() + 60_000);
+  };
+
+  // Without the owner's acceptance that the model can't be confirmed, nothing is delegated, and the preview is spent:
+  // the engine never assumes it, and what the owner is offered says that it is needed.
+  assert.deepEqual(
+    service.preview(root).options!.map((o) => [o.id, (o as { modelUnverified?: true }).modelUnverified]),
+    [["sample", true]],
+  );
+  const unaccepted = service.preview(root).token!;
+  await service.models(unaccepted, "sample");
+  await assert.rejects(service.delegate(root, { token: unaccepted, id: "sample", model: "steady-1" }, Date.now() + 60_000), (error: Error) => {
+    assert.ok(error instanceof LaunchRefusal);
+    assert.equal(error.message, UNVERIFIED_MODEL);
+    return true;
+  });
+  await assert.rejects(
+    service.delegate(root, { token: unaccepted, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000),
+    LaunchRefusal,
+  );
+
+  // A model the installation didn't offer, a preview used twice and a project that isn't the reviewed one start nothing.
+  await assert.rejects(lease("other-model"), /wasn't offered/);
+  const spent = service.preview(root).token!;
+  await service.models(spent, "sample");
+  await service.delegate(root, { token: spent, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000);
+  await assert.rejects(service.delegate(root, { token: spent, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() + 60_000), LaunchRefusal);
+  assert.equal(world.launches.length, 0);
+
+  const start = await lease();
+  let authorized = 0;
+  const key = await start.open("Worker one", () => void authorized++);
+  const [launch] = world.launches;
+  assert.deepEqual([key, launch.name, launch.model, world.launches.length], [`sample:${launch.id}`, "Worker one", "steady-1", 1]);
+  assert.match(launch.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.ok(authorized >= 1, "the leader's authorization is asked again right before the launch");
+  // No prompt was given, so no turn began. The session is nothing yet: not checked in, and in no verified folder.
+  assert.equal(await adapter.ready?.(launch.id, root), false);
+  assert.deepEqual(adapter.beforeLog?.(), []);
+  world.checkedIn.add(launch.id);
+  world.cwd.set(launch.id, join(root, ".."));
+  assert.equal(await adapter.ready?.(launch.id, root), false, "another folder than the reviewed one");
+  // What the way to a first offer asks (WorkerStart.untouched): not before its folder is verified, and never in another.
+  assert.equal(await start.untouched(key), false, "in no verified folder yet");
+  world.cwd.set(launch.id, root);
+  // The lease asks the adapter itself (WorkerStart.ready), as the engine does on the way to an offer: nothing else,
+  // such as a page that polls, has to have asked first for the folder to be known.
+  assert.equal(await start.untouched(key), false, "nobody asked the adapter yet");
+  assert.equal(await start.ready(`other:${launch.id}`), false, "another adapter's session is not this lease's to ask about");
+  assert.equal(await start.untouched(key), false);
+  assert.equal(await start.ready(key), true);
+  assert.equal(await start.untouched(key), true);
+  // An id the adapter never made, another adapter's session, and another project are not its blank conversation.
+  assert.equal(await start.untouched(`sample:${randomUUID()}`), false);
+  assert.equal(await start.untouched(`other:${launch.id}`), false);
+  assert.equal(await adapter.untouched?.(launch.id, join(root, "..")), false);
+  // Somebody typed into the terminal first. The client's own transcript says so at once, before anything has indexed
+  // it and whoever looks: it is an ordinary session from then on.
+  const used = await (await lease()).open("Worker used", () => {});
+  world.checkedIn.add(used.slice("sample:".length));
+  world.cwd.set(used.slice("sample:".length), root);
+  assert.equal(await adapter.ready?.(used.slice("sample:".length), root), true);
+  assert.equal(start.untouched(used), true);
+  world.readable = false;
+  assert.equal(start.untouched(used), false, "a folder that can't be read says nothing, so it is not blank");
+  world.readable = true;
+  world.written.add(used.slice("sample:".length));
+  assert.equal(start.untouched(used), false, "a conversation that was used is never offered work as a blank worker");
+  assert.equal(start.untouched(key), true, "another conversation's transcript says nothing of this one");
+  // Once its transcript is indexed the adapter keeps nothing of it either.
+  world.written.delete(used.slice("sample:".length));
+  adapter.indexed?.(used.slice("sample:".length));
+  assert.equal(start.untouched(used), false);
+
+  // What changed since the owner's review refuses the launch before any terminal: the installation, billing, the lease's time.
+  const stale = await lease();
+  world.installed = false;
+  await assert.rejects(
+    stale.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  world.installed = true;
+  const unpaid = await lease();
+  billing.ready = false;
+  await assert.rejects(
+    unpaid.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  billing.ready = true;
+  const token = service.preview(root).token!;
+  await service.models(token, "sample");
+  const expired = await service.delegate(root, { token, id: "sample", model: "steady-1", unverifiedModel: true }, Date.now() - 1);
+  await assert.rejects(
+    expired.open("Worker two", () => {}),
+    LaunchRefusal,
+  );
+  // A leader whose authority ended is refused by its own check, also before any terminal.
+  const revoked = await lease();
+  await assert.rejects(
+    revoked.open("Worker two", () => {
+      throw new LaunchRefusal("no longer authorized");
+    }),
+    LaunchRefusal,
+  );
+  assert.equal(world.launches.length, 2, "the two that were opened above, and none of the refused ones");
 });
 
 test("listing models needs a current preview and billing, and a failed read can be retried", async () => {

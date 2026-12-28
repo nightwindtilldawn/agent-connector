@@ -1,17 +1,27 @@
-// Settings, opened from the gear beside the app's name. A modal dialog with a
-// category list on the left (General, Conversations, Notifications, Agents; a new category is
-// one entry in SECTIONS) and the chosen category on the right. Escape or the
-// backdrop closes it; focus starts inside, stays inside, and goes back to
-// where it came from. A page can put controls of its own in the header, before
-// Close (SettingsHeaderActions; a page's refresh is PageRefresh, as on Agents and Usage & Billing).
-//
+// Settings occupies the application window. Keep the original dialog boundary to suspend the
+// caller (including New session and Team forms) without unmounting it. All section changes
+// share the same leave guards. Page actions still use SettingsHeaderActions.
 // Every page is built from the shared components in ./ui (docs/ui-components.md).
 // Agents: one card per agent, the same layout for each, showing only what
 // that agent supports: its state, read from the engine (hooks, trust, plugins),
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  type ReactNode,
+} from "react";
+import { SettingsDirectory } from "./SettingsDirectory.tsx";
+import { settingsRoutes, type SettingsSection } from "./settings-routes.ts";
+export type { SettingsSection } from "./settings-routes.ts";
+import "./settings-navigation.css";
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
@@ -49,6 +59,7 @@ import {
   FolderField,
   Footnote,
   IconButton,
+  NavRow,
   Notice,
   NumberField,
   Segmented,
@@ -114,17 +125,10 @@ export interface Subpage {
 /** A top-level editor can hold a destination until its unsaved changes have been resolved. */
 export type LeaveGuard = (proceed: () => void) => void;
 
-export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge" | "capabilities";
-const SECTIONS: Array<[SettingsSection, string]> = [
-  ["general", "General"],
-  ["conversations", "Conversations"],
-  ["notifications", "Notifications"],
-  ["agents", "Agents"],
-  ["billing", "Usage & Billing"],
-  ["capabilities", "Capabilities"],
-  ["messaging", "Messaging"],
-  ["knowledge", "Knowledge"],
-];
+function focusCategory(list: HTMLDivElement | null) {
+  const selected = list?.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
+  selected?.focus({ preventScroll: true });
+}
 
 /**
  * The selected category's background and accent bar: one element that slides to the selected tab. Its place
@@ -140,7 +144,7 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
       const bar = indicator.current;
       const tabs = list.current;
       const tab = tabs?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
-      if (!bar || !tab || !tabs) return;
+      if (!bar || !tab || !tabs?.clientWidth) return;
       // Read the actual layout, including the narrow row, so assistive technology and arrows follow the same axis.
       setOrientation(getComputedStyle(tabs).flexDirection === "row" ? "horizontal" : "vertical");
       if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
@@ -237,9 +241,16 @@ export function SettingsDialog({
   }, []);
   const close = useCallback(() => leave(onClose), [leave, onClose]);
   const focusTab = useRef<SettingsSection | null>(null);
-  const choose = (s: SettingsSection) => {
+  // Bound section history to this visit. Nested editors still own their own Back action.
+  const [history, setHistory] = useState<{ id: SettingsSection; scroll: number }[]>([]);
+  const restore = useRef(0);
+  const last = history.at(-1);
+  const choose = (s: SettingsSection, back = false) => {
     if (s === section) return;
     leave(() => {
+      const scroll = panel.current?.scrollTop ?? 0;
+      restore.current = back && last?.id === s ? last.scroll : 0;
+      setHistory((stack) => (back ? stack.slice(0, -1) : [...stack.slice(-49), { id: section, scroll }]));
       focusTab.current = s;
       onSection(s);
     });
@@ -248,7 +259,7 @@ export function SettingsDialog({
   useLayoutEffect(() => {
     if (focusTab.current !== section) return;
     focusTab.current = null;
-    tabList.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+    focusCategory(tabList.current);
   }, [section]);
   // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
   const subHeading = useRef<HTMLHeadingElement>(null);
@@ -257,12 +268,16 @@ export function SettingsDialog({
   }, [sub?.title]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
   useEffect(() => {
-    if (panel.current) panel.current.scrollTop = 0;
+    if (panel.current) panel.current.scrollTop = restore.current;
+    restore.current = 0;
   }, [section, sub?.title]);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHistory([]);
+      return;
+    }
     opener.current = document.activeElement;
-    dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+    focusCategory(tabList.current);
     const keys = (e: KeyboardEvent) => {
       // A native confirmation inside Settings owns its own Escape, Tab and focus return.
       if (dialog.current?.querySelector("dialog[open]")) return;
@@ -302,8 +317,8 @@ export function SettingsDialog({
   if (!open) return null;
   const navKeys = (e: ReactKeyboardEvent) => {
     const horizontal = orientation === "horizontal";
-    const available = SECTIONS.filter(([s]) => tabList.current?.querySelector(`#settings-tab-${s}:enabled`));
-    const at = available.findIndex(([s]) => s === section);
+    const available = settingsRoutes.filter(({ id }) => tabList.current?.querySelector(`#settings-tab-${id}:enabled`));
+    const at = available.findIndex(({ id }) => id === section);
     if (at < 0) return;
     const to =
       e.key === (horizontal ? "ArrowRight" : "ArrowDown")
@@ -317,30 +332,48 @@ export function SettingsDialog({
               : -1;
     if (to < 0) return;
     e.preventDefault();
-    choose(available[to][0]);
+    choose(available[to].id);
   };
-  const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
+  const title = settingsRoutes.find((r) => r.id === section)?.title ?? "";
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+    <div className="modal-backdrop settings-frame" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
-          <h2 id="settings-title">Settings</h2>
+          <div className="settings-top">
+            <div className="settings-origin">
+              {!sub && last && (
+                <IconButton
+                  label={`Back to ${settingsRoutes.find((r) => r.id === last.id)?.title}`}
+                  icon={<ChevronLeftIcon />}
+                  onClick={() => choose(last.id, true)}
+                />
+              )}
+              <h2 id="settings-title">Settings</h2>
+            </div>
+            <SettingsDirectory choose={choose} />
+          </div>
           <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
             <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
-            {SECTIONS.map(([value, label]) => (
-              <button
-                type="button"
-                key={value}
-                id={`settings-tab-${value}`}
-                role="tab"
-                aria-selected={section === value}
-                aria-controls="settings-panel"
-                tabIndex={section === value ? 0 : -1}
-                className={section === value ? "on" : ""}
-                onClick={() => choose(value)}
-              >
-                {label}
-              </button>
+            {settingsRoutes.map(({ id: value, title: label, group }, index) => (
+              <Fragment key={value}>
+                {group !== settingsRoutes[index - 1]?.group && (
+                  <span aria-hidden="true" className="settings-group-label">
+                    {group}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  id={`settings-tab-${value}`}
+                  role="tab"
+                  aria-selected={section === value}
+                  aria-controls="settings-panel"
+                  tabIndex={section === value ? 0 : -1}
+                  className={section === value ? "on" : ""}
+                  onClick={() => choose(value)}
+                >
+                  {label}
+                </button>
+              </Fragment>
             ))}
           </div>
         </nav>
@@ -358,7 +391,9 @@ export function SettingsDialog({
                 </h3>
               </div>
             ) : (
-              <h3>{title}</h3>
+              <div className="settings-crumbs settings-back">
+                <h3>{title}</h3>
+              </div>
             )}
             <div className="settings-head-end">
               <div className="settings-head-actions" ref={setHeaderSlot} />
@@ -367,7 +402,12 @@ export function SettingsDialog({
           </div>
           <SettingsHeaderSlot.Provider value={headerSlot}>
             <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
-              {section === "general" && <General theme={theme} setTheme={setTheme} />}
+              {section === "general" && <Appearance theme={theme} setTheme={setTheme} choose={choose} />}
+              {section === "browsers" && (
+                <div className="ui-page">
+                  <BrowserSignOut />
+                </div>
+              )}
               {section === "conversations" && <Conversations />}
               {section === "notifications" && <Notifications />}
               {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
@@ -385,15 +425,23 @@ export function SettingsDialog({
   );
 }
 
-function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
+function Appearance({ theme, setTheme, choose }: { theme: Theme; setTheme: (t: Theme) => void; choose: (s: SettingsSection) => void }) {
   return (
     <div className="ui-page">
-      <SettingRow id="set-appearance" label="Appearance" help="System follows Windows' light or dark setting.">
-        <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
+      <SettingRow id="set-appearance" label="Theme" help="System follows Windows. Changes apply immediately in this browser." stack>
+        <Segmented peers value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
       </SettingRow>
-      <Footnote>Appearance and conversation settings are saved in this browser.</Footnote>
-      <SettingsGroup id="set-security" title="Security">
-        <BrowserSignOut />
+      <div className="theme-preview">
+        <span className="settings-group-label">Workbench preview</span>
+        <strong>Review the checkout changes</strong>
+        <span>Two files ready for review.</span>
+      </div>
+      <SettingsGroup id="related-preferences" title="Related preferences">
+        {settingsRoutes
+          .filter((r) => r.id === "conversations" || r.id === "notifications")
+          .map((r) => (
+            <NavRow key={r.id} label={r.title} summary={r.summary} onOpen={() => choose(r.id)} />
+          ))}
       </SettingsGroup>
     </div>
   );
@@ -405,6 +453,7 @@ function BrowserSignOut() {
   return (
     <>
       <SettingRow
+        stack
         id="set-browsers"
         label="Signed-in browsers"
         help="Each browser paired with this workbench will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks aren't affected."
@@ -448,11 +497,12 @@ function Conversations() {
         <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
       </SettingRow>
       <SettingRow
+        stack
         id="set-width"
         label="Conversation width"
         help={`The maximum width of messages, code blocks, activity, and the composer: ${width === "wide" ? "1120px, on a wide window" : "820px, for easy reading"}.`}
       >
-        <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
+        <Segmented peers value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
       </SettingRow>
     </div>
   );
@@ -492,11 +542,11 @@ function Notifications() {
         <Switch checked={prefs.enabled} state onChange={(on) => setStripPrefs({ enabled: on })} labelledBy="set-strip" />
       </SettingRow>
       <fieldset className="ui-fieldset" disabled={!prefs.enabled}>
-        <SettingRow id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
-          <Segmented value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
+        <SettingRow stack id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
+          <Segmented peers value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
         </SettingRow>
         <SettingRow id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
-          <Segmented value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
+          <Segmented peers value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
         </SettingRow>
         <SettingRow
           id="set-strip-mode"
@@ -582,6 +632,7 @@ function ShortcutRow() {
   useEffect(() => {
     if (!recording) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("dialog")) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape" && !e.ctrlKey && !e.altKey) {
@@ -597,8 +648,18 @@ function ShortcutRow() {
       setHint(null);
       apply(got);
     };
+    const cancelForDialog = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.closest("dialog")) {
+        setRecording(false);
+        setHint(null);
+      }
+    };
+    window.addEventListener("focusin", cancelForDialog, true);
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("focusin", cancelForDialog, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [recording]);
 
   if (!bridge) {

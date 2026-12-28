@@ -1158,6 +1158,15 @@ export interface OfferView {
  * It names the task revision it was written against, and a criterion by its position, counted from
  * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
  */
+/**
+ * How a browser is told of a session only the desktop app shows, where an answer about working state names one: its
+ * agent and a number that tells it from another such session, the same in every answer while the engine runs. Never
+ * its id. No session's key reads like it (`~` is in no id), so the engine takes none for a session.
+ */
+export const DESKTOP_ONLY_SESSION = /^[\w-]{1,40}:~desktop-only-(\d+)$/;
+/** A stand-in anywhere in a text, for refusing what a browser sends back with one in it. */
+export const DESKTOP_ONLY_NAMED = /[\w-]{1,40}:~desktop-only-\d+/;
+
 export const REPORT_SCHEMA = "report/1";
 export const PROGRESS_CRITERION_STATUSES = ["in-progress", "met"] as const;
 export const COMPLETION_CRITERION_STATUSES = ["met", "not-applicable"] as const;
@@ -1835,6 +1844,11 @@ export interface TeamTaskView {
    */
   waits: string | null;
   /**
+   * What its holder said it started that finishes by itself, and until about when (src/team-waits.ts): the holder's
+   * own words, agent-reported. While that time hasn't come `waits` is `background`. Absent with no such wait.
+   */
+  background?: { kind: string; note: string; until: number };
+  /**
    * While it waits for a look at its session's folders, or is listed for that (`folder-unread`): what stopped the last
    * look at one of them, with the folder. Null while that isn't so, or no look there has failed yet.
    */
@@ -2192,6 +2206,167 @@ export interface TurnRecord {
   /** The checkout's branch and commit when the turn ended, when they could be read. */
   branch: string | null;
   commit: string | null;
+}
+
+// Headless runs (src/headless-runs.ts, docs/team-headless-runs.md): sessions a command started with one prompt and
+// nobody at them. GET /api/v1/working-state/headless, all of them or one project's.
+export const HEADLESS_SCHEMA = "headless-runs/1";
+/** `unknown`: its last turn's end can't be told, or no turn of it is on record. Never shown as success. */
+export const HEADLESS_STATES = ["active", "completed", "interrupted", "unknown"] as const;
+export type HeadlessState = (typeof HEADLESS_STATES)[number];
+export interface HeadlessRun {
+  /** The session, as "<agent>:<session id>". */
+  session: string;
+  agent: string;
+  title: string | null;
+  /** The project its folder is shown under, and the workstream the Team page shows it in. Null: none. */
+  project: string | null;
+  workstream: string | null;
+  /** The most any turn of it could do to its folder, by its own log. Null: the log didn't say, or wasn't read for it. */
+  access: "read-only" | "write" | null;
+  /** `review`: every turn of it could only read. Anything else is a `run`. */
+  kind: "review" | "run";
+  state: HeadlessState;
+  /** How its last turn ended, as the turn records have it. Null while it is open, or when none is on record. */
+  ended: TurnEnding | null;
+  /** Turns on record: more than one where the run was resumed. */
+  turns: number;
+  startedAt: number | null;
+  updatedAt: number | null;
+  turnStartedAt: number | null;
+  turnEndedAt: number | null;
+}
+export interface HeadlessRuns {
+  schema: typeof HEADLESS_SCHEMA;
+  runs: HeadlessRun[];
+  /** Older ones beyond those listed. */
+  more: number;
+  /**
+   * The sessions among `runs` whose place couldn't be read: they are in a project, and the Team page lists none of
+   * them (a chat its client archived). Their `workstream` is null, which says nothing of where they were placed.
+   */
+  unplaced?: string[];
+}
+
+// Team autonomy (src/team-autonomy.ts, docs/team-autonomy.md): GET and POST /api/v1/working-state/autonomy.
+export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
+export type ReviewerRule = (typeof REVIEWER_RULES)[number];
+
+export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
+export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
+
+/** A run's policy at one revision, as the owner wrote it. */
+export interface AutonomyPolicy {
+  run: string;
+  revision: number;
+  writtenAt: number;
+  /** When it ends by itself. */
+  until: number;
+  /** The sessions that may be named in place of a worker that is gone, in the owner's order. Empty: none is. */
+  workers: string[];
+  reviewers: ReviewerRule;
+  /** The sessions that may take over leading, in the owner's order. Empty: nobody does. */
+  standby: string[];
+  /**
+   * Whether the claim of a worker that is gone may be ended, so that another can be named for its task. Off, a task a
+   * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
+   */
+  endGoneClaims: boolean;
+  graceMs: number;
+  actsMax: number;
+  withdrawnAt: number | null;
+}
+
+export interface AutonomyAct {
+  seq: number;
+  run: string;
+  revision: number;
+  kind: AutonomyActKind;
+  task: string | null;
+  detail: Record<string, unknown>;
+  /** Why, in one of the engine's fixed sentences. Every act is the engine's: no agent's text is a reason. */
+  reason: string;
+  at: number;
+}
+
+/** What the owner's page reads of a run's autonomy. */
+export interface AutonomyView {
+  run: string;
+  /** The newest revision, standing or not, or null when none was ever written. */
+  policy: AutonomyPolicy | null;
+  /** Whether it allows anything at this moment, and if not, the first reason why. */
+  stands: boolean;
+  why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
+  actsUsed: number;
+  acts: AutonomyAct[];
+}
+
+// The consolidated report (src/team-report.ts, docs/team-report.md): GET /api/v1/working-state/report?project=&hours=.
+export const TEAM_REPORT_SCHEMA = "team-report/1";
+export interface TeamReportTask {
+  task: string;
+  key: string;
+  title: string;
+  status: string;
+  /** The session that holds it, proposed it or is named to do it. */
+  worker: string | null;
+  reviewer: string | null;
+  /** How often a counting review sent it back. */
+  sentBack: number;
+  approved: boolean;
+  completed: { by: "rule" | "owner"; at: number } | null;
+  needsOwner: NeedsOwnerReason[];
+  listed: { reason: string; at: number } | null;
+  background?: { kind: string; note: string; until: number };
+}
+export interface TeamReportRun {
+  run: string;
+  /** The workstream the run was started for. Null: the whole project's run. */
+  workstream: { id: string; name: string | null } | null;
+  /** The owner's words. */
+  goal: string;
+  state: TeamRunState;
+  reason: TeamRunEndReason | null;
+  startedAt: number;
+  endedAt: number | null;
+  /** Everyone who led it, oldest first. More than one: the owner or a failover changed its leader. */
+  leaders: Array<{ session: string | null; from: number; until: number | null }>;
+  turns: { used: number; limit: number };
+  policy: { stands: boolean; why: string | null; until: number; actsUsed: number } | null;
+  tasks: TeamReportTask[];
+  /**
+   * What the engine did in the stretch without asking, under the run's policy. Each `reason` is one of the engine's
+   * fixed sentences, never an agent's text, so it names no session.
+   */
+  acts: Array<{ kind: string; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
+  stalls: number;
+}
+export interface TeamReport {
+  schema: typeof TEAM_REPORT_SCHEMA;
+  project: string;
+  from: number;
+  to: number;
+  /** Every run that was open at any time in the stretch, newest first. */
+  runs: TeamReportRun[];
+  moreRuns: number;
+  totals: { runs: number; ended: number; tasks: number; done: number; sentBack: number; turnsUsed: number; acts: number; stalls: number };
+  /** What the owner can act on: tasks that aren't done and are marked or listed for the owner, with why. */
+  forOwner: Array<{ run: string; task: string; key: string; title: string; reasons: string[] }>;
+  /** Runs that go no further until the owner acts: paused, or with every turn of their limit used and work left. */
+  held: Array<{ run: string; why: "turn-limit" | "paused" }>;
+  /**
+   * Where runs that haven't ended touch each other. `sessions`: a session with a part in more than one of them, as the
+   * leader or as the session named to do or to review a task that isn't done. `dependencies`: a task that waits for a
+   * task of another run in the report.
+   */
+  shared: {
+    sessions: Array<{ session: string; runs: string[] }>;
+    dependencies: Array<{ run: string; task: string; key: string; on: { run: string; task: string; key: string; status: string } }>;
+  };
+  /** Headless runs in the project that were written to in the stretch, by state. */
+  headless: { reviews: Record<HeadlessState, number>; runs: Record<HeadlessState, number> };
+  /** The same as text, in fixed wording. */
+  text: string;
 }
 
 // Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top

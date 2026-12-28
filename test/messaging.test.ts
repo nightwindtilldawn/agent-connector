@@ -883,6 +883,17 @@ test("Codex's session source: the session list's visibility rules, and open now;
   db.prepare("UPDATE sessions SET cwd = ? WHERE key = ?").run("C:\\moved", `codex:${T1}`);
   assert.deepEqual([sessions.folderNow(T1), guarded.folderNow!(T1)], ["C:\\moved", "C:\\moved"]);
   assert.equal(sessions.folderNow("00000000-0000-4000-8000-0000000000ff"), undefined, "unknown to the ledger");
+  // Whether it is open now, read without waiting, for a decision made inside a write: by what eligibility goes by.
+  // T1 is closed here. Its folder is still in the ledger, and that says nothing of whether Codex has it open.
+  assert.deepEqual([sessions.folderNow(T1), sessions.openNow(T1), guarded.openNow!(T1)], ["C:\\moved", false, false]);
+  open.add(T1);
+  assert.deepEqual([sessions.openNow(T1), guarded.openNow!(T1)], [{ workspace: "C:\\moved" }, { workspace: "C:\\moved" }]);
+  assert.deepEqual([sessions.openNow(archivedId), sessions.openNow("not-a-thread")], [false, false], "open in Codex, and hidden: not a session it admits");
+  // What can't be told now is neither open nor closed.
+  assert.equal(codexSessions(db, { threadOpen: () => "unknown" }).openNow(T1), undefined);
+  // A subordinate thread is none of its sessions, and one not classified yet can't be told.
+  assert.equal(guardSessions("codex", sessions, () => "codex:owner").openNow!(T1), false);
+  assert.equal(guardSessions("codex", sessions, () => ({ ok: false, unavailable: true, reason: "Not classified yet." })).openNow!(T1), undefined);
   // An imported copy is hidden until it's used in Codex; archived and reviewer threads always are.
   const imported = new Set([T1]);
   assert.equal(codexThreadHidden(T1, null, false, imported), true);
@@ -1096,7 +1107,10 @@ test("shipped declarations keep tool permissions independent of reply channels",
     // Session organization (src/organize-tools.ts) is offered beside them, while a project has it on.
     work.push("team_overview", "organize_sessions", "get_guidelines");
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
-    const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers");
+    // A Team leader's own tools: its workers (src/team-worker-tools.ts) and what the owner allowed its run
+    // (src/team-autonomy-tools.ts). Grok's lists are reviewed by themselves and declare neither.
+    // And the coordinator's read across a project's runs (src/team-coordinator.ts).
+    const workerTools = work.toSpliced(work.indexOf("team_overview"), 0, "team_workers", "team_run", "team_skills", "team_report");
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
     assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...workerTools, ...memory]);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message", "publish_plan", ...work]);

@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { SCHEMA_VERSION } from "./migrations.ts";
+import { SCHEMA_VERSION, supportedVersion } from "./migrations.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
@@ -45,6 +45,8 @@ export async function withDiagnosticLedger<T>(use: (db: Db) => Promise<T>) {
       db.exec("BEGIN IMMEDIATE");
       try {
         if (db.prepare("PRAGMA user_version").get()?.user_version !== SCHEMA_VERSION) throw Error("Incompatible ledger.");
+        // The number alone doesn't say whose ledger it is: one another line of development made is left as it is.
+        supportedVersion(db);
         db.prepare("SELECT seq, subject, field, source_id, confirmed_at, valid_until FROM registry_observation LIMIT 0").all();
       } finally {
         db.exec("ROLLBACK");

@@ -169,6 +169,8 @@ export const codex: Agent = {
   id: "codex",
   name: "Codex",
   reportsOwnership: true,
+  // `codex exec` and `codex exec resume` name themselves so in a thread's first record.
+  headless: (client) => client === "codex_exec",
 
   discover(sessions) {
     return ["sessions", "archived_sessions"].flatMap((folder) => findFiles(join(config.codexHome, folder), isRollout, undefined, sessions));
@@ -202,10 +204,15 @@ export const codex: Agent = {
     if (!inherited && at !== undefined) sink.session({ sessionId: s.sessionId, at });
 
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
-
     // What was copied stands before the session's first turn. After that a turn mark is its own, also when the
     // computer's clock was set back to before the session began.
     if (!inherited && v.type === "event_msg" && payload.type === "task_started") s.began = true;
+    // Each turn says what it may do to the folder. Anything but Codex's read-only policy is taken as able to write.
+    // Whose turn it is goes by the same rule as the turn marks below: one from after the session's own first turn is
+    // its own, also where the clock was set back, so a turn that could write is never passed over as copied.
+    if ((!inherited || s.began) && v.type === "turn_context" && typeof payload.sandbox_policy?.type === "string")
+      sink.session({ sessionId: s.sessionId, access: payload.sandbox_policy.type === "read-only" ? "read-only" : "write" });
+
     if ((!inherited || s.began) && v.type === "event_msg") {
       // Codex names each turn (turn_id): two tasks are two turns however close their starts, and an end is its own turn's.
       const turn = typeof payload.turn_id === "string" && payload.turn_id ? { turn: payload.turn_id as string } : {};

@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
 import { grokPolicy } from "./grok-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
+import { supportedVersion } from "./migrations.ts";
 import { operations, selectionFor, type NativePolicy } from "./native-policy.ts";
 import { nativePolicies } from "./native-policies.ts";
 import { catalogAt, catalogFormat, catalogPath } from "./native-releases.ts";
@@ -51,6 +52,9 @@ export async function prepareRelease(input: unknown, requested?: unknown, policy
 }
 
 export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabled?: readonly z.infer<typeof modeSchema>[], policy = grokPolicy) {
+  // The operator's command opens the ledger itself, with no migration. Before anything is read from it or written to
+  // it: one newer than this Agent Connector, or made by another line of development, is left as it is.
+  supportedVersion(db);
   const parsed = reportFor(policy).parse(raw);
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;

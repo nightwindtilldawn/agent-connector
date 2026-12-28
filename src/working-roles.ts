@@ -49,6 +49,10 @@ const ACTIONS: readonly DesignatedAction[] = [
   // asks the owner for a decision and changes nothing itself, so any session the engine can route to may make one.
   // The tool that uses it comes with plans; the action is here now because a recorded role never changes.
   { id: "propose", requiredTrust: "routing", team: true },
+  // Read the project's consolidated Team report across its workstreams (docs/team-coordinator.md). It shows what
+  // every run's records hold, so it needs an identity the engine derived itself. It grants nothing in any run: no
+  // offer, no plan, no view of a task's work.
+  { id: "coordinate", requiredTrust: "corroborated", team: true },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -82,6 +86,17 @@ const ROLES: readonly RoleTemplate[] = [
     summary: "Can review a completion proposal. A review advises you; it decides nothing.",
     actions: ["review"],
     exclusive: false,
+  },
+  // The project's coordinator (docs/team-coordinator.md): one session that reads across the project's workstreams
+  // and writes to their leaders and to the owner as any session may. It leads nothing and decides nothing.
+  {
+    schema: ROLE_SCHEMA,
+    id: "coordinator",
+    label: "Project coordinator",
+    summary:
+      "Can read one report across the project's team runs: each workstream's state, what waits, and where they touch. It leads no run, plans nothing, offers nothing and approves nothing. A project has at most one.",
+    actions: ["coordinate"],
+    exclusive: true,
   },
 ];
 

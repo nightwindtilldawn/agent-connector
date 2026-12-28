@@ -705,6 +705,9 @@ export class WorkReviews {
     } catch {
       throw ended("stale");
     }
+    // Who may review is asked again at the verdict, as it was when the review was taken: a run's task that names
+    // another session now takes no verdict from this one, whatever ended or didn't end its review meanwhile.
+    if (!this.mayReview(me.session, r.task)) throw new ClaimError("review-ended", "That review has ended: the task names another reviewer now.");
     this.requireSeparate(me, r.task, found.settings.reviewSeparation);
     return { r, settings: found.settings, review: reviewOf(args, found.task.acceptance.length) };
   }

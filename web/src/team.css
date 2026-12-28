@@ -57,6 +57,10 @@
 .team-rail-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 24px; padding: 0 var(--space-1) 0 var(--space-2); }
 .team-rail-group { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
 .team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+.team-rail-provider { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-rail-sessions { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; padding-inline-start: var(--space-3); }
+/* The fold of an agent's sessions is always in view: it says whether there is more under the row. */
+.team-rail-provider > .ui-list-row .ui-list-row-end .ui-icon-button { visibility: visible; }
 .team-rail-empty { padding: var(--space-1) var(--space-2); }
 .team-rail-foot { margin-top: auto; padding-top: var(--space-2); }
 .team-hash { display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--font-size-lg); font-weight: var(--font-weight-medium); }

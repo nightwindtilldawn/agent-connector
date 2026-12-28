@@ -43,7 +43,22 @@ import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { approvedRunTaskOf, freeMemoryMb, leadingRefusal, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
+import {
+  agentsLeftBehind,
+  approvedRunTaskOf,
+  freeMemoryMb,
+  leadingRefusal,
+  rememberDesktopOnly,
+  runTaskOf,
+  sessionInLedger,
+  TEAM_REFUSALS,
+  TeamRuns,
+  TURN_LIMIT_MAX,
+  wakeHold,
+  STAND_INS_KEPT,
+  withoutSessionsOf,
+} from "../src/team-runs.ts";
+import { DESKTOP_ONLY_SESSION } from "../src/api-types.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
@@ -5030,4 +5045,171 @@ test("a session named by its folder's short name at one look and its long one at
   const sending = s.send(who("alpha", "a2", realpathSync.native(P1)), toB2, "the same folder");
   g.open();
   assert.deepEqual([(await sending).state, s.runs.run(run.id)!.turnsUsed], ["queued", 1]);
+});
+
+test("an answer for a browser names a session only the desktop app shows by a stand-in, wherever it is named, and never by its id", () => {
+  const answer = {
+    pausedAll: { paused: false, at: 0 },
+    runs: [
+      {
+        id: "run-1",
+        goal: "Ship it with quiet:abc in mind.",
+        leaderSession: "quiet:lead-1",
+        tasks: [
+          { task: "t-a", agent: "quiet:work-1", reviewer: "loud:rev-1" },
+          { task: "t-b", agent: "quiet:work-1", reviewer: "quiet:lead-1" },
+        ],
+        work: [{ claim: { session: "quiet:work-1", state: "active" }, note: "Handed over to quiet:work-2, then asked loud:rev-1." }],
+        counts: { "quiet:work-1": 2, "loud:rev-1": 1 },
+        limit: 30,
+        ended: null,
+      },
+    ],
+  };
+  // `quiet:abc` and `quiet:work-2` are named only inside sentences. The ledger knows both as sessions.
+  const untold = { agents: ["quiet", "silent"], known: (key: string) => ["quiet:abc", "quiet:work-2"].includes(key) };
+  const told = withoutSessionsOf(answer, untold);
+  const text = JSON.stringify(told);
+  // No id of such a session is left anywhere: in a field, in a sentence, or as a key.
+  for (const id of ["lead-1", "work-1", "work-2", "abc"]) assert.equal(text.includes(id), false, id);
+  const [run] = told.runs;
+  // The same session reads the same everywhere, another reads as another, and each stand-in is one the page knows.
+  assert.equal(run.tasks[0].agent, run.tasks[1].agent);
+  assert.equal(run.tasks[1].reviewer, run.leaderSession);
+  assert.notEqual(run.tasks[0].agent, run.leaderSession);
+  for (const standIn of [run.leaderSession, run.tasks[0].agent]) assert.match(standIn, DESKTOP_ONLY_SESSION);
+  assert.equal(run.work[0].claim.session, run.tasks[0].agent);
+  assert.match(run.work[0].note, /^Handed over to quiet:~desktop-only-\d+, then asked loud:rev-1\.$/);
+  assert.deepEqual(Object.keys(run.counts), [run.tasks[0].agent, "loud:rev-1"]);
+  // Everything else is as it was: other agents' sessions, numbers, nulls, and words that only look alike.
+  assert.deepEqual([run.tasks[0].reviewer, run.limit, run.ended, run.id, told.pausedAll], ["loud:rev-1", 30, null, "run-1", { paused: false, at: 0 }]);
+  // The same session has the same stand-in in another answer, so a page can put the two side by side, and an answer
+  // that passes twice reads as it did after the first time.
+  const wakes = withoutSessionsOf({ wakes: [{ recipient: "quiet:work-1" }, { recipient: "quiet:other-9" }] }, untold);
+  assert.equal(wakes.wakes[0].recipient, run.tasks[0].agent);
+  assert.notEqual(wakes.wakes[1].recipient, run.tasks[0].agent);
+  assert.deepEqual(withoutSessionsOf(told, untold), told);
+
+  // Inside a sentence or a longer word, a session is taken out wherever its key is, whatever stands around it.
+  const prose = (note: string, known: string[] = ["quiet:abc"]) => withoutSessionsOf({ note }, { agents: ["quiet"], known: (key) => known.includes(key) }).note;
+  assert.match(
+    prose("See ref_quiet:abc and unquiet:abc, then quiet:abc."),
+    /^See ref_quiet:~desktop-only-\d+ and unquiet:~desktop-only-\d+, then quiet:~desktop-only-\d+\.$/,
+  );
+  assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:~desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
+  // Every place a key could begin is tried: one that follows the agent's own name directly is found too.
+  assert.match(prose("See quiet:quiet:abc."), /^See quiet:quiet:~desktop-only-\d+\.$/, "a key that begins inside what looks like another");
+  // Where both are sessions, the one that reaches further takes its id with it: neither id is left.
+  assert.match(
+    withoutSessionsOf({ s: "See quiet:quiet:abc." }, { agents: ["quiet"], known: (key) => key === "quiet:quiet" || key === "quiet:abc" }).s,
+    /^See quiet:~desktop-only-\d+\.$/,
+  );
+  // Also one that begins inside another agent's name, where that longer key is no session.
+  assert.match(
+    withoutSessionsOf({ s: "See managed-quiet:abc." }, { agents: ["managed-quiet", "quiet"], known: (key) => key === "quiet:abc" }).s,
+    /^See managed-quiet:~desktop-only-\d+\.$/,
+  );
+  // What only looks like one is left as it is: a host and its port, a word and a colon, a session nobody knows.
+  for (const plain of ["Open https://quiet:8080/status first.", "Be quiet: nobody is here.", "quiet:never-seen stays."]) assert.equal(prose(plain), plain);
+  // A session the answer itself names as one is known by that, with no ledger to ask.
+  const self = withoutSessionsOf({ worker: "quiet:w-7", note: "Ask ref_quiet:w-7 about https://quiet:8080." }, ["quiet"]);
+  assert.match(self.note, /^Ask ref_quiet:~desktop-only-\d+ about https:\/\/quiet:8080\.$/);
+  assert.equal(self.note.includes(self.worker), true);
+  // The ledger is asked once for a key, however often the answer has it.
+  let asked = 0;
+  withoutSessionsOf({ a: "Ask quiet:abc.", b: "Then quiet:abc again, and quiet:abc." }, { agents: ["quiet"], known: (key) => (asked++, key === "quiet:abc") });
+  assert.equal(asked, 1);
+
+  // A stand-in is written as no session's key can be. A real session whose id reads like the old stand-ins is one
+  // more session, and what the engine takes for a session's key never matches a stand-in.
+  const odd = withoutSessionsOf({ worker: "quiet:desktop-only-1", other: "quiet:w-8" }, ["quiet"]);
+  assert.match(odd.worker, DESKTOP_ONLY_SESSION);
+  assert.notEqual(odd.worker, odd.other);
+  for (const standIn of [odd.worker, odd.other, run.leaderSession]) assert.equal(/^[\w-]{1,40}:[\w-]{1,128}$/.test(standIn), false, standIn);
+  // Only so many are remembered. Past that an old session gets a new number, and never another's.
+  const first = withoutSessionsOf({ s: "quiet:kept-0" }, ["quiet"]).s;
+  const others = new Set<string>();
+  for (let i = 1; i <= STAND_INS_KEPT; i++) others.add(withoutSessionsOf({ s: `quiet:kept-${i}` }, ["quiet"]).s);
+  const again = withoutSessionsOf({ s: "quiet:kept-0" }, ["quiet"]).s;
+  assert.deepEqual([others.size, others.has(first), others.has(again), again === first], [STAND_INS_KEPT, false, false, false]);
+
+  // A session named by its agent and its id apart, as a message's sender is: the id is the stand-in's, the same one
+  // the session has where it is named in one piece, and a sentence that names it is rid of it too.
+  const apart = withoutSessionsOf(
+    {
+      from: { agent: "quiet", sessionId: "m-1" },
+      to: { integration: "quiet", sessionId: "m-2" },
+      by: { agent: "loud", sessionId: "m-1" },
+      text: "From quiet:m-1.",
+      whole: "quiet:m-1",
+    },
+    ["quiet"],
+  );
+  assert.equal(`${apart.from.agent}:${apart.from.sessionId}`, apart.whole);
+  assert.match(apart.whole, DESKTOP_ONLY_SESSION);
+  assert.equal(apart.text, `From ${apart.whole}.`);
+  assert.notEqual(apart.to.sessionId, apart.from.sessionId);
+  assert.deepEqual(apart.by, { agent: "loud", sessionId: "m-1" }, "another agent's session is as it was");
+  assert.equal(JSON.stringify(withoutSessionsOf({ from: { agent: "quiet", sessionId: "m-9" }, text: "quiet:m-9 wrote." }, ["quiet"])).includes("m-9"), false);
+
+  // For another reader, what stands in is that reader's.
+  const coordinators = withoutSessionsOf(
+    { title: "Fix it (quiet:work-1 has it, quiet:lead-1 leads)." },
+    { agents: ["quiet"], known: () => true, standIn: () => "a session" },
+  );
+  assert.deepEqual(coordinators, { title: "Fix it (a session has it, a session leads)." });
+  // With no such agent the answer is the very same one.
+  assert.equal(withoutSessionsOf(answer, []), answer);
+});
+
+test("an agent that registered as desktop-only is written down, and is known from the ledger alone when the engine starts again without it", () => {
+  const db = openDb(":memory:");
+  after(() => db.close());
+  const none = () => false;
+  assert.deepEqual(agentsLeftBehind(db, none), []);
+  // The engine's wiring, as src/compose.ts has it: told of every integration as it registers.
+  const integrations = new Integrations();
+  const remember = rememberDesktopOnly(db);
+  integrations.registered = (i) => void (i.workbench?.desktopOnly === true && remember(i.id));
+  integrations.register({ id: "shown", name: "Shown everywhere" } as AgentIntegration);
+  const release = integrations.enroll({ id: "quiet", name: "Only the desktop app's", workbench: { desktopOnly: true } } as AgentIntegration);
+  integrations.enroll({ id: "quiet-too", name: "Another", workbench: { desktopOnly: true } } as AgentIntegration)();
+  release();
+  // No record names a session of either, and nothing is registered under the names: the ledger still says what
+  // they were. "Started again" is a new lookup with nothing kept in memory.
+  const accounted = (agent: string) => integrations.get(agent) !== undefined;
+  assert.deepEqual(agentsLeftBehind(db, accounted).sort(), ["quiet", "quiet-too"]);
+  const known = sessionInLedger(db);
+  assert.deepEqual([known("quiet:any-session"), known("shown:any-session"), known("other:any-session")], [true, false, false]);
+  // Registered again as an agent shown everywhere, it is accounted for and told as it is.
+  integrations.register({ id: "quiet", name: "Shown now" } as AgentIntegration);
+  assert.deepEqual(agentsLeftBehind(db, accounted), ["quiet-too"]);
+  // Where it can't be written down, the agent isn't registered at all: nothing is handed out under its name, there
+  // is nothing to release, and the same registration made again afterwards goes through and can be released.
+  db.exec("CREATE TRIGGER no_writing BEFORE INSERT ON desktop_only_agents BEGIN SELECT RAISE(ABORT, 'The ledger takes nothing now.'); END");
+  const late = { id: "quiet-late", name: "Later", workbench: { desktopOnly: true } } as AgentIntegration;
+  assert.throws(() => integrations.enroll(late), /The ledger takes nothing now/);
+  assert.deepEqual([integrations.get("quiet-late"), known("quiet-late:any-session")], [undefined, false]);
+  db.exec("DROP TRIGGER no_writing");
+  const releaseLate = integrations.enroll(late);
+  assert.deepEqual([integrations.get("quiet-late")?.id, known("quiet-late:any-session")], ["quiet-late", true]);
+  releaseLate();
+  assert.deepEqual([integrations.get("quiet-late"), agentsLeftBehind(db, accounted)], [undefined, ["quiet-late", "quiet-too"]]);
+  db.exec("DELETE FROM desktop_only_agents WHERE agent = 'quiet-late'");
+  // An agent that never registered with this ledger is known by any record of its sessions: here only a run's
+  // history of who had a task, and a policy's list.
+  const event = db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES ('r1', ?, 'owner', ?, 1)");
+  event.run("set-agent", JSON.stringify({ task: "t1", from: "had-it:s1", to: null }));
+  event.run("set-reviewer", JSON.stringify({ task: "t1", from: null, to: "reviews-it:s2" }));
+  // The policy's own table only, without the run it would be for.
+  db.exec("DROP TRIGGER team_autonomy_run");
+  db.prepare("INSERT INTO team_autonomy(run, revision, written_at, until, workers, standby, grace_ms, acts_max) VALUES ('r1', 1, 1, 2, ?, ?, 60000, 1)").run(
+    JSON.stringify(["listed:s3"]),
+    JSON.stringify(["stands-by:s4"]),
+  );
+  assert.deepEqual(agentsLeftBehind(db, accounted).sort(), ["had-it", "listed", "quiet-too", "reviews-it", "stands-by"]);
+  assert.deepEqual(
+    ["had-it:s1", "reviews-it:s2", "listed:s3", "stands-by:s4", "had-it:s9"].map((key) => known(key)),
+    [true, true, true, true, false],
+  );
 });

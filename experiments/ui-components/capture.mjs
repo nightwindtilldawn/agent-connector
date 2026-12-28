@@ -24,6 +24,8 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "preferences-baseline": { type: "boolean", default: false },
+    "preferences-only": { type: "boolean", default: false },
     "agents-only": {type:"boolean",default:false},
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
@@ -367,6 +369,8 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_BASELINE: args["preferences-baseline"] ? "1" : "",
+      UI_PREVIEW_PREFERENCES: args["preferences-only"] ? "1" : "",
       UI_PREVIEW_AGENTS:args["agents-only"]?"1":"",
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
@@ -383,6 +387,7 @@ try {
     },
   });
   child.on("message", (message) => {
+    if (message === "edit-workspace") helperOpen = false;
     if (message === "change") engine.emit("change");
     if (message === "temporary-entitlement") {
       registry.observe({

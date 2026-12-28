@@ -53,6 +53,19 @@ import { ClaimError } from "./working-errors.ts";
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
 export const TURN_LIMIT_MAX = 1000;
 
+/**
+ * What allowed an act the owner didn't make themselves: the revision of the run's autonomy policy, and the reason
+ * recorded with it (src/team-autonomy.ts). An act with it is the engine's in every history, never the owner's.
+ */
+export interface Allowed {
+  policy: number;
+  reason: string;
+}
+
+/** The actor of such an act, in the working state's history and in the audit log. */
+const AUTONOMY = { kind: "engine", component: "team-autonomy" } as const;
+const AUTONOMY_PRINCIPAL = { kind: "system", component: "team-autonomy" } as const;
+
 /** The most turns that didn't finish listed of one run in one answer. The rest are counted. */
 const UNFINISHED_SHOWN = 20;
 
@@ -66,6 +79,9 @@ const LEADING_ACTION = "propose";
 const PLAN_TOOL = "propose_plan";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
+// The key of a task the owner adopts: the shape and length of a plan's own keys (src/team-plans.ts).
+const ADOPTED_KEY = /^[a-z0-9][a-z0-9._-]*$/;
+const ADOPTED_KEY_LIMIT = 40;
 
 /**
  * What leading a team run adds to offering. A run started now is led only by a designation that grants proposing, and
@@ -101,9 +117,14 @@ export interface TeamRunsDeps {
    * name and the review cutoff (the number of the change's event in work_events) are recorded: what follows from it (milestone 5 ends the reviews the change ends).
    * A throw undoes the change.
    */
-  reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
+  reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number; delegated?: true }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
   agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null; delegated?: true }) => void;
+  /**
+   * Inside the transaction of an owner's act that goes by what stands on a task now (adopting it): claims, requests
+   * and offers that are due are settled first, so none that has lapsed is read as standing.
+   */
+  settle?: () => void;
   /**
    * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
@@ -607,7 +628,10 @@ export class TeamRuns {
     });
   }
 
-  /** The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted. */
+  /**
+   * The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted.
+   * Only the owner does: it is the one ceiling for the whole run, and no policy lets anybody else move it.
+   */
   setLimit(run: unknown, turnLimit: unknown): TeamRun {
     const at = this.clock();
     return this.tx(() => {
@@ -623,8 +647,11 @@ export class TeamRuns {
     });
   }
 
-  /** The owner names the designation that leads a run: live, in the run's project and of the scope the run was started under. */
-  setLeader(run: unknown, designation: unknown): TeamRun {
+  /**
+   * The owner names the designation that leads a run: live, in the run's project and of the scope the run was started
+   * under. With `allowed`, it is named under the owner's autonomy policy (a leader's failover).
+   */
+  setLeader(run: unknown, designation: unknown, allowed?: Allowed): TeamRun {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
@@ -653,7 +680,7 @@ export class TeamRuns {
           )
           .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
-        this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
+        this.event(r.id, "set-leader", allowed ? "engine" : "owner", { from: r.leader, to: leader.id, ...allowed }, at);
         this.deps.acted?.(r.id);
       }
       return this.must(r.id);
@@ -720,20 +747,20 @@ export class TeamRuns {
    * sequence of events, never a time, and only moves forward. Naming the session it already names changes nothing. It ends no review and touches
    * no verdict itself: `reviewerChanged` runs what follows inside this transaction. Joins a caller's transaction.
    */
-  setReviewer(task: unknown, reviewer: unknown): TeamRunTask {
+  setReviewer(task: unknown, reviewer: unknown, allowed?: Allowed): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to, revision } = this.naming(task, reviewer);
-      if (to && to === row.agent && this.parallelTask(row.run)) throw new ClaimError("independent-review", "Choose an independent reviewer.");
+      if (to && to === row.agent && (allowed || this.parallelTask(row.run))) throw new ClaimError("independent-review", "Choose an independent reviewer.");
       if (to !== row.reviewer) {
         const written = this.db
           .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision) VALUES (?, 'set-reviewer', ?, ?, ?, ?)")
-          .run(at, to === null ? "cleared" : "named", JSON.stringify({ kind: "owner" }), row.task, revision);
+          .run(at, to === null ? "cleared" : "named", JSON.stringify(allowed ? AUTONOMY : { kind: "owner" }), row.task, revision);
         const cutoff = Number(written.lastInsertRowid);
-        this.audit.record({ kind: "user" }, "work-set-reviewer", row.task, to === null ? "cleared" : "named", null, at);
+        this.audit.record(allowed ? AUTONOMY_PRINCIPAL : { kind: "user" }, "work-set-reviewer", row.task, to === null ? "cleared" : "named", null, at);
         this.db.prepare("UPDATE team_run_tasks SET reviewer = ?, review_cutoff = ? WHERE task = ?").run(to, cutoff, row.task);
-        this.event(row.run, "set-reviewer", "owner", { task: row.task, from: row.reviewer, to, cutoff }, at);
-        this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff });
+        this.event(row.run, "set-reviewer", allowed ? "engine" : "owner", { task: row.task, from: row.reviewer, to, cutoff, ...allowed }, at);
+        this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff, ...(allowed && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });
@@ -743,7 +770,7 @@ export class TeamRuns {
    * The owner names another session to do one of a run's tasks, or none: with none the task is released, reserved
    * for nobody. It ends no claim or offer itself: `agentChanged` runs what follows inside this transaction.
    */
-  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string }): TeamRunTask {
+  setAgent(task: unknown, agent: unknown, release?: { grant: string; designation: string } | Allowed): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const { row, to } = this.naming(task, agent);
@@ -754,6 +781,120 @@ export class TeamRuns {
         this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to, ...(release && { delegated: true }) });
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
+    });
+  }
+
+  /**
+   * The owner brings a task that exists already into a run whose plan they approved (docs/team-adoption.md). Nothing
+   * of the task is made again or changed: it keeps its id, its history, its revision, its place and its claim. The
+   * run records it after its plan's tasks, at the revision it has now, which is the one the owner is approving.
+   *
+   * - A task belongs to one run in its life: one that is or was a run's task is refused.
+   * - It must be open, in the run's project and in the part of it the run is for. The owner's own delegation moves a
+   *   task there first; this act moves nothing.
+   * - Whoever holds it goes on holding it, and is the session the run names for it. Another name is refused while the
+   *   claim stands: ending a claim is the holder's or the owner's own act.
+   * - Review starts over at the adoption: a verdict given before it isn't the run's, so none completes the task here.
+   *   A review somebody else had taken up ends, as when the owner names another reviewer.
+   * - The owner adopts what they read: `shown` names the task's revision and the claim on it (null for none) as the
+   *   page showed them. What changed since is refused, after claims, requests and offers that are due were settled.
+   * - Nothing else may be open on it: an offer or a request to hold it is answered first.
+   */
+  adoptTask(
+    run: unknown,
+    task: unknown,
+    shown: { revision?: unknown; claim?: unknown },
+    as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {},
+  ): TeamRunTask {
+    const at = this.clock();
+    return this.tx(() => {
+      const r = this.open(run);
+      if (!this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(r.id))
+        throw new ClaimError("no-plan", "Approve the run's plan first. A task is adopted beside the plan's own.");
+      if (typeof shown.revision !== "number" || !Number.isSafeInteger(shown.revision) || shown.revision < 1)
+        throw new ClaimError("invalid", "Name the revision of the task you read.");
+      if (shown.claim !== null && typeof shown.claim !== "string")
+        throw new ClaimError("invalid", "Name the claim on the task as you read it, or null for none.");
+      // What is due is settled first, so a claim that has lapsed isn't adopted as one that stands.
+      this.deps.settle?.();
+      const found =
+        typeof task === "string"
+          ? (this.db
+              .prepare(
+                `SELECT t.revision, json_extract(t.body, '$.project') AS project, json_extract(t.body, '$.status') AS status,
+                        coalesce(s.scope, '') AS scope, coalesce(s.suspended, 0) AS suspended
+                   FROM work_tasks t LEFT JOIN work_task_scopes s ON s.task = t.id WHERE t.id = ?`,
+              )
+              .get(task) as { revision: number; project: string | null; status: string; scope: string; suspended: number } | undefined)
+          : undefined;
+      if (!found || typeof task !== "string") throw new ClaimError("unknown", "There's no such task.");
+      if (found.project !== r.project) throw new ClaimError("task-moved", "That task isn't in the run's project.");
+      if (found.status !== "open") throw new ClaimError("invalid", "That task isn't open. Only open work is adopted.");
+      if (this.db.prepare("SELECT 1 FROM team_run_tasks WHERE task = ?").get(task))
+        throw new ClaimError("in-run", "That task is or was a run's task. A task belongs to one run.");
+      if (Number(found.revision) !== shown.revision)
+        throw new ClaimError("stale-revision", `The task changed since you read it (revision ${Number(found.revision)}). Read it again, then adopt it.`);
+      if (found.scope !== r.leader_scope || Number(found.suspended))
+        throw new ClaimError(
+          "scope",
+          r.leader_scope
+            ? "That task isn't delegated to the run's workstream. Delegate it there first, then adopt it."
+            : "That task is delegated to a workstream. This run is for the whole project.",
+        );
+      const session = (value: unknown, what: string): string | null => {
+        if (value === undefined || value === null) return null;
+        if (typeof value !== "string" || !SESSION_NAME.test(value)) throw new ClaimError("invalid", `Name ${what} as <agent>:<session id>, or none.`);
+        assertParticipant(this.db, r.id, value);
+        return value;
+      };
+      const held = this.db.prepare("SELECT id, session FROM work_claims WHERE task = ? AND state = 'active'").get(task) as
+        | { id: string; session: string }
+        | undefined;
+      if ((held?.id ?? null) !== shown.claim)
+        throw new ClaimError("stale", held ? "Who holds the task changed since you read it. Read it again." : "Nobody holds the task any more. Read it again.");
+      // An offer of the task, or a request to hold it, was made under the rules from before the run: it is answered
+      // by its own path first, so that nothing reserved for one session meets the run's name for another.
+      if (
+        this.db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(task) ||
+        this.db.prepare("SELECT 1 FROM work_claim_requests WHERE task = ? AND state = 'pending'").get(task)
+      )
+        throw new ClaimError("busy", "An offer of that task or a request to hold it is still open. Answer it first, then adopt the task.");
+      const named = session(as.agent, "who does it");
+      if (held && named && named !== held.session)
+        throw new ClaimError("busy", "Another session holds that task. It is adopted with its holder, or after the claim ends.");
+      const agent = named ?? (held ? session(held.session, "who does it") : null);
+      const reviewer = session(as.reviewer, "who reviews it");
+      if (agent && agent === reviewer) throw new ClaimError("independent-review", "Choose an independent reviewer.");
+      const taken = (key: string) => !!this.db.prepare("SELECT 1 FROM team_run_tasks WHERE run = ? AND key = ?").get(r.id, key);
+      let key: string;
+      if (as.key === undefined || as.key === null) {
+        let n = 1;
+        while (taken(`adopted-${n}`)) n++;
+        key = `adopted-${n}`;
+      } else {
+        if (typeof as.key !== "string" || as.key.length > ADOPTED_KEY_LIMIT || !ADOPTED_KEY.test(as.key))
+          throw new ClaimError("invalid", `A key is lower-case letters, digits, dots, dashes and underscores, at most ${ADOPTED_KEY_LIMIT}.`);
+        if (taken(as.key)) throw new ClaimError("invalid", `The run has a task with the key ${as.key} already.`);
+        key = as.key;
+      }
+      const revision = Number(found.revision);
+      const written = this.db
+        .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision, claim) VALUES (?, 'adopt-task', 'adopted', ?, ?, ?, ?)")
+        .run(at, JSON.stringify({ kind: "owner" }), task, revision, held?.id ?? null);
+      const cutoff = Number(written.lastInsertRowid);
+      this.recordTask(r.id, { task, key, revision, agent, reviewer });
+      this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(cutoff, task);
+      this.event(r.id, "adopt-task", "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff }, at);
+      // As when the owner names a reviewer: a review of the task another session had taken up ends here.
+      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff });
+      this.deps.acted?.(r.id);
+      // Those two settle what is due once more, each at its own later reading of the clock. A claim that ran out
+      // between the first settlement and theirs is no longer the one the owner adopted the task with: then nothing
+      // was adopted, and the run offers nothing on a claim that lapsed inside this very act.
+      const still = this.db.prepare("SELECT id FROM work_claims WHERE task = ? AND state = 'active'").get(task) as { id: string } | undefined;
+      if ((still?.id ?? null) !== (held?.id ?? null))
+        throw new ClaimError("stale", "The claim on the task ended while it was being adopted. Nothing changed. Read it again.");
+      return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });
   }
 
@@ -786,11 +927,11 @@ export class TeamRuns {
    * end (storage leaves a run without a leader in the statement that ends its designation); the answer hands each
    * run they led to the new designation, when it can lead.
    */
-  replacing(designations: readonly string[]): (by: string, at: number) => void {
+  replacing(designations: readonly string[]): (by: string, at: number, allowed?: Allowed) => void {
     const led = designations.flatMap(
       (d) => this.db.prepare("SELECT id, leader FROM team_runs WHERE leader = ? AND state <> 'ended'").all(d) as Array<{ id: string; leader: string }>,
     );
-    return (by, at) => {
+    return (by, at, allowed) => {
       const next = leaderOf(this.db, by);
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
@@ -798,7 +939,7 @@ export class TeamRuns {
         // One that could never give the run its plan isn't given the run: the owner is asked who leads it.
         if (!this.planApproved(r.id) && this.planless(next.session)) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
-        this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
+        this.event(r.id, "set-leader", allowed ? "engine" : "owner", { from: run.leader, to: next.id, replaced: true, ...allowed }, at);
       }
     };
   }
@@ -1350,6 +1491,226 @@ export interface WakeLimits {
 
 /** Free memory now, in megabytes, as the operating system reports it. */
 export const freeMemoryMb = () => Math.floor(freemem() / (1024 * 1024));
+
+/** Whose sessions a reader isn't told of, and how one is known for a session where a look alone can't tell. */
+export interface SessionsUntold {
+  /** The agents whose sessions are meant. */
+  agents: readonly string[];
+  /**
+   * Whether the ledger knows a session by this key. Inside a sentence, `agent:word` may be a session or a host and
+   * its port: only one that is known as a session, here or by being named as one elsewhere in the same answer, is
+   * taken out of it. Absent: only those the answer itself names as sessions.
+   */
+  known?: (key: string) => boolean;
+  /** What stands in for one. Absent: the stand-in a browser's page knows (DESKTOP_ONLY_SESSION). */
+  standIn?: (key: string, agent: string) => string;
+}
+
+// Longest first: where one agent's name ends another's, a key is read as the longer one's.
+const agentNames = (agents: readonly string[]) =>
+  [...agents]
+    .sort((a, b) => b.length - a.length)
+    .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+const everyString = (v: unknown, each: (s: string) => void): void => {
+  if (typeof v === "string") each(v);
+  else if (Array.isArray(v)) for (const x of v) everyString(x, each);
+  else if (v && typeof v === "object")
+    for (const [k, x] of Object.entries(v)) {
+      each(k);
+      everyString(x, each);
+    }
+};
+
+/**
+ * The session an object names in two fields, its agent and its id apart (a message's sender and recipient are written
+ * so), where the agent is one of these: its key. Null where it names none that way.
+ */
+const namedApart = (o: object, agents: ReadonlySet<string>): string | null => {
+  const { agent, integration, sessionId } = o as Record<string, unknown>;
+  const of = typeof agent === "string" ? agent : typeof integration === "string" ? integration : null;
+  return of !== null && agents.has(of) && typeof sessionId === "string" && /^[\w-]{1,128}$/.test(sessionId) ? `${of}:${sessionId}` : null;
+};
+const everyObject = (v: unknown, each: (o: object) => void): void => {
+  if (Array.isArray(v)) for (const x of v) everyObject(x, each);
+  else if (v && typeof v === "object") {
+    each(v);
+    for (const x of Object.values(v)) everyObject(x, each);
+  }
+};
+
+/**
+ * Every session of these agents that an answer names as one: a value, or a key, that is a session's key and nothing
+ * else, and an object that names one by its agent and its id apart.
+ */
+export function sessionsNamedIn(answer: unknown, agents: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  if (!agents.length) return out;
+  const whole = new RegExp(`^(?:${agentNames(agents)}):[\\w-]{1,128}$`);
+  everyString(answer, (s) => void (whole.test(s) && out.add(s)));
+  const of = new Set(agents);
+  everyObject(answer, (o) => {
+    const key = namedApart(o, of);
+    if (key) out.add(key);
+  });
+  return out;
+}
+
+// The stand-in of a session only the desktop app shows: its agent and a number, written as no session's key can be
+// (`~` is in no id), so it is never taken for a session, by the engine or by a second pass over the same answer. The
+// same session has the same number in every answer while this engine runs, so a page that puts two answers side by
+// side (a run's tasks and its wake-ups) never takes two sessions for one. A number is never used twice. The newest
+// STAND_INS_KEPT are remembered: past that an old session gets a new number, and is still never another's.
+export const STAND_INS_KEPT = 4096;
+let standInsMade = 0;
+const standInNumbers = new Map<string, number>();
+const desktopOnlyStandIn = (key: string, agent: string) => {
+  let n = standInNumbers.get(key);
+  if (n === undefined) {
+    if (standInNumbers.size >= STAND_INS_KEPT) standInNumbers.delete(standInNumbers.keys().next().value as string);
+    standInNumbers.set(key, (n = ++standInsMade));
+  }
+  return `${agent}:~desktop-only-${n}`;
+};
+
+/**
+ * An answer for a reader that isn't told of some agents' sessions (a browser, of those only the desktop app shows; a
+ * coordinator, of who works on and reviews what): every such session is named by a stand-in and never by its id.
+ *
+ * - Where the answer names it as a session, always: a value or a key that is its key and nothing else, and an object
+ *   that names it by its agent and its id apart (`agent` or `integration`, and `sessionId`).
+ * - Inside a sentence or a longer word (a goal, a title, a note, `ref_<key>`), where it is known to be a session: the
+ *   answer names it as one somewhere, or the ledger knows it (`known`). Every place a key could begin is tried, so
+ *   one that follows another agent's name directly is found too. Text that only looks like one, as a host and its
+ *   port, is left as it is.
+ *
+ * A stand-in is no session, so nothing can be done with it. With no such agent the answer is the very same one.
+ */
+export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | SessionsUntold): T {
+  const {
+    agents,
+    known,
+    standIn = desktopOnlyStandIn,
+  }: SessionsUntold = Array.isArray(untold) ? { agents: untold as readonly string[] } : (untold as SessionsUntold);
+  if (!agents.length) return answer;
+  const names = agentNames(agents);
+  const whole = new RegExp(`^(${names}):[\\w-]{1,128}$`);
+  const begins = new RegExp(`(${names}):(?=[\\w-])`, "g");
+  const named = sessionsNamedIn(answer, agents);
+  // The ledger is asked once for a key, however often the answer has it.
+  const asked = new Map<string, boolean>();
+  const session = (key: string) => {
+    if (named.has(key)) return true;
+    let is = asked.get(key);
+    if (is === undefined) asked.set(key, (is = known?.(key) === true));
+    return is;
+  };
+  const text = (s: string) => {
+    const one = whole.exec(s);
+    if (one) return standIn(s, one[1]);
+    let out = "";
+    let from = 0;
+    begins.lastIndex = 0;
+    for (let m = begins.exec(s); m; m = begins.exec(s)) {
+      const start = m.index;
+      const idAt = start + m[0].length;
+      // The next place to try is the next character, whatever this one comes to: keys may overlap.
+      begins.lastIndex = start + 1;
+      const id = /^[\w-]{1,128}/.exec(s.slice(idAt, idAt + 128))?.[0] ?? "";
+      // The longest start of the id that is a session: an id may be followed by more of a word.
+      for (let end = id.length; end > 0; end--) {
+        const key = `${m[1]}:${id.slice(0, end)}`;
+        if (!session(key)) continue;
+        // One that begins inside a key already stood in for is a session too: its id goes with the other's, under
+        // the one stand-in already written.
+        if (start >= from) out += s.slice(from, start) + standIn(key, m[1]);
+        from = Math.max(from, idAt + end);
+        break;
+      }
+    }
+    return from ? out + s.slice(from) : s;
+  };
+  const of = new Set(agents);
+  const told = (v: unknown): unknown => {
+    if (typeof v === "string") return text(v);
+    if (Array.isArray(v)) return v.map(told);
+    if (v && typeof v === "object") {
+      // Named by its agent and its id apart: the id is the stand-in's part after the agent, and the agent stays.
+      const apart = namedApart(v, of);
+      const id = (key: string) => {
+        const agent = key.slice(0, key.indexOf(":"));
+        const stood = standIn(key, agent);
+        return stood.startsWith(`${agent}:`) ? stood.slice(agent.length + 1) : stood;
+      };
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), apart && k === "sessionId" ? id(apart) : told(x)]));
+    }
+    return v;
+  };
+  return told(answer) as T;
+}
+
+/**
+ * The agents working state has any record of that nothing accounts for now: no integration is registered under the
+ * name and the engine reads no logs of it. One that was only the desktop app's to show and has been released, or
+ * hasn't been started since the engine was, is among them. What can't be told to be shown elsewhere isn't.
+ *
+ * First, every agent written down as desktop-only when it registered (rememberDesktopOnly): that doesn't depend on
+ * which record names its sessions. Then, for an agent that never registered with this ledger, any record: a session
+ * the engine read, a role, a claim, an offer, a review, a run's naming of a worker or a reviewer now or earlier, a
+ * policy's workers and standbys, a wake-up. A session that was only ever named, and never read, counts.
+ */
+export function agentsLeftBehind(db: Db, accountedFor: (agent: string) => boolean): string[] {
+  // The agent of a session's key: what stands before its first colon.
+  const rows = db
+    .prepare(
+      `SELECT agent FROM desktop_only_agents
+       UNION SELECT agent FROM sessions UNION SELECT integration FROM work_designations UNION SELECT integration FROM work_claims
+       UNION SELECT integration FROM work_offers UNION SELECT integration FROM work_reviews
+       UNION SELECT substr(agent, 1, instr(agent, ':') - 1) FROM team_run_tasks WHERE agent LIKE '_%:_%'
+       UNION SELECT substr(reviewer, 1, instr(reviewer, ':') - 1) FROM team_run_tasks WHERE reviewer LIKE '_%:_%'
+       UNION SELECT substr(recipient, 1, instr(recipient, ':') - 1) FROM team_wakes WHERE recipient LIKE '_%:_%'
+       UNION SELECT substr(n.value, 1, instr(n.value, ':') - 1) FROM (${NAMED_BY_RUNS}) n WHERE n.value LIKE '_%:_%'`,
+    )
+    .all() as Array<{ agent: string }>;
+  return rows.map((r) => r.agent).filter((a) => typeof a === "string" && a !== "" && !accountedFor(a));
+}
+
+// Every session a run's history says was named for a task and then replaced or let go, and every session a policy
+// names: neither is in the run's tasks as they stand.
+const NAMED_BY_RUNS = `SELECT json_extract(e.detail, '$.from') AS value FROM team_run_events e WHERE e.action IN ('set-agent', 'set-reviewer')
+  UNION ALL SELECT json_extract(e.detail, '$.to') FROM team_run_events e WHERE e.action IN ('set-agent', 'set-reviewer')
+  UNION ALL SELECT j.value FROM team_autonomy p, json_each(p.workers) j
+  UNION ALL SELECT j.value FROM team_autonomy p, json_each(p.standby) j`;
+
+/**
+ * Writes down that an agent's sessions are only the desktop app's to show. Asked when one registers, so that what it
+ * was is known after it is released and after the engine has started again.
+ */
+export const rememberDesktopOnly = (db: Db) => {
+  const written = new Set<string>();
+  return (agent: string) => {
+    if (written.has(agent)) return;
+    db.prepare("INSERT OR IGNORE INTO desktop_only_agents(agent) VALUES (?)").run(agent);
+    written.add(agent);
+  };
+};
+
+/**
+ * Whether working state knows a session by this key: by any of the records agentsLeftBehind goes by, and, for an
+ * agent written down as desktop-only, whatever reads as a key of its sessions. No record need name it: a sentence
+ * that names one of that agent's sessions is told with a stand-in wherever the session itself is recorded.
+ */
+export const sessionInLedger = (db: Db) => (key: string) =>
+  db
+    .prepare(
+      `SELECT 1 FROM desktop_only_agents WHERE agent = substr(?1, 1, instr(?1, ':') - 1)
+       UNION ALL SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
+       UNION ALL SELECT 1 FROM work_offers WHERE session = ?1 UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1
+       UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 UNION ALL SELECT 1 FROM team_run_tasks WHERE agent = ?1 OR reviewer = ?1
+       UNION ALL SELECT 1 FROM team_wakes WHERE recipient = ?1
+       UNION ALL SELECT 1 FROM (${NAMED_BY_RUNS}) n WHERE n.value = ?1 LIMIT 1`,
+    )
+    .get(key) !== undefined;
 
 /**
  * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory is below

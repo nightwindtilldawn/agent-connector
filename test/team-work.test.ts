@@ -445,6 +445,30 @@ test("changing the reviewer starts the review over: active reviews end, no earli
   s.db.close();
 });
 
+test("a verdict is taken only from a session that may review the task at that moment, whatever its review's own state says", async () => {
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  const designation = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)[0].id;
+  const taken = await s.call(REV, "review_task", { designation, proposal });
+  assert.equal(taken.ok, true);
+  // The task names another reviewer, and nothing ended the first one's review: the one case the usual clean-up of a
+  // change of reviewer (the test above) leaves nothing of, set up by hand here.
+  s.db.prepare("UPDATE team_run_tasks SET reviewer = ? WHERE task = ?").run(REV2, ids.a);
+  assert.equal(s.rows("SELECT state FROM work_reviews WHERE id = ?", taken.review)[0].state, "active");
+  const verdict = { review: taken.review, verdict: "approved", findings: [], summary: "Looked." };
+  const refused = await s.call(REV, "review_task", verdict);
+  assert.deepEqual([refused.ok, refused.code, refused.refused], [false, "review-ended", "That review has ended: the task names another reviewer now."]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "open", "a refused verdict completes nothing");
+  assert.equal(s.rows("SELECT count(*) AS n FROM work_events WHERE review = ? AND action = 'review-verdict' AND outcome <> 'refused'", taken.review)[0].n, 0);
+  // Named again, the same review's verdict is taken: the check reads who is named now, not what was.
+  s.db.prepare("UPDATE team_run_tasks SET reviewer = ? WHERE task = ?").run(REV, ids.a);
+  assert.equal((await s.call(REV, "review_task", verdict)).verdict, "approved");
+  s.db.close();
+});
+
 test("a verdict that doesn't count completes nothing, marks nothing and raises nothing; the owner is shown the task with what they can do", async () => {
   const s = setup();
   s.trust.set(REV, "routing");
@@ -995,6 +1019,43 @@ test("the owner's own confirmation completes a run's task as before, names the o
   await s.claims.teamSettled();
   assert.equal(s.pendingOffer(ids.report)?.session, W1);
   assert.equal(s.runs.run(run)!.state, "running");
+  s.db.close();
+});
+
+test("finished work is credited to a run only where it was confirmed while the run went on", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("one"), task("two")]);
+  const first = await s.propose(W1, ids.one, await s.accept(W1, ids.one));
+  await s.claims.readWaiting();
+  assert.equal(s.confirm(first).state, "confirmed");
+  assert.equal(s.claims.doneBy(run, ids.one), W1);
+  // The run is stopped with its second task proposed and undecided. The owner confirms that afterwards, as ordinary
+  // work in the project: the task is done, and it is nothing the run did.
+  const second = await s.propose(W1, ids.two, await s.accept(W1, ids.two));
+  await s.claims.readWaiting();
+  s.runs.stop(run);
+  // That goes by the order of the ledger's events, not by the clock alone. The clock is set back after the run
+  // ended, so the confirmation that follows reads earlier than the end: it is still after it.
+  s.clockBack(60_000);
+  assert.equal(s.confirm(second).state, "confirmed");
+  assert.equal(s.ws.task(ids.two)!.status, "done");
+  const ended = s.db.prepare("SELECT r.ended_at AS at, x.events FROM team_runs r JOIN team_run_ends x ON x.run = r.id WHERE r.id = ?").get(run) as {
+    at: number;
+    events: number;
+  };
+  const closes = s.db.prepare("SELECT task, seq, at FROM work_events WHERE action = 'proposal-close' AND outcome = 'confirmed' ORDER BY seq").all() as Array<{
+    task: string;
+    seq: number;
+    at: number;
+  }>;
+  assert.deepEqual(
+    closes.map((c) => [c.task, c.at <= ended.at, c.seq <= ended.events]),
+    [
+      [ids.one, true, true],
+      [ids.two, true, false],
+    ],
+  );
+  assert.deepEqual([s.claims.doneBy(run, ids.one), s.claims.doneBy(run, ids.two)], [W1, null]);
   s.db.close();
 });
 
