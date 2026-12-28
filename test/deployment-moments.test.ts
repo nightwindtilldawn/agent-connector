@@ -2,7 +2,7 @@
 // while a file it wants is open, while it waits for that, and between its last look and the opening of the gate. The cases
 // were reported by the seventh independent review. Here the other program is a real one that has the ledger open.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -158,6 +158,100 @@ test("a file that was put back is the owner's, whatever is in it, when putting b
     const r = (await recover(a.carry))!;
     assert.deepEqual([r.state, a.at(), a.schema(), a.named(), now()], ["undone", a.versions.two, 2, "New", since ?? then], String([then, since]));
   }
+});
+
+// Reported by the ninth review. Windows keeps a file's name while another program has the file open.
+test("no engine gets a file that has a second name, and a run waits for whoever keeps it", async (t) => {
+  const names = (a: App) => ["ledger.db", LIMITS].map((name) => statSync(join(a.dataDir, name)).nlink);
+  const reads = (file: string) => {
+    const reader = new DatabaseSync(file, { readOnly: true });
+    reader.prepare("SELECT count(*) FROM workstreams").get();
+    return reader;
+  };
+  // For a moment only: it is waited for, on the way there and on the way back.
+  for (const [point, folder, state] of [
+    ["data: the ledger is moved", "next", "done"],
+    ["back: the ledger is moved", "aside", "undone"],
+  ] as const) {
+    const { a, plan, work } = await goingBack(t);
+    const found: Array<[string, number[]]> = [];
+    const at = (here: string) => {
+      if (here === point) {
+        const reader = reads(join(work(), folder, "ledger.db"));
+        setTimeout(() => reader.close(), 400);
+      }
+      // Already before the last look: there is nothing left then that anybody could hold on to.
+      if (["start: begun", "back: done", "start: the gate is open", "back: the gate is open"].includes(here)) found.push([here, names(a)]);
+      if (here === "data: done" && state === "undone") throw new Error("Made up.");
+    };
+    const r = await carryOut({ ...a.carry, at }, plan.id);
+    const [before, opened] = state === "done" ? ["start: begun", "start: the gate is open"] : ["back: done", "back: the gate is open"];
+    assert.deepEqual(
+      [r.state, found],
+      [
+        state,
+        [
+          [before, [1, 1]],
+          [opened, [1, 1]],
+        ],
+      ],
+    );
+    assert.ok(await a.host.running());
+  }
+});
+
+test("where a second name can't be taken away, the version isn't started on it, and nor is the former one", async (t) => {
+  const { a, plan, work } = await goingBack(t);
+  const readers: DatabaseSync[] = [];
+  const reads = (folder: string) => {
+    const reader = new DatabaseSync(join(work(), folder, "ledger.db"), { readOnly: true });
+    reader.prepare("SELECT count(*) FROM workstreams").get();
+    readers.push(reader);
+  };
+  const nameless = () => statSync(join(a.dataDir, "ledger.db")).nlink;
+  // Of the prepared ledger: it isn't put in place for good, so everything goes back.
+  const r = await carryOut(
+    when(a, "data: the ledger is moved", () => reads("next")),
+    plan.id,
+  );
+  assert.deepEqual([r.state, ...former(a), nameless()], ["undone", a.versions.two, 2, "New", 60, 1]);
+  assert.match(r.detail!, /Another program has it open/);
+  // Of the owner's own one, as it is put back: nothing is started, and the next command goes on.
+  const again = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  const at = (point: string) => {
+    if (point === "data: done") throw new Error("Made up.");
+    if (point === "back: the ledger is moved") reads("aside");
+  };
+  await assert.rejects(carryOut({ ...a.carry, at }, again.id), /Another program has it open.*isn't finished/s);
+  assert.match(gate.closed(a.dataDir)!, /isn't finished/);
+  assert.equal(await a.host.running(), null);
+  for (const reader of readers) reader.close();
+  assert.equal((await recover(a.carry))!.state, "undone");
+  assert.deepEqual([...former(a), nameless()], [a.versions.two, 2, "New", 60, 1]);
+});
+
+test("what is left as it is has one name too, and the owner is told where the ledger isn't in its place", async (t) => {
+  const { a, plan, work } = await goingBack(t);
+  const ledger = join(a.dataDir, "ledger.db");
+  const stops = when(a, "back: the ledger is put back", () => {
+    // As if it had been cut short between the two: the ledger is back, and still has the name it was put aside by.
+    linkSync(ledger, join(work(), "aside", "ledger.db"));
+    throw new Error("Cut short.");
+  });
+  const at = (point: string) => {
+    if (point === "data: done") throw new Error("Made up.");
+    stops.at!(point);
+  };
+  await assert.rejects(carryOut({ ...stops, at }, plan.id), /Cut short/);
+  assert.equal(statSync(ledger).nlink, 2);
+  renameSync(ledger, join(a.dataDir, "theirs.db"));
+  await assert.rejects(
+    settleAsItIs(a.carry, async (found) => !/There is no ledger, so an empty one would be made\. The one from before is .*aside.*ledger\.db\.$/.test(found)),
+    /didn't agree/,
+  );
+  renameSync(join(a.dataDir, "theirs.db"), ledger);
+  assert.equal((await settleAsItIs(a.carry, async (found) => /The ledger has schema 2\.$/.test(found)))!.state, "failed");
+  assert.deepEqual([gate.closed(a.dataDir), statSync(ledger).nlink, existsSync(join(work(), "aside", "ledger.db"))], [null, 1, false]);
 });
 
 test("a settings file in a folder goes back like any other, and what was there is put back like any other", async (t) => {

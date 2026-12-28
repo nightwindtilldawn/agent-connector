@@ -1,7 +1,7 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | returns | again | controls | random | offsets | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | returns | again | names | controls | random | offsets | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
@@ -18,7 +18,9 @@
 // `controls` turns that round: the experiment itself changes something just before the judge looks, and the judge has to
 // find it. `again`: putting back is cut short, begun again, cut short again and settled, where the setting that was there
 // has the very bytes of the one that goes back, was missing, or is made anew in between
-// (results/rollback-again-before.json: the code of e934cac8).
+// (results/rollback-again-before.json: the code of e934cac8). `names`: a file has two names for a moment as it gets its
+// place, and another program has it open by the one in the run's folder, for 400 ms or until the command has ended: no
+// engine may get a file that has a second name (results/rollback-names-before.json: the code of fdacce2f).
 // `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts. `offsets` does the same at fixed times after two of the
@@ -29,7 +31,7 @@
 // experiment's own. No production folder is opened.
 import { execFileSync, fork } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { freemem } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -285,6 +287,7 @@ function watched(scope: { after(fn: () => void): void }, a: App, kind: Kind, tar
       what === "approved"
         ? { rows: now.rows === went.tried, placed: went.placed === null || went.placed === went.tried, version: now.version === to, files: !now.edited, setting: setting === approved, "way back": now.wayBack }
         : { rows: now.rows === rowsIn(copy), version: now.version === from, files: !now.edited, setting: setting === was!.setting, "what stays": shaOfFile(join(a.dataDir, "kept-records.db")) === was!.kept };
+    right["one name"] = [LEDGER, LIMITS, "kept-records.db"].map((name) => join(a.dataDir, name)).every((file) => !existsSync(file) || statSync(file).nlink === 1);
     went.opened = { ...now, wrong: Object.keys(right).filter((x) => !right[x]) };
   };
   return {
@@ -573,6 +576,7 @@ const PLANTED = {
   "a file of the version is edited": "files",
   "the way back is damaged": "way back",
   "another ledger was put in place": "placed",
+  "the ledger has a second name": "one name",
 } as const;
 type Planted = keyof typeof PLANTED;
 interface Control {
@@ -599,6 +603,7 @@ async function control(kind: Kind, goes: Control["goes"], planted: Planted): Pro
       if (planted === "the setting is gone") rmSync(join(a.dataDir, LIMITS));
       if (planted === "the setting is another") writeFileSync(join(a.dataDir, LIMITS), THEIRS);
       if (planted === "what stays is another") writeFileSync(join(a.dataDir, "kept-records.db"), MINE);
+      if (planted === "the ledger has a second name") linkSync(live, join(workOf(a), "..", "second.db"));
       if (planted === "the checkout is at another commit") a.repo.git(["switch", "-q", "--detach", a.versions.plain]);
       if (planted === "a file of the version is edited") appendFileSync(join(a.folder, "src", "db.ts"), EDIT);
       if (planted === "the way back is damaged") rows(join(a.history.checkpoints().find((x) => x.id === a.history.list(1)[0]!.checkpoint)!.folder, LEDGER), "DELETE FROM agent_messages");
@@ -658,6 +663,54 @@ async function again(there: Again["there"], first: string, then: string): Promis
       d = await recover(c).catch(says);
     }
     return cut ? { there, first, then, cut, state: d!.state, went: watch.went } : null;
+  });
+}
+
+interface Named {
+  goes: "forward" | "back";
+  file: string;
+  point: string;
+  /** For how long another program has it open. Null: until the command has ended. */
+  hold: number | null;
+  /** Whether there was such a file in the run's folder at that point, so that it could be opened. */
+  held: boolean;
+  state: string;
+  /** What the next command made of it, where the first one stopped. */
+  then: string | null;
+  went: Went;
+  /** How many names the ledger and the setting have at the end. */
+  links: number[];
+}
+/** A restoration, and a program that opens the prepared file, or the one that was moved, by its name in the run's folder. */
+async function names(goes: Named["goes"], file: string, point: string, hold: number | null): Promise<Named> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, "restoration");
+    const watch = watched(scope, a, "restoration", target);
+    let reader: DatabaseSync | null = null;
+    const at = (here: string) => {
+      watch.note(here);
+      if (here === point) {
+        const there = (goes === "forward" ? ["next", "placed"] : ["aside"]).map((folder) => join(workOf(a), folder, file)).find((f) => existsSync(f));
+        if (there) {
+          const theirs = new DatabaseSync(there, { readOnly: true });
+          reader = theirs;
+          try {
+            theirs.prepare("SELECT count(*) FROM agent_messages").get();
+          } catch {
+            // The setting is no database. It is open all the same.
+          }
+          if (hold !== null) setTimeout(() => theirs.close(), hold);
+        }
+      }
+      if (goes === "back" && here === "data: done") throw new Error("Made up, so that it goes back.");
+      watch.after(here);
+    };
+    const says = (error: Error) => ({ state: `stopped: ${error.message}` });
+    const { state } = await carryOut({ ...a.carry, at }, plan.id).catch(says);
+    if (hold === null) (reader as DatabaseSync | null)?.close();
+    const then = state.startsWith("stopped") ? ((await recover({ ...a.carry, at: (here) => watch.note(here) }).catch(says))?.state ?? null) : null;
+    const links = [LEDGER, LIMITS].map((name) => statSync(join(a.dataDir, name)).nlink);
+    return { goes, file, point, hold, held: reader !== null, state, then, went: watch.went, links };
   });
 }
 
@@ -913,6 +966,26 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       verdicts: [
         { what: "each of them is undone in the end", held: all.every((o) => o.state === "undone"), measured: those((o) => o.state !== "undone") },
         { what: "and the gate is opened on exactly the rows, the version, the setting and the other files that were there, and on what somebody made since", held: !wrong.length && all.every((o) => o.went.opened?.for === "former"), measured: wrong },
+      ],
+    };
+  },
+  names: async () => {
+    const jobs = ([[LEDGER, "the ledger"], [LIMITS, "a setting"]] as const).flatMap(([file, what]) =>
+      ([["forward", `data: ${what} is moved`], ["forward", `data: ${what} is replaced`], ["forward", "data: done"], ["forward", "start: begun"], ["back", `back: ${what} is moved`], ["back", `back: ${what} is put back`], ["back", "back: done"]] as const).flatMap(([goes, point]) =>
+        [400, null].map((hold) => ({ do: "names", goes, file, point, hold })),
+      ),
+    );
+    const all = await pool<Named>(jobs, 10);
+    const those = (which: (o: Named) => boolean) => all.filter(which).map((o) => `${o.goes}, ${o.point}, ${o.file}, ${o.hold}: ${o.state.slice(0, 60)}, ${o.went.opened?.wrong.join(" and ")}, ${o.links}`);
+    const wrong = those((o) => !openedRight(o));
+    const left = those((o) => o.links.some((n) => n !== 1));
+    const right = (o: Named) => (o.state.startsWith("stopped") ? o.then === "undone" : o.state === "undone" || (o.goes === "forward" && o.state === "done"));
+    return {
+      results: { cases: all.length, held: all.filter((o) => o.held).length, ...ends(all), openedOnSomethingElse: wrong.length, secondNameLeft: left.length, each: all },
+      verdicts: [
+        { what: "wherever the gate was opened, each file had one name, and all of it was what it has to be", held: !wrong.length && all.every((o) => o.went.opened), measured: wrong },
+        { what: "and at the end each has one name too", held: !left.length, measured: left },
+        { what: "it is done, or put back, or stops, and then the next command puts it back", held: all.every(right), measured: those((o) => !right(o)) },
       ],
     };
   },
@@ -1247,7 +1320,7 @@ async function real(scope: { after(fn: () => void): void }) {
 }
 
 if (process.argv[2] === "job") {
-  const job = JSON.parse(process.argv[3]!) as { goes: Control["goes"]; planted: Planted; there: Again["there"]; first: string; do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string; open: string | null; ms: number; deed: Deed };
+  const job = JSON.parse(process.argv[3]!) as { hold: number | null; goes: Control["goes"]; planted: Planted; there: Again["there"]; first: string; do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string; open: string | null; ms: number; deed: Deed };
   const done =
     job.do === "plain"
       ? await plain(job.after)
@@ -1259,6 +1332,8 @@ if (process.argv[2] === "job") {
             ? await crossed(job.kind, job.point, job.file)
             : job.do === "control"
               ? await control(job.kind, job.goes, job.planted)
+            : job.do === "names"
+              ? await names(job.goes, job.file, job.point, job.hold)
             : job.do === "again"
               ? await again(job.there, job.first, job.then!)
             : job.do === "inside"

@@ -19,9 +19,10 @@
 // owner, and any other one ends the run.
 //
 // No file of the owner's is written over (src/deployment/place.ts). What a restoration replaces is moved to the run's own
-// folder and compared there, so a write that came at the last moment is in it, and goes back with it. What it puts in place
-// keeps a second name in that folder until the gate is open: by that it is known when it is taken away again, and not by
-// what is in it, since the owner's own file can have the same bytes.
+// folder and compared there, so a write that came at the last moment is in it, and goes back with it. Which file
+// it puts in place is on record by the drive's own number of it: by that it is known when it is taken away again, and not by
+// what is in it, since the owner's own file can have the same bytes. No file of the application has a second name when an
+// engine gets it.
 //
 // So the one thing that can't be taken back is opening the gate. All of it is looked at for that, also when what was there
 // is put back, and right before it opens nothing of that may have been touched since. The checkpoint made after the stop is
@@ -29,20 +30,7 @@
 // later that can only be said, and the run ends as failed, with the reason.
 //
 // Nothing else happens by itself. A version whose checks fail stays, and says so: going back is a plan of its own.
-import {
-  closeSync,
-  constants,
-  copyFileSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
@@ -50,7 +38,7 @@ import { inspect, KEPT, LEDGER, LEDGER_MS, MANIFEST, manifestOf, room, schemaOf,
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { changedBySomebody, Installation } from "./installation.ts";
-import { marks, onSight, oneFile, put } from "./place.ts";
+import { idOf, marks, onSight, oneFile, put, unname } from "./place.ts";
 import { digestsOf, type PlanBody, type Rehearsed, rehearse, restoredLedger, upgradeScope, withTry } from "./plan.ts";
 
 /** The engine, from outside. */
@@ -228,6 +216,8 @@ interface Staged {
 /** Each file a restoration puts in place or takes away, the ledger first, and what it is to be. */
 const placed = ({ ledger, kept, settings }: Staged): Record<string, string | null> => ({ [LEDGER]: ledger, ...(kept && { [KEPT]: kept }), ...settings });
 const partOf = (name: string) => (name === LEDGER ? "the ledger" : name === KEPT ? "what stays" : "a setting");
+/** The step that says which file was put in place for this one: its detail is what `idOf` said of it. */
+const placing = (name: string) => `placed: ${name}`;
 /** Makes the folder of a file. Some settings files lie in one. */
 const folderFor = (file: string) => {
   mkdirSync(dirname(file), { recursive: true });
@@ -553,8 +543,8 @@ class Run {
     const found = this.stopped();
     const should = placed(this.staged());
     for (const [name, sha] of Object.entries(should)) {
-      const { to, was, out, next, known, beside } = this.places(name);
-      for (const file of [to, was, known]) folderFor(file);
+      const { to, was, out, next, beside } = this.places(name);
+      for (const file of [to, was]) folderFor(file);
       await onSight(
         [next, ...beside],
         async () => {
@@ -570,8 +560,10 @@ class Run {
       // Until it was compared it is the prepared one, also where somebody changed it at that very moment.
       if (sha !== null && (await shaOf(to)) !== sha)
         throw new Error(`${name} was changed by somebody else as it got its place. The changed one is kept as ${out}.`);
-      const nothing = async () => {};
-      if (sha !== null) await onSight([], nothing, () => renameSync(next, known));
+      if (sha !== null) {
+        this.c.history.step(this.id, placing(name), "done", idOf(next));
+        await this.gone(next);
+      }
       this.c.at?.(`data: ${partOf(name)} is replaced`);
     }
     const names = Object.keys(should);
@@ -581,15 +573,33 @@ class Run {
   }
   /**
    * Where a file belongs, where `data` moves the one that was there and has its own from, and where that goes when it is
-   * taken back. `known`: a second name of the prepared one, once it was compared in its place. By that it is told from
-   * every other file, also from one with the same bytes in it. `beside`: where SQLite writes what belongs to that ledger,
-   * and to no other.
+   * taken back. `beside`: where SQLite writes what belongs to that ledger, and to no other.
    */
   private places = (name: string) => {
     const [to, { work }] = [join(this.c.dataDir, name), this];
-    const own = { was: join(work, "aside", name), out: join(work, "out", name), known: join(work, "placed", name), next: this.next(name) };
+    const own = { was: join(work, "aside", name), out: join(work, "out", name), next: this.next(name) };
     return { to, ...own, beside: name === LEDGER ? WRITES.map((end) => to + end) : [] };
   };
+  /**
+   * Whether the file in that place is the prepared one: its second name is still there, or it was compared and is on record.
+   * Not by what is in it: the owner's own file can have the same bytes.
+   */
+  private isPlaced(name: string): "just now" | "compared" | null {
+    const { to, next } = this.places(name);
+    if (oneFile(next, to)) return "just now";
+    const id = idOf(to);
+    return id !== null && this.steps(placing(name), "done")?.detail === id ? "compared" : null;
+  }
+  /** Names in this run's folder that are of a file in its place. An engine that has one of these files must not find a second name of it. */
+  private secondNames = () =>
+    [LEDGER, KEPT, ...this.body.settings].map(this.places).flatMap(({ to, was, next }) => [was, next].filter((file) => oneFile(file, to)));
+  /** Takes a second name away. Nothing goes on before it is gone. */
+  private gone = (file: string) =>
+    onSight(
+      [],
+      async () => {},
+      () => unname(file),
+    );
   /**
    * What became of each file that a restoration replaces. `moved`: the one that was there is in this run's folder. `ours`:
    * the prepared one is in its place. `theirs`: another one is, so somebody made it after the former one was moved.
@@ -602,23 +612,24 @@ class Run {
       // Where it isn't there any more, it was put back already, and what is in its place now is the owner's. Where both
       // are one file, only the second name is left of that.
       const moved = existsSync(places.was) && !oneFile(places.was, places.to);
-      const ours = oneFile(places.next, places.to) || (oneFile(places.known, places.to) && there === sha);
+      const placed = this.isPlaced(name);
+      const ours = placed === "just now" || (placed === "compared" && there === sha);
       return { ...places, ...{ name, sha, moved, ours, found: found[name]!, theirs: moved && there !== null && !ours } };
     });
   }
   /** Takes back what `data` did, whatever point it reached. A file it hadn't come to yet stays as it is, whoever wrote it. */
   private async replaceBack(): Promise<void> {
     if (!this.steps("data", "begun")) return;
-    for (const { name, sha, moved, ours, found, to, was, out, next, known, beside } of (await this.taken()).reverse()) {
-      if (oneFile(was, to)) await scrap(was);
+    for (const { name, sha, moved, ours, found, to, was, out, beside } of (await this.taken()).reverse()) {
+      if (oneFile(was, to)) await this.gone(was);
       if (!moved && !ours) continue;
       for (const file of [to, out]) folderFor(file);
       await onSight(
         [to, was, ...beside],
         async () => {
           if (ours && beside.length) this.nothingBeside();
-          const there = (await this.now([name]))[name]!;
-          if (there !== null && !oneFile(next, to) && !(oneFile(known, to) && there === sha)) throw new Error(byOthers([name]));
+          const [there, placed] = [(await this.now([name]))[name]!, this.isPlaced(name)];
+          if (there !== null && placed !== "just now" && !(placed === "compared" && there === sha)) throw new Error(byOthers([name]));
           // Once all were compared, only what was found then is right. Before that, a late write is in it.
           if (this.steps("data", "done")) await this.exactly({ [was]: found });
         },
@@ -628,7 +639,7 @@ class Run {
           if (moved) put(was, to);
         },
       );
-      if (moved) await scrap(was);
+      if (moved) await this.gone(was);
       // What was only prepared can go. Where somebody wrote it, it stays there.
       if (existsSync(out) && (await shaOf(out)) === sha) await scrap(out);
       this.c.at?.(`back: ${partOf(name)} is put back`);
@@ -691,11 +702,11 @@ class Run {
       await this.step("start", async () => {
         // The last moment to say no, unless it was opened already.
         const look = async () => {
-          const wrongBefore = (this.opened ? null : await this.wayBack()) ?? (await this.unclear(true));
+          const wrongBefore = (this.opened ? null : ((await this.wayBack()) ?? this.named())) ?? (await this.unclear(true));
           if (wrongBefore) throw new Error(wrongBefore);
         };
         if (this.opened) await look();
-        else await onSight([...this.inside(), ...(await this.seen())], look, () => this.open());
+        else await onSight([...this.inside(), ...(await this.seen())], look, () => gate.open(c.dataDir));
         whole = true;
         c.at?.("start: the gate is open");
         c.say("Starting it again.");
@@ -742,7 +753,7 @@ class Run {
         await onSight(
           await this.seen(),
           async () => {
-            const wrong = await this.unclear();
+            const wrong = (await this.unclear()) ?? this.named();
             if (wrong) throw new Error(wrong);
           },
           () => gate.open(c.dataDir),
@@ -787,35 +798,43 @@ class Run {
       const unclear = (await this.unclear().catch((error: Error) => error.message)) ?? "It could be settled by itself.";
       const { commit, changed } = await this.installation.now();
       const edited = changed ? ", with files that were changed" : "";
-      const schema = schemaOf(join(this.c.dataDir, LEDGER));
-      found.said = `${unclear}\nInstalled is ${commit?.slice(0, 8) ?? "an unknown version"}${edited}. The ledger has ${schema === null ? "no schema that can be read" : `schema ${schema}`}.`;
+      found.said = `${unclear}\nInstalled is ${commit?.slice(0, 8) ?? "an unknown version"}${edited}. ${this.ledgerSays()}`;
     };
     await onSight(files, look, () => {
       found.files = marks(files);
     });
     return found;
   }
+  private ledgerSays(): string {
+    const { to, was } = this.places(LEDGER);
+    try {
+      const schema = schemaOf(to);
+      if (schema !== null) return `The ledger has schema ${schema}.`;
+      return `There is no ledger, so an empty one would be made.${existsSync(was) ? ` The one from before is ${was}.` : ""}`;
+    } catch (error) {
+      return `The ledger can't be read: ${(error as Error).message}.`;
+    }
+  }
   /** Opens the gate on what the owner was told of, and on nothing else: none of these files was touched since. */
   async openAsItIs(files: string): Promise<void> {
     const look = async () => {
       if (marks(await this.seen()) !== files) throw new Refused("It isn't any more what the owner has agreed to. Nothing was changed. Look at it again.");
     };
-    await onSight(await this.seen(), look, () => this.open());
+    // Where a second name can't be taken away, the gate stays closed.
+    await onSight(await this.seen(), look, () => {
+      unname(...this.secondNames());
+      gate.open(this.c.dataDir);
+    });
   }
-  /** Opens the gate for good. Nothing is put back after that, so the live files lose their second name, before an engine has them. */
-  private open() {
-    gate.open(this.c.dataDir);
-    for (const { known } of [LEDGER, KEPT, ...this.body.settings].map(this.places))
-      try {
-        rmSync(known, { force: true });
-      } catch {
-        // Another program has it open. The name costs nothing, and `clear` tries again.
-      }
+  /** Whether a file has a second name in this run's folder, in a sentence, or null. */
+  private named(): string | null {
+    const names = this.secondNames();
+    return names.length ? `${names.join(", ")} is still a second name of a file in its place.` : null;
   }
 
   /** What was only prepared. The former packages stay with the run, for going back, and so does each file that was replaced. */
   private async clear() {
-    for (const made of ["version", "next", "placed"]) await scrap(join(this.work, made));
+    for (const made of ["version", "next"]) await scrap(join(this.work, made));
   }
 
   /** Whether an engine answers, and is this version of this installation. */

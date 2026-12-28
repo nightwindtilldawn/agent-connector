@@ -3,7 +3,7 @@
 //   - Nothing is written over. What is there is taken away by one rename and looked at after that, so a write that came
 //     late is in what was taken, and can go back. A file gets its place by a second name, which fails where one is.
 //   - Whatever can't be taken back is done on what was just looked at, in the same moment, or it is looked at again.
-import { linkSync, statSync } from "node:fs";
+import { existsSync, linkSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
@@ -64,8 +64,21 @@ export function put(from: string, to: string): void {
   }
 }
 
+/**
+ * Which file is there, whatever is in it: the drive's own number of it. It stays when the file is renamed, and a file made
+ * anew has another one, also under the same name. Null: there is none.
+ */
+export function idOf(path: string): string | null {
+  const at = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return at ? `${at.dev} ${at.ino}` : null;
+}
 /** Whether two names are of one file. */
-export function oneFile(a: string, b: string): boolean {
-  const [one, other] = [a, b].map((path) => statSync(path, { bigint: true, throwIfNoEntry: false }));
-  return one !== undefined && other !== undefined && one.dev === other.dev && one.ino === other.ino;
+export const oneFile = (a: string, b: string): boolean => idOf(a) !== null && idOf(a) === idOf(b);
+
+/** Takes names away in this very moment. It throws where one stays, as Windows has it while another program has the file open. */
+export function unname(...paths: readonly string[]): void {
+  for (const path of paths) {
+    rmSync(path, { force: true });
+    if (existsSync(path)) throw Object.assign(new Error(`${path} is still there.`), { code: "EBUSY" });
+  }
 }
