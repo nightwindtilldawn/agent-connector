@@ -635,6 +635,13 @@ export function sessionReportsTokens(s: Session) {
   return mode !== false && (mode !== "optional" || s.tokens.total > 0);
 }
 
+/** Partial reports can include tokens without a corresponding call count. */
+export function sessionTokenSummary(s: Session) {
+  if (!sessionReportsTokens(s)) return;
+  const total = formatTokens(s.tokens.total);
+  return AGENTS[s.agent]?.tokens === "optional" ? `Reported tokens · ${total}` : `Tokens · ${total} in ${s.tokens.calls} calls`;
+}
+
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
   if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";

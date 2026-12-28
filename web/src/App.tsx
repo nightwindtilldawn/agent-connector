@@ -2,9 +2,8 @@ import { contacts, contactSignals, claimAnnouncement } from "./heldContacts.ts";
 import { useRef, useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
-  sessionReportsTokens,
+  sessionTokenSummary,
   api,
-  formatTokens,
   subscribe,
   timeAgo,
   type ConversationItem,
@@ -576,11 +575,7 @@ function Details({ s, inspector }: { s: Session; inspector: boolean }) {
       ))}
     </dl>
   );
-  const usage = (
-    <>
-      Tokens · {formatTokens(t.total)} in {t.calls} calls
-    </>
-  );
+  const usage = sessionTokenSummary(s);
   return (
     <div className={inspector ? "ui-inspector session-info" : "pad"}>
       <h2 className="details-title">{s.title ?? "Untitled session"}</h2>
@@ -602,7 +597,7 @@ function Details({ s, inspector }: { s: Session; inspector: boolean }) {
         ) : (
           <small>Directory unavailable</small>
         ))}
-      {!sessionReportsTokens(s) ? (
+      {!usage ? (
         <p>Token usage unavailable</p>
       ) : inspector ? (
         <Disclosure summary={usage} chevron="end">

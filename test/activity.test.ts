@@ -2,7 +2,7 @@
 // and how the strip's presentation takes working sessions into account (waiting.ts stripView, fitRows).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { QuotaReading, Session } from "../web/src/api.ts";
+import { sessionTokenSummary, type QuotaReading, type Session } from "../web/src/api.ts";
 import { activityHeight, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
 import { ringReadings } from "../web/src/ring.ts";
 import { fitRows, stripView } from "../web/src/waiting.ts";
@@ -92,4 +92,15 @@ test("working rows and limits take room from the waiting list, never below one r
   assert.equal(fitRows(432), 5);
   assert.equal(fitRows(432, undefined, activityHeight(3, true)), 3);
   assert.equal(fitRows(200, undefined, activityHeight(3, true)), 1);
+});
+
+test("Build session totals with missing or partial model calls never imply a complete call count", () => {
+  const summary = (agent: string, total: number, calls: number) =>
+    sessionTokenSummary(
+      session(agent + ":fixture", "idle", 1, { tokens: { total, calls, input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }),
+    );
+  assert.equal(summary("grok-acp", 0, 0), undefined);
+  assert.equal(summary("grok-acp", 35, 0), "Reported tokens · 35");
+  assert.equal(summary("grok-acp", 65, 2), "Reported tokens · 65");
+  assert.equal(summary("grok", 65, 2), "Tokens · 65 in 2 calls");
 });
