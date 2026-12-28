@@ -1216,3 +1216,82 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
     assert.ok(briefly(to).length < 60, briefly(to));
   }
 });
+
+test("a project of hundreds of sessions is drawn as a column of workstreams: sessions are drawn where the owner is, and nowhere else", async () => {
+  const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
+  const { roster } = await vite.ssrLoadModule("/src/team-room.ts");
+  const { groupRoster } = await vite.ssrLoadModule("/src/team-roster.ts");
+  // Forty workstreams of fifteen sessions each, two agents by turns, every name shared by two sessions of one agent in
+  // each workstream, and two sessions in no workstream: 602 sessions.
+  const small = roster(teamSample("run"));
+  const [one] = small.sessions;
+  const workstreams = Array.from({ length: 40 }, (_, w) => ({
+    id: `w${w}`,
+    name: `Stream ${String(w).padStart(2, "0")}`,
+    purpose: "",
+    hiddenFromAgents: false,
+    tasks: { total: 0, done: 0, blocked: 0, review: 0 },
+    note: "",
+    needs: 0,
+  }));
+  const session = (id: string, agent: string, name: string, workstream: string | null) => ({
+    ...one,
+    session: `${agent}:${id}`,
+    agent,
+    name,
+    label: undefined,
+    state: "open",
+    leader: false,
+    role: "Worker",
+    activity: "Available",
+    place: { workstream },
+    whole: false,
+    also: [],
+  });
+  const sessions = workstreams.flatMap((w, at) =>
+    Array.from({ length: 15 }, (_, n) => session(`s-${at}-${n}`, n % 2 ? "codex" : "claude", `Review part ${at}-${n >> 1}`, w.id)),
+  );
+  sessions.push(session("loose-1", "codex", "Loose one", null), session("loose-2", "codex", "Loose two", null));
+  const large = { ...small, workstreams, sessions, groups: groupRoster(workstreams, sessions) };
+  assert.equal(large.sessions.length, 602);
+  const rail = (place: object, headed = false) => {
+    const began = performance.now();
+    const html = renderToStaticMarkup(
+      createElement(TeamRail, {
+        roster: large,
+        place: { stream: null, session: null, seen: 0, ...place },
+        onPlace() {},
+        openSession() {},
+        project: { id: "p", name: "p" },
+        projects: [],
+        onProject() {},
+        headed,
+      }),
+    );
+    return { html, ms: performance.now() - began, rows: (html.match(/aria-label="Open the conversation of /g) ?? []).length };
+  };
+  // Nothing selected: every workstream is a row that says how many sessions it has, a search is offered, and the only
+  // sessions drawn are the two that are in no workstream.
+  const all = rail({});
+  assert.equal((all.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 40);
+  assert.equal(all.rows, 2);
+  assert.match(all.html, /type="search"/);
+  // A workstream selected: its fifteen and no other's. Where sessions are organized a long branch begins with eight.
+  const picked = rail({ stream: "w7" });
+  assert.equal(picked.rows, 17);
+  assert.match(picked.html, /aria-label="Hide the sessions of Stream 07"/);
+  assert.equal((picked.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 39);
+  const headed = rail({ stream: "w7" }, true);
+  assert.equal(headed.rows, 10);
+  assert.match(text(headed.html), /Show 7 more/);
+  // A session selected: its workstream is the one that is open, and the session is the row that is marked.
+  const within = rail({ session: "codex:s-31-5" });
+  assert.equal(within.rows, 17);
+  assert.match(within.html, /aria-label="Hide the sessions of Stream 31"/);
+  assert.equal((within.html.match(/aria-pressed="true"/g) ?? []).length, 1);
+  // Its size doesn't grow with the project's sessions: the folded column is a fraction of all of it drawn open.
+  const open = (sessions.length * (picked.html.length - all.html.length)) / 15;
+  assert.ok(all.html.length < open / 8, `${all.html.length} of ${Math.round(open)}`);
+  // Told, not asserted: how long the column takes to draw here.
+  console.log(`602 sessions in 40 workstreams: folded ${all.ms.toFixed(1)} ms, one open ${picked.ms.toFixed(1)} ms, ${all.html.length} characters folded.`);
+});

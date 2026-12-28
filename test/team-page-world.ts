@@ -626,6 +626,30 @@ export function teamWorld(
       const { token } = claims.previewScope({ project, kind: "grant", scope: workstream, role, session: keyOf(p) });
       return ((await claims.applyScope(token)) as unknown as { designation: string }).designation;
     },
+    /**
+     * Many more sessions, each given a part in one workstream: a project as large as the page must hold. They are two
+     * agents' by turns, and every title is shared by two sessions of one agent in its workstream, so that only their
+     * ids tell them apart. Their ids are as an agent makes them: nothing in one says where it belongs.
+     */
+    async crowd(workstreams: string[], each: number, role: string): Promise<string[]> {
+      const keys: string[] = [];
+      for (const [at, workstream] of workstreams.entries())
+        for (let n = 0; n < each; n++) {
+          // Letters only where it differs, so that a search for a number finds a workstream or a title and no id.
+          const code = [...(at * each + n).toString(6).padStart(4, "0")].map((d) => "abcdef"[Number(d)]).join("");
+          const p = `fa${code}ce-4c0d-4e55-9a00-${code}${code}${code}` as Player;
+          titles[p] = [n % 2 ? "codex" : "claude", `Review part ${n >> 2}`, "corroborated"];
+          players.push(p);
+          writeFileSync(log(p), "");
+          insert.run(keyOf(p), titles[p][0], p, folder, log(p), titles[p][1], Date.now() - 3_600_000, Date.now());
+          await this.scoped(p, role, workstream);
+          keys.push(keyOf(p));
+        }
+      changed();
+      return keys;
+    },
+    /** The sessions the owner's replies reached, in the order they were written. */
+    reached: () => [...written.values()].map(keyOf),
     async unscoped(designation: string, workstream: string) {
       await claims.applyScope(claims.previewScope({ project, kind: "remove", scope: workstream, designation }).token);
     },

@@ -343,7 +343,10 @@
 .team-turns-count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; color: var(--color-fg-secondary); }
 .team-turns-count strong { font-size: calc(var(--font-size-xl) * 1.6); font-weight: var(--font-weight-semibold); line-height: 1; color: var(--color-fg-primary); }
 .team-own-notes { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.team-own-notes > p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-own-notes p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-own-notes .ui-disclosure { color: var(--color-fg-secondary); font-size: var(--font-size-sm); }
+/* Opened in a short window, the list scrolls in its own box: the conversation under it keeps its room. */
+.team-own-notes .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-1); max-height: 30vh; overflow-y: auto; }
 /* The project's coordinator in the overview: who it is beside how its authority stands, and what it did. */
 .team-coordinator { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
 .team-coordinator > .ui-identity { min-width: 0; }

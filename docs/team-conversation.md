@@ -22,6 +22,21 @@ a branch shows eight rows before "Show more", so a project with hundreds of sess
 the same name are told apart by the start of their ids, which never changes
 (`web/src/team-nav.ts`, `web/src/TeamRail.tsx`).
 
+A search asks for every word, wherever it is found: "stream 17 codex part 2" leaves the Codex sessions of Stream 17
+whose name has "part" and "2". A word is also looked for in a session's id, so the start of an id finds its session
+alone.
+
+`node experiments/team-page/capture.mjs --only room --room large` holds this in a hidden window on a private engine
+with 40 workstreams and 604 sessions, where every name is shared by two sessions of one agent in a workstream
+(`experiments/team-page/large.cjs`). It checks that no session of a folded workstream is drawn, that a search shows
+what it found within a second (it took under 70 ms where it was measured), that a message written to one of two
+same-named sessions reaches that session and no other, from the session and from its agent's group, and that the
+column and its search are there in a 390-pixel window and at 150 and 200 percent. `test/team-nav.test.ts` and
+`test/team-page-render.test.ts` hold the same rules without a window.
+
+Where the own conversation of more than two of an agent's sessions can't be read, the page says so in one line that
+opens to name each of them, and not in a line for each.
+
 Combining what several sessions did is a view of the owner's page only. No session is shown another session's
 conversation, and nothing here is sent to an agent.
 

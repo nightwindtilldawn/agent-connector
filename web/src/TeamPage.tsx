@@ -247,6 +247,8 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
 ];
 const OVERVIEW_TABS = TABS.filter(([tab]) => tab === "talk" || tab === "activity");
 /** In a short room the header is one line, so the four take the room the three had: the tasks' tab by its first word. */
+/** Sessions whose own conversation couldn't be read are named one by one up to this many. More are one line that opens. */
+const OWN_NOTES_SHOWN = 2;
 const SHORT_TABS = TABS.map(([tab, label]): readonly [Tab, string] => [tab, tab === "tasks" ? "Tasks" : label]);
 type Sheet = "start" | "who-leads" | "read" | "new-stream" | "organize" | null;
 
@@ -1016,22 +1018,30 @@ export function TeamPage({
           : "It goes into the leader's own conversation. It doesn't change the run's goal or approve anything.";
   // A picked session's own conversation is read with the next read, and may not be readable: both are said, so lines
   // that are missing are never taken for a session that said nothing.
+  const unreadLine = (s: string) => (
+    <p key={s} className="team-meta">
+      What {sessionName(data, s)} said in its own conversation couldn't be read just now.
+      {!sample && (
+        <PressButton size="sm" variant="quiet" subject={s} onPress={() => openSession(s)}>
+          Open its conversation
+        </PressButton>
+      )}
+    </p>
+  );
   const ownNotes =
     readingOwn || unreadOwn.length > 0 ? (
       <div className="team-own-notes" role="status">
         {readingOwn && unreadOwn.length === 0 && (
           <p className="team-meta">Reading {picked.length === 1 ? "this session's" : "these sessions'"} own conversation…</p>
         )}
-        {unreadOwn.map((s) => (
-          <p key={s} className="team-meta">
-            What {sessionName(data, s)} said in its own conversation couldn't be read just now.
-            {!sample && (
-              <PressButton size="sm" variant="quiet" subject={s} onPress={() => openSession(s)}>
-                Open its conversation
-              </PressButton>
-            )}
-          </p>
-        ))}
+        {unreadOwn.length > OWN_NOTES_SHOWN ? (
+          // Many at once are one line, and which they are is a press away: the conversation keeps its room.
+          <Disclosure summary={`What ${unreadOwn.length} of these sessions said in their own conversations couldn't be read just now.`}>
+            {unreadOwn.map(unreadLine)}
+          </Disclosure>
+        ) : (
+          unreadOwn.map(unreadLine)
+        )}
       </div>
     ) : null;
   // All workstreams shows its conversation or its activity: a plan or tasks left open in a workstream aren't its own.

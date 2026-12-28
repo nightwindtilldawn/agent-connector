@@ -1653,7 +1653,8 @@ export interface TeamRun {
   leaderSession: string | null;
   /**
    * The words the run was started with: the owner's, or the project coordinator's where it started the run under its
-   * authority (`TeamRunRecord.goalBy` says which). Shown to the leader as the run's goal, and to no other agent.
+   * authority (`TeamRunRecord.goalBy` says which). Shown to the leader as the run's goal, and to the project's
+   * coordinator in the consolidated report. To no other agent.
    */
   goal: string;
   state: TeamRunState;

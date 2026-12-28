@@ -30,6 +30,8 @@
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
 //         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --room conversation shows a run's turns, background tasks and long messages (conversation.cjs), one part of it with --states turns, background or messages; --pictures takes its pictures of any build and checks nothing, and --message <file> writes that text as the long message. --themes light takes one theme, so two walks can go on side by side.
 //         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
+//         --room coordinator follows the project coordinator (coordinator.cjs). --room large is a project of forty
+//         workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -361,6 +363,23 @@ const steps = {
     return { runs, total: world.runs.turnsAuthorized(world.project), revision: world.runs.turnsRevision(world.project) };
   },
   "coordinator-view": () => world.coordination.view(world.project),
+  // ---- a large project (large.cjs): many workstreams, hundreds of sessions, names that repeat ----
+  /** `streams` workstreams with `each` sessions in each, beside the four the world begins with. Three of them have a leader and a run. */
+  "large-begin": async ({ streams: count, each }) => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.runs.setExecution(world.project, "workstreams", world.runs.execution(world.project).revision);
+    const streams = Array.from({ length: count }, (_, i) => world.stream(`Stream ${String(i + 1).padStart(2, "0")}`));
+    for (const [i, session] of ["auth", "mobile", "lead"].entries()) await world.scoped(session, ROLE.lead, streams[i]);
+    for (const [i, goal] of ["Verify checkout taxes.", "Verify mobile sign in.", "Check links in the help pages."].entries()) {
+      const { designation: leader, epoch } = world.runs.execution(world.project).targets.find((t) => t.scope === streams[i]);
+      world.runs.start(world.project, { scope: streams[i], leader, goal, turnLimit: 20, epoch });
+    }
+    const began = Date.now();
+    const sessions = await world.crowd(streams, each, ROLE.review);
+    return { streams, sessions, ms: Date.now() - began };
+  },
+  /** The sessions the owner's messages reached, as the synthetic agents took them. */
+  "large-reached": () => world.reached(),
   /** The coordinator's own acts, through its tool: it reads, moves turns, sets an order, and asks the owner for two things. */
   "coordinator-acts": async ({ streams }) => {
     const [a, b, c] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
