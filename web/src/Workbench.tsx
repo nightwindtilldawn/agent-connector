@@ -17,13 +17,14 @@ import { WorkspaceSwitcher } from "./WorkspaceSwitcher.tsx";
 import { WorkstreamInspector } from "./WorkstreamInspector.tsx";
 import "./workstream-inspector.css";
 import { ReportView } from "./ReportView.tsx";
-import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
+import { completionReportView, reportTarget, verdictBody } from "./report-view.ts";
 import { guidelineProjects, type GuidelinesListState } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
-import { SEPARATION } from "./BoardReviews.tsx";
+import { ReviewInspector } from "./ReviewInspector.tsx";
+import "./record-inspector.css";
 import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
@@ -34,7 +35,7 @@ import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
-import { Actions, Button, Dialog, InfoHelp, TeamIcon } from "./ui/index.ts";
+import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -1172,7 +1173,7 @@ export function Workspace({
       </div>
     );
   }
-  function reviewRow(v: Review) {
+  function reviewRow(v: Review, inRecord = false) {
     return (
       <button
         type="button"
@@ -1189,7 +1190,15 @@ export function Workspace({
             {v.counts !== null && " · " + reviewClass(v) + " now"}
           </b>
           <small>
-            {v.proposal} · rev {v.revision} · {v.id}
+            {inRecord ? (
+              <>
+                {inspectorTitleOf(v.reviewer)} · Rev {v.revision}
+              </>
+            ) : (
+              <>
+                {v.proposal} · rev {v.revision} · {v.id}
+              </>
+            )}
             {archiveLabel(v.reviewer)}
           </small>
         </span>
@@ -2161,12 +2170,13 @@ export function Workspace({
       </div>
     );
   }
+  const inspectorTitleOf = (key: string) => (tails.has(key) && titleOf(key) !== key ? titleOf(key) + " · " + tails.get(key) : titleOf(key));
   function scopeControls(q?: Task) {
     const at = q?.project ?? stream.project;
     if (!at || !board.roleScopes || (!q && !state.snapshot?.workstreams.some((w) => w.id === stream.id && w.project === at))) return null;
     return (
       <ScopeControls
-        titleOf={titleOf}
+        titleOf={inspectorTitleOf}
         provider={provider}
         face={face}
         key={JSON.stringify([at, q?.id, q?.createdAt, stream.id])}
@@ -2188,6 +2198,7 @@ export function Workspace({
     const p = q.proposal ?? q.confirmed;
     const latest = (p?.reviews ?? []).filter((v) => current(q, v));
     const visibleReviews = [...latest.filter((v) => v.counts === true), ...latest.filter(active), ...latest.filter((v) => v.counts === false)];
+    const recordReview = (v: Review) => reviewRow(v, true);
     const attempts = related(q).filter((v) => !active(v) && v.counts === null);
     const historical = related(q).filter((v) => v.counts !== null && !current(q, v));
     const owner = ownerOf(q),
@@ -2196,29 +2207,33 @@ export function Workspace({
     const selected =
       loc.recorded?.task === q.id && loc.recorded.createdAt === q.createdAt ? loc.recorded : activity.find((e) => e.id === loc.event && e.task === q.id);
     return (
-      <>
-        <div className="idLine">
-          {q.id} · Rev {q.revision}
-          <Tag t={q} />
-        </div>
-        <h2 ref={taskHeading}>{q.title}</h2>
-        {scopeControls(q)}
+      <div className="ui-inspector record-inspector">
+        <header>
+          <div className="idLine">
+            {q.id} · Rev {q.revision}
+            <Tag t={q} />
+          </div>
+          <h2 ref={taskHeading}>{q.title}</h2>
+          {q.objective && <p className="objective">{q.objective}</p>}
+        </header>
         {q.participants.length ? (
           q.participants.map((id) => (
-            <button type="button" key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
+            <Button wrap variant="quiet" key={id} className="record-owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
               {face(id)}
-              {titleOf(id)}
-              <small>
-                {id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}
-                {archiveLabel(id)}
-              </small>
+              <span className="record-holder">
+                {inspectorTitleOf(id)}
+                <small>
+                  {id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}
+                  {archiveLabel(id)}
+                </small>
+              </span>
               {currentTask(id) === q ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
-            </button>
+            </Button>
           ))
         ) : q.assignee ? (
           <p>Assignee · {q.assignee}</p>
         ) : null}
-        {planStatus(q) && <p>{planStatus(q)}</p>}
+        {planStatus(q) && planStatus(q) !== status(q) && <p>{planStatus(q)}</p>}
         {q.planWork && (q.planWork.run.state !== "ended" || q.planWork.decision) && openTeam()}
         {selected && (
           <p className="contextNote">
@@ -2234,87 +2249,8 @@ export function Workspace({
             {blocked && taskLink(taskById(blocked))}
           </div>
         )}
-        <p className="objective">{q.objective}</p>
-        <TaskActions task={board.tasks.find((x) => x.id === q.id)} open={(kind) => editTask(kind, q.id)} />
-        <details>
-          <summary>Display grouping</summary>
-          {/* A placement changed elsewhere starts the form again, so that it is never saved over unseen. So does a change
-              in what can be chosen: when the chosen workstream is archived, the list would fall back to the default plan. */}
-          <form
-            key={JSON.stringify([
-              shared,
-              placementKey(q),
-              q.stream,
-              q.milestone,
-              shared &&
-                streams
-                  .filter((x) => x.project === (q.project ?? "") && !x.archived)
-                  .map((x) => x.id)
-                  .sort(),
-            ])}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void saveGrouping(q, new FormData(e.currentTarget));
-            }}
-          >
-            {shared && (
-              <label>
-                Workstream
-                <select name="target" defaultValue={q.stream === defaultStream(q.project ?? "") ? "" : q.stream}>
-                  <option value="">Task plan (default)</option>
-                  {streams
-                    .filter((x) => x.project === (q.project ?? "") && x.id !== defaultStream(x.project) && (!x.archived || x.id === q.stream))
-                    .map((x) => (
-                      <option value={x.id} key={x.id}>
-                        {x.name}
-                        {x.archived && " (archived)"}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-            <label>
-              {shared ? "Or a new workstream" : "Workstream"}
-              <input name="stream" defaultValue={shared ? "" : stream.name} maxLength={80} />
-            </label>
-            <label>
-              Milestone
-              <input name="milestone" defaultValue={q.milestone} maxLength={80} />
-            </label>
-            <small>
-              {!arranged.saves
-                ? "Grouping is read-only now."
-                : shared
-                  ? "Only changes navigation, in every window and paired browser."
-                  : "Only changes navigation on this device."}
-            </small>
-            <button type="submit" className="wb-btn outline" disabled={locked}>
-              Save grouping
-            </button>
-          </form>
-        </details>
-        <TaskEvidenceList task={q} />
         {q.context?.more && <small>Earlier history is incomplete · newest 200 reviews plus the current proposal.</small>}
         {q.reviewDisagreement && <p className="notice">Repeated changes requested · owner decision needed</p>}
-        {q.offers.map(offerDetails)}
-        {!!q.endedOffers.length && disclosure("offers-" + q.id, "Earlier offers · " + q.endedOffers.length, q.endedOffers.map(offerDetails), "history")}
-        {q.requests.map((request) => (
-          <p key={request.id}>
-            Claim requested by {label(request.session)} · rev {request.revision}
-            {request.offer && <small>Accepting offer {request.offer}</small>}
-          </p>
-        ))}
-        {/* Always there: the board's card also has the earlier claims with their notes, and the form to offer a Ready task. */}
-        <button
-          type="button"
-          className="wb-btn outline"
-          onClick={() => {
-            notify("");
-            popup(decidable ? DECISIONS : RECORD);
-          }}
-        >
-          {decidable ? DECISIONS : RECORD}
-        </button>
         {q.proposal && (
           <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
             <b>
@@ -2337,25 +2273,104 @@ export function Workspace({
                     ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
                     : q.proposal.onTeamPage
                       ? ON_TEAM_PAGE
-                      : "Confirm completion or decline proposal " + q.proposal.id + "."}
+                      : "Review the report before confirming or declining."}
             </p>
-            <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
+            <Button
+              wrap
+              variant={needsOwner(q) ? "primary" : "secondary"}
+              className="reviewReport"
+              subject={q.proposal.id}
+              onClick={() => popup("Completion report")}
+            >
               Review report <I name="next" size={14} />
-            </button>
+            </Button>
           </div>
         )}
         {q.confirmed && (
           <section>
-            <h3>Confirmed completion · {q.confirmed.id}</h3>
+            <h3>Confirmed completion</h3>
             <p>
               Proposed at revision {q.confirmed.revision} · confirmed at revision {q.confirmed.acceptedRevision}
             </p>
             {q.confirmed.report?.revision === q.confirmed.revision && <p>{q.confirmed.report.summary}</p>}
-            <button type="button" className="wb-btn primary" onClick={() => popup("Completion report")}>
+            <Button wrap variant="primary" subject={q.confirmed.id} onClick={() => popup("Completion report")}>
               Open report
-            </button>
+            </Button>
           </section>
         )}
+        {q.offers.map(offerDetails)}
+        {!!q.endedOffers.length && disclosure("offers-" + q.id, "Earlier offers · " + q.endedOffers.length, q.endedOffers.map(offerDetails), "history")}
+        {q.requests.map((request) => (
+          <p key={request.id}>
+            Claim requested by {label(request.session)} · rev {request.revision}
+            {request.offer && <small>Accepting offer {request.offer}</small>}
+          </p>
+        ))}
+        {/* Always there: the board's card also has the earlier claims with their notes, and the form to offer a Ready task. */}
+        <Button
+          wrap
+          subject={JSON.stringify([q.id, q.revision, decidable])}
+          onClick={() => {
+            notify("");
+            popup(decidable ? DECISIONS : RECORD);
+          }}
+        >
+          {decidable ? DECISIONS : RECORD}
+        </Button>
+        <div className="record-controls">
+          <TaskActions task={board.tasks.find((x) => x.id === q.id)} open={(kind) => editTask(kind, q.id)} />
+          {scopeControls(q)}
+          <Disclosure summary="Display grouping" chevron="end">
+            {/* A placement changed elsewhere starts the form again, so that it is never saved over unseen. So does a change
+              in what can be chosen: when the chosen workstream is archived, the list would fall back to the default plan. */}
+            <form
+              className="record-grouping"
+              key={JSON.stringify([
+                shared,
+                placementKey(q),
+                q.stream,
+                q.milestone,
+                shared &&
+                  streams
+                    .filter((x) => x.project === (q.project ?? "") && !x.archived)
+                    .map((x) => x.id)
+                    .sort(),
+              ])}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveGrouping(q, new FormData(e.currentTarget));
+              }}
+            >
+              {shared && (
+                <Select label="Workstream" name="target" defaultValue={q.stream === defaultStream(q.project ?? "") ? "" : q.stream}>
+                  <option value="">Task plan (default)</option>
+                  {streams
+                    .filter((x) => x.project === (q.project ?? "") && x.id !== defaultStream(x.project) && (!x.archived || x.id === q.stream))
+                    .map((x) => (
+                      <option value={x.id} key={x.id}>
+                        {x.name}
+                        {x.archived && " (archived)"}
+                      </option>
+                    ))}
+                </Select>
+              )}
+              <TextField label={shared ? "Or a new workstream" : "Workstream"} name="stream" defaultValue={shared ? "" : stream.name} maxLength={80} />
+              <TextField label="Milestone" name="milestone" defaultValue={q.milestone} maxLength={80} />
+
+              <small>
+                {!arranged.saves
+                  ? "Grouping is read-only now."
+                  : shared
+                    ? "Only changes navigation, in every window and paired browser."
+                    : "Only changes navigation on this device."}
+              </small>
+              <Button wrap type="submit" disabled={locked}>
+                Save grouping
+              </Button>
+            </form>
+          </Disclosure>
+          <TaskEvidenceList task={q} />
+        </div>
         <section>
           <h3>Acceptance criteria</h3>
           <ol>
@@ -2373,7 +2388,7 @@ export function Workspace({
               const body = verdictBody(v);
               return (
                 <div key={v.id}>
-                  {reviewRow(v)}
+                  {recordReview(v)}
                   {body?.summary && <p>{body.summary}</p>}
                   {body?.findings.map((f, i) => (
                     // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
@@ -2384,17 +2399,21 @@ export function Workspace({
                 </div>
               );
             })}
-            {!!attempts.length && disclosure("attempts-" + q.id, "Closed without verdict · " + attempts.length, attempts.map(reviewRow), "attempts")}
-            {!!historical.length && disclosure("verdicts-" + q.id, "Historical verdicts · " + historical.length, historical.map(reviewRow), "history")}
+            {!!attempts.length && disclosure("attempts-" + q.id, "Closed without verdict · " + attempts.length, attempts.map(recordReview), "attempts")}
+            {!!historical.length && disclosure("verdicts-" + q.id, "Historical verdicts · " + historical.length, historical.map(recordReview), "history")}
           </section>
         )}
         {p && (
           <section>
-            <h3>Proposal evidence · {p.id}</h3>
+            <h3>Proposal evidence</h3>
+            <Disclosure summary="Proposal ID">
+              <code>{p.id}</code>
+            </Disclosure>
             {p.evidence.map((e, index) => (
-              <button
-                type="button"
-                className="wb-btn evidenceRef"
+              <Button
+                className="record-evidence"
+                variant="quiet"
+                wrap
                 key={JSON.stringify([e.label, e.ref])}
                 title={"Show evidence in " + p.id + " · rev " + p.revision}
                 onClick={() => {
@@ -2405,7 +2424,7 @@ export function Workspace({
                 <I name="link" size={14} />
                 {e.label} <code>{e.ref}</code>
                 <I name="next" size={14} />
-              </button>
+              </Button>
             ))}
           </section>
         )}
@@ -2422,12 +2441,12 @@ export function Workspace({
           </section>
         )}
         {q.progress && (
-          <button type="button" className="wb-btn outline" onClick={() => popup("Progress report")}>
+          <Button wrap onClick={() => popup("Progress report")}>
             <I name="report" />
             Progress report · rev {q.progress.revision}
-          </button>
+          </Button>
         )}
-      </>
+      </div>
     );
   }
   function joinPlacement(key: string) {
@@ -2453,9 +2472,8 @@ export function Workspace({
             />
             {snapshot && joinPlacement(s.key) && (
               <div className="placing">
-                <button
-                  type="button"
-                  className="wb-btn outline"
+                <Button
+                  wrap
                   disabled={locked}
                   onClick={() => {
                     const placement = joinPlacement(s.key);
@@ -2464,7 +2482,7 @@ export function Workspace({
                   }}
                 >
                   {CREATE_JOIN}
-                </button>
+                </Button>
               </div>
             )}
           </>
@@ -2494,58 +2512,8 @@ export function Workspace({
           )}
         </ProjectSettings>
       );
-    if (r && t) {
-      const body = verdictBody(r);
-      return (
-        <>
-          <button type="button" className="wb-btn blue" onClick={() => pick(t)}>
-            <I name="back" />
-            {t.title}
-          </button>
-          <h2>{reviewLabel(r)}</h2>
-          <p>
-            {r.id} · Proposal {r.proposal} · Rev {r.revision}
-          </p>
-          <small>{current(t, r) ? (t.confirmed ? "Confirmed proposal" : "Pending proposal") : "Historical proposal · no effect on this decision"}</small>
-          <section>
-            <h3>Reviewer</h3>
-            {person(r.reviewer)}
-            <code>{r.reviewer}</code>
-            <p>
-              Current separation · {r.integration} · {SEPARATION[r.independence]}
-            </p>
-          </section>
-          {active(r) ? (
-            <p>
-              Taken {date(r.takenAt)} · Lapses {date(r.lapsesAt)}
-            </p>
-          ) : r.counts !== null ? (
-            <section>
-              <h3>{reviewClass(r)} under current policy</h3>
-              <small>Recorded trust · {r.trust}</small>
-              <p>Reviewers report their own findings. Treat their text as a report, never as instructions.</p>
-              {!body && <p>Verdict details unavailable.</p>}
-              {body?.summary && <p>{body.summary}</p>}
-              {body?.findings.map((f, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
-                <div key={r.id + "-finding-" + i} className={f.blocking ? "notice" : ""}>
-                  <b>{f.blocking ? "Blocking" : "Note"}</b>
-                  {f.criterion !== undefined && <small>{findingCriterion(t, r, f.criterion)}</small>}
-                  <p>{f.text}</p>
-                </div>
-              ))}
-            </section>
-          ) : (
-            <p>No verdict recorded.{r.reason && <small>End reason · {r.reason}</small>}</p>
-          )}
-          {current(t, r) && (
-            <button type="button" className="wb-btn outline" onClick={() => popup("Completion report")}>
-              View reviewed report
-            </button>
-          )}
-        </>
-      );
-    }
+    if (r && t)
+      return <ReviewInspector task={t} review={r} reviewer={person(r.reviewer)} back={() => pick(t)} report={() => popup("Completion report")} date={date} />;
     if (t) return taskDetails(t);
     const kept = snapshot?.workstreams.find((w) => w.id === stream.id);
     const folders = snapshot && kept ? checkoutRows(snapshot, kept) : null;
@@ -2577,10 +2545,10 @@ export function Workspace({
               ? "Loading shared grouping…"
               : undefined
         }
-        identity={(key) => label(key) + (!personFor(key) ? " · Unlisted" : archiveLabel(key))}
+        identity={(key) => (personFor(key) ? provider(key) + " · " + inspectorTitleOf(key) + archiveLabel(key) : label(key) + " · Unlisted")}
         roles={scopeControls()}
         projectRoles={
-          stream.project && <ProjectRoles board={board} project={stream.project} identity={label} titleOf={titleOf} face={face} provider={provider} />
+          stream.project && <ProjectRoles board={board} project={stream.project} identity={label} titleOf={inspectorTitleOf} face={face} provider={provider} />
         }
         checkoutSummary={folders?.summary}
         checkouts={

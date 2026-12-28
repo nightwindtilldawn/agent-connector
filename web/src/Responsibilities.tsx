@@ -1,4 +1,4 @@
-import { Button, Disclosure } from "./ui/index.ts";
+import { NavRow, Disclosure } from "./ui/index.ts";
 import { active, current, reviewClass, reviewLabel, type Review, type Task } from "./workspace.ts";
 
 export function responsibilities(tasks: Task[], reviews: Review[]) {
@@ -25,13 +25,16 @@ export function Responsibilities({
     const task = targets.get(r.task)!;
     return (
       <div key={r.id}>
-        <Button wrap variant="quiet" onClick={() => inspect(task, r)}>
-          {identity(r.reviewer)}
-        </Button>
-        <small>
-          {task.title} · {reviewLabel(r)}
-          {r.counts !== null && " · " + reviewClass(r) + " now"}
-        </small>
+        <NavRow
+          label={task.title}
+          onOpen={() => inspect(task, r)}
+          summary={
+            <>
+              {identity(r.reviewer)} · {reviewLabel(r)}
+              {r.counts !== null && " · " + reviewClass(r) + " now"}
+            </>
+          }
+        />
         <Disclosure summary="Proposal details">
           <code>
             {r.proposal} · rev {r.revision}
@@ -45,18 +48,16 @@ export function Responsibilities({
       <h3>Claim holders</h3>
       {held.length === 0 && <small>No current claims</small>}
       {held.map((t) => (
-        <div key={t.id}>
-          <Button wrap variant="quiet" onClick={() => inspect(t)}>
-            {identity(t.claim!.holder)}
-          </Button>
-          <small>{t.title}</small>
-        </div>
+        <NavRow key={t.id} label={t.title} summary={identity(t.claim!.holder)} onOpen={() => inspect(t)} />
       ))}
       <h3>Reviewers</h3>
       {!open.length && <small>No active reviews</small>}
       {open.map(showReview)}
-      <h3>Earlier reviews{past.length > 0 && " · " + past.length}</h3>
-      {past.length ? past.map(showReview) : <small>No earlier reviews shown</small>}
+      {!!past.length && (
+        <Disclosure className="past-reviews" summary={"Earlier reviews · " + past.length} chevron="end">
+          {past.map(showReview)}
+        </Disclosure>
+      )}
       {[...targets.values()].some((t) => t.context?.more) && <small>Some earlier reviews are omitted.</small>}
     </div>
   );

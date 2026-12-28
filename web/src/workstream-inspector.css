@@ -12,7 +12,7 @@
   container-type: size;
   overflow:auto;
   scroll-padding-block:var(--space-3);
-  --gutter: clamp(var(--space-3), 5cqi, var(--space-5));
+  --gutter: var(--inspector-gutter);
 }
 .stream-inspector > header {
   flex:none;
@@ -34,8 +34,8 @@
   line-height: var(--line-height-tight);
   font-weight: var(--font-weight-semibold);
 }
-.stream-inspector h2 { font-size: var(--font-size-xl); }
-.stream-inspector > header h2 { margin-top: var(--space-1); font-size: 1.38em; }
+.stream-inspector .stream-location h2 {font-size:var(--font-size-xl); letter-spacing:normal}
+.stream-inspector > header h2 { margin-top: var(--space-1); font-size: var(--font-size-xl); }
 .stream-inspector h3 { font-size: var(--font-size-lg); }
 .stream-inspector:not([data-tall]) > header {
   position: sticky;
@@ -43,13 +43,25 @@
   z-index: 1;
   background: var(--color-bg-surface);
 }
-.stream-scroll {
+.stream-inspector .stream-scroll {
   flex: none;
   padding: var(--space-4) var(--gutter) var(--space-6);
   scroll-padding-block: var(--space-3);
 }
-.stream-scroll > * + * { margin-block-start: var(--space-4); }
-.stream-scroll .stream-back + h2 { margin-block-start: var(--space-2); }
+.stream-location {display:grid; gap:var(--space-1); justify-items:start}
+.stream-scroll > .wb-roles, .stream-scroll > .stream-folders { margin-top:var(--gap-stack); }
+.stream-scroll > .wb-roles {gap:var(--space-1)}
+.stream-scroll .wb-role-row.ui-button {padding-inline:0}
+.stream-scroll .wb-role-row > span {min-width:0}
+.stream-scroll .wb-role-row .wb-role-person + .wb-role-meta {margin-inline-start:calc(var(--control-height-lg) + var(--gap-controls))}
+.stream-scroll .wb-workstream-roles .wb-role-head .ui-button {padding-inline:0}
+.stream-scroll .wb-role-person {align-items:start}
+.stream-scroll .wb-role-person > span:last-child {min-width:0}
+.stream-scroll .wb-role-head .ui-icon-button {height:var(--control-height-sm); width:var(--control-height-sm)}
+.stream-overview .stream-decision {flex:none;color: var(--color-accent-fg)}
+.stream-overview .stream-warning {flex:none;color: var(--color-warning-fg)}
+.stream-clear {padding-block:var(--gap-stack)}
+
 .stream-clear {
   display: flex;
   gap: var(--space-2);
@@ -57,20 +69,16 @@
   color: var(--color-fg-secondary);
 }
 .stream-clear svg { color: var(--color-success-fg); flex: none; }
-.stream-links {
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
+
 .stream-inspector .ui-nav-row {
   width: 100%;
   margin: 0;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding-block: var(--space-3);
   line-height: var(--line-height-normal);
 }
 .stream-inspector .ui-nav-row:disabled { opacity: .55; cursor: default; }
-.stream-inspector .ui-nav-row svg { color: var(--color-fg-muted); flex: none; }
+.stream-inspector .ui-nav-row svg:not(.stream-decision,.stream-warning) { color: var(--color-fg-muted); flex: none; }
 .stream-inspector .ui-nav-text {
   display: flex;
   align-items: baseline;
@@ -78,7 +86,7 @@
   column-gap: var(--space-2);
   flex-wrap: wrap;
 }
-.stream-inspector .ui-row-label { font-weight: var(--font-weight-medium); }
+.stream-inspector .ui-row-label { font-weight: var(--font-weight-semibold); font-size:var(--font-size-lg); }
 .stream-inspector .ui-nav-row .ui-row-help {
   white-space: normal;
   margin: 0 0 0 auto;
@@ -98,9 +106,14 @@
   color: var(--color-fg-muted);
   line-height: var(--line-height-normal);
 }
-.stream-responsibilities > * + *, .stream-management form > * + * { margin-top: var(--space-2); }
+.stream-management form > * + * { margin-top: var(--space-2); }
 .stream-responsibilities > * + h3, .stream-management > * + * { margin-top: var(--space-5); }
-.stream-responsibilities .ui-button, .stream-directory .ui-button--quiet {
+.stream-responsibilities .ui-nav-text {display:grid; gap:var(--space-1); text-align:start}
+.stream-responsibilities .ui-nav-row .ui-row-help {margin:0}
+.stream-responsibilities .ui-nav-row {padding-block:var(--gap-controls)}
+.stream-responsibilities .ui-disclosure summary {padding-inline:0}
+.stream-responsibilities .past-reviews {margin-top:var(--gap-stack)}
+.stream-directory .ui-button--quiet {
   max-width: 100%;
   text-align: start;
   justify-content: start;
@@ -146,9 +159,7 @@
 .stream-inspector .ui-copy-field code, .orgForm .ui-copy-field code { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1 1 8rem; }
 .stream-directory .ui-disclosure-body { display: grid; gap: var(--space-1); }
 .stream-inspector [role="alert"] { color: var(--color-danger-fg); }
-@container (max-width: 290px) {
-  .stream-inspector .ui-nav-row { padding-inline: var(--space-2); gap: var(--space-1-5); }
-}
+.stream-directory .ui-subsection {gap:var(--space-1)}
 
 
 @container (max-height: 480px) {

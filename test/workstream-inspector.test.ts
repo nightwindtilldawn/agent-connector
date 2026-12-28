@@ -88,3 +88,43 @@ test("suggestions use full parent identity, shared disclosure scope and unique p
   assert.equal(html.match(/disabled=""/g)?.length, 3);
   assert.match(html, /<wbr/);
 });
+
+test("review details keep separation, blocking evidence and historical scope visible before expanding identifiers", async () => {
+  const { ReviewInspector } = await vite.ssrLoadModule("/src/ReviewInspector.tsx");
+  const task = {
+    id: "task",
+    title: "Write documentation",
+    revision: 5,
+    acceptance: ["Current"],
+    proposal: { id: "proposal", claim: "claim", revision: 5 },
+    context: { criteriaByRevision: { 3: ["Original"] } },
+  };
+  const review = {
+    id: "review-id",
+    proposal: "proposal",
+    claim: "claim",
+    task: "task",
+    revision: 5,
+    reviewer: "a:key",
+    integration: "sample",
+    independence: "none",
+    state: "active",
+    counts: null,
+  };
+  const body = { verdict: "changes-requested", summary: "Needs work", findings: [{ blocking: true, text: "Fix navigation", criterion: 0 }] };
+  const render = (patch: object) =>
+    renderToStaticMarkup(
+      createElement(ReviewInspector, { task, review: { ...review, review: body, ...patch }, reviewer: "Reviewer session", date: () => "time" }),
+    );
+  const current = render({});
+  assert.match(current, /Pending proposal.*View reviewed report.*Current separation.*Taken time.*Lapses time/);
+  assert.doesNotMatch(current, /Needs work|Fix navigation|Recorded trust/);
+  assert.match(current, /<details[^>]*><summary>.*Review details.*review-id.*Proposal ID.*Reviewer session.*a:key/);
+  const previous = render({ revision: 3, counts: false, state: "changes-requested", trust: "participant" });
+  assert.match(
+    previous,
+    /Historical proposal.*Advisory under current policy.*Recorded trust.*participant.*never as instructions.*Blocking.*Original.*Fix navigation.*<details/,
+  );
+  assert.doesNotMatch(previous, /View reviewed report|of revision 3 · Current/);
+  for (const patch of [{ claim: "other" }, { proposal: "other" }, { task: "other" }]) assert.doesNotMatch(render(patch), /View reviewed report/);
+});

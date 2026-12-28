@@ -78,13 +78,15 @@ function Directories({ members, titleOf, face, chat }: Pick<Props, "members" | "
             }
             meta={rows.length === 1 ? "1 session" : rows.length + " sessions"}
           >
-            {path && <CopyField label="Full path" value={path} />}
-            {rows.map(({ key }) => (
-              <Button key={key} variant="quiet" wrap icon={face(key)} onClick={() => chat(key)}>
-                {titleOf(key)}
-                {tails.has(key) && " · " + tails.get(key)}
-              </Button>
-            ))}
+            <div className="ui-subsection">
+              {path && <CopyField label="Full path" value={path} />}
+              {rows.map(({ key }) => (
+                <Button key={key} variant="quiet" wrap icon={face(key)} onClick={() => chat(key)}>
+                  {titleOf(key)}
+                  {tails.has(key) && " · " + tails.get(key)}
+                </Button>
+              ))}
+            </div>
           </Disclosure>
         );
       })}
@@ -161,13 +163,15 @@ export function WorkstreamInspector(props: Props) {
         </Button>
         <h2>{props.name}</h2>
       </header>
-      <div className="stream-scroll">
+      <div className="stream-scroll ui-inspector">
         {page ? (
           <>
-            <Button variant="quiet" className="stream-back" icon={<ChevronLeftIcon />} onClick={() => setPage(null)}>
-              Overview
-            </Button>
-            <h2>{pages[page]}</h2>
+            <div className="stream-location">
+              <Button variant="quiet" className="stream-back" icon={<ChevronLeftIcon />} onClick={() => setPage(null)}>
+                Overview
+              </Button>
+              <h2>{pages[page]}</h2>
+            </div>
             {status && <p role="status">{status}</p>}
             {page === "decisions" && (decisions.length ? decisions.map(props.taskLink) : <small>No pending decisions</small>)}
             {page === "blockers" && (blockers.length ? blockers.map(props.taskLink) : <small>No blockers reported</small>)}
@@ -179,21 +183,30 @@ export function WorkstreamInspector(props: Props) {
         ) : (
           <>
             {status && <p role="status">{status}</p>}
-            {decisions.length || blockers.length ? (
-              <div className="stream-links">
-                {!!decisions.length && row("decisions", <ListIcon />, "View", decisions.length + " pending decision" + (decisions.length === 1 ? "" : "s"))}
-                {!!blockers.length && row("blockers", <WarningIcon />, "View", blockers.length + " blocker" + (blockers.length === 1 ? "" : "s"))}
-              </div>
-            ) : (
-              !status && (
-                <div className="stream-clear">
-                  <CheckIcon />
-                  No pending decisions or blockers
-                </div>
-              )
-            )}
+            <div className="stream-links stream-overview">
+              {decisions.length || blockers.length ? (
+                <>
+                  {!!decisions.length &&
+                    row(
+                      "decisions",
+                      <ListIcon className="stream-decision" />,
+                      "View",
+                      decisions.length + " pending decision" + (decisions.length === 1 ? "" : "s"),
+                    )}
+                  {!!blockers.length &&
+                    row("blockers", <WarningIcon className="stream-warning" />, "View", blockers.length + " blocker" + (blockers.length === 1 ? "" : "s"))}
+                </>
+              ) : (
+                !status && (
+                  <div className="stream-clear">
+                    <CheckIcon />
+                    No pending decisions or blockers
+                  </div>
+                )
+              )}
+              {row("responsibilities", <TeamIcon />, assigned ? assigned + " active" : "None active")}
+            </div>
             {team}
-            <div className="stream-links">{row("responsibilities", <TeamIcon />, assigned ? assigned + " active" : "None active")}</div>
             {roles}
             {projectRoles}
             <section className="stream-folders">

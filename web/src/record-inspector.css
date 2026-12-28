@@ -1,0 +1,76 @@
+/* The scroll owner also hosts ProjectSettings, which has its own navigation. */
+.wb .detailScroll:has(> .record-inspector) { padding: 0; }
+.inspection .record-inspector :is(h2,h3), .inspection .session-info h2 {
+  letter-spacing: normal;
+  font-size: var(--font-size-xl);
+  line-height: var(--line-height-normal);
+  font-weight: var(--font-weight-semibold);
+  margin: 0;
+  color: var(--color-fg-primary);
+}
+.inspection .record-inspector h3 { font-size: var(--font-size-lg); }
+.record-inspector > header, .record-inspector > section, .record-inspector .record-controls,
+.record-inspector > :is(.contextNote,.ownerPrompt), .record-grouping {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: var(--gap-controls);
+  min-width: 0;
+}
+.wb .record-inspector > section, .record-inspector .record-controls {
+  margin: var(--gap-stack) 0 0;
+  padding: var(--gap-stack) 0 0;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
+.record-inspector .idLine { justify-content: space-between; }
+.inspection .record-inspector p { margin: 0; color: var(--color-fg-secondary); }
+.record-inspector small, .session-info small {
+  display: block;
+  color: var(--color-fg-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.record-inspector > :is(.ownerPrompt,.contextNote) {
+  margin: 0;
+  padding: var(--gap-stack);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-inset);
+}
+.record-inspector > .ownerPrompt { background: var(--color-warning-bg); }
+.record-inspector .ui-button:is(.record-back,.record-owner,.record-evidence) {
+  padding-inline: 0;
+  justify-content: start;
+  text-align: start;
+  color: var(--color-accent-fg);
+}
+.record-inspector .record-owner > .record-holder { flex: 1; min-width:0; }
+.record-inspector .record-evidence { flex-wrap: wrap; }
+.record-inspector .record-evidence svg:last-child { margin-inline-start: auto; }
+.record-inspector .reviewLine { width: 100%; padding: var(--gap-controls); }
+.inspection .record-inspector :is(.reviewLine,.person) span:not(.sr-only) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.record-inspector ol { margin: 0; padding-inline-start: var(--subsection-indent); }
+
+.inspection .record-inspector .record-controls { gap: var(--space-1); }
+.record-controls > .taskActions + * { margin-top: var(--gap-controls); }
+.record-inspector .record-grouping { margin-block: var(--gap-stack); }
+.inspection :is(.record-inspector,.session-info) summary { width:100%; padding-inline: 0; }
+.inspection :is(.record-inspector,.session-info) .ui-disclosure > summary::after { content: none; }
+.inspection :is(.record-inspector,.session-info) .ui-disclosure-icon--end { margin-inline-start: auto; }
+.inspection :is(.record-inspector,.session-info) .ui-copy-field { margin-top: var(--gap-controls); }
+.inspection :is(.record-inspector,.session-info) .ui-copy-field code { flex: 1 1 8rem; }
+
+/* Keep the native tablist and its keyboard model. */
+.inspection .run-inspector [role=tablist] { padding-inline: var(--inspector-gutter); }
+.inspection .run-inspector [role=tab] { flex: 1 1 0; }
+.inspection .session-info { gap: var(--gap-controls); }
+.inspection .session-info dl { margin: 0; }
+.inspection .session-info .kv { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); gap: var(--gap-controls); }
+.inspection .session-info .kv :is(dt,dd) { overflow-wrap:anywhere; white-space:normal; max-width:none; }
+.inspection .session-info dd { margin:0; text-align:end; font-variant-numeric:tabular-nums; }
+.inspection .session-info > details { border-top: var(--border-width) solid var(--color-border-subtle); }
+.inspection .run-inspector :is(.placing,.limits,.run-empty) { padding-inline: var(--inspector-gutter); }
+.inspection .run-inspector .limits { border-block: var(--border-width) solid var(--color-border-subtle); }
+.inspection .limits-title .group { font-size: var(--font-size-lg); text-transform:none; letter-spacing:normal; color:var(--color-fg-primary); }

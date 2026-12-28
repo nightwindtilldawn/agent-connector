@@ -914,6 +914,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Workbench Inspector v4** uses Design System v2 for workstream navigation, task decisions, reviews and session details. Decisions precede editing, duplicate sessions keep their identifying cues, and full paths and review IDs can be expanded and copied.
+
 - Settings → Agents now groups each integration’s status, setup, recorded usage and advanced controls in one pane. Model and session choices retain their reviewed installation and account. The usage view separates recorded charges from missing or pending figures. See [Agent settings](docs/agent-settings.md).
 
 - The Task workspace reads offers, claim notes and review history in groups after settling due work. Large boards need fewer database queries per refresh.
