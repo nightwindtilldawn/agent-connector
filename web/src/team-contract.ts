@@ -198,7 +198,14 @@ export interface TeamAnswers {
   unlisted: ListedSession[];
   /** For each session that led the shown run, and the one that leads now: the newest part of its own conversation, or null when it can't be read. */
   talks: Record<string, LeaderTalk | null>;
+  /** The sessions a message can be written to now, each with the engine's stamp for it; null from an engine without them. */
+  recipients?: TeamRecipient[] | null;
+  /** The own conversation of each session the owner picked to look at (`TeamAsks.own`), or null when it can't be read. */
+  own?: Record<string, LeaderTalk | null>;
 }
+
+/** One session the owner could write to from the Team page, as the engine lists it now (src/team-recipient.ts). */
+export type TeamRecipient = import("../../src/api-types.ts").TeamRecipient;
 
 // ---- what the page can ask to change ----
 
@@ -393,14 +400,17 @@ export type TeamEntry =
    * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
    * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.
    */
-  | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string }
-  /** The leader's own words. Agent-reported. */
-  | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string }
+  | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string; own?: true }
+  /**
+   * The leader's own words. Agent-reported. `own`, here and above: the line is from the own conversation of a session
+   * the owner picked to look at, whatever its part: it is that session's, and says nothing of who led.
+   */
+  | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string; own?: true }
   /**
    * The leader's own client told it how something it ran in the background went. Nobody wrote it: `event` is what the
    * client's record says of it, by that record's own marker, and `text` the record's words, unchanged.
    */
-  | { kind: "background"; workstream?: undefined; id: string; at: number; session: string; event: BackgroundEvent; text: string }
+  | { kind: "background"; workstream?: undefined; id: string; at: number; session: string; event: BackgroundEvent; text: string; own?: true }
   /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
   | {
       kind: "update";
@@ -498,6 +508,13 @@ export interface TeamPageData {
   roles: { lead: TeamRole | null; review: TeamRole | null };
   /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
   candidates: string[] | null;
+  /**
+   * The sessions a message can be written to as themselves now, each with the engine's stamp for it
+   * (docs/team-conversation.md). Null or left out where the engine doesn't say: then only a leader is written to.
+   */
+  recipients?: TeamRecipient[] | null;
+  /** The session the owner appointed to coordinate the project's workstreams, or null (docs/team-coordinator.md). */
+  coordinator?: { session: string; designation: string } | null;
   /** Every session with a live role in this project, listed by its agent now or not. */
   holders: string[];
   /** Each live role in this project: who holds it, what it is called, and the workstream it is for (null: the whole project). Left out by data from before the Team room. */

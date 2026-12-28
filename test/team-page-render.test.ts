@@ -663,14 +663,15 @@ test("the whole room: who is in the team, the one conversation with its composer
     const run = await page("run");
     for (const each of [
       // The left column: a filter over the one conversation, each workstream with its progress and how many items need the owner.
-      /^Project \| Sample project \| Workstreams \| # \| All workstreams \| 1 of 7 done[^|]* \| 7 \| Login fixes \| 0 of 3 done[^|]* \| 3 \| Mobile app \| [^|]* \| 4 \| Docs cleanup \| 1 of 1 done \| /,
-      // Then every session in the team, with its part and what it does now. The leader stands first, for the whole project.
-      /Agents \| 4 \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| Codex · Mobile \| /,
+      // Under each workstream are its sessions, each with its part and what it does now: one tree, with a search over it.
+      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1 of 7 done[^|]* \| 7 \| Login fixes \| 0 of 3 done[^|]* \| 3 \| Hide the sessions of Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| [^|]* \| 4 \| Hide the sessions of Mobile app \| Codex · Mobile \| [^|]* \| Docs cleanup \| 1 of 1 done \| /,
+      // Then the sessions with a part in the whole project: the leader.
+      / \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
       /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
-      // The composer stays under it, and says that writing isn't approving.
-      /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Message leader \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
+      // The composer stays under it, names the one session a message goes to over its field, and says that writing isn't approving.
+      /To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
@@ -692,9 +693,9 @@ test("the whole room: who is in the team, the one conversation with its composer
       nothing: /Overview \| Nothing to do \| Pause all \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
       // Before a run and after one the room is the same room: the leader can be written to, and a run is one press away.
       "no-run":
-        /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
+        /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
       ended:
-        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| [^|]* \| Overview \| Run ended \| Pause all \| This run has ended \| /,
+        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run ended \| Pause all \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {
@@ -793,7 +794,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
         field: { current: null },
       }),
     );
-  const send = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>).)*Message leader<\/button>/)?.[0].match(/^<button[^>]*>/)?.[0] ?? "";
+  const send = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>).)*Send<\/button>/)?.[0].match(/^<button[^>]*>/)?.[0] ?? "";
   const field = (html: string) => html.match(/<textarea[^>]*>/)?.[0] ?? "";
   // Current: the text can be sent.
   const current = composer("current");
@@ -877,7 +878,10 @@ test("a long name shared by two sessions is drawn with what tells them apart out
       }),
     ),
   );
-  assert.ok(to.includes(`<span class="team-compose-to">${name("To the leader · ", "7f3a9c21…")}</span>`), "the composer's recipient");
+  // The row over the field: the name in its two parts, and the whole key to hover, so two sessions of one name are never one.
+  const row = to.slice(to.indexOf('<span class="team-compose-to"'), to.indexOf("<textarea"));
+  assert.ok(row.startsWith(`<span class="team-compose-to" title="${title} · 7f3a9c21…\n${twin}">`), "the composer's recipient, with its key");
+  assert.ok(row.includes(name("", "7f3a9c21…")), "the composer's recipient");
   // The header's leader button.
   begun.load = { state: "sample", sample: "same-names", data: led };
   try {

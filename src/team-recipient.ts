@@ -8,6 +8,7 @@
 // reversible step. It only narrows: whoever may send the message may send it without the condition, and a condition
 // that holds gives nothing more. A message is never sent to another session in its place.
 import { createHash } from "node:crypto";
+import type { RecipientRole, TeamRecipient } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 
@@ -19,26 +20,7 @@ export interface ListedNow {
   title: string | null;
 }
 
-/** One role a session holds in the project now, as the page names it. */
-export interface RecipientRole {
-  designation: string;
-  role: string;
-  label: string;
-  /** The workstream it is for, or null for the whole project. */
-  workstream: string | null;
-  actions: string[];
-}
-
-/** One session the owner could write to from the Team page, with what the engine knows of it now. */
-export interface TeamRecipient {
-  /** "<agent>:<session id>". */
-  session: string;
-  agent: string;
-  title: string | null;
-  roles: RecipientRole[];
-  /** What a message to it names, so that it is delivered only while all of the above is still so. */
-  stamp: string;
-}
+export type { RecipientRole, TeamRecipient } from "./api-types.ts";
 
 export interface RecipientRefusal {
   status: 400 | 409;

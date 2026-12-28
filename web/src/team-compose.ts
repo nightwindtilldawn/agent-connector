@@ -215,6 +215,26 @@ export function oneConversation(...parts: TeamEntry[][]): TeamEntry[] {
   return placed.sort((a, b) => a.from - b.from).map((p) => p.entry);
 }
 
+/**
+ * The page's conversation with the own conversations of the sessions the owner picked to look at: one session, or one
+ * agent's sessions in a group. Each line stays under the session it is from, and is marked as that session's own
+ * (`own`): it says nothing of who led. A line the conversation has already (a leader's, read for the time it led) is
+ * not added again. Nothing here is sent to anybody: it is what the owner could read in each session's own pane.
+ */
+export function withOwn(data: TeamPageData, own: TeamAnswers["own"], sessions: readonly string[], threads?: TeamAnswers["threads"]): TeamPageData {
+  const have = new Set(data.conversation.map((e) => e.id));
+  const parts = sessions.flatMap((session) => {
+    const talk = own?.[session];
+    if (!talk) return [];
+    return [
+      leaderTalk(talk.items, session, 0, null, threads)
+        .filter((e) => !have.has(e.id))
+        .map((e) => (e.kind === "to-leader" || e.kind === "leader-said" || e.kind === "background" ? { ...e, own: true as const } : e)),
+    ];
+  });
+  return parts.some((p) => p.length) ? { ...data, conversation: oneConversation(data.conversation, ...parts) } : data;
+}
+
 /** One thing a session sent, as a line of the conversation. Criteria that are no longer kept are named by position (web/src/report-view.ts). */
 function updateOf(u: TeamUpdate, workstream: string | null): TeamEntry {
   const { report, text, ...rest } = u;
@@ -698,6 +718,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       .sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
     candidates: answers.candidates?.map((c) => c.session) ?? null,
+    recipients: answers.recipients ?? null,
     holders: rolesHeld(board, project),
     held: live.map(({ d, scope }) => ({ session: d.session, label: d.label, workstream: scope })),
     others: otherSessions(context.sessions, new Set(placed.keys())).map((s) => sessionAs(s.key)),

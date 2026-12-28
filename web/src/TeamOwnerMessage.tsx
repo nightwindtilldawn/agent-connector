@@ -95,7 +95,7 @@ export function OwnerMessage({
   // in the project and the run that are shown. Either acts only while that is what it was when it began.
   const resendOn =
     sent && resend && resend.session !== null
-      ? pressOn(data, ["again", sent.id, { session: resend.session, text: sent.text, stream: sent.stream, leading: resend.leading }])
+      ? pressOn(data, ["again", sent.id, { session: resend.session, text: sent.text, stream: sent.stream, leading: resend.leading }, resend.direct ?? null])
       : "";
   const line = (
     <>

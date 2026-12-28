@@ -1283,6 +1283,27 @@ export interface DesignationCandidate {
   title: string | null;
 }
 
+/** One role a session holds in a project now, as the Team page names it. */
+export interface RecipientRole {
+  designation: string;
+  role: string;
+  label: string;
+  /** The workstream it is for, or null for the whole project. */
+  workstream: string | null;
+  actions: string[];
+}
+
+/** One session the owner could write to from the Team page, with what the engine knows of it now (src/team-recipient.ts). */
+export interface TeamRecipient {
+  /** "<agent>:<session id>". */
+  session: string;
+  agent: string;
+  title: string | null;
+  roles: RecipientRole[];
+  /** What a message to it names, so that it is delivered only while all of the above is still so. */
+  stamp: string;
+}
+
 export interface DesignationActionView {
   action: string;
   /** The identity trust a call using it needs; null when the engine no longer defines the action. */

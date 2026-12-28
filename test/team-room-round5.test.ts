@@ -112,9 +112,12 @@ test("B1, the review's steps: Send is held in a run, the run ends, begins or is 
       onFix() {},
       field: { current: null },
     });
-    // While a message can be written, Send is the composer's one button that follows a press.
-    assert.equal(buttons.length, 1, "Send, and no other");
-    return buttons[0];
+    // While a message can be written, the composer has two buttons that follow a press: the one that opens the choice
+    // of who it goes to, which writes nothing, and Send.
+    const writes = buttons.filter((b) => !String(b.subject).startsWith("recipient:"));
+    assert.equal(buttons.length, 2, "Change and Send");
+    assert.equal(writes.length, 1, "Send, and no other that writes");
+    return writes[0];
   };
   assert.equal(recipient(inRun).session, LEAD);
   for (const [what, before, since] of CHANGES) {
@@ -249,7 +252,7 @@ test("B1, the rule: a message is sent as what the press began with or not at all
   const message = source("TeamOwnerMessage.tsx");
   assert.match(
     message,
-    /pressOn\(data, \["again", sent\.id, \{ session: resend\.session, text: sent\.text, stream: sent\.stream, leading: resend\.leading \}\]\)/,
+    /pressOn\(data, \["again", sent\.id, \{ session: resend\.session, text: sent\.text, stream: sent\.stream, leading: resend\.leading \}, resend\.direct \?\? null\]\)/,
   );
   assert.equal(message.match(/subject=\{resendOn\}/g)?.length, 2, "the button, and the question it asks first");
   assert.equal(message.match(/again\(sent, resend\)/g)?.length, 2);

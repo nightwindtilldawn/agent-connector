@@ -21,6 +21,7 @@ export function Composer({
   disabled = false,
   busy = false,
   held = false,
+  to,
   tools,
   action,
   beside,
@@ -42,7 +43,9 @@ export function Composer({
   busy?: boolean;
   /** Nothing can be sent just now, and the field still takes text: who it would go to isn't known for sure. Say why in `status`. */
   held?: boolean;
-  /** Controls at the foot's start: a menu of prompts, the recipient. */
+  /** Who the message goes to, in a row over the field, with the way to choose another. Left out where that never changes. */
+  to?: ReactNode;
+  /** Controls at the foot's start: a menu of prompts. */
   tools?: ReactNode;
   /** What sending is called, on the button itself: for a page where something else can be done with the text as well. */
   action?: string;
@@ -57,6 +60,7 @@ export function Composer({
   return (
     <div className="ui-composer-wrap">
       <div className="ui-composer" data-disabled={disabled || undefined}>
+        {to && <div className="ui-composer-to">{to}</div>}
         <textarea
           ref={ref}
           rows={1}

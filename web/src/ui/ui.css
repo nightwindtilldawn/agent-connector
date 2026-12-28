@@ -456,6 +456,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   field-sizing: content; min-height: 22px; max-height: min(240px, 34vh); width: 100%; padding: var(--space-0-5) 0; resize: none; overflow-y: auto;
   border: 0; outline: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: var(--font-size-lg); line-height: var(--line-height-normal);
 }
+/* Who it goes to: one row over the field, cut where it doesn't fit, with its control kept in view at the end. */
+.ui-composer-to {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-height-sm); padding-bottom: var(--space-1-5);
+  border-bottom: var(--border-width) solid var(--color-border-subtle); font-size: var(--font-size-sm); color: var(--color-fg-secondary);
+}
+.ui-composer-to > :last-child:not(:only-child) { flex: none; margin-left: auto; }
 .ui-composer textarea::placeholder { color: var(--color-fg-muted); }
 .ui-composer textarea:disabled { color: var(--color-fg-disabled); }
 .ui-composer-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }

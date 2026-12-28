@@ -73,7 +73,12 @@ export interface TeamAsks {
   listed?: readonly string[];
   /** At the last read, sessions were organized here, or something that organization placed still stood. */
   organized?: boolean;
+  /** The sessions whose own conversation the owner looks at: the one picked, or one agent's in the group picked. */
+  own?: readonly string[];
 }
+
+/** The most sessions whose own conversation one read takes for a picked group: the first ones, in the order they are listed. */
+export const OWN_TALKS_READ = 8;
 
 /** The most conversations one read takes of sessions that led a run before the one shown, the newest run's first. */
 export const EARLIER_TALKS_READ = 6;
@@ -98,12 +103,15 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     // The board is read here, with the runs, and not taken from whoever shows the page: who leads outside a run and
     // every role is on it, and the page sends to that leader. One read asks for both, so both began after whatever
     // the page changed before it, and a failure of either is a failure of the read (Currency in team-room.ts).
-    const [runs, streams, candidates, policy, board] = await Promise.all([
+    // Who can be written to is asked by the same read: a stamp is never older than the leader and the roles beside it.
+    // An engine without the route answers 404, and then only a leader is written to. Any other failure fails the read.
+    const [runs, streams, candidates, policy, board, recipients] = await Promise.all([
       api.teamRuns(project, signal),
       api.teamWorkstreams(project, signal),
       optional(api.designationCandidates(project, signal), signal),
       optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
       api.workspace(signal),
+      built(api.teamRecipients(project, signal)),
     ]);
     // Fail this read, keeping any previous page stale, before an unsupported
     // status can become a Ready task or reach a label the page doesn't have.
@@ -134,7 +142,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const { listed } = asks;
     // Sessions with a part in the project that the workbench's list may not have: the run's, and whoever holds a role.
     const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...rolesHeld(board, project)])] : [];
-    const [plans, wakes, all, updates, unlisted, talks, projectUpdates] = await Promise.all([
+    // The sessions the owner picked to look at: each one's own conversation, where the read above doesn't have it.
+    const picked = [...new Set(asks.own ?? [])].filter((s) => !led.includes(s)).slice(0, OWN_TALKS_READ);
+    const [plans, wakes, all, updates, unlisted, talks, projectUpdates, own] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       // An uncertain one of any run before it is the owner's to dismiss, also while no run is open.
@@ -143,6 +153,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
       organizes(organization) ? built(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
+      Promise.all(picked.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
     ]);
     return {
       state: "ready",
@@ -160,6 +171,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         updates,
         unlisted: unlisted.filter((s) => s !== null),
         talks: Object.fromEntries(talks),
+        // A picked session that led is read above, and is the same conversation.
+        own: Object.fromEntries([...talks.filter(([session]) => asks.own?.includes(session)), ...own]),
+        recipients: recipients?.recipients ?? null,
         organization,
         projectUpdates,
       },
