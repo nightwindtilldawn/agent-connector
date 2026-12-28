@@ -857,7 +857,10 @@ export class TeamCoordination {
     const tasks = "SELECT t.task, t.agent, t.reviewer FROM team_run_tasks t JOIN team_runs r ON r.id = t.run WHERE r.leader_scope = ?1 AND r.project = ?2";
     return !!this.db
       .prepare(
-        `SELECT 1 WHERE EXISTS (SELECT 1 FROM work_designations d WHERE d.scope = ?1 AND d.project = ?2 AND d.session = ?3)
+        // A role for the workstream is read from what storage kept of it (team_coordination_parts), which outlives
+        // the designation's own row: housekeeping removes that once it has ended and is past retention.
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM team_coordination_parts p WHERE p.workstream = ?1 AND p.project = ?2 AND p.session = ?3)
+          OR EXISTS (SELECT 1 FROM work_designations d WHERE d.scope = ?1 AND d.project = ?2 AND d.session = ?3)
           OR EXISTS (
             SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader WHERE r.leader_scope = ?1 AND r.project = ?2 AND d.session = ?3)
           OR EXISTS (

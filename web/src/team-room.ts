@@ -720,8 +720,11 @@ type Update = Extract<TeamEntry, { kind: "update" }>;
 export type FeedItem =
   /** The owner's own words: a run's goal, or a message sent from this page. `sent`: how its delivery stands. */
   | { kind: "owner"; stream?: string; id: string; at: number; text: string; goal: boolean; to: string | null; sent: SentMessage | null }
-  /** Something written to the leader that nothing says the owner wrote. */
-  | { kind: "note"; stream?: string; id: string; at: number; text: string; to: string | null; own?: true }
+  /**
+   * Something written to the leader that nothing says the owner wrote. `goal`: a run's goal that the project's
+   * coordinator wrote under its authority, with its session where that is still known: an agent's words.
+   */
+  | { kind: "note"; stream?: string; id: string; at: number; text: string; to: string | null; own?: true; goal?: { by: string | null } }
   /** `own`, here and above: from the own conversation of a session the owner picked, whatever its part in the team. */
   | { kind: "said"; stream?: string; id: string; at: number; session: string; text: string; own?: true }
   /** A session's client told it how something in the background went. Nobody's words, and never the owner's. */
@@ -825,7 +828,10 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
       }
       out.push({ kind: "update", id: e.id, at: e.at, entry: e, earlier: [], needsOwner: e.task !== null && waiting.has(e.task) });
     } else if (e.kind === "owner") {
-      if (!narrowed) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: true, to: null, sent: null });
+      if (narrowed) continue;
+      // A goal the coordinator wrote isn't the owner's message: it has no delivery, and nothing offers to send it again.
+      if (e.delegated) out.push({ kind: "note", id: e.id, at: e.at, text: e.text, to: null, goal: { by: e.delegated.session } });
+      else out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: true, to: null, sent: null });
     } else if (e.kind === "to-leader") {
       if (!within(e.session)) continue;
       const record = mine.get(e.id);

@@ -20,6 +20,7 @@
 // own rules (PlanReviewReadings).
 import { randomUUID } from "node:crypto";
 import {
+  type GoalBy,
   PLAN_SCHEMA,
   type PlanProposal,
   type PlanTask,
@@ -253,14 +254,19 @@ export interface PlanningWorkstream {
   organized?: { name?: true; purpose?: true };
 }
 
-/** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
+/** What a session leading a run reads in list_tasks: the run's goal and whose words it is, where its plan stands, and what it can name. */
 export interface LeaderRunView {
   /** The run's id. propose_plan names it, with `designation`: together they are the plan request a proposal answers. */
   id: string;
   /** The caller's own designation that leads the run. */
   designation: string;
-  /** The owner's own words. */
+  /** The words the run was started with. */
   goal: string;
+  /**
+   * Whose words they are: the owner's own, or `delegated` where the project's coordinator started the run under the
+   * authority the owner gave it. A delegated goal is another agent's words, inside what the owner allowed.
+   */
+  goalBy: GoalBy;
   state: "running" | "paused";
   /** True while the run has no plan proposed or approved, and this session can propose one: do so with propose_plan. */
   needsPlan: boolean;
@@ -622,6 +628,7 @@ export class TeamPlans {
       id: run.id,
       designation: run.leader,
       goal: run.goal,
+      goalBy: this.deps.runs.goalBy(run.id),
       state: run.state as "running" | "paused",
       needsPlan: needsPlan(this.db, run.id),
       mayPropose: !this.approved(run.id) && !this.ownerWaiting(run.id) && hiddenScope(this.db, scope) === null,

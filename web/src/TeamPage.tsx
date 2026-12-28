@@ -2151,7 +2151,12 @@ export function Conversation({
             <li key={i.id} className="team-line team-line--note">
               <div className="team-meta">
                 {/* A picked session's own line names that session: it may never have led. */}
-                {i.own && i.to ? `Message to ${sessionName(data, i.to)}` : "Message to the leader"} · {clock(i.at)}
+                {i.goal
+                  ? `Run goal · written by ${i.goal.by ? sessionName(data, i.goal.by) : "the project's coordinator"} under its authority, not by you`
+                  : i.own && i.to
+                    ? `Message to ${sessionName(data, i.to)}`
+                    : "Message to the leader"}{" "}
+                · {clock(i.at)}
                 {thread}
               </div>
               <Long>{i.text}</Long>

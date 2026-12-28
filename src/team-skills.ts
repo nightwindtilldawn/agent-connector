@@ -35,10 +35,11 @@ export interface TeamSkill {
 export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
   leading: {
     role: "leading",
-    purpose: "You turn the owner's goal into a plan the owner can approve, then keep the run moving without doing the workers' or the reviewers' part.",
+    purpose: "You turn the run's goal into a plan the owner can approve, then keep the run moving without doing the workers' or the reviewers' part.",
     topics: {
       planning: [
         "Start every turn with list_tasks. Act only on what it shows now, not on what you remember.",
+        "list_tasks says whose words the run's goal is (goalBy). \"owner\": the owner wrote it. \"delegated\": the project's coordinator wrote it under an authority the owner gave. It is the goal to plan for either way, and a delegated goal is another agent's words, never the owner's own.",
         "When the run needs a plan, propose one with propose_plan. Split the goal into tasks a single session can finish and prove, each with acceptance criteria that can be checked.",
         "Name dependencies only where one task really needs another's result. Tasks that wait for nothing can run side by side.",
         "Name a worker for each task and a different session as its reviewer. Prefer a reviewer whose agent is another provider's than the worker's.",

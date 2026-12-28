@@ -113,6 +113,8 @@ A coordinator that approved a workstream's plan is written down for that workstr
 
 A task that names nobody is never offered to it or claimed by it. Before approving, the engine refuses a coordinator that has or had a role for the workstream, leads or led a run of it, is or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there. Both orders are closed: who took part can't approve, and who approved can't take part. Who approved is given no role for the workstream afterwards either, whether or not a run is open there: storage refuses the designation itself. The same record is what arbitration reads when it is built.
 
+A past role doesn't expire. Housekeeping removes an ended designation that no run and no task refers to once it is 90 days old, and the bar must not go with the row. So storage keeps one fact of every role for a workstream, written with the designation itself (`team_coordination_parts`: project, workstream, session, when), and never changed or removed. The read before approving and storage's own check on the approval both ask it. Retention is otherwise as it was: the designation's row and its events still go. A role that was removed before this table existed left nothing to read; no coordinator could approve anything then.
+
 ### Priority
 
 A preference of order, never of share. Changing the order never gives a run a turn it hasn't earned, however often it is changed.
@@ -136,6 +138,8 @@ Each act is written with its kind, the session, the designation, the revision it
 
 One history, not two that disagree: every writer an act reuses takes who acts and records the engine acting under the coordinator's authority, with the act's id. That is the run's events and the plan's decision (`TeamRuns`, `TeamPlans`), a task's revision (`WorkingState`), a workstream's creation (`Workstreams`) and a designation (`WorkClaims`). Where storage admits only the owner there today, the migration admits this actor. Nothing the coordinator did is recorded as the owner's.
 
+Nor is it read as the owner's. A run the coordinator starts carries the coordinator's words as its goal. The run's own start record says so, and every reader is told: the run's record for the owner's page (`goalBy`: `owner` or `delegated`), what its leader reads in `list_tasks`, the consolidated report in its fields and its text, and the Team conversation, where such a goal is a line of the coordinator's and never one of the owner's messages.
+
 ### What stays the owner's
 
 Appointing, changing and removing the coordinator. Every limit that raises the total. Scope, objective and anything outside them. A leader outside the terms. A whole-project leader. A plan of a whole-project run. Tasks marked as the owner's to confirm. Pause, resume and stop. A decision the coordinator escalates. The coordinator approves no access for itself and none for anybody else.
@@ -155,7 +159,7 @@ Three scopes, each named on its control: one workstream's run, every run of this
 Three columns in the existing room.
 
 - **Left**: project, All workstreams, each workstream with its sessions grouped by agent where an agent has more than one, sessions of the whole project, sessions in no workstream. A search field filters by workstream, agent, session name and short id. Collapsed groups and filtering keep hundreds of sessions usable.
-- **Centre**: Conversation, Plan, Tasks, Activity and Sent. All workstreams shows the coordinator's messages, the project summary and decisions across workstreams. A workstream shows its leader, tasks and conversation. An agent group shows its sessions' messages in time order, each with its session. A session shows its own.
+- **Centre**: Conversation, Plan, Tasks and Activity. What the owner sent is in Activity with what was done without asking, under a filter, and not a fifth choice: the control that chooses among them holds four. All workstreams shows the coordinator's messages, the project summary and decisions across workstreams. A workstream shows its leader, tasks and conversation. An agent group shows its sessions' messages in time order, each with its session. A session shows its own.
 - **Right**: the project's or the workstream's overview: coordinator or leader, what needs the owner, tasks and progress, turns, the controls for that scope, and the history of what was done without asking.
 
 R5-13 is answered here: All workstreams keeps a project summary with no run selected, a group outside every workstream opens its own conversation, and a group that is gone offers nobody.
@@ -203,7 +207,7 @@ The combined views are the owner's page only. Nothing of one session's conversat
 
 ## Ledger
 
-One migration: `team_coordination`, `team_coordination_acts`, `team_coordination_approvals` with its triggers, `team_priorities`, `team_escalations`, `team_turn_revisions` with its triggers on `team_runs`, and the coordinator's actor where a history admits only the owner. Its number is the next free one when it lands, agreed with #318 and #319. No upgrade appoints a coordinator or writes an authority.
+One migration: `team_coordination`, `team_coordination_acts`, `team_coordination_approvals` with its triggers, `team_coordination_parts` (filled from the roles for a workstream the ledger holds at the upgrade, then by storage), `team_priorities`, `team_escalations`, `team_turn_revisions` with its triggers on `team_runs`, and the coordinator's actor where a history admits only the owner. Its number is the next free one when it lands, agreed with #318 and #319. No upgrade appoints a coordinator or writes an authority.
 
 ## Not in this change
 

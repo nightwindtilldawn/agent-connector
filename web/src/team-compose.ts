@@ -18,6 +18,7 @@ import {
   type BoardTask,
   type ClaimState,
   type DesignationView,
+  type GoalBy,
   type RequestView,
   type ReviewView,
   type TeamRunTask,
@@ -333,6 +334,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const open = run !== null && run.state !== "ended";
   // Only an answer about this project counts: one read for another is nobody's coordinator here.
   const coordination = scoped && answers.coordination?.project === project ? answers.coordination : null;
+  // Whose words a run's goal is. The run's own record says that the coordinator wrote it, and the coordinator's record
+  // of starting that run, while it is still listed, says which session that was.
+  const goalOf = (r: { id: string; goalBy?: GoalBy }) =>
+    r.goalBy === "delegated"
+      ? { delegated: { session: coordination?.acts.find((a) => a.kind === "start-run" && a.detail.run === r.id)?.session ?? null } }
+      : {};
 
   // ---- roles and leaders ----
   const offered = rolesFor(board, project);
@@ -495,7 +502,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const reports = answers.projectUpdates?.updates ?? [];
   const independent = reports.map((u) => updateOf(u, streamOfReport(u.task, u.session)));
   if (run) {
-    work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
+    work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal, ...goalOf(run) }, line("started", run.startedAt, "started"));
     for (const p of plans) {
       work.push(line(`plan:${p.id}`, p.proposedAt, p.author === "owner" ? "plan-edited" : "plan-proposed"));
       if (p.decidedAt !== null && (p.state === "approved" || p.state === "declined" || p.state === "stale"))
@@ -547,7 +554,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   }
   const past: TeamEntry[] = [];
   for (const r of history.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
-    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
+    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal, ...goalOf(r) }, line(`started:${r.id}`, r.startedAt, "started"));
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
     for (const l of r.leaders ?? []) {
       const talk = l.session === null ? null : answers.talks[l.session];

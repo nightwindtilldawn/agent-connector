@@ -114,10 +114,30 @@ export function teamCoordinationSchema(db: Db) {
       BEGIN SELECT RAISE(ABORT, 'An approval is kept as it was recorded.'); END;
     CREATE TRIGGER team_coordination_approvals_kept BEFORE DELETE ON team_coordination_approvals
       BEGIN SELECT RAISE(ABORT, 'An approval is kept as it was recorded.'); END;
+    -- Who has or had a role for a workstream. Housekeeping removes an ended designation that nothing else refers to
+    -- once it is past retention (src/working-claims.ts, sweep), and the bar on approval must not go with it. So this
+    -- one fact of it is kept, written by storage with the designation itself: the project, the workstream, the
+    -- session and when. Nothing else of the designation outlives it here.
+    CREATE TABLE team_coordination_parts (
+      project TEXT NOT NULL, workstream TEXT NOT NULL CHECK (workstream <> ''), session TEXT NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY (project, workstream, session)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER team_coordination_parts_fixed BEFORE UPDATE ON team_coordination_parts
+      BEGIN SELECT RAISE(ABORT, 'Who had a role for a workstream is kept as it was recorded.'); END;
+    CREATE TRIGGER team_coordination_parts_kept BEFORE DELETE ON team_coordination_parts
+      BEGIN SELECT RAISE(ABORT, 'Who had a role for a workstream is kept as it was recorded.'); END;
+    CREATE TRIGGER team_coordination_parts_role AFTER INSERT ON work_designations WHEN NEW.scope <> '' BEGIN
+      INSERT OR IGNORE INTO team_coordination_parts(project, workstream, session, at) VALUES (NEW.project, NEW.scope, NEW.session, NEW.created_at);
+    END;
+    -- Every role for a workstream the ledger still holds when this is created. One that housekeeping removed before
+    -- then left nothing to read, and no coordinator could approve anything before then either.
+    INSERT OR IGNORE INTO team_coordination_parts(project, workstream, session, at)
+      SELECT project, scope, session, min(created_at) FROM work_designations WHERE scope <> '' GROUP BY project, scope, session;
     -- Who took part can't approve: a session that has or had a role for the workstream, leads or led a run of it, is
     -- or was named on its tasks, holds or held a claim or a review there, or has an offer waiting there.
     CREATE TRIGGER team_coordination_approvals_apart BEFORE INSERT ON team_coordination_approvals
-      WHEN EXISTS (SELECT 1 FROM work_designations d WHERE d.project = NEW.project AND d.scope = NEW.workstream AND d.session = NEW.session)
+      WHEN EXISTS (SELECT 1 FROM team_coordination_parts p WHERE p.project = NEW.project AND p.workstream = NEW.workstream AND p.session = NEW.session)
+        OR EXISTS (SELECT 1 FROM work_designations d WHERE d.project = NEW.project AND d.scope = NEW.workstream AND d.session = NEW.session)
         OR EXISTS (
           SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
            WHERE r.leader_scope = NEW.workstream AND r.project = NEW.project AND d.session = NEW.session)

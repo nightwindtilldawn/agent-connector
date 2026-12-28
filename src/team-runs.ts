@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
+  type GoalBy,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   TEAM_DEFAULTS,
@@ -1279,6 +1280,18 @@ export class TeamRuns {
     return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
   }
 
+  /**
+   * Whose words a run's goal is, from its own start record: a run the engine started was started under the project
+   * coordinator's authority, with the coordinator's words. A run without a start record is the owner's, as every run
+   * was before a coordinator could start one.
+   */
+  goalBy(run: string): GoalBy {
+    const began = this.db.prepare("SELECT actor FROM team_run_events WHERE run = ? AND action = 'start' ORDER BY seq LIMIT 1").get(run) as
+      | { actor: string }
+      | undefined;
+    return began?.actor === "engine" ? "delegated" : "owner";
+  }
+
   /** What the owner's page reads of a run beside its present state (TeamRunRecord). Readings of what is stored, for a run that exists. */
   record(run: string): TeamRunRecord {
     const r = this.known(run);
@@ -1286,6 +1299,7 @@ export class TeamRuns {
     const everyone = this.everyoneIn(r);
     return {
       leaderScope: r.leader_scope || null,
+      goalBy: this.goalBy(r.id),
       leaders: this.leaders(r),
       turns: sessions.flatMap((session) => {
         const turn = lastTurn(this.db, session);

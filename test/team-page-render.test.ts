@@ -740,6 +740,31 @@ test("a folded update opens to everything its session wrote and reported, as it 
   assert.match(both, /Next, the agent says: Write the tests\./);
 });
 
+test("a run's goal that the project's coordinator wrote is drawn as that session's, and never as the owner's message", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const goal = { kind: "owner" as const, id: "goal", at: 1, text: "Make search fast." };
+  const draw = (conversation: object[]) =>
+    text(renderToStaticMarkup(createElement(Conversation, { data: { ...base, conversation }, filter: null, seeTask() {} })));
+  // The owner's own goal, as before: theirs, with what a message of theirs offers.
+  const own = draw([goal]);
+  assert.match(own, /Make search fast\./);
+  assert.match(own, /Run goal/);
+  assert.doesNotMatch(own, /under its authority/);
+  // The coordinator's: named with its session where the record of the start is still listed, and without it too.
+  const by = base.sessions[2];
+  const theirs = draw([{ ...goal, delegated: { session: by.session } }]);
+  const { sessionName } = await vite.ssrLoadModule("/src/team-view.ts");
+  assert.ok(theirs.includes(`Run goal · written by ${sessionName(base, by.session)} under its authority, not by you`), theirs);
+  assert.match(theirs, /Make search fast\./);
+  const unnamed = draw([{ ...goal, delegated: { session: null } }]);
+  assert.ok(unnamed.includes("Run goal · written by the project's coordinator under its authority, not by you"), unnamed);
+  for (const drawn of [theirs, unnamed]) {
+    assert.doesNotMatch(drawn, /team-line--owner/);
+    assert.doesNotMatch(drawn, /Use as run goal|Copy message|Delivery receipt/);
+  }
+});
+
 test("a message that wasn't delivered says where sending it again goes, and is never offered to a session that no longer leads", async () => {
   const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
   const { feed, NO_FILTER } = await vite.ssrLoadModule("/src/team-room.ts");

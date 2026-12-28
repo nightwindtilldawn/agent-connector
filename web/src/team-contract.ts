@@ -417,8 +417,12 @@ export type UpdateReport = { task: ReportedTask } & ({ progress: ProgressReport 
 
 /** One line of the one conversation with the leader, oldest first. */
 export type TeamEntry =
-  /** What the engine knows the owner wrote: the run's goal. */
-  | { kind: "owner"; id: string; at: number; text: string }
+  /**
+   * A run's goal. The engine knows who wrote it: the owner, or with `delegated` the project's coordinator under its
+   * authority (the session where the coordinator's own record of starting the run is still listed, else null).
+   * A delegated goal is an agent's words and is never drawn as the owner's.
+   */
+  | { kind: "owner"; id: string; at: number; text: string; delegated?: { session: string | null } }
   /**
    * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
    * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.

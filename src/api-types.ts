@@ -1651,7 +1651,10 @@ export interface TeamRun {
   leader: string | null;
   /** The leader's session, as "<agent>:<session id>", or null. */
   leaderSession: string | null;
-  /** The owner's words. Shown to the leader as the owner's goal, and to no other agent. */
+  /**
+   * The words the run was started with: the owner's, or the project coordinator's where it started the run under its
+   * authority (`TeamRunRecord.goalBy` says which). Shown to the leader as the run's goal, and to no other agent.
+   */
   goal: string;
   state: TeamRunState;
   /** Why it ended. */
@@ -1663,6 +1666,9 @@ export interface TeamRun {
   pausedAt: number | null;
   endedAt: number | null;
 }
+
+/** Who wrote a run's goal: the owner, or the project's coordinator under the authority the owner gave it. */
+export type GoalBy = "owner" | "delegated";
 
 /** One time a designation led a run, from the run's own history. */
 export interface TeamRunLeader {
@@ -1678,6 +1684,11 @@ export interface TeamRunLeader {
 export interface TeamRunRecord {
   /** The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. */
   leaderScope: string | null;
+  /**
+   * Whose words the goal is, from the run's own start record: the owner's, or `delegated` where the project's
+   * coordinator started the run under its authority. A delegated goal is an agent's words and is never shown as the owner's.
+   */
+  goalBy: GoalBy;
   /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
   leaders: TeamRunLeader[];
   /**
@@ -2447,8 +2458,9 @@ export interface TeamReportRun {
   run: string;
   /** The workstream the run was started for. Null: the whole project's run. */
   workstream: { id: string; name: string | null } | null;
-  /** The owner's words. */
+  /** The words the run was started with, and whose they are. */
   goal: string;
+  goalBy: GoalBy;
   state: TeamRunState;
   reason: TeamRunEndReason | null;
   startedAt: number;

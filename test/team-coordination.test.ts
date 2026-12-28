@@ -602,12 +602,34 @@ test("the coordinator creates a workstream only with that power, and what it cre
   });
   assert.equal(started.ok, true, JSON.stringify(started));
   assert.equal(w.runs.turnsAuthorized(w.project), 30);
+  // The goal of a run the coordinator starts is the coordinator's words, by the run's own start record: the page's
+  // read of the run says so and its leader is told so. A run the owner started stays the owner's.
+  assert.equal(w.runs.record(started.run as string).goalBy, "delegated");
+  assert.equal(w.runs.record(a.run.id).goalBy, "owner");
+  assert.deepEqual(
+    [w.plans.leaderView(w.project, "beta:l4", () => true), w.plans.leaderView(w.project, "alpha:l1", () => true)].map((v) => [v?.goal, v?.goalBy]),
+    [
+      ["Make search fast.", "delegated"],
+      [w.runs.run(a.run.id)?.goal, "owner"],
+    ],
+  );
   // A new revision that doesn't list it leaves it outside.
   w.grant([a.scope], ALL);
   assert.equal(refusedAs(await w.act("set-order", { workstreams: [search, a.scope], seen: { order: 0 } })), "outside-authority");
   // A workstream the owner creates later is outside until a revision lists it.
   const later = w.stream("Later");
   assert.equal(refusedAs(await w.act("set-order", { workstreams: [later], seen: { order: 0 } })), "outside-authority");
+  // Whose words a goal is doesn't change when the run ends, when its leader is replaced or when the coordinator is removed.
+  w.runs.stop(started.run as string);
+  w.runs.stop(a.run.id);
+  w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.deepEqual(
+    [started.run as string, a.run.id].map((run) => [w.runs.run(run)?.state, w.runs.record(run).goalBy]),
+    [
+      ["ended", "delegated"],
+      ["ended", "owner"],
+    ],
+  );
 });
 
 test("the order is versioned: two edits from one reading can't both win, with or without an admission between them", async () => {
@@ -921,6 +943,68 @@ test("who has or had a role for a workstream can't approve its plan, also before
   assert.equal(((await w.reading()).plans as Array<Record<string, unknown>>).find((p) => p.plan === plan.id)?.mayDecide, false);
   assert.equal(refusedAs(await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } })), "apart");
   assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+});
+
+test("a past role for a workstream bars approving its plan for good: housekeeping removes the old designation, and not that fact", async () => {
+  const DAY = 86_400_000;
+  // The owner made the coordinator the leader of Docs for a while (or never did), then somebody else. No run was open
+  // meanwhile. Then `days` pass, a run begins, an authority is written and the leader proposes a plan.
+  const after = async (hadRole: boolean, days: number) => {
+    const w = world();
+    const a = await w.workstream("Auth", "alpha:l1", 10);
+    const docs = w.stream("Docs");
+    await w.appoint();
+    if (hadRole) await w.lead(docs, "alpha:coord");
+    await w.lead(docs, "beta:l3");
+    w.time.now += days * DAY;
+    const run = w.begin(docs, 5);
+    w.grant([a.scope, docs], { plans: { claimsWithoutAsking: true } });
+    await w.propose("beta:l3", run, docs);
+    const plan = w.waiting(run.id);
+    const ended = () => w.count("SELECT count(*) AS n FROM work_designations WHERE scope = ? AND session = 'alpha:coord'", docs);
+    const mayDecide = async () => ((await w.reading()).plans as Array<Record<string, unknown>>).find((p) => p.plan === plan.id)?.mayDecide;
+    const approve = () => w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } });
+    return { w, docs, run, plan, ended, mayDecide, approve };
+  };
+
+  // Past retention: the ended designation is unlinked (no run, no task names it), so housekeeping removes its row.
+  const old = await after(true, 91);
+  assert.equal(old.ended(), 1);
+  assert.equal(await old.mayDecide(), false);
+  old.w.claims.sweep();
+  assert.equal(old.ended(), 0, "ordinary retention still removes the designation itself");
+  assert.equal(old.w.count("SELECT count(*) AS n FROM team_coordination_parts WHERE workstream = ? AND session = 'alpha:coord'", old.docs), 1);
+  // The same authority, session, plan and revision, asked again: still not this session's to approve.
+  assert.equal(await old.mayDecide(), false);
+  assert.equal(refusedAs(await old.approve()), "apart");
+  assert.equal(old.w.plans.plan(old.plan.id)!.state, "proposed");
+  assert.equal(old.w.count("SELECT count(*) AS n FROM team_run_tasks WHERE run = ?", old.run.id), 0, "no task was created");
+  // Storage holds the same by itself, whoever writes, and keeps the fact as it was recorded.
+  assert.throws(
+    () =>
+      old.w.db
+        .prepare("INSERT INTO team_coordination_approvals(project, workstream, session, run, plan, act, at) VALUES (?, ?, 'alpha:coord', ?, ?, 1, ?)")
+        .run(old.w.project, old.docs, old.run.id, old.plan.id, old.w.time.now),
+    /takes no other part in that workstream/,
+  );
+  assert.throws(() => old.w.db.prepare("DELETE FROM team_coordination_parts").run(), /kept as it was recorded/);
+  assert.throws(() => old.w.db.prepare("UPDATE team_coordination_parts SET session = 'x:other'").run(), /kept as it was recorded/);
+
+  // Before retention is over nothing was removed, and the answer is the same.
+  const recent = await after(true, 89);
+  recent.w.claims.sweep();
+  assert.equal(recent.ended(), 1);
+  assert.equal(await recent.mayDecide(), false);
+  assert.equal(refusedAs(await recent.approve()), "apart");
+
+  // A coordinator that never had a part in the workstream approves the same plan, before a sweep and after one.
+  const never = await after(false, 91);
+  never.w.claims.sweep();
+  assert.equal(never.w.count("SELECT count(*) AS n FROM team_coordination_parts WHERE workstream = ? AND session = 'alpha:coord'", never.docs), 0);
+  assert.equal(await never.mayDecide(), true);
+  const approved = await never.approve();
+  assert.equal(approved.ok, true, JSON.stringify(approved));
+  assert.equal(never.w.plans.plan(never.plan.id)!.state, "approved");
 });
 
 test("the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version", async (t) => {

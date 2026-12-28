@@ -172,6 +172,7 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
       run: run.id,
       workstream: record.leaderScope ? { id: record.leaderScope, name: streams.get(record.leaderScope)?.name ?? null } : null,
       goal: run.goal,
+      goalBy: record.goalBy,
       state: run.state,
       reason: run.reason,
       startedAt: run.startedAt,
@@ -271,7 +272,10 @@ export function reportText(r: Omit<TeamReport, "text">): string {
     const where = whereOf(run);
     const state = run.state === "ended" ? `ended (${run.reason ?? "no reason recorded"})` : run.state;
     lines.push(`## ${where}: ${state}`, "");
-    lines.push(`Goal (the owner's words): ${JSON.stringify(run.goal)}`);
+    // A goal the coordinator wrote is an agent's words, and is never told as the owner's.
+    lines.push(
+      `Goal (${run.goalBy === "delegated" ? "the project coordinator's words, under its authority" : "the owner's words"}): ${JSON.stringify(run.goal)}`,
+    );
     lines.push(`Turns: ${run.turns.used} of ${run.turns.limit}.`);
     if (run.leaders.length > 1)
       lines.push(`Led by ${plural(run.leaders.length, "session")} in turn: ${run.leaders.map((l) => l.session ?? "unknown").join(", then ")}.`);

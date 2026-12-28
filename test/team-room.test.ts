@@ -344,6 +344,19 @@ test("the feed: one conversation, with the owner's words, the leader's, each ses
   );
   const [goal] = items;
   assert.ok(goal.kind === "owner" && goal.goal && goal.sent === null);
+  // A goal the project's coordinator wrote under its authority is that agent's words: the same line in the same
+  // place, and never an item of the owner's, with or without the session that wrote it still known.
+  for (const session of [DOCS, null]) {
+    const [first, ...rest] = data.conversation;
+    assert.ok(first.kind === "owner");
+    const theirs = feed({ ...data, conversation: [{ ...first, delegated: { session } }, ...rest] });
+    assert.deepEqual(theirs[0], { kind: "note", id: first.id, at: first.at, text: first.text, to: null, goal: { by: session } });
+    assert.deepEqual(theirs.slice(1), items.slice(1));
+    assert.equal(
+      theirs.some((i) => i.kind === "owner"),
+      false,
+    );
+  }
   // An update that waits for the owner says so; one that doesn't, doesn't.
   assert.deepEqual(
     items.flatMap((i) => (i.kind === "update" ? [[i.entry.session, i.needsOwner]] : [])),
