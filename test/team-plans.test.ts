@@ -907,6 +907,8 @@ test("the leader reads its run's goal and its own project's workstreams with the
     id: run.id,
     designation: leader,
     goal: "Ship the importer.",
+    // The owner started this run, so the goal is the owner's own words.
+    goalBy: "owner",
     state: "running",
     needsPlan: true,
     mayPropose: true,
