@@ -138,6 +138,8 @@ Rows of the three kinds refer to each other, and one that goes is made good in t
 - **Nobody leads by a role that is gone.** A run whose leader was named since the checkpoint has no leader, as when that role ends, and the owner names one. A session is in no run that it has no part in any more, and so it can take part in another.
 - **What was read before is old.** Every project with runs beside each other gets a new generation, so no form or tool call that was prepared before the restoration is carried out after it, also where the same leader is there again.
 
+An approval isn't given back either. A run whose plan was approved since the checkpoint keeps that approval and has none of the tasks it made, so it can't go on. The owner stops it and starts another one.
+
 An earlier version may have no table or column for something that stays, such as a retry that was made. The ledger it gets can't hold that, so it is put aside in `kept-records.db` beside the ledger, and the plan says so. The
 next version that has a place for it brings it back at its start, in one transaction and before anything is allowed by it. A version that has a place for some of the columns brings back those, and the others wait on. If that fails, the version doesn't start.
 
