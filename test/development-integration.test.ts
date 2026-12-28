@@ -459,10 +459,18 @@ test("a resolution is written only while its session still has a part in the two
     });
     await w.integrations.resolve(w.caller(who), v.id, commit).finally(() => assert.equal(kept.mock.callCount(), 1));
   };
+  // It leads there no more, and the target moved as well: of that it isn't told.
+  const main = w.repo.head("main");
   await assert.rejects(
-    meanwhile(LEAD, () => (part = false)),
+    meanwhile(LEAD, async () => {
+      part = false;
+      w.repo.commit({ "main.txt": "x\n" }, "Main moves on");
+      await w.branches.observe(w.repo.path);
+    }),
     /proposes a resolution/,
   );
+  w.repo.git(["reset", "-q", "--hard", main]);
+  await w.branches.observe(w.repo.path);
   await assert.rejects(
     meanwhile(BETA, () => w.branches.release(w.caller(BETA), "two")),
     /proposes a resolution/,
@@ -475,6 +483,42 @@ test("a resolution is written only while its session still has a part in the two
     /out of date: main moved on/,
   );
   assert.deepEqual(w.integrations.resolutions(w.repo.path), []);
+});
+
+test("what moved while an integration was prepared is told only to a session that may still start it", async (t) => {
+  let part = true;
+  const w = await world(t, {}, undefined, (_, task) => part && task === "its-task");
+  const one = await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  await w.finished("two", { "two.txt": "2\n" }, BETA);
+  w.db.prepare("UPDATE development_branches SET task = 'its-task'").run();
+  w.leads(LEAD, "a workstream");
+  let commits = 0;
+  /** While the order of the commits that its look found is worked out, something is another way. */
+  const start = async (what: () => void) => {
+    const looked = t.mock.method(w.branches, "observe", async (project: string) => {
+      looked.mock.restore();
+      const seen = await w.branches.observe(project);
+      const read = t.mock.method(w.source, "changes", async (...of: Parameters<typeof w.source.changes>) => {
+        read.mock.restore();
+        const changes = await w.source.changes(...of);
+        what();
+        w.repo.commit({ "one.txt": `more ${++commits}\n` }, "More", one);
+        await w.branches.observe(project);
+        return changes;
+      });
+      return seen;
+    });
+    await w.integrations.startAs(w.caller(LEAD), ["one", "two"]);
+  };
+  await assert.rejects(
+    start(() => {}),
+    /One moved on just now/,
+  );
+  await assert.rejects(
+    start(() => (part = false)),
+    /Report your own branch complete first/,
+  );
+  assert.deepEqual(w.integrations.list(w.repo.path), []);
 });
 
 test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {

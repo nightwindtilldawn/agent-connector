@@ -190,10 +190,10 @@ export class IntegrationManager {
     const refsOf = inputs.map((i) => i.ref);
     const id = `di-${randomUUID().slice(0, 12)}`;
     const same = writeTransaction(this.db, () => {
-      // All of it took a while, and is asked again where it counts: who starts it, and what it was made from.
+      // All of it took a while, and is asked again where it counts: who starts it, and then what it was made from.
+      by.allowed(refsOf);
       const why = this.outdated(project, target, inputs, terms.key);
       if (why) throw new DevelopmentError("stale", `${why[0]!.toUpperCase()}${why.slice(1)} just now. Start it again.`);
-      by.allowed(refsOf);
       // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
       const same = this.db
         .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
@@ -697,9 +697,9 @@ export class IntegrationManager {
     const id = `dr-${randomUUID().slice(0, 12)}`;
     await source.keep(`resolution/${id}`, named.commit);
     const made = writeTransaction(this.db, () => {
-      // Git took a while. All of it is asked again where it is written.
-      current();
+      // Git took a while. All of it is asked again where it is written: whose it is first, since the rest is only for them.
       allowed();
+      current();
       const now = this.clock();
       const before = this.db.prepare("SELECT id FROM development_resolutions WHERE integration = ? AND commit_id = ?").get(row.id, named.commit);
       if (before) return String(before.id);
