@@ -36,12 +36,8 @@ export function workingRows(sessions: Session[], waitingKeys: Iterable<string>):
 /** Working rows shown at most; the rest are counted in the section's heading. */
 export const MAX_WORKING_ROWS = 3;
 
-/**
- * What a quota is called where it isn't one program's: Grok's credits cover
- * grok.com chat and Grok CLI alike, and Grok Bot has an allowance of its own.
- * Every other quota has its agent's name.
- */
-const QUOTA_NAMES: Record<string, string> = { grok: "SuperGrok", "grok-bot": "SuperGrok · Bot", antigravity: "Antigravity" };
+// Label the source even when the accounts share an allowance.
+const QUOTA_NAMES: Record<string, string> = { grok: "Grok CLI", "grok-bot": "SuperGrok · Bot", antigravity: "Antigravity" };
 export const quotaName = (agent: string) => QUOTA_NAMES[agent] ?? AGENTS[agent]?.name ?? agent;
 
 export type LimitLevel = "low" | "mid" | "high";

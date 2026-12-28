@@ -1,4 +1,5 @@
 .agent-profile>[hidden] { display:none }
+.usage-page .usage-source { padding:var(--space-2) var(--agent-pad) }
 .usage-page { font-variant-numeric:tabular-nums }
 .usage-page .agent-hero { padding-block:var(--space-4); min-height:92px }
 .usage-page .agent-hero h3 { margin-bottom:var(--space-1) }

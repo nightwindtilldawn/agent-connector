@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useRef, createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, type ReactNode, type RefObject } from "react";
-import type { RegistryView, AgentUsage } from "../../src/api-types.ts";
+import type { RegistryView, AgentUsage, NativeReleaseView } from "../../src/api-types.ts";
 import { api, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 
@@ -204,6 +204,7 @@ export function AgentPage({
   status,
   connected,
   warn,
+  weeklyAllowance,
   fields,
   children,
   details,
@@ -214,6 +215,7 @@ export function AgentPage({
   status: string;
   connected?: boolean;
   warn?: boolean;
+  weeklyAllowance?: NativeReleaseView["weeklyAllowance"];
   fields?: ReactNode;
   children?: ReactNode;
   details: ReactNode;
@@ -223,12 +225,15 @@ export function AgentPage({
   const registry = useContext(AccountContext);
   const accounts = registry?.accounts.filter((a) => a.agent === agent) ?? [];
   const plan =
-    accounts.length === 1 && !accounts[0].readError ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved")?.value : undefined;
+    agent !== "grok" && accounts.length === 1 && !accounts[0].readError
+      ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved")?.value
+      : undefined;
   const installations = registry?.clients?.installations.filter((i) => i.harness === agent || i.harness === agent + "-native") ?? [];
   const profile = profileFor(agent);
   const { usage, report, showReport, failed } = useContext(UsageContext);
   const [filter, setFilter] = useState("");
-  const observed = usageModels(usage, agent, filter);
+  const source = agent === "grok" ? "grok-acp" : agent;
+  const observed = usageModels(usage, source, filter);
   // The controls stay mounted behind the report. Short windows scroll the
   // entire profile, so remember the position before hiding either surface.
   const opened = report === agent;
@@ -261,7 +266,7 @@ export function AgentPage({
               <AgentLogo agent={agent} size={34} />
             </div>
             <div>
-              <h3>{title} usage</h3>
+              <h3>{agent === "grok" ? "Grok" : title} usage</h3>
               <Button
                 ref={back}
                 variant="quiet"
@@ -275,7 +280,7 @@ export function AgentPage({
               </Button>
             </div>
           </div>
-          <UsageReport agent={agent} filter={filter} setFilter={setFilter} />
+          <UsageReport agent={source} weeklyAllowance={weeklyAllowance} filter={filter} setFilter={setFilter} />
         </div>
       )}
       <div className="agent-scroll" ref={scroll} hidden={opened}>
@@ -323,7 +328,7 @@ export function AgentPage({
             </>
           )}
           <UsageCard
-            agent={agent}
+            agent={source}
             filter={filter}
             trigger={card}
             onOpen={() => {
@@ -336,6 +341,7 @@ export function AgentPage({
           <Disclosure className="agent-details" summary="Integration details" chevron="end">
             {accounts.map((a) => (
               <CardHelp key={a.label ?? a.agent}>
+                {agent === "grok" && "Grok CLI · "}
                 {a.label ?? "Account"} · {a.readError ?? a.facts.find((f) => f.field === "plan")?.status ?? "Plan unknown"}
               </CardHelp>
             ))}

@@ -159,7 +159,23 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const back=active+".querySelector('[data-usage-back]')";
     const chart=report+".querySelector('[role=slider]')";
     await click(card);
-    await wait(report+".innerText.includes('42% used at last reading') && "+report+".innerText.includes('Account refresh failed')", "Cached quota is marked stale");
+    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('300')", "Build totals and shared allowance are separate from CLI");
+    await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
+    await shot(theme + "-build-usage");
+    const source=report+".querySelector('.usage-source')";
+    await run(source+".querySelector('[aria-checked=true]').focus()");
+    key("Right");
+    await wait(report+".innerText.includes('42% used at last reading') && "+report+".innerText.includes('Account refresh failed') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('$1.23')", "Cached CLI quota is marked stale");
+    await shot(theme+"-cli-usage");
+    // Advance only this synthetic renderer past the cache deadline.
+    await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
+    key("Left");
+    await wait(report+".innerText.includes('No current shared reading') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used')");
+    await shot(theme+"-build-expired");
+    await run("Date.now=window.savedNow;delete window.savedNow;void 0");
+    await click("document.querySelector('[aria-label=\"Refresh agent status\"]')");
+    await wait(report+".innerText.includes('25% used')");
+    await run(back+".focus()");
     await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-usage");
     await click(button("By session type"));

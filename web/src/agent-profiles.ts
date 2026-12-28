@@ -17,14 +17,15 @@ const personal: Profile = {
   sessions: "Personal",
   hint: "Team tools are unavailable for this connection. Use the original client for direct interaction.",
 };
+const grok = { ...personal, source: (id: string) => modelGroups[modelGroup(id)].label };
 const profiles = new Map<string, Profile>([
   ["claude", projectSession],
   ["codex", projectSession],
+  ["grok", grok],
   [
-    "grok",
+    "grok-acp",
     {
-      ...personal,
-      source: (id) => modelGroups[modelGroup(id)].label,
+      ...grok,
       billingIds: ["grok-acp", "grok-native", "grok-native-owner", "grok-native-coding", "grok-native-collaboration", "grok-native-team"],
     },
   ],
