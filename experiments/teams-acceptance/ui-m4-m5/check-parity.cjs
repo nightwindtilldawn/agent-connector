@@ -456,7 +456,7 @@ app
       sendKey("Space");
       await page.wait(() => !!document.activeElement.closest(".settings-nav"), "Space opens Settings on its active tab");
       sendKey("Down");
-      await page.wait(() => document.activeElement.id === "settings-tab-conversations", "Down selects Conversations");
+      await page.wait(() => document.activeElement.id === "settings-tab-notifications", "Down selects Notifications");
       sendKey("Home");
       await page.wait(() => document.activeElement.id === "settings-tab-general", "Home returns to General");
       page.win.webContents.setBackgroundThrottling(false);
