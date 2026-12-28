@@ -468,7 +468,8 @@ export class Branches {
           $committed: s.head.at,
           $now: now,
         });
-        current.set(id, { ...s, id, ...its, state });
+        // With what its session says it builds on now, and not when this look began.
+        current.set(id, { ...s, id, ...its, state, row });
       }
       // One that is deleted, or isn't compared any more, keeps its row and its history. One written since this look
       // began was registered meanwhile: the next look sees it.

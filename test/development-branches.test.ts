@@ -429,6 +429,37 @@ test("an answer of Git counts only for the store that has its trees: not for a c
   await anew.branches.register(w.caller(ALPHA), { branch: "two" });
 });
 
+test("the order that a look suggests goes by what sessions say when it ends, not when it began", async (t) => {
+  const w = world(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  for (const [key, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+  ] as const)
+    await w.branches.register(w.caller(key), { branch });
+  const first = () => {
+    const { branches, overlaps } = w.branches.view(w.repo.path);
+    return branches.find((b) => b.id === overlaps[0]!.first)!.ref;
+  };
+  // One more commit each time, so that Git is asked again.
+  const more = (n: number) => w.repo.commit({ "src/a.txt": lines({ 5: `one, ${n}` }) }, "More", join(w.repo.root, "worktrees", "one"));
+  more(1);
+  await w.branches.observe(w.repo.path);
+  const before = first();
+  const [key, other] = before === "one" ? [ALPHA, "two"] : [BETA, "one"];
+  more(2);
+  const merges = t.mock.method(w.source, "merges", async (...of: Parameters<typeof w.source.merges>) => {
+    if (!of[0].length) return [];
+    merges.mock.restore();
+    await w.branches.register(w.caller(key), { branch: before, needs: [other] });
+    return w.source.merges(...of);
+  });
+  await w.branches.observe(w.repo.path);
+  assert.equal(first(), other);
+  for (const who of [ALPHA, BETA]) assert.equal((w.told(who)[0]!.facts.order as { first: string }).first, other, who);
+});
+
 test("a branch is registered for a task of its own project only", async (t) => {
   const w = world(t);
   w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });

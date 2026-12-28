@@ -594,6 +594,67 @@ test("what a session began in one project is neither written nor gone on with on
   });
 });
 
+for (const what of ["it builds on what isn't there", "it builds on the other one", "another check", "it isn't finished"] as const)
+  test(`a start is prepared, and meanwhile ${what}: the result is the one it would have had after that, or none`, async (t) => {
+    const w = await world(t, { checks: [check("good")] }, async (command) => {
+      const passed = command === "good";
+      return { passed, exit: passed ? 0 : 1, ms: 1, tail: "not ok 1 - a" };
+    });
+    await w.finished("ui", { "ui.txt": "1\n" }, ALPHA);
+    await w.finished("api", { "api.txt": "1\n" }, BETA);
+    const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+    const set = (to: object) => w.projects.save(w.repo.path, { ...settings, ...to }, w.projects.of(w.repo.path).revision);
+    const change = async () => {
+      if (what === "it builds on what isn't there") await w.branches.register(w.caller(ALPHA), { branch: "ui", needs: ["not-there"] });
+      if (what === "it builds on the other one") await w.branches.register(w.caller(ALPHA), { branch: "ui", needs: ["api"] });
+      if (what === "another check") set({ checks: [check("bad")] });
+      if (what === "it isn't finished") await w.branches.complete(w.caller(ALPHA), "ui", null);
+    };
+    /** As it was at first, without a word of what was made since. */
+    const again = () => {
+      set({});
+      for (const table of ["reruns", "failures", "notices", "checks", "integrations"]) w.db.exec(`DELETE FROM development_${table}`);
+      w.db.exec("UPDATE development_branches SET needs = '[]', completed = commit_id, state = 'complete'");
+    };
+    const start = async () => {
+      const { id } = await w.integrations.start(w.repo.path);
+      await w.integrations.settled(w.repo.path);
+      const v = w.integrations.view(id)!;
+      return v.stale ? null : [v.state, ...outcomes(v)];
+    };
+    await change();
+    const expected = await start();
+    const reads = ["commit", "look", "rules", "changes", "working", "merges", "differences", "combined"] as const;
+    const source = w.source as unknown as Record<string, (...of: unknown[]) => Promise<unknown>>;
+    const real = Object.fromEntries(reads.map((name) => [name, source[name]!.bind(source)]));
+    let went = true;
+    for (let turn = 0; went; turn++) {
+      again();
+      let seen = 0;
+      went = false;
+      // Right after Git has answered one more time than in the round before.
+      const restore = () => reads.forEach((name) => void (source[name] = real[name]!));
+      for (const name of reads)
+        source[name] = async (...of) => {
+          const answer = await real[name]!(...of);
+          if (seen++ !== turn) return answer;
+          restore();
+          went = true;
+          await change();
+          return answer;
+        };
+      const result = await start().catch((error: Error) => {
+        assert.match(error.message, /just now/);
+        return null;
+      });
+      restore();
+      if (!went) assert.ok(turn >= 5, `only ${turn} moments`);
+      if (!went || !result) continue;
+      assert.deepEqual(result, expected, `at moment ${turn}`);
+      assert.deepEqual(await start(), expected, `at moment ${turn}, and asked again`);
+    }
+  });
+
 test("a check that passed in one project says nothing of another with the same files, nor does what a session was told there", async (t) => {
   const passes = new Map<string, boolean>();
   const ran: string[] = [];
