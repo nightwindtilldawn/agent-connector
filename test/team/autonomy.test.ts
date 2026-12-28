@@ -538,6 +538,87 @@ test("Team autonomy: a policy that ends while the standby's agent is asked gives
     assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM team_autonomy_standbys").get()?.n, 0);
   }));
 
+/**
+ * Lets ten hours and a minute pass right after one of the engine's parts did something, where `when` says so: inside
+ * the transaction of an act, after the act's own check of the policy. Answers how often that happened.
+ */
+function timePassesAfter(h: Harness, part: object, method: string, when: (args: unknown[]) => boolean) {
+  const target = part as Record<string, (...args: unknown[]) => unknown>;
+  const real = target[method];
+  let times = 0;
+  target[method] = function (this: unknown, ...args: unknown[]) {
+    const out = real.apply(this, args);
+    if (when(args)) {
+      times++;
+      h.advance(601 * 60_000);
+    }
+    return out;
+  };
+  return () => times;
+}
+
+test("Team autonomy: a policy that ends while a worker's replacement is written leaves the task with the worker it had", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 2 });
+    await h.settle();
+    h.agents.close(team.worker);
+    // The engine's own naming of the spare worker, under the policy: the policy's last minutes pass right after it.
+    const written = timePassesAfter(h, h.parts.teamRuns, "setAgent", (args) => args[2] !== undefined);
+    await approveNow(h, run);
+    await wait(h, 5);
+    assert.equal(written(), 1, "the engine got as far as naming the spare worker, once");
+    const view = await h.owner.autonomy(run.id);
+    // No act at a time the policy no longer stood, and the naming is undone with it.
+    assert.deepEqual([kinds(view.acts), view.why, (await shown(h, team)).work("a").reservedFor], [[], "expired", team.worker]);
+    assert.deepEqual(runEvents(h, run.id, "set-agent"), []);
+  }));
+
+test("Team autonomy: a policy that ends while a reviewer's naming is written leaves the proposal without one", () =>
+  rehearse(async (h) => {
+    const written = timePassesAfter(h, h.parts.teamRuns, "setReviewer", (args) => args[2] !== undefined);
+    const { team, run } = await unreviewed(h, { reviewers: "prefer-cross-provider" });
+    await wait(h, 20);
+    assert.equal(written(), 1, "the engine got as far as naming a reviewer, once");
+    const view = await h.owner.autonomy(run.id);
+    assert.deepEqual([kinds(view.acts), view.why, (await shown(h, team)).work("a").reviewer], [[], "expired", null]);
+    assert.deepEqual(runEvents(h, run.id, "set-reviewer"), []);
+  }));
+
+test("Team autonomy: a policy that ends while a gone worker's claim is ended leaves the claim as it was", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 2, endGoneClaims: true });
+    await h.settle();
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      for (const task of view.tasks) if (task.offer) await turn.call("claim_task", { task: task.id, offer: task.offer.id });
+      h.agents.close(team.worker);
+    });
+    // While the engine ends the claim under the policy, its last read of what waits takes the policy's last minutes.
+    let ending = false;
+    const claims = h.parts.workClaims as unknown as { revokeClaim: (...args: unknown[]) => unknown };
+    const revoke = claims.revokeClaim;
+    claims.revokeClaim = function (this: unknown, ...args: unknown[]) {
+      ending = args[1] !== undefined;
+      try {
+        return revoke.apply(this, args);
+      } finally {
+        ending = false;
+      }
+    };
+    const read = timePassesAfter(h, h.parts.teamWakes, "list", () => ending);
+    await approveNow(h, run);
+    await wait(h, 10);
+    assert.equal(read(), 1, "the engine got as far as ending the claim, once");
+    const view = await h.owner.autonomy(run.id);
+    const held = (await shown(h, team)).work("a").claim;
+    assert.deepEqual([kinds(view.acts), view.why, held?.state, held?.session], [[], "expired", "active", team.worker]);
+    assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM work_events WHERE action = 'claim-end' AND outcome = 'revoked'").get()?.n, 0);
+  }));
+
 test("Team autonomy: a standby leads its own run and nothing else in the project", () =>
   rehearse(async (h) => {
     // The worker's first task waits on its tests for an hour, so the run is still going when it is looked at.

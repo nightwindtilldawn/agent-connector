@@ -2335,7 +2335,7 @@ export class WorkClaims {
    * Ends an active claim at the owner's word. With `allowed`, under the policy the owner wrote for the claim's run
    * (src/team-autonomy.ts): the history names the engine for it, and `still` is asked inside the transaction.
    */
-  revokeClaim(claimId: unknown, allowed?: { still: () => boolean }): { state: string } {
+  revokeClaim(claimId: unknown, allowed?: { still: () => boolean; made?: () => void }): { state: string } {
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
@@ -2348,6 +2348,8 @@ export class WorkClaims {
         return { state: claim.state };
       }
       this.endClaim(claim, "revoked", allowed ? "worker-gone" : "owner-revoked", actor, at);
+      // The engine's record of its act, as the last thing: a throw here undoes the ending with it.
+      allowed?.made?.();
       return { state: "revoked" };
     });
   }

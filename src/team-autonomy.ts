@@ -531,18 +531,32 @@ export class TeamAutonomy {
     return new Set(rows.flatMap((r) => (r.was ? [r.was] : [])));
   }
 
-  /** One act, decided again from the ledger as it is inside its own transaction. `decide` answers null to leave everything as it is. */
-  private act(run: string, revision: number, decide: () => ((now: number) => void) | null): boolean {
+  /**
+   * The time an act is recorded at, taken as the last thing before it is written: the policy must stand then. One
+   * that ended while the act's own reads and writes ran undoes them all.
+   */
+  private stamp(run: string, revision: number): number {
+    const at = this.clock();
+    if (this.standing(run, at)?.revision !== revision) throw new Undone();
+    return at;
+  }
+
+  /**
+   * One act, decided again from the ledger as it is inside its own transaction. `decide` answers null to leave
+   * everything as it is. What it answers makes the change and then asks `stamp` for the act's time, after everything
+   * else it reads or writes.
+   */
+  private act(run: string, revision: number, decide: () => ((stamp: () => number) => void) | null): boolean {
     askFirst(this.db);
     return writeTransaction(this.db, () => {
-      // The time of the decision: a lookup that began before the policy's time was up never acts after it.
-      const now = this.clock();
-      const policy = this.standing(run, now);
+      // A lookup that began before the policy's time was up never acts after it: asked here before anything is read,
+      // and once more where the act is written.
+      const policy = this.standing(run, this.clock());
       if (!policy || policy.revision !== revision) return false;
       const apply = decide();
       if (!apply) return false;
       try {
-        apply(now);
+        apply(() => this.stamp(run, revision));
         return true;
       } catch (error) {
         // The owner's own path refused it: a claim came to be held meanwhile, a session joined another run. Nothing
@@ -588,10 +602,10 @@ export class TeamAutonomy {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
           if (!unchanged(again, shown) || again.reservedFor !== named || again.claim?.state === "active" || again.reviewer === to) return null;
           if (!waits(again, this.deps.wakes.list({ run: run.id }))) return null;
-          return (now) => {
+          return (stamp) => {
             const reason = ENGINE_REASONS.workerGone;
             this.deps.runs.setAgent(shown.task, to, { policy: policy.revision, reason });
-            this.record(run.id, policy.revision, "replace-worker", shown.task, { from: named, to, listed: again.listed?.reason ?? null }, reason, now);
+            this.record(run.id, policy.revision, "replace-worker", shown.task, { from: named, to, listed: again.listed?.reason ?? null }, reason, stamp());
           };
         }),
       );
@@ -627,16 +641,22 @@ export class TeamAutonomy {
     try {
       // The claims' own transaction, as for the owner's button. Inside it, at its own time: the policy still stands,
       // the task is as the owner approved it, and its work still waits for the holder.
+      let listed: string | null = null;
       const ended = this.deps.claims.revokeClaim(claim.id, {
         still: () => {
-          const now = this.clock();
-          const standing = this.standing(run.id, now);
+          const standing = this.standing(run.id, this.clock());
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
           if (standing?.revision !== policy.revision || !unchanged(again, shown) || again.claim?.id !== claim.id || again.claim.state !== "active")
             return false;
           if (!waits(again, this.deps.wakes.list({ run: run.id }))) return false;
-          this.record(run.id, policy.revision, "end-claim", shown.task, { from: holder, claim: claim.id, listed: again.listed?.reason ?? null }, reason, now);
+          listed = again.listed?.reason ?? null;
           return true;
+        },
+        // After those reads and the ending itself: the policy once more, at the time the act is recorded at.
+        made: () => {
+          const at = this.clock();
+          if (this.standing(run.id, at)?.revision !== policy.revision) throw new ClaimError("stale", "The run changed.");
+          this.record(run.id, policy.revision, "end-claim", shown.task, { from: holder, claim: claim.id, listed }, reason, at);
         },
       });
       return ended.state === "revoked";
@@ -743,7 +763,7 @@ export class TeamAutonomy {
           // The same reason, read again from the ledger as it is now: a reviewer that came back and gave its verdict keeps it.
           if (this.reviewerNeed(run.id, again, this.deps.wakes.list({ run: run.id })) !== need) return null;
           if (this.reviewerCannot(next.session, shown.task) !== null) return null;
-          return (now) => {
+          return (stamp) => {
             const reason = ENGINE_REASONS[need];
             this.deps.runs.setReviewer(shown.task, next.session, { policy: policy.revision, reason });
             this.record(
@@ -753,7 +773,7 @@ export class TeamAutonomy {
               shown.task,
               { from: named, to: next.session, crossProvider: next.cross, listed: again.listed?.reason ?? null },
               reason,
-              now,
+              stamp(),
             );
           };
         }),
