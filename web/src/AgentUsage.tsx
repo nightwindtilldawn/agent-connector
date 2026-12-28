@@ -2,7 +2,7 @@ import { useContext, createContext, useId, useState, type RefObject } from "reac
 import { AccountSummary, costsFor, costText } from "./UsageAccount.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
 import "./usage-report.css";
-import type { AgentUsage as Usage, ModelUsage } from "../../src/api-types.ts";
+import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../src/api-types.ts";
 import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
@@ -144,7 +144,7 @@ export function UsageCard({
     <>
       <Button className="agent-usage" ref={trigger} onClick={onOpen}>
         <span>
-          <strong>API usage</strong>
+          <strong>API usage{agent === "grok-acp" && " · Build"}</strong>
           <small>{filter ? label(filter, usageModels(usage, agent, filter)) : "All models"}</small>
         </span>
         <Trend rows={rows} />
@@ -171,7 +171,31 @@ export function UsageCard({
   );
 }
 
-export function UsageReport({ agent, filter, setFilter }: { agent: string } & Filter) {
+type ReportProps = { agent: string; weeklyAllowance?: NativeReleaseView["weeklyAllowance"] } & Filter;
+export function UsageReport(props: ReportProps) {
+  const [source, choose] = useState(props.agent);
+  const [cliFilter, setCliFilter] = useState("");
+  if (props.agent !== "grok-acp") return <SourceReport {...props} />;
+  return (
+    <>
+      <div className="agent-heading usage-source">
+        <Segmented
+          size="sm"
+          label="Usage source"
+          value={source}
+          options={[
+            ["grok-acp", "Grok Build"],
+            ["grok", "Grok CLI"],
+          ]}
+          onChange={choose}
+        />
+      </div>
+      {source === "grok" ? <SourceReport key="cli" agent="grok" filter={cliFilter} setFilter={setCliFilter} /> : <SourceReport key="build" {...props} />}
+    </>
+  );
+}
+
+function SourceReport({ agent, filter, setFilter, weeklyAllowance }: ReportProps) {
   const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed } = useReport(agent, filter);
   const [metric, pick] = useState<Metric>("tokens");
   const [exact, toggle] = useState(false);
@@ -182,9 +206,19 @@ export function UsageReport({ agent, filter, setFilter }: { agent: string } & Fi
   const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => row.model))];
   return (
     <>
-      <AccountSummary quotas={quotas?.filter((q) => q.agent === agent)} failed={quotaFailed} charges={charges} missing={usage ? undefined : missing} />
+      <AccountSummary
+        build={agent === "grok-acp"}
+        weeklyAllowance={weeklyAllowance}
+        quotas={quotas?.filter((q) => q.agent === agent)}
+        failed={quotaFailed}
+        charges={charges}
+        missing={usage ? undefined : missing}
+      />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
+        {agent === "grok-acp" && (
+          <CardHelp>Only reported turns from managed Build sessions are counted. Earlier sessions may be missing. Grok CLI history is separate.</CardHelp>
+        )}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}

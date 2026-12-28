@@ -21,7 +21,7 @@ const profiles = new Map<string, Profile>([
   ["claude", projectSession],
   ["codex", projectSession],
   [
-    "grok",
+    "grok-acp",
     {
       ...personal,
       source: (id) => modelGroups[modelGroup(id)].label,

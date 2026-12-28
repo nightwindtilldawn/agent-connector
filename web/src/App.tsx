@@ -2,6 +2,7 @@ import { contacts, contactSignals, claimAnnouncement } from "./heldContacts.ts";
 import { useRef, useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
+  sessionReportsTokens,
   api,
   formatTokens,
   subscribe,
@@ -601,7 +602,7 @@ function Details({ s, inspector }: { s: Session; inspector: boolean }) {
         ) : (
           <small>Directory unavailable</small>
         ))}
-      {AGENTS[s.agent]?.tokens === false ? (
+      {!sessionReportsTokens(s) ? (
         <p>Token usage unavailable</p>
       ) : inspector ? (
         <Disclosure summary={usage} chevron="end">

@@ -52,7 +52,7 @@ test("limits: each agent's fullest window, in the top bar's order; balances and 
 
 test("a quota has its agent's name, except where it covers more or less than one program", () => {
   const names = ["claude", "codex", "deepseek", "grok", "grok-bot", "antigravity", "grok-acp", "zeta"].map(quotaName);
-  assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "SuperGrok", "SuperGrok · Bot", "Antigravity", "Grok Build", "zeta"]);
+  assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "Grok CLI", "SuperGrok · Bot", "Antigravity", "Grok Build", "zeta"]);
 });
 
 test("the strip lists limits in the order of the top bar's rings, whatever order they arrive in", () => {

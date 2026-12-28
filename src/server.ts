@@ -41,7 +41,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
-import { grokBotDir } from "./agents/grok-bot.ts";
+import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import type { PolicyStore } from "./messaging/policy.ts";
@@ -563,6 +563,9 @@ export function startServer({
             const releaseLists = nativeReleases.map((r) => r.view());
             // A page open during an engine upgrade still expects one object in releases.
             const releases = releaseLists[nativeReleases.findIndex((r) => r.legacy)];
+            // The single legacy catalog is Grok Build. Keep its display-only
+            // reading out of quota polling, billing, startup and the registry.
+            if (releases) releases.weeklyAllowance = grokBuildAllowance(releases);
             return json(res, 200, { launchers: views, releaseLists, releases });
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/release") {
