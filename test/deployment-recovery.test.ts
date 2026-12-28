@@ -450,6 +450,8 @@ test("an engine that a killed command had started, and that is still coming up, 
 
 for (const [kind, point, expected] of [
   ["deployment", "stop: the engine has ended", "undone"],
+  // Its ledger still has beside it what the engine left there, and reading it touches that.
+  ["deployment", "stop: done", "undone"],
   ["deployment", "code: begun", "undone"],
   ["deployment", "code: before it is recorded", "undone"],
   ["deployment", "start: begun", "undone"],

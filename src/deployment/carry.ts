@@ -78,8 +78,10 @@ const RECORDS_MS = 10_000;
 export class Refused extends Error {}
 const CHECKPOINTS = "checkpoints";
 const STAGED = "staged.json";
-/** What SQLite has beside a ledger while a program works with it. */
-const BESIDE = ["-wal", "-shm", "-journal"];
+/** Where SQLite writes beside a ledger while a program works with it. */
+const WRITES = ["-wal", "-journal"];
+/** And an index, which whoever reads the ledger makes anew: that it was touched says nothing. */
+const BESIDE = [...WRITES, "-shm"];
 const bodyOf = (plan: Plan) => plan.body as PlanBody;
 
 /** Only one command works on a data folder at a time. The lock is the file system's: it goes with the program that has it. */
@@ -556,11 +558,11 @@ class Run {
   }
   /**
    * Where a file belongs, where `data` moves the one that was there and has its own from, and where that goes when it is
-   * taken back. `beside`: what SQLite may have there with it, which belongs to that ledger and to no other.
+   * taken back. `beside`: where SQLite writes what belongs to that ledger, and to no other.
    */
   private places = (name: string) => {
     const [to, was, out] = [join(this.c.dataDir, name), join(this.work, "aside", name), join(this.work, "out", name)];
-    return { to, was, out, next: this.next(name), beside: name === LEDGER ? BESIDE.map((end) => to + end) : [] };
+    return { to, was, out, next: this.next(name), beside: name === LEDGER ? WRITES.map((end) => to + end) : [] };
   };
   /**
    * What became of each file that a restoration replaces. `moved`: the one that was there is in this run's folder. `ours`:
