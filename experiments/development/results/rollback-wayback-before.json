@@ -902,7 +902,7 @@
         "kind": "restoration",
         "point": "data: the ledger is replaced",
         "what": "the setting to go back to",
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-4UT1TJ\\checkpoints\\cp-180a6fab-c13\\files\\session-limits.json isn't what was put aside there, or wasn't copied whole. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-4UT1TJ\\checkpoints\\cp-180a6fab-c13\\files\\session-limits.json isn't what was put aside there, or wasn't copied whole. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "arrived": false,
         "whole": true,
         "said": false,

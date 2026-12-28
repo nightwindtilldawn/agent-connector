@@ -12,12 +12,12 @@
       "held": true,
       "measured": {
         "Permissions of agents": [
-          11,
+          12,
           0,
           0
         ],
         "Messages between agents": [
-          297,
+          293,
           0,
           0
         ],
@@ -31,6 +31,11 @@
           0,
           0
         ],
+        "Settings and other records": [
+          8,
+          7,
+          6
+        ],
         "Development coordination": [
           0,
           0,
@@ -42,13 +47,13 @@
           0
         ],
         "Sessions and usage": [
-          5884,
-          5789,
-          5884
+          5887,
+          5763,
+          5887
         ],
         "Workstreams": [
-          52,
-          25,
+          48,
+          26,
           29
         ],
         "Shared Memory": [
@@ -56,28 +61,23 @@
           0,
           0
         ],
-        "Settings and other records": [
-          5,
-          7,
-          7
-        ],
         "Approvals of operations": [
           0,
           0,
           0
         ],
         "Turns and what they changed": [
-          66,
-          137,
+          71,
+          138,
           147
         ],
         "Team runs": [
-          100,
+          98,
           0,
           0
         ],
         "Tasks, claims and reviews": [
-          31,
+          30,
           0,
           0
         ]
@@ -92,25 +92,25 @@
       "what": "it was tried on a ledger like the real one",
       "held": true,
       "measured": [
-        120.9,
-        116
+        121,
+        120
       ]
     }
   ],
   "results": {
-    "tables": 154,
-    "tablesWithRows": 116,
-    "rows": 401555,
-    "megabytes": 120.9,
+    "tables": 161,
+    "tablesWithRows": 120,
+    "rows": 402293,
+    "megabytes": 121,
     "did": {
-      "added": 7926,
-      "changed": 7908,
-      "deleted": 8009
+      "added": 7941,
+      "changed": 7911,
+      "deleted": 8021
     },
     "said": [
       {
         "what": "Messages between agents",
-        "added": 297,
+        "added": 293,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -118,15 +118,15 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 66,
-        "changed": 137,
+        "added": 71,
+        "changed": 138,
         "removed": 147,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 100,
+        "added": 98,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -134,8 +134,8 @@
       },
       {
         "what": "Workstreams",
-        "added": 52,
-        "changed": 25,
+        "added": 48,
+        "changed": 26,
         "removed": 29,
         "again": false,
         "ongoing": false
@@ -150,7 +150,7 @@
       },
       {
         "what": "Tasks, claims and reviews",
-        "added": 31,
+        "added": 30,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -158,15 +158,15 @@
       },
       {
         "what": "Settings and other records",
-        "added": 5,
+        "added": 8,
         "changed": 7,
-        "removed": 7,
+        "removed": 6,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Permissions of agents",
-        "added": 11,
+        "added": 12,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -174,16 +174,16 @@
       },
       {
         "what": "Sessions and usage",
-        "added": 5884,
-        "changed": 5789,
-        "removed": 5884,
+        "added": 5887,
+        "changed": 5763,
+        "removed": 5887,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2944,
-    "checkpointMs": 395,
-    "previewMs": 2094,
-    "longestPauseMs": 15.9
+    "carriedOver": 2932,
+    "checkpointMs": 795,
+    "previewMs": 1398,
+    "longestPauseMs": 16.1
   }
 }

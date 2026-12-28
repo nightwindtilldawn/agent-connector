@@ -19,9 +19,9 @@
       "what": "the schema went up and came back",
       "held": true,
       "measured": [
-        50,
+        51,
         52,
-        50
+        51
       ]
     },
     {
@@ -43,34 +43,34 @@
     }
   ],
   "results": {
-    "from": "97a314a3",
-    "to": "9e6976cc",
+    "from": "40485f15",
+    "to": "5b977e63",
     "schemas": [
-      50,
+      51,
       52,
-      50,
+      51,
       52
     ],
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 3066,
-      "downMs": 6335,
+      "planMs": 2392,
+      "downMs": 4469,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 48560."
+          "detail": "Process 30900."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-46512\\app."
+          "detail": "From ~\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-19032\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "9e6976cc."
+          "detail": "5b977e63."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -80,7 +80,7 @@
         {
           "name": "The ledger is whole",
           "ok": true,
-          "detail": "154 tables."
+          "detail": "161 tables."
         },
         {
           "name": "No table was emptied unexpectedly",
@@ -98,33 +98,33 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 2596,
-      "downMs": 5437,
+      "planMs": 1911,
+      "downMs": 3993,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 35516."
+          "detail": "Process 32000."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-46512\\app."
+          "detail": "From ~\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-19032\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "97a314a3."
+          "detail": "40485f15."
         },
         {
           "name": "The ledger has the schema that was planned",
           "ok": true,
-          "detail": "Schema 50."
+          "detail": "Schema 51."
         },
         {
           "name": "The ledger is whole",
           "ok": true,
-          "detail": "142 tables."
+          "detail": "149 tables."
         },
         {
           "name": "No table was emptied unexpectedly",

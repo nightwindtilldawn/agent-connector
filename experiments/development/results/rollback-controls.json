@@ -14,8 +14,8 @@
     }
   ],
   "results": {
-    "cases": 31,
-    "planted": 27,
+    "cases": 35,
+    "planted": 31,
     "missed": 0,
     "each": [
       {
@@ -68,6 +68,15 @@
         "state": "failed",
         "wrong": [
           "way back"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "planted": "the ledger has a second name",
+        "state": "done",
+        "wrong": [
+          "one name"
         ]
       },
       {
@@ -138,6 +147,15 @@
         "state": "undone",
         "wrong": [
           "files"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "planted": "the ledger has a second name",
+        "state": "undone",
+        "wrong": [
+          "one name"
         ]
       },
       {
@@ -221,6 +239,15 @@
       },
       {
         "kind": "restoration",
+        "goes": "forward",
+        "planted": "the ledger has a second name",
+        "state": "done",
+        "wrong": [
+          "one name"
+        ]
+      },
+      {
+        "kind": "restoration",
         "goes": "back",
         "planted": "nothing",
         "state": "undone",
@@ -287,6 +314,15 @@
         "state": "undone",
         "wrong": [
           "files"
+        ]
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "planted": "the ledger has a second name",
+        "state": "undone",
+        "wrong": [
+          "one name"
         ]
       }
     ]

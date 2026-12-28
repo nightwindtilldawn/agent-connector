@@ -4,7 +4,7 @@
 import { execFile, spawn } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { availableParallelism, cpus, release } from "node:os";
+import { availableParallelism, cpus, homedir, release } from "node:os";
 import { dirname, join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { ending } from "../../test/development-repo.ts";
@@ -218,7 +218,10 @@ export function report(name: string, results: Record<string, unknown>, verdicts:
   const machine = { node: process.version, windows: release(), processor: cpus()[0]?.model.trim(), threads: availableParallelism() };
   const file = join(import.meta.dirname, "results", `${name}.json`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ experiment: name, machine, verdicts, results }, null, 2)}\n`);
+  // What a command said can name this computer's folders. Whose they are is nobody's business.
+  const parts = homedir().split(/[\\/]+/);
+  const home = new RegExp(parts.map((p) => p.replace(/[^\w]/g, "\\$&")).join("[\\\\/]+"), "gi");
+  writeFileSync(file, `${JSON.stringify({ experiment: name, machine, verdicts, results }, null, 2).replace(home, "~")}\n`);
   for (const v of verdicts) console.log(`${v.held ? "held  " : "FAILED"} ${v.what}: ${JSON.stringify(v.measured)}`);
   if (verdicts.some((v) => !v.held)) process.exitCode = 1;
 }

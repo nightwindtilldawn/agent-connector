@@ -11,9 +11,9 @@
       "what": "each of them is undone in the end",
       "held": false,
       "measured": [
-        "start: begun, back: a setting is put back, one with the approved one's bytes: stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-w0FNx, undefined",
-        "start: begun, back: the ledger is moved, one with the approved one's bytes: stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-5fwm9, undefined",
-        "start: begun, back: the ledger is put back, one with the approved one's bytes: stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-VXEEc, undefined"
+        "start: begun, back: a setting is put back, one with the approved one's bytes: stopped: ~\\AppData\\Local\\Temp\\ac-app-data-w0FNx, undefined",
+        "start: begun, back: the ledger is moved, one with the approved one's bytes: stopped: ~\\AppData\\Local\\Temp\\ac-app-data-5fwm9, undefined",
+        "start: begun, back: the ledger is put back, one with the approved one's bytes: stopped: ~\\AppData\\Local\\Temp\\ac-app-data-VXEEc, undefined"
       ]
     },
     {
@@ -1171,7 +1171,7 @@
         "first": "start: begun",
         "then": "back: a setting is put back",
         "cut": 1,
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-w0FNxX\\checkpoints\\dp-2a37b6a9-c55.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-w0FNxX\\checkpoints\\dp-2a37b6a9-c55.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "went": {
           "tried": "c790e6144021",
           "placed": "c790e6144021",
@@ -1248,7 +1248,7 @@
         "first": "start: begun",
         "then": "back: the ledger is moved",
         "cut": 1,
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-5fwm9Z\\checkpoints\\dp-13b6a857-994.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-5fwm9Z\\checkpoints\\dp-13b6a857-994.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "went": {
           "tried": "c790e6144021",
           "placed": "c790e6144021",
@@ -1325,7 +1325,7 @@
         "first": "start: begun",
         "then": "back: the ledger is put back",
         "cut": 1,
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-VXEEcG\\checkpoints\\dp-f874f57b-0a2.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-VXEEcG\\checkpoints\\dp-f874f57b-0a2.work\\aside\\session-limits.json isn't what was put aside there. Somebody else changed it. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "went": {
           "tried": "c790e6144021",
           "placed": "c790e6144021",
