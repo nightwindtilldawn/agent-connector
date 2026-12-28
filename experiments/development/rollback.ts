@@ -1,7 +1,7 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | random | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | random | offsets | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
@@ -11,7 +11,8 @@
 // and those the command prepares, and looks whether what the command itself put aside can be gone back to afterwards
 // (results/rollback-inside-before.json: the code of 0b0401a4, rollback-wayback-before.json: that of 942eb72d). `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
-// results/rollback-random-before.json, and answered() in host.ts.
+// results/rollback-random-before.json, and answered() in host.ts. `offsets` does the same at fixed times after two of the
+// points, where such faults were found or can be expected.
 // `plain` does the same work as it was done by hand before: the baseline. `loss` compares the preview with a count of
 // its own, on the real ledger's tables at their real size. `real` moves this very repository, installed in a disposable
 // folder, from main to this branch and back, with its real engine. Each installation, ledger and engine is the
@@ -379,6 +380,17 @@ async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
   return out;
 }
 
+/** How much the ledger holds where a command is killed at a time and not at a point: about 45 MB. */
+const ROWS = 40_000;
+async function atTimes(jobs: readonly unknown[]) {
+  const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
+  const files = Object.fromEntries(["not moved", "partly", "moved"].map((f) => [f, all.filter((o) => o.files === f).length]));
+  return {
+    results: { tried: jobs.length, ...summary(all), files, each: all },
+    verdicts: [...whole(all), { what: "most of them were cut short", held: all.length > jobs.length * 0.6, measured: all.length }],
+  };
+}
+
 const whole = (all: readonly Outcome[]): Verdict[] => [
   {
     what: "whatever was left, no version was ever started on parts that don't belong together",
@@ -502,22 +514,19 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
   },
   random: async () => {
     const c = chance(41);
-    const rows = 40_000; // about 45 MB
-    const lasts = await pool<{ ms: number }>(KINDS.slice(0, 3).map((kind) => ({ do: "points", kind, rows })), 3);
-    const jobs: Array<{ do: "cut"; kind: Kind; cut: string | number; then: null; rows: number }> = Array.from({ length: 30 }, (_, i) => {
-      const kind = i % 3;
-      return { do: "cut", kind: KINDS[kind]!, cut: round(c.next() * lasts[kind]!.ms, 0), then: null, rows };
-    });
+    const lasts = await pool<{ ms: number }>(KINDS.slice(0, 3).map((kind) => ({ do: "points", kind, rows: ROWS })), 3);
+    const jobs = Array.from({ length: 30 }, (_, i) => ({ do: "cut", kind: KINDS[i % 3]!, cut: round(c.next() * lasts[i % 3]!.ms, 0), then: null, rows: ROWS }));
+    const { results, verdicts } = await atTimes(jobs);
+    return { results: { lastsMs: lasts.map((l) => round(l.ms, 0)), ...results }, verdicts };
+  },
+  offsets: async () => {
+    const jobs: Array<{ do: "cut"; kind: Kind; cut: string; then: null; rows: number }> = [];
+    const rows = ROWS;
     // Where the first run of this found a fault: the engine it started is still opening the ledger.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `start: the gate is open +${40 + 45 * i}`, then: null, rows });
     // And after the step that moves the files has begun, which takes about as long as this. How far they were is recorded.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `code: begun +${5 + 12 * i}`, then: null, rows });
-    const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
-    const files = Object.fromEntries(["not moved", "partly", "moved"].map((f) => [f, all.filter((o) => o.files === f).length]));
-    return {
-      results: { lastsMs: lasts.map((l) => round(l.ms, 0)), tried: jobs.length, ...summary(all), files, each: all },
-      verdicts: [...whole(all), { what: "enough of them were cut short", held: all.length >= 30, measured: all.length }],
-    };
+    return atTimes(jobs);
   },
   /** By hand, as deployments were done here: copy ledger.db, switch, start. Going back: copy it back, switch, start. */
   plain: async () => {

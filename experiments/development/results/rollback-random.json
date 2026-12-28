@@ -28,207 +28,339 @@
       "measured": []
     },
     {
-      "what": "enough of them were cut short",
+      "what": "most of them were cut short",
       "held": true,
-      "measured": 54
+      "measured": 30
     }
   ],
   "results": {
     "lastsMs": [
-      13292,
-      13353,
-      21269
+      11833,
+      13143,
+      17928
     ],
-    "tried": 54,
-    "cut": 54,
-    "putBack": 42,
-    "finished": 12,
+    "tried": 30,
+    "cut": 30,
+    "putBack": 30,
+    "finished": 0,
     "mixed": 0,
     "inBetween": {
-      "refusedByTheGate": 42,
-      "ranAlready": 8,
-      "startedOnAWholeOne": 4
+      "refusedByTheGate": 30,
+      "ranAlready": 0,
+      "startedOnAWholeOne": 0
     },
     "recoveryMs": {
-      "n": 54,
-      "median": 556,
-      "p95": 1464,
-      "max": 1838
+      "n": 30,
+      "median": 1063,
+      "p95": 1545,
+      "max": 1697
     },
     "files": {
-      "not moved": 9,
+      "not moved": 0,
       "partly": 0,
-      "moved": 3
+      "moved": 0
     },
     "each": [
       {
         "kind": "deployment",
-        "cut": 11312,
+        "cut": 10070,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 405
+        "recoveryMs": 1047
       },
       {
         "kind": "deployment with packages",
-        "cut": 6795,
+        "cut": 6688,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 415
+        "recoveryMs": 1003
       },
       {
         "kind": "restoration",
-        "cut": 13493,
+        "cut": 11374,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 470
+        "recoveryMs": 1014
       },
       {
         "kind": "deployment",
-        "cut": 7194,
+        "cut": 6404,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 375
+        "recoveryMs": 942
       },
       {
         "kind": "deployment with packages",
-        "cut": 11376,
+        "cut": 11198,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 381
+        "recoveryMs": 1545
       },
       {
         "kind": "restoration",
-        "cut": 10462,
+        "cut": 8819,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 486
+        "recoveryMs": 1263
       },
       {
         "kind": "deployment",
-        "cut": 12152,
+        "cut": 10817,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 437
+        "recoveryMs": 1063
       },
       {
         "kind": "deployment with packages",
-        "cut": 5918,
+        "cut": 5825,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 436
+        "recoveryMs": 967
       },
       {
         "kind": "restoration",
-        "cut": 1225,
+        "cut": 1032,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 500
+        "recoveryMs": 682
       },
       {
         "kind": "deployment",
-        "cut": 9431,
+        "cut": 8395,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 386
+        "recoveryMs": 1104
       },
       {
         "kind": "deployment with packages",
-        "cut": 11105,
+        "cut": 10930,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 443
+        "recoveryMs": 1407
       },
       {
         "kind": "restoration",
-        "cut": 7036,
+        "cut": 5931,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 556
+        "recoveryMs": 1539
       },
       {
         "kind": "deployment",
-        "cut": 4540,
+        "cut": 4041,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 495
+        "recoveryMs": 1082
       },
       {
         "kind": "deployment with packages",
-        "cut": 12775,
+        "cut": 12574,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 399
+        "recoveryMs": 1488
       },
       {
         "kind": "restoration",
-        "cut": 8642,
+        "cut": 7285,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 459
+        "recoveryMs": 1174
       },
       {
         "kind": "deployment",
-        "cut": 2827,
+        "cut": 2516,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 353
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": 3455,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1112
+      },
+      {
+        "kind": "restoration",
+        "cut": 12789,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1174
+      },
+      {
+        "kind": "deployment",
+        "cut": 9580,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1006
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": 4073,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1118
+      },
+      {
+        "kind": "restoration",
+        "cut": 4768,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 371
+      },
+      {
+        "kind": "deployment",
+        "cut": 6396,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1446
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": 2844,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 773
+      },
+      {
+        "kind": "restoration",
+        "cut": 6824,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1073
+      },
+      {
+        "kind": "deployment",
+        "cut": 1784,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 391
+      },
+      {
+        "kind": "deployment with packages",
+        "cut": 6287,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 1697
+      },
+      {
+        "kind": "restoration",
+        "cut": 5440,
+        "then": null,
+        "opened": "closed",
+        "files": null,
+        "state": "undone",
+        "end": "before",
+        "runs": true,
+        "recoveryMs": 891
+      },
+      {
+        "kind": "deployment",
+        "cut": 444,
         "then": null,
         "opened": "closed",
         "files": null,
@@ -239,421 +371,25 @@
       },
       {
         "kind": "deployment with packages",
-        "cut": 3511,
+        "cut": 11183,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
         "runs": true,
-        "recoveryMs": 376
+        "recoveryMs": 890
       },
       {
         "kind": "restoration",
-        "cut": 15172,
+        "cut": 3218,
         "then": null,
         "opened": "closed",
         "files": null,
         "state": "undone",
         "end": "before",
-        "runs": true,
-        "recoveryMs": 556
-      },
-      {
-        "kind": "deployment",
-        "cut": 10762,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 369
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": 4138,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 411
-      },
-      {
-        "kind": "restoration",
-        "cut": 5656,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 389
-      },
-      {
-        "kind": "deployment",
-        "cut": 7185,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 433
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": 2889,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 436
-      },
-      {
-        "kind": "restoration",
-        "cut": 8096,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 394
-      },
-      {
-        "kind": "deployment",
-        "cut": 2004,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 434
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": 6387,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 870
-      },
-      {
-        "kind": "restoration",
-        "cut": 6454,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 477
-      },
-      {
-        "kind": "deployment",
-        "cut": 499,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 392
-      },
-      {
-        "kind": "deployment with packages",
-        "cut": 11362,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 392
-      },
-      {
-        "kind": "restoration",
-        "cut": 3818,
-        "then": null,
-        "opened": "closed",
-        "files": null,
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1838
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +40",
-        "then": null,
-        "opened": "whole",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 941
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +85",
-        "then": null,
-        "opened": "whole",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1171
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +130",
-        "then": null,
-        "opened": "whole",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1460
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +175",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 814
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +220",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 868
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +265",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1315
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +310",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1613
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +355",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1410
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +400",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
         "runs": true,
         "recoveryMs": 918
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +445",
-        "then": null,
-        "opened": "whole",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1464
-      },
-      {
-        "kind": "deployment",
-        "cut": "start: the gate is open +490",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 1018
-      },
-      {
-        "kind": "restoration",
-        "cut": "start: the gate is open +535",
-        "then": null,
-        "opened": "running",
-        "files": null,
-        "state": "done",
-        "end": "after",
-        "runs": true,
-        "recoveryMs": 858
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +5",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1038
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +17",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 835
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +29",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1029
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +41",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 894
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +53",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 792
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +65",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 927
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +77",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 840
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +89",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 763
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +101",
-        "then": null,
-        "opened": "closed",
-        "files": "not moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 837
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +113",
-        "then": null,
-        "opened": "closed",
-        "files": "moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 718
-      },
-      {
-        "kind": "deployment",
-        "cut": "code: begun +125",
-        "then": null,
-        "opened": "closed",
-        "files": "moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 1283
-      },
-      {
-        "kind": "restoration",
-        "cut": "code: begun +137",
-        "then": null,
-        "opened": "closed",
-        "files": "moved",
-        "state": "undone",
-        "end": "before",
-        "runs": true,
-        "recoveryMs": 716
       }
     ]
   }
