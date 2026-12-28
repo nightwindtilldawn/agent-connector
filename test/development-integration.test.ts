@@ -433,10 +433,13 @@ test("nothing is approved while nobody can say where the branches are, and the p
     return w.source.look(...of);
   });
   await refused(/another target was chosen/i);
+  // Both have the same time here, so the new one is known by its id.
+  const old = new Set(w.integrations.list(w.repo.path).map((v) => v.id));
   await w.integrations.decide(id, true, w.commit);
   await w.integrations.settled(w.repo.path);
-  const [last] = w.integrations.list(w.repo.path);
-  assert.deepEqual([w.state(), last!.state, last!.target.ref, outcomes(last!)], ["approved", "passed", "release", ["one merged", "two resolved"]]);
+  const made = w.integrations.list(w.repo.path).filter((v) => !old.has(v.id));
+  assert.deepEqual([w.state(), made.length], ["approved", 1]);
+  assert.deepEqual([made[0]!.state, made[0]!.target.ref, outcomes(made[0]!)], ["passed", "release", ["one merged", "two resolved"]]);
 });
 
 for (const [what, moved, state] of [
