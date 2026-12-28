@@ -175,7 +175,14 @@ export interface AllowedFor {
   leader: string;
 }
 export const allowedForStands = (allowed: AllowedFor | undefined, goal: string, leader: string) =>
-  !!allowed && allowed.goal === goal && allowed.leader === leader;
+  !!allowed && goal.trim() !== "" && allowed.goal === goal && allowed.leader === leader;
+
+/**
+ * What is allowed once the owner has ticked it or edited the goal it was ticked for: it goes along with their own
+ * edit, and ends when the goal is emptied. With no goal there is nothing it could be for, so whatever is written
+ * next, now or after the form was put away, is another goal and starts with nothing allowed.
+ */
+export const allowedForGoal = (goal: string, leader: string): AllowedFor | undefined => (goal.trim() ? { goal, leader } : undefined);
 
 /** The same policy for a run that doesn't exist yet: what a start carries with its goal, as one decision. */
 export function firstPolicy(body: Record<string, unknown>): Record<string, unknown> {

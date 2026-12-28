@@ -481,7 +481,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       {
         headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
         projectOf: (cwd) => sessionProject(projects, cwd),
-        workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
+        // Every session's place, not the page of them the owner's view lists: an old run keeps its workstream.
+        workstreams: (at) => organizer.placed(at, visible),
       },
       project,
       // One stretch of time is read whole, every session written to in it: a count is never of a page.
@@ -508,17 +509,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
           return { ...runs, runs: runs.runs.filter((r) => reader.visible?.(r.session) ?? true) };
         },
         dependencies: (task) => workingState.task(task)?.dependencies ?? [],
-        // The newest confirmed proposal of the task on a claim in this project, by the ledger's order of events.
-        doneBy: (task, at) =>
-          (
-            db
-              .prepare(
-                `SELECT c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim
-                  WHERE p.task = ? AND p.state = 'confirmed' AND c.project = ?
-                  ORDER BY (SELECT min(e.seq) FROM work_events e WHERE e.proposal = p.id) DESC LIMIT 1`,
-              )
-              .get(task, at) as { session: string } | undefined
-          )?.session ?? null,
+        // By the checks a run's leader is shown a completion by: the confirmation still stands, and was made in this run.
+        doneBy: (task, run) => workClaims.doneBy(run, task),
         clock: () => Date.now(),
       },
       project,

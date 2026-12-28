@@ -285,9 +285,11 @@ export class TeamAutonomy {
     const parsed = ownerCommand.safeParse(input);
     if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time and the sessions it names.");
     const command = parsed.data;
-    const now = this.clock();
     askFirst(this.db);
     writeTransaction(this.db, () => {
+      // Read here, with the write lock held and nothing more to wait for: what was asked first takes time, and a
+      // policy that ran out in it no longer stands when this decides whether the one the form showed still does.
+      const now = this.clock();
       const run = this.deps.runs.run(command.run);
       if (!run) return refuse("unknown", "There's no such run.");
       const current = this.newest(run.id);
@@ -321,9 +323,9 @@ export class TeamAutonomy {
   start<R extends { id: string }>(begin: () => R, policy: unknown): R {
     const parsed = first.safeParse(policy);
     if (!parsed.success) return refuse("invalid", "Check the policy's limits: its time and the sessions it names.");
-    const now = this.clock();
     askFirst(this.db);
     const run = writeTransaction(this.db, () => {
+      const now = this.clock();
       const started = begin();
       this.write(started, 1, parsed.data, now, now + parsed.data.minutes * 60_000);
       return started;

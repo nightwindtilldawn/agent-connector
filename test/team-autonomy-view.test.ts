@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { AUTONOMY_ACTS, type AutonomyAct, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES } from "../src/api-types.ts";
 import { AUTONOMY_LIMITS, autonomyFor } from "../src/team-autonomy.ts";
 import {
+  allowedForGoal,
   allowedForStands,
   AUTONOMY_FORM,
   autonomyActs,
@@ -254,6 +255,29 @@ test("what the start form allows is for one goal and one leader", () => {
   // The start form reads it that way, carries the owner's own edit of the goal along, and says when it no longer holds.
   const page = readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8");
   assert.match(page, /const unattended = allowedForStands\(allowedFor, goal, pick\.value\);/);
-  assert.match(page, /if \(unattended\) setAllowedFor\(\{ goal: e\.target\.value, leader: pick\.value \}\);/);
-  assert.match(page, /\{allowedFor && !unattended && \(/);
+  assert.match(page, /if \(unattended\) setAllowedFor\(allowedForGoal\(e\.target\.value, pick\.value\)\);/);
+  assert.match(page, /\{allowedFor && !unattended && !!goal\.trim\(\) && \(/);
+
+  // An emptied goal ends it. The owner allowed it for one goal, cleared the field, put the form away, came back
+  // and wrote another goal for the same leader: nothing is carried into that one, keystroke by keystroke or at all.
+  let kept: ReturnType<typeof allowedForGoal> = allowedForGoal("Make search faster.", "claude:lead");
+  let goal = "Make search faster.";
+  const type = (next: string) => {
+    // As the form's own goal field does it.
+    if (allowedForStands(kept, goal, "claude:lead")) kept = allowedForGoal(next, "claude:lead");
+    goal = next;
+  };
+  type("Make search faster");
+  assert.equal(allowedForStands(kept, goal, "claude:lead"), true, "the owner's own edit keeps it");
+  type("");
+  assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
+  for (const next of ["D", "De", "Delete the old index."]) type(next);
+  assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
+  // Nor can it be ticked for no goal and then filled in: the box is off until there is a goal.
+  assert.equal(allowedForGoal("  ", "claude:lead"), undefined);
+  assert.equal(allowedForStands({ goal: "", leader: "claude:lead" }, "", "claude:lead"), false);
+  assert.match(
+    page,
+    /disabled=\{busy \|\| !goal\.trim\(\)\}\s+onChange=\{\(e\) => setAllowedFor\(e\.target\.checked \? allowedForGoal\(goal, pick\.value\) : undefined\)\}/,
+  );
 });

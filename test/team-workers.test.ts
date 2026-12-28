@@ -368,7 +368,12 @@ test("a created worker whose adapter can't be asked, or that somebody used first
   s.status.adapter.ready = async () => true;
   s.status.adapter.untouched = () => false;
   assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  // Nor is it in the list the leader chooses from, with its start still said to wait: what is listed is what an
+  // assignment would take.
+  const used = (await s.act({ action: "list" })) as unknown as { workers: string[]; creations: Array<{ state: string; worker?: string }> };
+  assert.deepEqual([used.workers, used.creations.map((c) => [c.state, c.worker])], [["sample:existing"], [["waiting", undefined]]]);
   s.status.adapter.untouched = () => true;
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", worker]);
   assert.equal((await s.act({ action: "assign", grant, worker })).state, "assigned");
 });
 

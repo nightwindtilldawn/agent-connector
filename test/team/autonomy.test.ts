@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
 import type { AutonomyAct } from "../../src/team-autonomy.ts";
+import { askBefore } from "../../src/transaction.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
 import { type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
@@ -32,12 +33,18 @@ async function begin(h: Harness, team: Team, autonomy: Record<string, unknown>, 
   return run;
 }
 
-/** The owner approves the plan that waits, and the agents do what they can at once: no time passes by itself. */
-async function approveNow(h: Harness, run: { id: string }) {
+/**
+ * The owner approves the plan that waits, and the agents do what they can at once: no time passes by itself. Answers
+ * how many requests the page had made when the approval returned, before the engine did anything about it: every one
+ * after that is one the engine waited for.
+ */
+async function approveNow(h: Harness, run: { id: string }): Promise<number> {
   const { card } = await h.owner.plans(run.id);
   assert.ok(card, "the leader's plan waits for the owner");
   await h.owner.approvePlan(card.plan);
+  const asked = h.pageRequests.length;
   await h.settle({ idleAdvances: 0 });
+  return asked;
 }
 
 /** One more session, opened before any run. With a role, the owner designates it as part of the setup. */
@@ -352,9 +359,9 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
     const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
     await h.settle();
     h.agents.close(team.leader);
-    await approveNow(h, run);
-    // From the approval on no page is connected: the hand-over and the rest of the run are the engine's own doing.
-    const asked = h.pageRequests.length;
+    // From the approval on no page is connected: the hand-over and the rest of the run are the engine's own doing,
+    // its first pass after the approval included.
+    const asked = await approveNow(h, run);
     await wait(h, 30);
     assert.deepEqual(
       [h.pageRequests.slice(asked), h.parts.teamRuns.run(run.id)?.state],
@@ -621,6 +628,20 @@ test("Team autonomy: a form opened before a withdrawal, or before the time ran o
     const expired = await h.workbench("POST", path, second);
     assert.deepEqual([expired.status, expired.body.code], [409, "stale"]);
     assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 45);
+
+    // And when the time runs out inside the write itself. The owner allows it anew for five minutes and sends a
+    // change two seconds before the end. What the engine takes in before the write takes three: by the time it
+    // decides, the policy the form showed has ended, and that is what it goes by.
+    const third = await h.owner.setAutonomy(run.id, 2, { minutes: 5, actsMax: 46 });
+    assert.deepEqual([third.stands, third.policy.revision], [true, 3]);
+    h.advance(5 * 60_000 - 2_000);
+    // In place of what the engine asks first on this ledger, for this one write: only the time it takes.
+    askBefore(h.parts.db, () => h.advance(3_000));
+    const during = await h.workbench("POST", path, { action: "set", run: run.id, revision: 3, standing: true, minutes: 60, actsMax: 50 });
+    askBefore(h.parts.db, () => {});
+    assert.deepEqual([during.status, during.body.code], [409, "stale"]);
+    const left = await h.owner.autonomy(run.id);
+    assert.deepEqual([left.stands, left.policy?.revision, left.policy?.actsMax], [false, 3, 46], "a policy that ended during the write was put back");
   }));
 
 test("Team autonomy: changing what is allowed keeps its end, and only hours the owner asks for set a new one", () =>

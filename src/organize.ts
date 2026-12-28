@@ -299,6 +299,25 @@ export class Organizer {
     });
   }
 
+  /**
+   * The workstream each session of a project is shown in, by session key, null where it is in none: every session the
+   * project has, where `view` gives the owner's page only as many as a page lists. For a count that must not depend
+   * on how many newer sessions there are (headless runs, src/headless-runs.ts). A plain read.
+   */
+  placed(project: string, visible: (session: string) => boolean = () => true): Map<string, string | null> {
+    return this.reading(() => {
+      const scene = this.scene(project);
+      return new Map(
+        [...scene.sessions.values()]
+          .filter((s) => visible(s.key))
+          .map((s) => {
+            const at = this.shown(scene, s).stream;
+            return [s.key, at && scene.streams.has(at) ? at : null];
+          }),
+      );
+    });
+  }
+
   /** Every automatic place that stands, of all projects, and how many suggestions wait in each. */
   places(visible: (session: string) => boolean = () => true): AutomaticPlaces {
     return this.reading(() => {

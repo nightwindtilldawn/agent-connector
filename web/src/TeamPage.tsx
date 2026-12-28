@@ -160,7 +160,16 @@ import { type MessageActions, OwnerMessage } from "./TeamOwnerMessage.tsx";
 import { LIMIT_MAX } from "./turn-limit.ts";
 import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
 import type { ReviewerRule } from "../../src/api-types.ts";
-import { type AllowedFor, allowedForStands, AUTONOMY_FORM, firstPolicy, NOTHING_ALLOWED, REVIEWER_RULE, writeOf } from "./team-autonomy-view.ts";
+import {
+  type AllowedFor,
+  allowedForGoal,
+  allowedForStands,
+  AUTONOMY_FORM,
+  firstPolicy,
+  NOTHING_ALLOWED,
+  REVIEWER_RULE,
+  writeOf,
+} from "./team-autonomy-view.ts";
 import { TeamAutonomy } from "./TeamAutonomy.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
@@ -3003,8 +3012,9 @@ export function StartRun({
         // A message can be longer than a goal: none of it is cut without the owner.
         error={over > 0 ? `This is ${over} characters over what a goal can have. Shorten it to start the run.` : undefined}
         onChange={(e) => {
-          // The owner's own edit of the goal keeps what they allowed for it. A goal put in its place doesn't.
-          if (unattended) setAllowedFor({ goal: e.target.value, leader: pick.value });
+          // The owner's own edit of the goal keeps what they allowed for it. A goal put in its place doesn't, and
+          // neither does what is written after the goal was emptied.
+          if (unattended) setAllowedFor(allowedForGoal(e.target.value, pick.value));
           setGoal(e.target.value);
         }}
       />
@@ -3070,10 +3080,11 @@ export function StartRun({
           label="Let this run go on without asking"
           help="For a set time, within what you choose here, for this goal and this leader. You can change or withdraw it while the run goes on, in the desktop app. The turn limit below is the most the whole run may use, and it never allows spending."
           checked={unattended}
-          disabled={busy}
-          onChange={(e) => setAllowedFor(e.target.checked ? { goal, leader: pick.value } : undefined)}
+          disabled={busy || !goal.trim()}
+          onChange={(e) => setAllowedFor(e.target.checked ? allowedForGoal(goal, pick.value) : undefined)}
         />
-        {allowedFor && !unattended && (
+        {!goal.trim() && <FieldMessage tone="info">Write the goal first. This is allowed for one goal.</FieldMessage>}
+        {allowedFor && !unattended && !!goal.trim() && (
           <FieldMessage tone="warning">You allowed this for another goal or leader. Tick it again to allow it for this one.</FieldMessage>
         )}
         {unattended && (

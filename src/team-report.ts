@@ -29,10 +29,11 @@ export interface ReportDeps {
   /** The tasks a task waits for, by id, as its record has them. Absent: no dependencies between runs are listed. */
   dependencies?(task: string): string[];
   /**
-   * Who did a finished task: the session whose proposal of it was confirmed, on a claim in this project. Null where
-   * no such proposal is, as for a task the owner marked done by hand. Absent: read from the task's own view.
+   * Who did a finished task of a run: the session whose proposal of it was confirmed in that run, and whose
+   * confirmation still stands. Null where there is none: a task the owner marked done by hand, one reopened after its
+   * confirmation and then completed by hand, one completed before it was the run's. Absent: read from the task's own view.
    */
-  doneBy?(task: string, project: string): string | null;
+  doneBy?(task: string, run: string): string | null;
   clock(): number;
 }
 
@@ -149,7 +150,7 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
     const held = deps.tasks(run.id);
     const tasks = held.map((t) =>
       taskOf(t, deps.project(t.task) === project, seen, (task) =>
-        deps.doneBy ? deps.doneBy(task, project) : t.proposal?.state === "confirmed" ? t.proposal.by : null,
+        deps.doneBy ? deps.doneBy(task, run.id) : t.proposal?.state === "confirmed" ? t.proposal.by : null,
       ),
     );
     const view = deps.autonomy?.(run.id);
@@ -180,7 +181,8 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
   const headless = (deps.headless?.(project, from).runs ?? []).filter((h) => !(reader.agents && h.workstream && (streams.get(h.workstream)?.hidden ?? true)));
   const counts = (kind: "review" | "run"): Record<HeadlessState, number> => {
     const out: Record<HeadlessState, number> = { active: 0, completed: 0, interrupted: 0, unknown: 0 };
-    for (const h of headless) if (h.kind === kind && (h.updatedAt ?? 0) >= from) out[h.state]++;
+    // Written to inside the stretch: one last written to after its end is no part of what happened in it.
+    for (const h of headless) if (h.kind === kind && (h.updatedAt ?? 0) >= from && (h.updatedAt ?? 0) <= to) out[h.state]++;
     return out;
   };
   const report: Omit<TeamReport, "text"> = {

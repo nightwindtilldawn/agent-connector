@@ -3618,6 +3618,17 @@ export class WorkClaims {
     return cleared;
   }
 
+  /**
+   * Who did a finished task of a run: the session whose confirmed proposal completed it in that run, by the checks
+   * the run's leader is shown a completion by (completedInRun). Null for a task that isn't done, one completed by
+   * hand, one reopened since its confirmation, and one completed in another project or before it joined the run. A
+   * plain read.
+   */
+  doneBy(run: string, task: string): string | null {
+    const record = this.state.task(task);
+    return record ? (this.completedInRun(run, record)?.session ?? null) : null;
+  }
+
   /** Each task of a run as the owner's page shows it. */
   runTasks(run: string): TeamTaskView[] {
     return this.team.tasks(run);

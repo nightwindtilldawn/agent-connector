@@ -199,6 +199,30 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     assert.match(report.text, /the engine named another worker \(The named worker's session is gone, and the task waited for it\.\)/);
     assert.match(report.text, /the engine named another reviewer \(The named reviewer's session is gone, and a proposal waited for it\.\)/);
     assert.doesNotMatch(report.text, /raised the turn limit/);
+
+    // Who did each task, from the engine's own records: the session whose proposal was confirmed in this run.
+    const credit = () => h.parts.report(team.project, hours).runs[0].tasks.map((t) => [t.key, t.status, t.worker]);
+    assert.deepEqual(credit(), [
+      ["a", "done", team.worker],
+      ["b", "done", team.worker],
+      ["c", "done", spare],
+    ]);
+    // The owner reopens task a and later sets it to Done by hand. The confirmation of the night no longer stands: the
+    // report names nobody for it, however many confirmed proposals its history holds.
+    const a = end.tasks[0].id;
+    const edit = (status: string) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = h.parts.workingState.task(a)!;
+      h.parts.workingState.update({ ...input, status }, revision);
+    };
+    edit("open");
+    // Open again, it names who the run names for it, as any open work does.
+    assert.deepEqual(credit()[0], ["a", "open", team.worker]);
+    edit("done");
+    assert.deepEqual(credit(), [
+      ["a", "done", null],
+      ["b", "done", team.worker],
+      ["c", "done", spare],
+    ]);
   }));
 
 test("Overnight: two workstreams run at once on their own turns, and what one may do is nothing the other may", () =>

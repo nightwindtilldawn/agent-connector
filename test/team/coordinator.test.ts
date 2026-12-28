@@ -3,6 +3,7 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { PLACED_LISTED } from "../../src/session-place.ts";
 import { REPORT_IS_DATA } from "../../src/team-coordinator.ts";
 import type { Script } from "./agents.ts";
 import { whenAsked } from "./checks.ts";
@@ -177,4 +178,36 @@ test("Team coordinator: any number of newer runs it isn't shown stands in the wa
     // The owner's own covers them all: the newest listed, the rest counted, none lost to a page.
     const owners = h.parts.report(s.project, 12);
     assert.equal(owners.runs.length + owners.moreRuns, PAGE + 2);
+  }));
+
+test("Team coordinator: a session keeps its workstream however many newer sessions the owner's page lists before it", () =>
+  rehearse(async (h) => {
+    const s = await twoStreams(h);
+    const { db, organizer } = h.parts;
+    const session = db.prepare("INSERT INTO sessions(key, agent, session_id, cwd, title, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    const place = db.prepare(
+      `INSERT INTO session_places(id, project, session, workstream, ground, author, why, evidence, state, at, placed_at)
+       VALUES (?, ?, ?, ?, 'session', '{"kind":"engine"}', 'A rehearsal placed it.', ?, 'placed', ?, ?)`,
+    );
+    const put = (n: number, stream: string, at: number) => {
+      const id = `cdcdcdcd-0000-4000-8000-${String(n).padStart(12, "0")}`;
+      const key = `${STEADY.id}:${id}`;
+      session.run(key, STEADY.id, id, h.project, `Session ${n}`, at, at);
+      place.run(`place-${n}`, s.project, key, stream, `e${n}`, at, at);
+      return key;
+    };
+    // One old session placed in Billing, then more sessions in Search than the owner's page is ever given.
+    const old = put(0, s.billing, h.now() - 3_600_000);
+    for (let n = 1; n <= PLACED_LISTED + 1; n++) put(n, s.search, h.now() + n);
+    assert.equal(
+      organizer.view(s.project).sessions.some((x) => x.session === old),
+      false,
+      "the owner's page is given a page of sessions, and the old one is past it",
+    );
+    // Where a count goes by a session's workstream, it is read for every session: the old one is still Billing's, so
+    // a headless run in it is still one of a workstream hidden from agents, and in no count of an agent's report.
+    const placed = organizer.placed(s.project);
+    assert.equal(placed.get(old), s.billing);
+    assert.equal(placed.size > PLACED_LISTED + 1, true);
+    assert.equal(organizer.placed(s.project, (key) => key !== old).has(old), false, "a reader's own sessions only");
   }));

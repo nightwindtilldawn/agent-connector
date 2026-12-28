@@ -171,13 +171,14 @@ test("finished work names the session whose proposal was confirmed, and a leader
       ["rule", "x:w3"],
     ],
   );
-  // The engine's own source is asked by task and by this project, so a claim the task had in another project is not it.
+  // The engine's own source is asked by task and by run: what was confirmed before the task was this run's, or in
+  // another project, is not this run's doing. The engine's real source is rehearsed in test/team/coordinator.test.ts.
   const asked: string[][] = [];
   const sourced = teamReport(
     ledger(),
     world([run("A")], tasks, {
-      doneBy: (id, project) => {
-        asked.push([id, project]);
+      doneBy: (id, of) => {
+        asked.push([id, of]);
         return id === "ra-hand" ? null : "x:confirmed-here";
       },
     }),
@@ -185,9 +186,9 @@ test("finished work names the session whose proposal was confirmed, and a leader
     12,
   );
   assert.deepEqual(asked, [
-    ["ra-hand", "p"],
-    ["ra-declined", "p"],
-    ["ra-rule", "p"],
+    ["ra-hand", "A"],
+    ["ra-declined", "A"],
+    ["ra-rule", "A"],
   ]);
   assert.deepEqual(
     sourced.runs[0].tasks.map((t) => t.worker),
@@ -456,6 +457,9 @@ test("an agent's report counts no headless run of a workstream hidden from agent
         // In no workstream: the project's own. In one the ledger no longer has: not known to be shown to agents.
         { kind: "run", state: "completed", updatedAt: NOW - HOUR, workstream: null },
         { kind: "run", state: "unknown", updatedAt: NOW - HOUR, workstream: "ws-gone" },
+        // Last written to after the stretch ended, and before it began: neither is part of what happened in it.
+        { kind: "review", state: "active", updatedAt: NOW + HOUR, workstream: "ws-a" },
+        { kind: "review", state: "completed", updatedAt: NOW - 7 * HOUR, workstream: "ws-a" },
       ],
     }) as never;
   const deps = world([run("A")], {}, { headless });

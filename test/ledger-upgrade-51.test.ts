@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Db, openDb } from "../src/db.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
+import { recordRelease } from "../src/native-qualification.ts";
+import { tmpdir } from "node:os";
 import { noteAccess } from "../src/session-access.ts";
 
 /** The version Team's part is. What this tree upgrades a ledger to is its newest, which later work moves on. */
@@ -120,7 +122,7 @@ test("a session the ledger had before the upgrade is never read as one that coul
   assert.equal(Number((fresh.prepare("SELECT count(*) AS n FROM session_access").get() as { n: number }).n), 0);
 });
 
-test("a ledger another line of development made at its own version 51 is refused as it stands: nothing of Team's is assumed or added", (t) => {
+test("a ledger another line of development made at its own version 51 is refused as it stands: nothing of Team's is assumed or added", async (t) => {
   // As the retained trial ledger of the billing work is, by its author's read-only look at it on 27 December 2026:
   // version 51, that work's five objects, and none of Team's tables.
   const db = openDb(":memory:", through(50));
@@ -141,6 +143,12 @@ test("a ledger another line of development made at its own version 51 is refused
   assert.equal(version(db), TEAM);
   assert.deepEqual(schema(db), before);
   assert.deepEqual(counts(db, ["billing_gateway_prompts", "sessions"]), { billing_gateway_prompts: 1, sessions: 2 });
+  // The operator's record of a reviewed release opens the ledger by itself, with no migration. It is refused there
+  // too, before the report is read and before anything is observed.
+  const observed = counts(db, ["registry_observation"]);
+  await assert.rejects(recordRelease(db, tmpdir(), {}), /another line of development and is left as it is/);
+  assert.deepEqual(counts(db, ["registry_observation"]), observed);
+  assert.deepEqual(schema(db), before);
   // A ledger below 51 is never taken for one, whatever else it holds: it upgrades.
   const below = openDb(":memory:", through(50));
   t.after(() => below.close());

@@ -342,14 +342,16 @@ export class TeamWorkers {
     }
     return writeTransaction(this.db, () => {
       this.check(caller, approved);
-      const workers = eligible.filter((s) =>
-        this.possible(
-          s,
-          a,
-          project,
-          creations.some((c) => c.session === s && this.receipt(c.id).state === "waiting"),
-        ),
-      );
+      // Decided here, after everything that was awaited. A worker this grant created is one while its start still
+      // waits and its conversation is still the blank one made for it, by the ledger and by its adapter, as `assign`
+      // asks: a terminal somebody used meanwhile is an ordinary session, and no worker of the leader's to choose.
+      const reuse = new Set(JSON.parse(grant.reuse) as string[]);
+      const workers = eligible.filter((s) => {
+        const made = creations.find((c) => c.session === s && this.receipt(c.id).state === "waiting");
+        if (!made && !reuse.has(s)) return false;
+        if (made && !this.fresh(g.id, made.id, s)) return false;
+        return this.possible(s, a, project, !!made);
+      });
       return {
         ok: true,
         grant: g.id,
@@ -552,6 +554,16 @@ export class TeamWorkers {
     return !!lease && (await lease.start.ready(session).catch(() => false));
   }
 
+  /**
+   * Whether a worker this grant created is still the blank conversation that was made for it: nothing of it in the
+   * ledger, and its own adapter says nobody used it. Read now, with nothing awaited.
+   */
+  private fresh(grant: string, creation: string, session: string): boolean {
+    const made = JSON.parse(this.receipt(creation).payload);
+    const lease = this.leases.get(grant)?.find((l) => l.id === made.provider && l.model === made.model);
+    return !!lease && this.blank(session) && lease.start.untouched(session);
+  }
+
   private async assign(caller: AgentCaller, a: WorkerAction, id: string) {
     const { grant, project, agent } = writeTransaction(this.db, () => this.ready(caller, a));
     const worker = a.worker;
@@ -561,13 +573,9 @@ export class TeamWorkers {
       .get(grant.id, worker) as { id: string; payload: string } | undefined;
     if (!creation && !(JSON.parse(grant.reuse) as string[]).includes(worker)) return deny();
     if (!(await this.settled(grant.id, creation, worker)) || !(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
-    if (creation) {
-      // A worker this run created is offered its first task only while it is still the blank conversation that was
-      // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
-      const made = JSON.parse(this.receipt(creation.id).payload);
-      const lease = this.leases.get(grant.id)?.find((l) => l.id === made.provider && l.model === made.model);
-      if (!lease || !this.blank(worker) || !lease.start.untouched(worker)) return deny("worker-not-ready");
-    }
+    // A worker this run created is offered its first task only while it is still the blank conversation that was
+    // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
+    if (creation && !this.fresh(grant.id, creation.id, worker)) return deny("worker-not-ready");
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const answer = await this.deps.claims.assignTask(
