@@ -441,19 +441,7 @@ export function App() {
       <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
-      {view === "usage" ? (
-        <UsageWorkspace
-          changes={changes}
-          limits={limits}
-          onBilling={() => openSettings("billing")}
-          onBack={() => {
-            const origin = window.history.state;
-            if (!origin?.usageBack) return openView("workspace");
-            window.history.back();
-            if (origin.fromSettings) openSettings(origin.fromSettings);
-          }}
-        />
-      ) : inWorkspace ? (
+      {inWorkspace ? (
         <Workbench
           onLanding={view === "home" ? land : undefined}
           changes={changes}
@@ -477,6 +465,18 @@ export function App() {
           team={view === "team"}
           onTeam={() => openView("team")}
           onWorkspace={() => openView("workspace")}
+        />
+      ) : view === "usage" ? (
+        <UsageWorkspace
+          changes={changes}
+          limits={limits}
+          onBilling={() => openSettings("billing")}
+          onBack={() => {
+            const origin = window.history.state;
+            if (!origin?.usageBack) return openView("workspace");
+            window.history.back();
+            if (origin.fromSettings) openSettings(origin.fromSettings);
+          }}
         />
       ) : (
         <>
