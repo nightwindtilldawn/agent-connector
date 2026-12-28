@@ -126,6 +126,61 @@ test("All is never an address. Each workstream has its own immutable run, leader
   for (const scope of streams) assert.match(modeEffects(initial.board, project, "off", open).join(" "), new RegExp("goal-" + scope));
 });
 
+test("a workstream's goal that the coordinator wrote is the coordinator's in the conversation, by the run's own record", () => {
+  const coordinator = "test:coordinator";
+  const act = {
+    seq: 1,
+    revision: 1,
+    kind: "start-run",
+    session: coordinator,
+    detail: { run: "r-b", workstream: "b" },
+    reason: "It keeps the work moving.",
+    at: 10,
+  };
+  const written = (acts: object[]) => {
+    const answers = fixture("b");
+    // The run's record says whose words its goal is. The coordinator's own record, while listed, says which session.
+    for (const run of answers.runs.runs) Object.assign(run, { goalBy: run.id === "r-b" ? "delegated" : "owner" });
+    Object.assign(answers, { coordination: { project, coordinator: null, authority: null, acts, escalations: [] } });
+    const data = composeTeam(answers, context);
+    return { goal: data.conversation.find((e) => e.kind === "owner"), items: feed(data, { ...NO_FILTER, stream: "b" }) };
+  };
+  const named = written([act]);
+  assert.deepEqual(named.goal, { kind: "owner", id: "goal", at: 10, text: "goal-b", delegated: { session: coordinator } });
+  assert.deepEqual(
+    named.items.filter((i) => i.kind === "owner" || i.kind === "note").map((i) => [i.kind, i.text, i.kind === "note" && i.goal]),
+    [["note", "goal-b", { by: coordinator }]],
+    "it is no message of the owner's",
+  );
+  // Once that record is no longer listed the goal is still the coordinator's, unnamed: never the owner's again.
+  assert.deepEqual(written([]).goal, { kind: "owner", id: "goal", at: 10, text: "goal-b", delegated: { session: null } });
+  assert.deepEqual(written([{ ...act, detail: { run: "r-a" } }]).goal, { kind: "owner", id: "goal", at: 10, text: "goal-b", delegated: { session: null } });
+  // An earlier run of the workstream keeps its author too: the coordinator's goal then, the owner's now, each as it was.
+  const earlier = fixture("b");
+  const [, now] = earlier.runs.runs;
+  earlier.runs.runs.push({ ...now, id: "r-b0", state: "ended", goal: "old-b", startedAt: 1, endedAt: 5, pausedAt: null, goalBy: "delegated" } as never);
+  Object.assign(now, { goalBy: "owner" });
+  Object.assign(earlier, {
+    coordination: { project, coordinator: null, authority: null, acts: [{ ...act, detail: { run: "r-b0" }, at: 1 }], escalations: [] },
+  });
+  assert.deepEqual(
+    composeTeam(earlier, context).conversation.filter((e) => e.kind === "owner"),
+    [
+      { kind: "owner", id: "goal:r-b0", at: 1, text: "old-b", delegated: { session: coordinator } },
+      { kind: "owner", id: "goal", at: 10, text: "goal-b" },
+    ],
+  );
+  // A run the owner started is the owner's, whatever the coordinator did elsewhere.
+  const own = composeTeam(
+    Object.assign(fixture("a"), { coordination: { project, coordinator: null, authority: null, acts: [act], escalations: [] } }),
+    context,
+  );
+  assert.deepEqual(
+    own.conversation.find((e) => e.kind === "owner"),
+    { kind: "owner", id: "goal", at: 10, text: "goal-a" },
+  );
+});
+
 test("each workstream counts every run member and only the approved revision, even from All", () => {
   const initial = fixture(null);
   const run = initial.runs.runs[0];

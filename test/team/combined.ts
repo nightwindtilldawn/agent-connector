@@ -152,12 +152,18 @@ const labelled = (label: string, inside = "") => `document.querySelector(${q(`${
 const field = (label: string, inside: string) =>
   `(() => { const l = [...document.querySelectorAll(${q(`${inside} label`)})].find((x) => x.textContent.trim() === ${q(label)}); return l && document.getElementById(l.htmlFor); })()`;
 const has = (text: string, inside: string) => `document.querySelector(${q(inside)})?.innerText.includes(${q(text)})`;
-const row = (text: string) => `[...document.querySelectorAll(".team-rail .ui-list-row-main")].find((b) => b.innerText.includes(${q(text)}))`;
+/** A row of Team's left column: the one called exactly this, else the first that says it. */
+const row = (text: string) =>
+  `(() => { const rows = [...document.querySelectorAll(".team-rail .ui-list-row-main")]; return rows.find((b) => b.querySelector(".ui-list-row-label")?.textContent.trim() === ${q(text)}) ?? rows.find((b) => b.innerText.includes(${q(text)})); })()`;
+/** The action beside a session's row that opens its own, complete conversation in the Workbench. */
+const transcript = (title: string) => `${row(title)}.closest(".ui-list-row").querySelector('[aria-label^="Open the conversation of"]')`;
 const item = (text: string) => `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((b) => b.textContent.includes(${q(text)}))`;
+/** One session among those the open "Change recipient" dialog offers. */
+const picked = (text: string) => `[...document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main")].find((b) => b.textContent.includes(${q(text)}))`;
 const leaderButton = `document.querySelector(".team-leader-menu")`;
 const composer = `document.querySelector(".team-compose textarea")`;
 const enter = `${composer}.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); void 0`;
-const sendButton = button("Message leader", ".team-compose");
+const sendButton = button("Send", ".team-compose");
 const canSend = `${sendButton}?.getAttribute("aria-disabled") !== "true" && ${sendButton}?.getAttribute("aria-busy") !== "true"`;
 const mine = (text: string) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${q(text)})`;
 const chip = (text: string) => `[...document.querySelectorAll('[aria-label="What to show"] [role=radio]')].find((b) => b.textContent === ${q(text)})`;
@@ -313,7 +319,7 @@ try {
   /** A session's row under a workstream's heading, or under none, in Team's left column. */
   const inTeam = (title: string, group: string) =>
     p.until(
-      `[...document.querySelectorAll(".team-rail-group")].some((g) => g.querySelector("h3")?.textContent === ${q(group)} && g.textContent.includes(${q(title)}))`,
+      `[...document.querySelectorAll(".team-rail-group")].some((g) => (g.querySelector("h3") ?? g.querySelector(".team-rail-stream .ui-list-row-label"))?.textContent.trim() === ${q(group)} && g.textContent.includes(${q(title)}))`,
       `${title} is under ${group} in Team`,
     );
   /** The same in the Workbench's own list, opened on the way. */
@@ -400,7 +406,7 @@ try {
     await p.type(composer, text, "thread message before a run");
     await p.run(enter);
     await p.until(line("The first leader here.", text), "the thread has its reply without a run");
-    await p.press(row("Move the help pages"), "independent session history");
+    await p.press(transcript("Move the help pages"), "independent session history");
     await p.until(
       `new URL(location.href).searchParams.get("session") === ${q(solo)} && ${has("There is a task for you now.", ".transcript")}`,
       "an independent agent's own messages",
@@ -485,10 +491,20 @@ try {
     assert.equal(await p.run(`${composer}.value`), text, "what was typed is still there");
     await p.release();
     await p.until(`${leaderButton}.textContent.includes("Plan the release")`, "the header names the new leader");
+    // The draft was begun for the leader before. It isn't moved to the new one: the owner says who it goes to.
+    await p.until(has("Confirm the recipient again.", ".team-compose"), "the draft is held for the owner to confirm its recipient");
+    assert.equal(await p.run(`${sendButton}.getAttribute("aria-disabled")`), "true", "a held draft can't be sent");
+    await p.run(enter);
+    await sleep(400);
+    assert.equal((await posts("/reply")).length, before, "Enter sends nothing while the recipient isn't confirmed");
+    await p.press(button("Change", ".team-compose"), "Change");
+    await p.until(has("Your draft is saved.", "dialog[open]"), "the recipients, with the draft kept");
+    await p.press(picked("Plan the release"), "Plan the release, as the recipient");
     await p.until(
       `${composer}.getAttribute("aria-label")?.includes("Plan the release") && ${sendButton}.getAttribute("aria-disabled") !== "true"`,
       "the composer writes to it",
     );
+    assert.equal(await p.run(`${composer}.value`), text, "the draft is as it was typed");
     await p.run(enter);
     await p.until(line("The second leader here.", text), "the new leader's answer");
     assert.deepEqual(
@@ -548,20 +564,21 @@ try {
     await p.until(line("The second leader here.", text), "the thread reopens");
     assert.equal(await p.run(`${composer}.value`), "Draft for Documentation");
     await p.type(composer, "", "clear draft");
-    // The agent row opens its actual transcript. The trailing action still filters Team activity.
-    await p.press(row("Plan the release"), "the second leader's own history");
+    // A session's row shows that session in Team. The action beside it opens its actual transcript.
+    await p.press(transcript("Plan the release"), "the second leader's own history");
     await p.until(
       `new URL(location.href).searchParams.get("session") === ${q(second)} && ${has(text, ".transcript")}`,
       "the selected agent's actual chat history",
     );
     await team();
     await p.until(line("The second leader here.", text), "the workstream survives navigation");
-    const activity = (title: string) => `${row(title)}.closest(".ui-list-row").querySelector('[aria-label^="Filter Team activity"]')`;
-    await p.press(activity("Move the help pages"), "a session's Team activity");
+    await p.press(row("Move the help pages"), "one session, in Team");
     await p.until(has("Move the help pages", ".team-filter"), "one session's filter is said");
     await p.until(line("Move the help pages", "Ready for review"), "its report is shown");
     assert.equal(await p.run(`Boolean(${line("The second leader here.")})`), false, "what the leader said isn't shown under another session");
-    await p.press(activity("Rebuild the search index"), "another session");
+    // From one session the composer writes to that session, and names it.
+    await p.until(`${composer}.getAttribute("aria-label")?.includes("Move the help pages")`, "the composer names the session shown");
+    await p.press(row("Rebuild the search index"), "another session");
     await p.until(has("Rebuild the search index", ".team-filter"), "the other session's filter is said");
     assert.equal(await p.run(`Boolean(${line("Ready for review")})`), false, "a report isn't shown under a session that didn't make it");
     await p.press(button("Show everything", ".team-filter"), "Show everything");
@@ -611,9 +628,12 @@ try {
     await p.until(line("The second leader here.", held), "the leader's answer after the run");
     const after = (await posts("/reply")).slice(before);
     assert.deepEqual(
-      after.map((s) => [s.path, JSON.parse(s.body).leading]),
-      [[`/api/sessions/${second}/reply`, { project, run: null }]],
-      "one message, to the one who leads the project outside a run",
+      after.map((s) => {
+        const { designation, ...leading } = JSON.parse(s.body).leading;
+        return [s.path, leading, typeof designation];
+      }),
+      [[`/api/sessions/${second}/reply`, { project, run: null }, "string"]],
+      "one message, to the one who leads the project outside a run, under the appointment the page read",
     );
     // The independent session's work was reviewed too. Its completion is the owner's word, asked for in Team.
     await p.until(has("Move the help pages over", ".team-side"), "its completion waits under Needs you");

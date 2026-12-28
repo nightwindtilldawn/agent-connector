@@ -183,7 +183,8 @@ const choice = (data: TeamPageData | null, session: string): TeamAction => {
 test("the review's sequence: another project is looked at while a change of leader is on its way, and on coming back neither Enter nor “Send again” writes to the session that led before", async () => {
   const w = await windowOn("switch");
   const [lead, docs] = [w.world.keyOf("lead"), w.world.keyOf("docs")];
-  const outside = { project: w.world.project, run: null };
+  // As the project's leader outside a run, under the designation the page shows it leads by.
+  const outside = (shown: TeamPageData | null) => ({ project: w.world.project, run: null, designation: shown!.leader!.designation });
   try {
     // The room of project P, with its first leader chosen from the header like any other.
     let page = w.draw();
@@ -243,7 +244,11 @@ test("the review's sequence: another project is looked at while a change of lead
     assert.ok(again && again.session === null, "a message written to the leader from before is never sent again from here");
     assert.match(again.why, /which doesn't lead now\. Edit it to send it to Claude Code · Docs and reviews\.$/);
     assert.equal(await page.enter(), true);
-    assert.deepEqual(w.replies(), [[replyTo(docs), { text: "Go ahead", leading: outside }]], "the message goes to the new leader, once, and says as what");
+    assert.deepEqual(
+      w.replies(),
+      [[replyTo(docs), { text: "Go ahead", leading: outside(page.shown()) }]],
+      "the message goes to the new leader, once, and says as what",
+    );
     assert.deepEqual([w.reached("lead"), w.reached("docs")], [[], ["Go ahead"]]);
   } finally {
     await w.world.stop();
@@ -289,7 +294,7 @@ test("the same when the owner only looked at another view: a room that is drawn 
 test("a room that is behind without knowing it: another window changed the leader, the engine refuses the message, and the refusal is what the owner sees", async () => {
   const w = await windowOn("behind");
   const [lead, docs] = [w.world.keyOf("lead"), w.world.keyOf("docs")];
-  const outside = { project: w.world.project, run: null };
+  const outside = (shown: TeamPageData | null) => ({ project: w.world.project, run: null, designation: shown!.leader!.designation });
   try {
     const page = w.draw();
     assert.equal(await page.press("choose-leader", choice(await page.read(), lead)), true);
@@ -301,7 +306,7 @@ test("a room that is behind without knowing it: another window changed the leade
     w.posted.length = 0;
     const told = w.readAgain();
     assert.equal(await page.enter("Merge it when the checks pass."), true, "the page sends: it knows no better");
-    assert.deepEqual(w.replies(), [[replyTo(lead), { text: "Merge it when the checks pass.", leading: outside }]]);
+    assert.deepEqual(w.replies(), [[replyTo(lead), { text: "Merge it when the checks pass.", leading: outside(page.shown()) }]]);
     // The engine didn't deliver it, and said why.
     assert.deepEqual([w.reached("lead"), w.reached("docs")], [[], []], "the message reached neither session");
     const [refused] = w.sent.read(w.world.project);
@@ -324,7 +329,7 @@ test("a room that is behind without knowing it: another window changed the leade
     );
     w.sent.dismiss(w.world.project, refused.id);
     assert.equal(await page.enter(refused.text), true);
-    assert.deepEqual(w.replies().at(-1), [replyTo(docs), { text: "Merge it when the checks pass.", leading: outside }]);
+    assert.deepEqual(w.replies().at(-1), [replyTo(docs), { text: "Merge it when the checks pass.", leading: outside(page.shown()) }]);
     assert.deepEqual([w.reached("lead"), w.reached("docs")], [[], ["Merge it when the checks pass."]]);
   } finally {
     await w.world.stop();
@@ -338,14 +343,16 @@ test("a message says as what its session is written to: the leader of the open r
     const page = w.draw();
     assert.equal(await page.press("choose-leader", choice(await page.read(), lead)), true);
     let data = (await page.read())!;
-    assert.deepEqual(recipient(data).leading, { project: w.world.project, run: null });
+    // Under the designation it leads by, which stays the same through the run that begins and ends below.
+    const designation = data.leader!.designation;
+    assert.deepEqual(recipient(data).leading, { project: w.world.project, run: null, designation });
     const start: TeamAction = {
       to: "runs",
       change: { action: "start", project: w.world.project, goal: "Get login stable.", leader: data.leader!.designation, turnLimit: 12 },
     };
     assert.equal(await page.press("start", start), true);
     data = (await page.read())!;
-    const inRun = { project: w.world.project, run: data.run!.id };
+    const inRun = { project: w.world.project, run: data.run!.id, designation };
     assert.deepEqual([recipient(data).leading, outgoing(recipient(data), " Go ahead ")], [inRun, { session: lead, text: "Go ahead", leading: inRun }]);
     assert.deepEqual(sendAgain(data, { session: lead }), {
       session: lead,
@@ -366,10 +373,10 @@ test("a message says as what its session is written to: the leader of the open r
     assert.equal(w.room.fresh(), "reading");
     // Read again, the run has ended and the same session leads the project: the message can be sent again, as that.
     data = (await page.read())!;
-    assert.deepEqual([data.run?.state, recipient(data).leading], ["ended", { project: w.world.project, run: null }]);
+    assert.deepEqual([data.run?.state, recipient(data).leading], ["ended", { project: w.world.project, run: null, designation }]);
     const again = await page.again(refused);
     assert.ok(again && again.session === lead);
-    assert.deepEqual(w.replies().at(-1), [replyTo(lead), { text: "And the tests?", leading: { project: w.world.project, run: null } }]);
+    assert.deepEqual(w.replies().at(-1), [replyTo(lead), { text: "And the tests?", leading: { project: w.world.project, run: null, designation } }]);
     assert.deepEqual(w.reached("lead"), ["Go ahead", "And the tests?"]);
   } finally {
     await w.world.stop();

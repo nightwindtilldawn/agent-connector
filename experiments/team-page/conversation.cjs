@@ -326,7 +326,9 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
             if (!n.nodeValue.trim() || b.contains(n) || n.parentElement.closest(".ui-visually-hidden, .sr-only")) continue;
             const range = document.createRange(); range.selectNodeContents(n);
             const inFeed = ${scroller}.contains(n);
-            for (const q of range.getClientRects()) if (q.width > 1 && hit(q) && (!inFeed || (q.bottom > view.top && q.top < view.bottom))) found.push(n.nodeValue.trim().slice(0, 40));
+            // Of a line the conversation's own edge cuts, only what is drawn counts: the rest of it is under nothing.
+            const drawn = (q) => (inFeed ? { left: q.left, right: q.right, top: Math.max(q.top, view.top), bottom: Math.min(q.bottom, view.bottom) } : q);
+            for (const q of range.getClientRects()) if (q.width > 1 && drawn(q).bottom > drawn(q).top && hit(drawn(q))) found.push(n.nodeValue.trim().slice(0, 40));
           }
           for (const el of document.querySelectorAll(".team-main :is(button, summary, textarea, a)")) if (el !== b && el.checkVisibility() && hit(el.getBoundingClientRect())) { const q = el.getBoundingClientRect(); if (!${scroller}.contains(el) || (q.bottom > view.top && q.top < view.bottom)) found.push(el.textContent.slice(0, 40) || el.tagName); }
           return found;

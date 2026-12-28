@@ -1,0 +1,565 @@
+// A project's coordinator in the Team page's overview (docs/adr/0012-project-coordinator-and-team-conversation.md):
+// who it is, the authority the owner wrote for it, what it asks the owner, the project's turns, and what it did. The
+// engine checks every act itself. This shows what the engine answered and sends the owner's own changes: writing an
+// authority (the desktop app's alone, as the engine says), withdrawing it, removing the coordinator, deciding what it
+// asks, moving turns between runs and pausing the project's runs. Nothing here acts for the coordinator.
+import { type RefObject, useRef, useState } from "react";
+import type { CoordinationPower } from "../../src/api-types.ts";
+import type { TeamAction, TeamPageData } from "./team-contract.ts";
+import {
+  type AuthorityDraft,
+  actSaid,
+  authorityAllows,
+  authorityDraft,
+  authorityWrite,
+  COORDINATION_FORM,
+  coordinationStatus,
+  escalationSaid,
+  moveSaid,
+  type Names,
+  POWERS,
+  spare,
+  type TurnRun,
+} from "./team-coordinator-view.ts";
+import { clock, sessionName, sessionOf, streamName } from "./team-view.ts";
+import { MOVED } from "./team-pick.ts";
+import { confirmSends, PressButton, pressSends, Said, type Shared, usePick } from "./TeamParts.tsx";
+import {
+  Actions,
+  Badge,
+  Card,
+  CardHelp,
+  Checkbox,
+  Confirm,
+  Dialog,
+  Disclosure,
+  FieldMessage,
+  GearIcon,
+  Identity,
+  NumberField,
+  ProgressBar,
+  Select,
+  TextArea,
+} from "./ui/index.ts";
+
+/** The project's open runs, each under its workstream's name: what turns move between and what a project pause covers. */
+export function openRuns(data: TeamPageData): TurnRun[] {
+  return (data.streams ?? []).flatMap(({ scope, run }) =>
+    run && run.state !== "ended" ? [{ id: run.id, name: streamName(data, scope), turnLimit: run.turnLimit, turnsUsed: run.turnsUsed }] : [],
+  );
+}
+
+/** How an act's ids are said: a session's name, a workstream's, and the workstream a run is in. */
+export const namesOf = (data: TeamPageData): Names => ({
+  session: (key) => sessionName(data, key),
+  stream: (id) => streamName(data, id),
+  run: (id) => {
+    const row = data.streams?.find((s) => s.run?.id === id);
+    const past = row ? null : data.history?.find((r) => r.id === id);
+    return row ? streamName(data, row.scope) : past?.leaderScope ? streamName(data, past.leaderScope) : null;
+  },
+});
+
+/** The open escalations: what the coordinator asks of the owner now. */
+export const coordinatorAsks = (data: TeamPageData) => (data.coordination?.escalations ?? []).filter((e) => e.state === "open");
+
+/** What the coordinator asks, in "Needs you": each with the coordinator's own words and the owner's decision. */
+export function CoordinatorRequests(shared: Shared) {
+  const { data, control, outcome } = shared;
+  const names = namesOf(data);
+  const runs = openRuns(data);
+  const total = data.turnsTotal ?? null;
+  return (
+    <>
+      {coordinatorAsks(data).map((e) => {
+        const id = `escalation:${e.id}`;
+        const run = runs.find((r) => r.id === e.run) ?? null;
+        const said = escalationSaid(e, names, run?.turnLimit ?? null, total?.authorized ?? null);
+        const decide = (decision: "accept" | "decline" | "close"): TeamAction => ({
+          to: "coordination",
+          change: {
+            action: "decide",
+            project: data.project,
+            escalation: e.id,
+            decision,
+            ...(decision === "accept" && run && total && { seen: { limit: run.turnLimit, revision: total.revision } }),
+          },
+        });
+        return (
+          <div key={e.id} className="team-need" data-need={id}>
+            <Card title={said.title} status={<Badge tone="warning">Your decision</Badge>}>
+              <Said by={sessionName(data, e.session)}>{e.words}</Said>
+              {said.consequence && <CardHelp>{said.consequence}</CardHelp>}
+              <Actions>
+                {e.kind === "turns" ? (
+                  <>
+                    <PressButton size="sm" {...control(id)} {...pressSends(shared, id, decide("decline"), e)}>
+                      Decline
+                    </PressButton>
+                    {said.accept && (
+                      <Confirm
+                        size="sm"
+                        label={said.accept}
+                        question={said.consequence ?? ""}
+                        disabled={control(id).disabled}
+                        {...confirmSends(shared, id, decide("accept"), [e, run?.turnLimit, total?.revision])}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <PressButton size="sm" {...control(id)} {...pressSends(shared, id, decide("close"), e)}>
+                    Mark as read
+                  </PressButton>
+                )}
+              </Actions>
+              {outcome(id)}
+            </Card>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** Who coordinates the project and how its authority stands, first in the overview of all workstreams. */
+export function CoordinatorWho({ openSession, ...shared }: Shared & { openSession?: (session: string) => void }) {
+  const { data, outcome } = shared;
+  const view = data.coordination ?? null;
+  const [sheet, setSheet] = useState<"authority" | "appoint" | null>(null);
+  const manage = useRef<HTMLButtonElement>(null);
+  if (!view) return null;
+  const who = view.coordinator;
+  const session = who ? sessionOf(data, who.session) : undefined;
+  const status = coordinationStatus(view, clock);
+  return (
+    <>
+      <section aria-label="Project coordinator">
+        <h2>Coordinator</h2>
+        {who ? (
+          <>
+            <div className="team-coordinator">
+              <Identity
+                agent={session?.agent ?? who.session.split(":")[0]}
+                title={sessionName(data, who.session)}
+                meta={`${session?.agentName ?? "Session"} · Whole project`}
+                missing={session?.open === false}
+              />
+              <Badge tone={status.tone}>{status.label}</Badge>
+            </div>
+            <p className="team-meta">{status.text}</p>
+            <Actions peers={!!openSession}>
+              <PressButton ref={manage} size="sm" icon={<GearIcon />} subject={`${who.designation}:${view.version}`} onPress={() => setSheet("authority")}>
+                Manage authority
+              </PressButton>
+              {openSession && (
+                <PressButton size="sm" subject={who.session} onPress={() => openSession(who.session)}>
+                  Open session
+                </PressButton>
+              )}
+            </Actions>
+          </>
+        ) : (
+          <>
+            <p className="team-meta">Workstreams run independently.</p>
+            <Actions>
+              <PressButton ref={manage} size="sm" subject="appoint" onPress={() => setSheet("appoint")}>
+                Appoint coordinator
+              </PressButton>
+            </Actions>
+          </>
+        )}
+        {outcome(APPOINTMENT)}
+      </section>
+      {sheet === "authority" && who && <AuthorityDialog {...shared} close={() => setSheet(null)} opener={manage} />}
+      {sheet === "appoint" && !who && <AppointDialog {...shared} close={() => setSheet(null)} opener={manage} />}
+    </>
+  );
+}
+
+/**
+ * The project's turns across its open runs, with the owner's own move between two of them and the pause that covers
+ * this project's runs and no other project's. Then what the coordinator did, newest first.
+ */
+export function ProjectTurns(shared: Shared) {
+  const { data, control, outcome } = shared;
+  const view = data.coordination ?? null;
+  const [moving, setMoving] = useState(false);
+  const move = useRef<HTMLButtonElement>(null);
+  const runs = openRuns(data);
+  const total = data.turnsTotal ?? null;
+  const used = runs.reduce((sum, r) => sum + r.turnsUsed, 0);
+  const paused = (data.streams ?? []).filter((s) => s.run && s.run.state === "paused").length;
+  const running = (data.streams ?? []).filter((s) => s.run && s.run.state === "running").length;
+  const pause: TeamAction = {
+    to: "runs",
+    change: { action: running ? "pause-project" : "resume-project", project: data.project, runs: runs.map((r) => r.id) },
+  };
+  const acts = view?.acts ?? [];
+  const names = namesOf(data);
+  return (
+    <>
+      {total && runs.length > 0 && (
+        <section aria-label="Project turns">
+          <h2>Project turns</h2>
+          <div className="team-turns">
+            <div className="team-turns-count">
+              <span>
+                <strong>{used}</strong> / {total.authorized} used
+              </span>
+              <span>{Math.max(0, total.authorized - used)} left</span>
+            </div>
+            <ProgressBar value={used} max={total.authorized} label={`Project turns used: ${used} of ${total.authorized}`} />
+          </div>
+          <Actions peers>
+            <PressButton ref={move} size="sm" subject={`move:${total.revision}`} disabled={runs.length < 2} onPress={() => setMoving(true)}>
+              Move turns
+            </PressButton>
+            <Confirm
+              size="sm"
+              label={running ? "Pause this project" : "Resume this project"}
+              confirmLabel={running ? "Pause workstreams" : "Resume workstreams"}
+              question={
+                running
+                  ? `Pause every running workstream of this project: ${runs.map((r) => r.name).join(", ")}. Agent work pauses and no running turn is cut. Other projects go on. You can still write to any session.`
+                  : `Resume the ${paused} paused ${paused === 1 ? "workstream" : "workstreams"} of this project. Each goes on within its own turn limit.`
+              }
+              disabled={control("pause-project").disabled || (!running && !paused)}
+              {...confirmSends(shared, "pause-project", pause)}
+            />
+          </Actions>
+          {runs.length < 2 && <p className="team-meta">Turns move between two open runs.</p>}
+          {outcome("pause-project")}
+        </section>
+      )}
+      {view && acts.length > 0 && (
+        <Disclosure section summary="Coordinator activity" meta={String(acts.length + view.moreActs)}>
+          <ul className="team-coordinator-acts">
+            {acts.map((a) => (
+              <li key={a.seq}>
+                <p>{actSaid(a, names)}</p>
+                <p className="team-meta">
+                  {clock(a.at)} · {sessionName(data, a.session)}
+                </p>
+                <Said by={sessionName(data, a.session)}>{a.reason}</Said>
+              </li>
+            ))}
+          </ul>
+          {view.moreActs > 0 && (
+            <CardHelp>
+              {view.moreActs} earlier {view.moreActs === 1 ? "act isn't" : "acts aren't"} listed here.
+            </CardHelp>
+          )}
+        </Disclosure>
+      )}
+      {moving && total && (
+        <MoveTurnsDialog {...shared} runs={runs} revision={total.revision} authorized={total.authorized} close={() => setMoving(false)} opener={move} />
+      )}
+    </>
+  );
+}
+
+type Sheet = Shared & { close: () => void; opener: RefObject<HTMLButtonElement | null> };
+
+/** The one control for who coordinates and by what authority: its presses share one outcome line, under the coordinator. */
+const APPOINTMENT = "appointment";
+
+/** A primary button whose form can't be sent yet: it is disabled, and a press on it sends nothing. */
+const NOTHING = { subject: "nothing", onPress: () => {} };
+
+function AppointDialog({ close, opener, ...shared }: Sheet) {
+  const { data, control, outcome } = shared;
+  const role = data.roles.direct ?? null;
+  // Whoever leads a workstream or the project can't coordinate too: the engine refuses it, so it isn't offered.
+  const leading = new Set([...(data.execution?.targets ?? []).flatMap((t) => t.session ?? []), ...data.leaders.map((l) => l.session)]);
+  const offered = (data.candidates ?? []).filter((s) => !leading.has(s));
+  const [chosen, choose] = useState("");
+  const session = offered.includes(chosen) ? chosen : "";
+  const state = control(APPOINTMENT);
+  return (
+    <Dialog
+      open
+      title="Appoint a coordinator"
+      onClose={close}
+      returnFocus={opener}
+      footer={
+        <>
+          <PressButton subject="cancel" disabled={state.busy} onPress={close}>
+            Cancel
+          </PressButton>
+          <PressButton
+            variant="primary"
+            busy={state.busy}
+            disabled={state.disabled || !session || !role}
+            {...(session && role
+              ? pressSends(shared, APPOINTMENT, { to: "designate", project: data.project, session, role: role.id, run: null }, undefined, close)
+              : NOTHING)}
+          >
+            Appoint
+          </PressButton>
+        </>
+      }
+    >
+      <p>
+        A coordinator works across this project's workstreams. Appointing one changes no run, leader or turn limit, and allows nothing by itself: what it may
+        decide is the authority you write next.
+      </p>
+      {!role ? (
+        <FieldMessage tone="warning">This engine offers no coordinator role here.</FieldMessage>
+      ) : offered.length === 0 ? (
+        <FieldMessage tone="info">No session in this project is free to coordinate. A session that leads can't coordinate too.</FieldMessage>
+      ) : (
+        <Select label="Session" value={session} onChange={(e) => choose(e.target.value)}>
+          <option value="">Choose a session</option>
+          {offered.map((s) => (
+            <option key={s} value={s}>
+              {sessionName(data, s)}
+            </option>
+          ))}
+        </Select>
+      )}
+      {outcome(APPOINTMENT)}
+    </Dialog>
+  );
+}
+
+function AuthorityDialog({ close, opener, ...shared }: Sheet) {
+  const { data, control, outcome } = shared;
+  const view = data.coordination;
+  const who = view?.coordinator ?? null;
+  // A form opened over one revision is never saved over another: the engine refuses it, and the form says so first.
+  const [opened] = useState(view?.version ?? 0);
+  const [edited, edit] = useState<AuthorityDraft>();
+  if (!view || !who) return null;
+  const moved = view.version !== opened;
+  const form = edited ?? authorityDraft(view);
+  const change = (part: Partial<AuthorityDraft>) => edit({ ...form, ...part });
+  const tick = <K extends "scope" | "powers" | "leaders">(list: K, value: AuthorityDraft[K][number], on: boolean) =>
+    change({ [list]: on ? [...form[list], value] : (form[list] as string[]).filter((v) => v !== value) } as Partial<AuthorityDraft>);
+  const write = authorityWrite(form, view, data.roles.lead?.id ?? null);
+  const status = coordinationStatus(view, clock);
+  const streams = data.workstreams.filter((w) => !w.archived);
+  const nameable = (data.candidates ?? data.sessions.map((s) => s.session)).filter((s) => s !== who.session);
+  const listed = [...nameable, ...form.leaders.filter((s) => !nameable.includes(s))];
+  const state = control(APPOINTMENT);
+  const saved = () => {
+    edit(undefined);
+    close();
+  };
+  return (
+    <Dialog
+      open
+      wide
+      title="Project coordinator"
+      onClose={close}
+      returnFocus={opener}
+      footer={
+        <>
+          <PressButton subject="cancel" disabled={state.busy} onPress={close}>
+            {edited ? "Cancel" : "Close"}
+          </PressButton>
+          <PressButton
+            variant="primary"
+            busy={state.busy}
+            disabled={state.disabled || moved || !who.directs || "error" in write || !edited}
+            {...("body" in write ? pressSends(shared, APPOINTMENT, { to: "coordination", change: write.body }, opened, saved) : NOTHING)}
+          >
+            {view.stands ? "Save authority" : "Write authority"}
+          </PressButton>
+        </>
+      }
+    >
+      <div className="team-coordinator">
+        <Identity
+          agent={sessionOf(data, who.session)?.agent ?? who.session.split(":")[0]}
+          title={sessionName(data, who.session)}
+          meta={`${who.label} · Whole project`}
+        />
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      <p className="team-meta">{status.text}</p>
+      {view.stands && view.authority && (
+        <ul className="team-coordinator-allows">
+          {authorityAllows(
+            view.authority,
+            (s) => sessionName(data, s),
+            (id) => streamName(data, id),
+          ).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {moved && <FieldMessage tone="warning">The authority changed since you opened this. Close this window and open it again.</FieldMessage>}
+      {!who.directs ? (
+        <FieldMessage tone="info">
+          This coordinator's role reads and reports only. To let a coordinator decide, remove it and appoint one as{" "}
+          {data.roles.direct?.label ?? "a coordinator with authority"}.
+        </FieldMessage>
+      ) : (
+        <Disclosure summary={view.stands ? "Change what it may decide" : "Write an authority"} open={!view.stands || undefined}>
+          <TextArea
+            label="Objective"
+            help="What the coordinator works toward. It is shown to the coordinator as your words."
+            rows={3}
+            maxLength={COORDINATION_FORM.objective}
+            value={form.objective}
+            onChange={(e) => change({ objective: e.target.value })}
+          />
+          <fieldset className="ui-fieldset ui-stack">
+            <legend className="ui-legend">Workstreams it covers</legend>
+            {streams.length === 0 && <CardHelp>No workstream yet. One the coordinator creates is covered.</CardHelp>}
+            {streams.map((w) => (
+              <Checkbox key={w.id} label={w.name} checked={form.scope.includes(w.id)} onChange={(e) => tick("scope", w.id, e.target.checked)} />
+            ))}
+          </fieldset>
+          <fieldset className="ui-fieldset ui-stack">
+            <legend className="ui-legend">It may</legend>
+            {POWERS.map((p) => (
+              <Checkbox
+                key={p.id}
+                label={p.label}
+                help={p.help}
+                checked={form.powers.includes(p.id)}
+                onChange={(e) => tick("powers", p.id as CoordinationPower, e.target.checked)}
+              />
+            ))}
+          </fieldset>
+          {form.powers.includes("leaders") && (
+            <fieldset className="ui-fieldset ui-stack">
+              <legend className="ui-legend">Sessions it may name as leaders</legend>
+              {listed.map((s) => (
+                <Checkbox key={s} label={sessionName(data, s)} checked={form.leaders.includes(s)} onChange={(e) => tick("leaders", s, e.target.checked)} />
+              ))}
+              <Checkbox
+                label="A replacement may end the open offers and reviews of the leader it replaces"
+                help="Off, a leader with open offers or undecided reviews is replaced only by you."
+                checked={form.endOpen}
+                onChange={(e) => change({ endOpen: e.target.checked })}
+              />
+            </fieldset>
+          )}
+          <div className="team-coordinator-pair">
+            <NumberField
+              label="For"
+              unit="hours"
+              min={COORDINATION_FORM.hours.min}
+              max={COORDINATION_FORM.hours.max}
+              value={form.hours}
+              onChange={(e) => change({ hours: e.target.value })}
+            />
+            <NumberField
+              label="Acts, at most"
+              unit="acts"
+              min={COORDINATION_FORM.acts.min}
+              max={COORDINATION_FORM.acts.max}
+              value={form.acts}
+              onChange={(e) => change({ acts: e.target.value })}
+            />
+          </div>
+          {"error" in write && edited && <FieldMessage tone="warning">{write.error}</FieldMessage>}
+        </Disclosure>
+      )}
+      <CardHelp>
+        Only you raise a turn limit, change the goal or allow spending. A coordinator that approves a workstream's plan can't lead, work, review or arbitrate in
+        that workstream. Writing an authority is done in the Agent Connector desktop app.
+      </CardHelp>
+      {outcome(APPOINTMENT)}
+      <Actions>
+        {view.authority && view.authority.withdrawnAt === null && view.why !== "designation-ended" && (
+          <Confirm
+            size="sm"
+            label="Withdraw authority"
+            confirmLabel="Withdraw"
+            question="Withdraw what the coordinator may decide? It stays the coordinator and can still read and report. No run, leader, task or turn limit changes."
+            disabled={state.disabled}
+            {...confirmSends(shared, APPOINTMENT, {
+              to: "coordination",
+              change: { action: "withdraw", project: data.project, expected: view.version },
+            })}
+          />
+        )}
+        <Confirm
+          size="sm"
+          danger
+          label="Remove coordinator…"
+          confirmLabel="Remove"
+          question="Remove the coordinator? Its authority ends. Workstream leaders, tasks and turn limits stay in place, and no message is addressed to a coordinator until you appoint one."
+          disabled={state.disabled}
+          {...confirmSends(shared, APPOINTMENT, { to: "coordination", change: { action: "remove", designation: who.designation } })}
+        />
+      </Actions>
+    </Dialog>
+  );
+}
+
+function MoveTurnsDialog({ runs, revision, authorized, close, opener, ...shared }: Sheet & { runs: TurnRun[]; revision: number; authorized: number }) {
+  const { control, outcome, data } = shared;
+  // The run with the most to give, and the first other one: a start the owner changes.
+  const richest = [...runs].sort((a, b) => spare(b) - spare(a))[0];
+  const [from, setFrom] = useState(richest?.id ?? "");
+  const [to, setTo] = useState(runs.find((r) => r.id !== richest?.id)?.id ?? "");
+  // The amount is typed over the limits as they were shown: when any of the project's limits changed since, it is
+  // dropped and said to be, so a move is never sent with a version of the turns the owner didn't type it over.
+  const amount = usePick(`move:${revision}`, "", null);
+  const typed = amount.value;
+  const said = moveSaid(runs, from, to, typed);
+  const state = control("move-turns");
+  const option = (r: TurnRun) => (
+    <option key={r.id} value={r.id}>
+      {r.name} · {Math.max(0, r.turnLimit - r.turnsUsed)} left
+    </option>
+  );
+  return (
+    <Dialog
+      open
+      title="Move turns"
+      onClose={close}
+      returnFocus={opener}
+      footer={
+        <>
+          <PressButton subject="cancel" disabled={state.busy} onPress={close}>
+            Cancel
+          </PressButton>
+          <PressButton
+            variant="primary"
+            busy={state.busy}
+            disabled={state.disabled || "error" in said}
+            {...("turns" in said
+              ? pressSends(
+                  shared,
+                  "move-turns",
+                  { to: "runs", change: { action: "move-turns", project: data.project, from, to, turns: said.turns, revision } },
+                  runs,
+                  close,
+                )
+              : NOTHING)}
+          >
+            Move turns
+          </PressButton>
+        </>
+      }
+    >
+      <p>You · The project's total stays at {authorized} turns.</p>
+      <div className="team-coordinator-pair">
+        <Select label="From" value={from} onChange={(e) => setFrom(e.target.value)}>
+          {runs.map(option)}
+        </Select>
+        <Select label="To" value={to} onChange={(e) => setTo(e.target.value)}>
+          {runs.map(option)}
+        </Select>
+      </div>
+      <NumberField
+        label="Turns to move"
+        unit="turns"
+        min={1}
+        max={Math.max(1, spare(runs.find((r) => r.id === from) ?? runs[0]))}
+        value={typed}
+        help={amount.dropped ? MOVED : undefined}
+        onChange={(e) => amount.choose(e.target.value)}
+      />
+      <p className="team-limit-says" role="status">
+        {"text" in said ? said.text : typed ? said.error : ""}
+      </p>
+      {outcome("move-turns")}
+    </Dialog>
+  );
+}

@@ -212,8 +212,8 @@ test("B3: Send acts only for the recipient its press began with, and a message i
     session: LEAD,
     label: "Send again to Claude Code · Lead the login work",
     confirm: null,
-    // As the leader of the run that is open now: the engine holds the message to that.
-    leading: { project: data.project, run: data.run!.id },
+    // As the leader of the run that is open now, under the designation it leads by: the engine holds the message to that.
+    leading: { project: data.project, run: data.run!.id, designation: data.leader!.designation },
   });
   // Another session leads now: nothing is sent to the former leader, and nothing to the new one unseen.
   const changed = { ...data, leader: { ...data.leader!, session: DOCS } };
@@ -237,7 +237,7 @@ test("B3: Send acts only for the recipient its press began with, and a message i
   );
   // And the composer asks who it writes to at the moment of the press too, to refuse and for nothing else.
   assert.match(source("TeamComposer.tsx"), /const go = outgoingAs\(to, toNow\(\), draft\);/);
-  assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => destination\(fresh === "stale" \? fresh : room\.fresh\(\)\)\}/);
+  assert.match(source("TeamPage.tsx"), /toNow=\{\(\) => addressedAt\(fresh === "stale" \? fresh : room\.fresh\(\)\)\.to\}/);
 });
 
 test("B4: two sessions with one title are told apart in the leader's menu, and a menu is moved until all of it is in the window", async () => {

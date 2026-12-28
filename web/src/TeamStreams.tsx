@@ -1,6 +1,6 @@
 // One project, several independently led runs. The overview is read-only. Selecting a row opens the regular
 // room for that workstream, where the engine's target, plan, conversation and actions are read together.
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { ScopeSummary } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
@@ -49,7 +49,17 @@ export function UnresolvedDeliveries({ openSession, ...shared }: Shared & { open
   );
 }
 
-export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open: (scope: string) => void; openSession: (session: string) => void }) {
+export function AllWorkstreams({
+  open,
+  openSession,
+  after,
+  ...shared
+}: Shared & {
+  open: (scope: string) => void;
+  openSession: (session: string) => void;
+  /** What the owner wrote from here, and the coordinator's conversation: under the workstreams, in the same scroll. */
+  after?: ReactNode;
+}) {
   const { data } = shared;
   const projectLeader = data.execution?.targets.find((t) => t.scope === null)?.session;
   const rows = (data.streams ?? []).filter(({ scope, run }) => run || !data.workstreams.find((w) => w.id === scope)?.archived);
@@ -159,6 +169,7 @@ export function AllWorkstreams({ open, openSession, ...shared }: Shared & { open
           </section>
         )}
         <RunHistory data={data} />
+        {after}
       </section>
     </div>
   );

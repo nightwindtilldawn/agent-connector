@@ -344,6 +344,19 @@ test("the feed: one conversation, with the owner's words, the leader's, each ses
   );
   const [goal] = items;
   assert.ok(goal.kind === "owner" && goal.goal && goal.sent === null);
+  // A goal the project's coordinator wrote under its authority is that agent's words: the same line in the same
+  // place, and never an item of the owner's, with or without the session that wrote it still known.
+  for (const session of [DOCS, null]) {
+    const [first, ...rest] = data.conversation;
+    assert.ok(first.kind === "owner");
+    const theirs = feed({ ...data, conversation: [{ ...first, delegated: { session } }, ...rest] });
+    assert.deepEqual(theirs[0], { kind: "note", id: first.id, at: first.at, text: first.text, to: null, goal: { by: session } });
+    assert.deepEqual(theirs.slice(1), items.slice(1));
+    assert.equal(
+      theirs.some((i) => i.kind === "owner"),
+      false,
+    );
+  }
   // An update that waits for the owner says so; one that doesn't, doesn't.
   assert.deepEqual(
     items.flatMap((i) => (i.kind === "update" ? [[i.entry.session, i.needsOwner]] : [])),
@@ -691,19 +704,22 @@ test("the composer writes to whoever leads now, and says why it can't and what t
   const run = teamSample("run");
   const ready = recipient(run);
   // As what the session is written to goes with it: the leader of the open run.
-  const inRun = { project: run.project, run: run.run!.id };
+  // As the leader of the run that is open, under the designation it leads by now.
+  const designation = run.leader!.designation;
+  const inRun = { project: run.project, run: run.run!.id, designation };
   assert.deepEqual(ready, { session: LEAD, name: "Claude Code · Lead the login work", leading: inRun, blocked: null, held: null });
   // It doesn't need a run: the leader can be written to before one and after one, as the project's leader then.
   for (const state of ["no-run", "ended", "paused", "paused-all", "limit", "nothing"] as const) {
     const sample = teamSample(state);
     const open = sample.run !== null && sample.run.state !== "ended";
     assert.equal(open, state !== "no-run" && state !== "ended", state);
-    assert.deepEqual(recipient(sample), { ...ready, leading: { project: sample.project, run: open ? sample.run!.id : null } }, state);
+    assert.deepEqual(recipient(sample), { ...ready, leading: { project: sample.project, run: open ? sample.run!.id : null, designation } }, state);
   }
   assert.deepEqual(recipient(teamSample("no-leader")), {
     session: null,
     name: "the leader",
-    leading: inRun,
+    // Nobody leads, so there is no designation to name, and nothing is sent.
+    leading: { project: run.project, run: run.run!.id },
     blocked: { why: "Nobody leads yet. Choose a leader to write to.", fix: "choose-leader" },
     held: null,
   });

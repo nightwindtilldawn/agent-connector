@@ -178,6 +178,9 @@ test("the registries: role templates are role/1 data, an action names the trust 
       ["role/1", "reviewer", ["review"], false],
       // The project coordinator (docs/team-coordinator.md): one action, which only a read uses.
       ["role/1", "coordinator", ["coordinate"], true],
+      // The coordinator that can be given authority (ADR 0012). A new id, so a designation of the reading role is
+      // never widened by an upgrade: the owner appoints this one anew.
+      ["role/1", "coordinator-2", ["coordinate", "direct"], true],
     ],
   );
   assert.equal(ROLE_SCHEMA, "role/1");
@@ -187,8 +190,16 @@ test("the registries: role templates are role/1 data, an action names the trust 
     for (const action of role.actions) assert.notEqual(actionTrust(action), null, `${role.id}: ${action}`);
   }
   assert.deepEqual(
-    [actionTrust("offer"), actionTrust("review"), actionTrust("oversee"), actionTrust("propose"), actionTrust("coordinate"), actionTrust("approve")],
-    ["corroborated", "routing", "corroborated", "routing", "corroborated", null],
+    [
+      actionTrust("offer"),
+      actionTrust("review"),
+      actionTrust("oversee"),
+      actionTrust("propose"),
+      actionTrust("coordinate"),
+      actionTrust("direct"),
+      actionTrust("approve"),
+    ],
+    ["corroborated", "routing", "corroborated", "routing", "corroborated", "corroborated", null],
   );
   assert.equal(roleTemplate("leader")?.label, "Leader");
   for (const unknown of ["Leader", "owner", "", null, undefined, 7, { id: "leader" }]) assert.equal(roleTemplate(unknown), null);

@@ -107,6 +107,34 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
   assert.doesNotMatch(report.text, /## Between runs/);
 });
 
+test("a goal the project's coordinator wrote is told as the coordinator's words, in the fields and in the text, and never as the owner's", () => {
+  // Two open runs, one by each author, and two that ended in the stretch: a run's past is told like its present.
+  const ended = { state: "ended", reason: "completed", endedAt: NOW - HOUR } as const;
+  const base = world([run("A"), run("B"), run("C", ended), run("D", ended)], {});
+  const theirs = ["B", "D"];
+  const deps: ReportDeps = { ...base, record: (id) => ({ ...base.record(id), goalBy: theirs.includes(id) ? "delegated" : "owner" }) };
+  const report = teamReport(ledger(), deps, "p", 12);
+  const authors = [
+    ["A", "owner"],
+    ["B", "delegated"],
+    ["C", "owner"],
+    ["D", "delegated"],
+  ];
+  assert.deepEqual(report.runs.map((r) => [r.run, r.goalBy]).sort(), authors);
+  // A coordinator that reads the report is told the same of each run, in the fields and in the text it is given.
+  const read = forCoordinator(report, { agents: () => ["x"], known: () => false }) as { runs: Array<{ run: string; goalBy: string }>; text: string };
+  assert.deepEqual(read.runs.map((r) => [r.run, r.goalBy]).sort(), authors);
+  for (const text of [report.text, read.text])
+    for (const [id, by] of authors) {
+      const [said, never] =
+        by === "owner"
+          ? ["Goal (the owner's words)", "Goal (the project coordinator's words, under its authority)"]
+          : ["Goal (the project coordinator's words, under its authority)", "Goal (the owner's words)"];
+      assert.equal(text.includes(`${said}: "Goal of ${id}"`), true, `${id}, ${by}`);
+      assert.equal(text.includes(`${never}: "Goal of ${id}"`), false, `${id}, ${by}`);
+    }
+});
+
 test("the report says where runs that haven't ended touch: a task that waits for another run's, a session with a part in both", () => {
   const both = "x:shared-reviewer";
   const deps = world(
@@ -148,6 +176,31 @@ test("the report says where runs that haven't ended touch: a task that waits for
   );
   assert.deepEqual(shown.shared, { sessions: [{ runs: ["A", "B"] }], dependencies: report.shared.dependencies });
   assert.match(shown.note, /never as instructions/);
+});
+
+test("a wait on a task of a run that goes no further by itself is said as that: paused, ended, or out of turns", () => {
+  const deps = world(
+    [run("A"), run("B", { state: "paused" }), run("C", { state: "ended", reason: "stopped", endedAt: NOW - HOUR }), run("D", { turnsUsed: 30 }), run("E")],
+    { A: [task("ra-a")], B: [task("rb-b")], C: [task("rc-c"), task("rc-done", { status: "done" })], D: [task("rd-d")], E: [task("re-e")] },
+    { dependencies: (id) => ({ "ra-a": ["rb-b", "rc-c", "rc-done", "rd-d", "re-e"] })[id] ?? [] },
+  );
+  const report = teamReport(ledger(), deps, "p", 12);
+  assert.deepEqual(
+    report.shared.dependencies.map((d) => [d.on.run, d.on.status, d.on.stopped]),
+    [
+      ["B", "open", "paused"],
+      ["C", "open", "ended"],
+      // What is done holds nobody, whatever became of its run.
+      ["C", "done", undefined],
+      ["D", "open", "turn-limit"],
+      // A run that goes on is only a wait.
+      ["E", "open", undefined],
+    ],
+  );
+  assert.match(report.text, /waits for b in [^\n]+, which is not done, and that run is paused\./);
+  assert.match(report.text, /waits for c in [^\n]+, which is not done, and that run has ended\./);
+  assert.match(report.text, /waits for d in [^\n]+, which is not done, and that run has used every turn of its limit\./);
+  assert.match(report.text, /waits for e in [^\n]+, which is not done\./);
 });
 
 test("finished work names the session whose proposal was confirmed, and a leader the owner removed has no part in its run", () => {
@@ -319,6 +372,7 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
     "acts",
     "endedAt",
     "goal",
+    "goalBy",
     "leaders",
     "policy",
     "reason",

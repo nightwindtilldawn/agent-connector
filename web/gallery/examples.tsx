@@ -235,6 +235,19 @@ function Fields() {
   const [count, setCount] = useState(3);
   const [note, setNote] = useState("");
   const [sent, setSent] = useState(false);
+  const [toNote, setToNote] = useState("");
+  const [reviewer, setReviewer] = useState("Example reviewer");
+  const [denseNote, setDenseNote] = useState("");
+  // Who a message goes to: over the field, or in the foot where the window is short (`dense`).
+  const to = (
+    <>
+      <span>To</span>
+      <b>{reviewer}</b>
+      <UI.Button size="sm" variant="quiet" onClick={() => setReviewer(reviewer === "Example reviewer" ? "Second reviewer" : "Example reviewer")}>
+        Change
+      </UI.Button>
+    </>
+  );
   return (
     <>
       <h2>Fields & selection</h2>
@@ -270,6 +283,27 @@ function Fields() {
           setNote("");
         }}
         status={sent ? "Added locally" : undefined}
+      />
+      <h3>Composer with a recipient</h3>
+      <UI.Composer
+        subject={`example-to:${reviewer}`}
+        value={toNote}
+        onChange={setToNote}
+        label={`Example message to ${reviewer}`}
+        placeholder={`Message ${reviewer}…`}
+        to={to}
+        onSend={() => setToNote("")}
+      />
+      <h3>Composer in a short window</h3>
+      <UI.Composer
+        dense
+        subject={`example-dense:${reviewer}`}
+        value={denseNote}
+        onChange={setDenseNote}
+        label={`Example short message to ${reviewer}`}
+        placeholder={`Message ${reviewer}…`}
+        to={to}
+        onSend={() => setDenseNote("")}
       />
     </>
   );

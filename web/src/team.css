@@ -59,8 +59,9 @@
 .team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
 .team-rail-provider { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
 .team-rail-sessions { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; padding-inline-start: var(--space-3); }
-/* The fold of an agent's sessions is always in view: it says whether there is more under the row. */
-.team-rail-provider > .ui-list-row .ui-list-row-end .ui-icon-button { visibility: visible; }
+/* A fold is always in view: it says whether there is more under the row. */
+.team-rail-stream { display: flex; flex-direction: column; min-width: 0; }
+.team-rail-provider > .ui-list-row .ui-list-row-end [aria-expanded], .team-rail-stream > .ui-list-row .ui-list-row-end [aria-expanded] { visibility: visible; }
 .team-rail-empty { padding: var(--space-1) var(--space-2); }
 .team-rail-foot { margin-top: auto; padding-top: var(--space-2); }
 .team-hash { display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--font-size-lg); font-weight: var(--font-weight-medium); }
@@ -133,7 +134,15 @@
 .team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
 .team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .team-kept-goal-text { white-space: pre-wrap; }
-.team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+/* Who a message goes to, over the field: "To", the session's mark and name, what it is, and the way to choose another.
+   The name is cut where the row is too short, what tells two same-named sessions apart stays, and the line after it goes first. */
+.team-to-label { flex: none; color: var(--color-fg-muted); }
+.team-compose-to { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-primary); }
+.team-compose-to > .team-name { flex: 0 1 auto; min-width: 3ch; font-weight: var(--font-weight-medium); }
+.team-to-line { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--color-fg-secondary); }
+.team-compose-note[data-tone="warning"] { color: var(--color-warning-fg); }
+/* The sessions a message can go to: one column of rows, scrolled inside the dialog. */
+.team-pick { display: flex; flex-direction: column; gap: var(--space-0-5); max-height: min(360px, 50vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 /* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
 .team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .team-compose-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
@@ -210,7 +219,10 @@
 .team[data-short] .ui-composer-wrap:has(> .ui-composer-status > .sr-only) { gap: 0; }
 .team[data-short] .ui-composer-status:has(> .sr-only) { min-height: 0; }
 .team[data-short] .ui-composer-foot { flex-wrap: nowrap; }
-.team[data-short] .ui-composer-foot > .ui-composer-tools { flex-basis: 0; }
+.team[data-short] .ui-composer-foot:not([data-dense]) > .ui-composer-tools { flex-basis: 0; }
+/* In the foot the recipient takes what the prompts and the button leave: its name is cut, never the controls. */
+.team[data-short] .ui-composer-foot[data-dense] .team-compose-to { flex: 1 1 0; overflow: hidden; }
+.team[data-short] .ui-composer-foot[data-dense] .team-compose-to > .team-name { overflow: hidden; text-overflow: ellipsis; }
 .team[data-short] .ui-composer-tools > .ui-menu { flex: none; }
 .team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
 
@@ -330,6 +342,38 @@
 .team-turns-edit { margin-left: auto; }
 .team-turns-count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; color: var(--color-fg-secondary); }
 .team-turns-count strong { font-size: calc(var(--font-size-xl) * 1.6); font-weight: var(--font-weight-semibold); line-height: 1; color: var(--color-fg-primary); }
+.team-own-notes { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-own-notes p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-own-notes .ui-disclosure { color: var(--color-fg-secondary); font-size: var(--font-size-sm); }
+/* Opened in a short window, the list scrolls in its own box: the conversation under it keeps its room. */
+.team-own-notes .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-1); max-height: 30vh; overflow-y: auto; }
+/* The project's coordinator in the overview: who it is beside how its authority stands, and what it did. */
+.team-coordinator { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.team-coordinator > .ui-identity { min-width: 0; }
+.team-coordinator-acts, .team-coordinator-allows { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.team-coordinator-acts > li { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+/* Activity: what the owner sent from what is shown, each with the button for its receipt, and what was done without them. */
+.team-activity { display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap-stack); width: 100%; min-width: 0; }
+.team-activity-list { display: flex; flex-direction: column; align-self: stretch; margin: 0; padding: 0; list-style: none; }
+.team-activity-list > li { padding-block: var(--space-2-5); border-bottom: var(--border-width) solid var(--color-border-subtle); min-width: 0; }
+.team-activity-list > li:last-child { border-bottom: 0; }
+.team-activity-sent, .team-activity-act { display: flex; align-items: flex-start; gap: var(--space-2-5); }
+.team-activity-sent > .ui-button { flex: none; align-self: center; }
+.team-activity-text { flex: 1; display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; overflow-wrap: anywhere; }
+.team-activity-text > p { margin: 0; }
+.team-activity-text > .team-said { margin-block-start: var(--space-1); }
+.team-activity-to { display: flex; align-items: baseline; gap: var(--space-1-5); min-width: 0; font-weight: var(--font-weight-medium); }
+.team-activity-to > span:first-child { flex: none; font-weight: var(--font-weight-regular); color: var(--color-fg-muted); }
+.team-activity-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); }
+/* A receipt: how many sessions it reached first, then its facts, then the words that were sent. */
+.team-receipt-reach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-receipt-to { display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; vertical-align: middle; }
+.team-receipt .team-facts > div { grid-template-columns: 96px minmax(0, 1fr); }
+.team-receipt-text {
+  max-height: 160px; margin: 0; padding: var(--space-2) var(--space-2-5); overflow-y: auto; border-radius: var(--radius-lg); background: var(--color-bg-inset);
+  font-size: var(--font-size-md); color: var(--color-fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.team-coordinator-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); align-items: start; }
 .team-costs { display: flex; flex-direction: column; gap: var(--space-1-5); margin: 0; }
 .team-costs > div { display: flex; justify-content: space-between; gap: var(--space-4); }
 .team-costs dd { flex: none; margin: 0; font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }

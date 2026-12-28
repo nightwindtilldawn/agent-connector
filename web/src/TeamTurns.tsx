@@ -6,7 +6,7 @@ import type { TeamRun } from "../../src/api-types.ts";
 import { MOVED } from "./team-pick.ts";
 import { runMeter, runOpen, turnsCounted } from "./team-view.ts";
 import { PressButton, PressIcon, pressSends, type Shared, usePick } from "./TeamParts.tsx";
-import { LIMIT_ADDS, LIMIT_MAX, leastLimit, limitDraft, stepLimit, turnCosts, turnsLeft } from "./turn-limit.ts";
+import { LIMIT_ADDS, LIMIT_MAX, leastLimit, limitDraft, limitReviewed, stepLimit, turnCosts, turnsLeft } from "./turn-limit.ts";
 import { Actions, Dialog, EditIcon, FieldMessage, InfoIcon, NumberField, ProgressBar } from "./ui/index.ts";
 
 export function AgentTurns(shared: Shared) {
@@ -87,8 +87,10 @@ export function LimitDialog({
   const input = useRef<HTMLInputElement>(null);
   // What was refused before this dialog was opened is said where the page says it, and isn't about what is typed here.
   const [tried, setTried] = useState(false);
-  // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
-  const typed = usePick(`${run?.id}:${run?.turnLimit}`, String(run?.turnLimit ?? ""), null);
+  // A limit typed for one run, over the limit it had, is never set on another or over a newer one. Where turns move
+  // between runs it was also typed over the project's total as it was then: when any run's limit changed since, what
+  // was typed is dropped and said to be, so it is never sent with a version the owner didn't review it over.
+  const typed = usePick(limitReviewed(run, shared.data.turnsTotal?.revision), String(run?.turnLimit ?? ""), null);
   const { busy, disabled } = control("limit");
   // The button waits while it is saved, and one that waits loses the keyboard: after a save that failed the number has it.
   useEffect(() => {
@@ -106,7 +108,11 @@ export function LimitDialog({
     );
   const { wanted, says } = limitDraft(typed.value, run.turnsUsed);
   const step = (by: number) => typed.choose(stepLimit(typed.value, by, run.turnsUsed, run.turnLimit));
-  const save = pressSends(shared, "limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted ?? run.turnLimit } }, undefined, close);
+  // With the limit this dialog shows and the version of the project's turns it was read at: where turns can move
+  // between runs, a limit typed over one total is never set over another.
+  const seen = shared.data.turnsTotal && { limit: run.turnLimit, revision: shared.data.turnsTotal.revision };
+  const turnLimit = wanted ?? run.turnLimit;
+  const save = pressSends(shared, "limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit, ...(seen && { seen }) } }, undefined, close);
   const press = () => {
     setTried(true);
     save.onPress();

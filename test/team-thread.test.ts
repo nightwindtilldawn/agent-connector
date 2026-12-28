@@ -46,7 +46,7 @@ test("without a run, matching words in different threads stay separate through d
     storage: () => store,
     async reply(key: string, message: string, leading: typeof to.leading) {
       assert.equal(key, session);
-      assert.deepEqual(leading, { project, run: null });
+      assert.deepEqual(leading, { project, run: null, designation: data.leader!.designation });
       delivered.push(message);
       return { id: "sent-" + delivered.length };
     },

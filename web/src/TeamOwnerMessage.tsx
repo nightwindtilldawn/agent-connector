@@ -10,6 +10,7 @@ import { deliveryOf, elapsed } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
 import type { TeamPageData } from "./team-contract.ts";
 import { type Again, type FeedItem, type Fresh, SENT_STATE, sendAgain, type SentMessage, sentNote, undelivered } from "./team-room.ts";
+import { ReceiptDialog } from "./TeamActivity.tsx";
 import { PressButton, PressIcon } from "./TeamParts.tsx";
 import { clock, pressOn, sessionName, streamName } from "./team-view.ts";
 import { Actions, Confirm, DeliveredIcon, Disclosure, FieldMessage, OpenIcon } from "./ui/index.ts";
@@ -86,6 +87,7 @@ export function OwnerMessage({
   named: boolean;
 }) {
   const sent = i.sent;
+  const [receipt, setReceipt] = useState(false);
   const failed = sent ? undelivered(sent) : false;
   const note = sent ? sentNote(sent) : "";
   const stands = sent && deliveryOf(data, sent, newest, i.id);
@@ -95,7 +97,7 @@ export function OwnerMessage({
   // in the project and the run that are shown. Either acts only while that is what it was when it began.
   const resendOn =
     sent && resend && resend.session !== null
-      ? pressOn(data, ["again", sent.id, { session: resend.session, text: sent.text, stream: sent.stream, leading: resend.leading }])
+      ? pressOn(data, ["again", sent.id, { session: resend.session, text: sent.text, stream: sent.stream, leading: resend.leading }, resend.direct ?? null])
       : "";
   const line = (
     <>
@@ -157,6 +159,11 @@ export function OwnerMessage({
           </dl>
           <Actions>
             <CopyText text={i.text} />
+            {sent && (
+              <PressButton size="sm" variant="quiet" aria-haspopup="dialog" subject={pressOn(data, ["receipt", sent.id])} onPress={() => setReceipt(true)}>
+                Delivery receipt
+              </PressButton>
+            )}
             {!failed && asGoal && (
               <PressButton size="sm" variant="quiet" className="team-as-goal" subject={pressOn(data, ["goal", i.text])} onPress={() => asGoal(i.text)}>
                 Use as run goal…
@@ -214,6 +221,7 @@ export function OwnerMessage({
           )}
         </Actions>
       )}
+      {sent && receipt && <ReceiptDialog data={data} message={sent} onClose={() => setReceipt(false)} openSession={openSession} />}
     </li>
   );
 }

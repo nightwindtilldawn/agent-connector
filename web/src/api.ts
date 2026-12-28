@@ -417,6 +417,12 @@ export const api = {
       run,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
+  /** The sessions the owner could write to from the Team page, each with the stamp a message to it names. */
+  teamRecipients: (project: string, signal?: AbortSignal) =>
+    get<{ project: string; recipients: import("./team-contract.ts").TeamRecipient[] }>(
+      `/api/v1/working-state/recipients?project=${encodeURIComponent(project)}`,
+      signal,
+    ),
   designationCandidates: (project: string, signal?: AbortSignal) =>
     get<{ project: string; candidates: DesignationCandidate[] }>(
       `/api/v1/working-state/designations/candidates?project=${encodeURIComponent(project)}`,
@@ -476,6 +482,12 @@ export const api = {
   /** Allows it or withdraws it. Allowing is refused outside the desktop app. */
   changeTeamAutonomy: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").AutonomyView }>("/api/v1/working-state/autonomy", body),
+  /** A project's coordinator, the authority the owner wrote for it, what was done under it and what it asks (ADR 0012). */
+  teamCoordination: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").CoordinationView>(`/api/v1/working-state/coordination?project=${encodeURIComponent(project)}`, signal),
+  /** Writes or withdraws the authority, or decides an escalation. Writing one is refused outside the desktop app. */
+  changeTeamCoordination: (body: Record<string, unknown>) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").CoordinationView }>("/api/v1/working-state/coordination", body),
   /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */
   teamReport: (project: string, hours: number) =>
     get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`),
@@ -561,8 +573,13 @@ export const api = {
    * outside one (null), and the engine refuses it (409, with a `code`) when the session isn't that now. Left out, the
    * session is written to whoever it is, as its own conversation's composer does.
    */
-  reply: (key: string, text: string, leading?: { project: string; run: string | null }) =>
-    post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, leading ? { text, leading } : { text }),
+  /** `leading`: the session is written to as a leader. `recipient`: as itself, by the stamp the engine gave for it. One of the two at most. */
+  reply: (
+    key: string,
+    text: string,
+    leading?: { project: string; run: string | null; designation?: string | null },
+    recipient?: { project: string; stamp: string },
+  ) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, recipient ? { text, recipient } : leading ? { text, leading } : { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */

@@ -3722,3 +3722,152 @@ test("an engine that starts takes an open turn for work until it has asked its c
   await s.tick();
   assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o1"]]);
 });
+
+// The project coordinator's order of workstreams (docs/adr/0012-project-coordinator-and-team-conversation.md,
+// "Priority"). One slot, and runs that wait again as soon as they were served: the hardest case for a preference
+// that must never become a share.
+function rotating(count = 3) {
+  const s = setup({ showsPlan: true, limits: () => ({ workingSessions: 1, freeMemoryMb: 512, leaderDigestMs: 0 }) });
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  s.alpha.sessions.a3 = own("a3");
+  const people = [who("alpha", "a1", own("a1")), who("alpha", "a2", own("a2")), who("beta", "b2", own("b2")), who("alpha", "a3", own("a3"))].slice(0, count);
+  const runs = people.map((p) => deliveryRun(s.db, s.ids.P1, `${p.agent}:${p.sessionId}`, 200));
+  let more = 0;
+  /** One pass with one slot: the run it admitted, by letter, which reads its tasks and at once has more waiting. */
+  const slot = async () => {
+    const before = runs.map((r) => s.used(r.id));
+    await s.tick();
+    const i = runs.findIndex((r, k) => s.used(r.id) > before[k]!);
+    if (i < 0) return "-";
+    await s.read(people[i]!);
+    s.wakes.arise(offer(`more-${++more}`), `${people[i]!.agent}:${people[i]!.sessionId}`, runs[i]!.id);
+    return "ABCD"[i]!;
+  };
+  const take = async (slots: number) => {
+    let out = "";
+    for (let i = 0; i < slots; i++) out += await slot();
+    return out;
+  };
+  /** The order as the coordinator's act writes it: the first at revision 1 from the journal's position, an edit one revision on. */
+  const order = (letters: string) => {
+    const workstreams = JSON.stringify([...letters].map((l) => runs["ABCD".indexOf(l)]!.scope));
+    // The same order again is no edit: the coordinator's act is refused as unchanged, and storage refuses it too.
+    if (s.db.prepare("SELECT 1 FROM team_priorities WHERE project = ? AND workstreams = ?").get(s.ids.P1, workstreams)) return;
+    if (s.db.prepare("SELECT 1 FROM team_priorities WHERE project = ?").get(s.ids.P1))
+      s.db.prepare("UPDATE team_priorities SET workstreams = ?, revision = revision + 1, at = ? WHERE project = ?").run(workstreams, s.time.now, s.ids.P1);
+    else
+      s.db
+        .prepare(
+          "INSERT INTO team_priorities(project, revision, workstreams, rotation_from, at) VALUES (?, 1, ?, (SELECT coalesce(max(rowid), 0) FROM agent_messages), ?)",
+        )
+        .run(s.ids.P1, workstreams, s.time.now);
+  };
+  const rotation = () => Number(s.db.prepare("SELECT rotation_from FROM team_priorities WHERE project = ?").get(s.ids.P1)?.rotation_from);
+  return { s, runs, slot, take, order, rotation };
+}
+
+test("with no order, three waiting workstreams take the one slot in turn as they always did", async () => {
+  const r = rotating();
+  assert.equal(await r.take(9), "ABCABCABC");
+  assert.equal(r.s.count("SELECT count(*) AS n FROM team_priorities"), 0);
+});
+
+test("an order decides who goes first in a rotation, and every waiting workstream still gets its slot in each", async () => {
+  const r = rotating();
+  r.order("CBA");
+  assert.equal(await r.take(9), "CBACBACBA");
+});
+
+test("an order changed at a rotation's end can give one workstream two slots in a row, and never two in one rotation", async () => {
+  const r = rotating();
+  r.order("ABC");
+  assert.equal(await r.take(3), "ABC");
+  r.order("CBA");
+  assert.equal(await r.take(6), "CBACBA");
+});
+
+test("an order changed in the middle of a rotation only reorders the workstreams that weren't served in it", async () => {
+  const r = rotating();
+  r.order("CBA");
+  assert.equal(await r.slot(), "C");
+  const began = r.rotation();
+  r.order("ABC");
+  assert.equal(r.rotation(), began, "an edit begins no rotation");
+  assert.equal(await r.take(2), "AB");
+  assert.equal(await r.take(3), "ABC");
+  assert.ok(r.rotation() > began);
+});
+
+test("editing the order after every admission to favor the workstream just served gives it nothing extra", async () => {
+  const r = rotating();
+  r.order("ABC");
+  let served = "";
+  for (let i = 0; i < 12; i++) {
+    const got = await r.slot();
+    served += got;
+    // The coordinator puts the run that was just served first again, every time.
+    r.order(got + "ABC".replace(got, ""));
+  }
+  for (let rotation = 0; rotation < 4; rotation++) assert.equal([...served.slice(rotation * 3, rotation * 3 + 3)].sort().join(""), "ABC", served);
+  assert.ok(r.s.count("SELECT revision AS n FROM team_priorities") > 8, "the order really was edited, again and again");
+  // Storage refuses an edit that would move the rotation, and one that claims to be an edit and changes nothing.
+  assert.throws(() => r.s.db.prepare("UPDATE team_priorities SET revision = revision + 1").run(), /never moves its rotation/);
+});
+
+test("two edits with no admission between them begin no rotation, and the last one orders what is left", async () => {
+  const r = rotating();
+  r.order("ABC");
+  assert.equal(await r.slot(), "A");
+  const began = r.rotation();
+  r.order("ACB");
+  r.order("ABC");
+  r.order("ACB");
+  assert.equal(r.rotation(), began);
+  assert.equal(await r.take(2), "CB");
+  assert.equal(await r.take(3), "ACB");
+});
+
+test("a first choice that is held keeps its place while the others go on in turn, and is served when the hold ends", async () => {
+  const r = rotating();
+  r.order("ABC");
+  r.s.runs.pause(r.runs[0]!.id);
+  const began = r.rotation();
+  assert.equal(await r.take(6), "BCBCBC", "being served never refuses a run that could be admitted");
+  assert.equal(r.rotation(), began, "the rotation waits for the held run");
+  assert.equal(r.s.used(r.runs[0]!.id), 0);
+  r.s.runs.resume(r.runs[0]!.id);
+  assert.equal(await r.slot(), "A");
+  assert.equal(await r.take(3), "ABC");
+});
+
+test("an order exchanges places only among the workstreams it names, and every workstream keeps its one slot in each round", async () => {
+  const plain = rotating(4);
+  assert.equal(await plain.take(8), "ABCDABCD");
+  // C takes A's place, the first. A, still the run admitted longest ago, is next as it would have been. B and D, which
+  // the order doesn't name, are never passed by a run that was served, and get their slot in every round of four.
+  const r = rotating(4);
+  r.order("CA");
+  assert.equal(await r.take(8), "CABDCABD");
+});
+
+test("an order narrowed to one workstream and widened again ends no rotation early: each workstream still gets one slot in three", async () => {
+  // Checkpoint 2, finding 6: only the runs the order named decided when a rotation ended, so naming A alone ended it
+  // as soon as A was served, and A was served again before B and C had their slot (ABCABACABACA, 6 to 3 to 3).
+  const r = rotating();
+  let served = "";
+  for (let i = 0; i < 12; i++) {
+    r.order(i % 4 === 0 ? "A" : "ABC");
+    served += await r.slot();
+  }
+  assert.equal(served, "ABCABCABCABC");
+  assert.ok(r.s.count("SELECT revision AS n FROM team_priorities") >= 6, "the order really was edited");
+  // An order that names one workstream while another, unnamed one still waits unserved begins no rotation.
+  const one = rotating();
+  one.order("A");
+  assert.equal(await one.slot(), "A");
+  const began = one.rotation();
+  assert.equal(await one.take(2), "BC");
+  assert.equal(one.rotation(), began, "B and C waited unserved, so A being served ended nothing");
+  assert.equal(await one.take(3), "ABC");
+  assert.ok(one.rotation() > began);
+});
