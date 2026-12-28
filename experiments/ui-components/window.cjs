@@ -129,6 +129,27 @@ app
       return app.exit(0);
     }
     const failures = [];
+    // Only release the lower edge. A static backdrop becomes a child of the Workbench grid
+    // and squeezes the entire dialog into the sidebar, giving false overflow reports.
+    const expandSettings = async (width, height) => {
+      const original = await run(`(() => {
+        const dialog = document.querySelector('.modal.settings');
+        const panel = document.querySelector('#settings-panel');
+        const size = [dialog.clientWidth, panel.scrollWidth - panel.clientWidth];
+        const style = document.createElement('style');
+        style.id = 'preview-full';
+        style.textContent = '.settings-frame{bottom:auto!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+        document.head.append(style);
+        return size;
+      })()`);
+      if (original[1] > 1) failures.push("Settings panel overflow before full capture at " + width);
+      await sleep(300);
+      const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+      w.setSize(width, Math.max(height, full));
+      await sleep(500);
+      if (await run("document.querySelector('.modal.settings').clientWidth") !== original[0])
+        failures.push("Full capture changed the dialog width at " + width);
+    };
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -418,14 +439,8 @@ app
             // The whole page, every disclosure open, as one picture.
             await run(`(() => {
               for (const d of document.querySelectorAll('#settings-panel details')) d.open = true;
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-agents-full`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
@@ -439,14 +454,8 @@ app
             await wait("document.querySelector('[aria-labelledby=ms-tools] .ms-list')", "the Agent tools page");
             await run(`(() => {
               [...document.querySelectorAll('[aria-labelledby=ms-tools] details')].forEach((d, i) => { d.open = [0, 3, 4, 5].includes(i); });
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-messaging-tools`);
             const wide = await run(`(() => {
               const panel = document.querySelector('#settings-panel');
@@ -466,15 +475,7 @@ app
             await wait("document.querySelector('.memory-policy input[value=project]')", "the policy editor");
             await run("document.querySelector('.memory-policy input[value=project]').click()");
             await sleep(400);
-            await run(`(() => {
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
-            })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-knowledge-memory`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); void 0");
