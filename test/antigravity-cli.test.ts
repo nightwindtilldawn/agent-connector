@@ -670,7 +670,8 @@ for (const flag of ["key", "switched"])
     const s = await e.open(id, true);
     writeFileSync(join(f.home, flag), "");
     await s.send("must never reach provider");
-    await eventually(() => !e.integrations.get("muse-acp"), "the changed account to disconnect");
+    await eventually(async () => (await e.active()).session === null || (await e.active()).profile.consented === false, "the changed account to disconnect");
+    await s.send("still blocked", 409);
     assert.ok(!f.log().includes("session/prompt"));
   });
 

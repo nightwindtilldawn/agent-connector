@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { museBrowserAccount } from "../src/messaging/integrations/muse.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -228,4 +230,16 @@ test("nothing of the host's account answer is kept, shown or put in an error", a
   assert.match(String(error), REFUSED);
   assert.equal((error.message + error.stack + JSON.stringify(error)).includes(marker), false);
   assert.equal(JSON.stringify(wrong.peer.calls).includes(marker), false);
+});
+
+test("Muse browser approval rejects a same-chunk change immediately after account/read", async () => {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const frame = (x: object) => JSON.stringify({ jsonrpc: "2.0", ...x }) + "\n";
+  input.on("data", (chunk) => {
+    const { method, id } = JSON.parse(chunk.toString());
+    if (method === "initialize") output.write(frame({ id, result: { experimentalApi: true, museHome: tmpdir() } }));
+    if (method === "account/read") output.write(frame({ id, result: right }) + frame({ method: "account/changed", params: { state: "loggedOut" } }));
+  });
+  await assert.rejects(museBrowserAccount(input, output, tmpdir(), new AbortController().signal), /Account changed/);
 });

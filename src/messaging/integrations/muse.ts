@@ -50,6 +50,8 @@ export async function museBrowserAccount(input: Writable, output: Readable, home
     if (hello.experimentalApi !== true || canonicalPath(hello.museHome) !== canonicalPath(home)) throw Error("Unexpected Muse profile.");
     client.notify("initialized", {});
     const state = await client.request("account/read", {}, 15000);
+    // A response and an invalidating notification can share a single read.
+    if (!client.open) throw Error("Account changed during verification.");
     if (
       state.state !== "accountLogin" ||
       state.credentialRequired !== true ||
