@@ -535,7 +535,7 @@ class Run {
     mkdirSync(join(this.work, "aside"), { recursive: true });
     const should = placed(this.staged());
     for (const [name, sha] of Object.entries(should)) {
-      const { to, was, next, beside } = this.places(name);
+      const { to, was, out, next, beside } = this.places(name);
       await onSight(
         [next, ...beside],
         async () => {
@@ -548,6 +548,9 @@ class Run {
           if (sha !== null) put(next, to);
         },
       );
+      // While it has both names it is known to be the prepared one, also where somebody changed it at that very moment.
+      if (sha !== null && (await shaOf(to)) !== sha)
+        throw new Error(`${name} was changed by somebody else as it got its place. The changed one is kept as ${out}.`);
       await scrap(next);
       this.c.at?.(`data: ${partOf(name)} is replaced`);
     }
@@ -575,8 +578,8 @@ class Run {
       const [places, there] = [this.places(name), now[name]!];
       // Put back already, and only the second name is left of it.
       const moved = existsSync(places.was) && !oneFile(places.was, places.to);
-      // The prepared one leaves the folder it was in as soon as it has its place.
-      const ours = there !== null && there === sha && (!existsSync(places.next) || oneFile(places.next, places.to));
+      // The prepared one leaves the folder it was in once it was compared in its place.
+      const ours = there !== null && (oneFile(places.next, places.to) || (there === sha && !existsSync(places.next)));
       return { ...places, ...{ name, sha, moved, ours, found: found[name]!, theirs: moved && there !== null && !ours } };
     });
   }
@@ -584,14 +587,14 @@ class Run {
   private async replaceBack(): Promise<void> {
     if (!this.steps("data", "begun")) return;
     mkdirSync(join(this.work, "out"), { recursive: true });
-    for (const { name, sha, moved, ours, found, to, was, out, beside } of (await this.taken()).reverse()) {
+    for (const { name, sha, moved, ours, found, to, was, out, next, beside } of (await this.taken()).reverse()) {
       if (oneFile(was, to)) await scrap(was);
       if (!moved && !ours) continue;
       await onSight(
         [to, was, ...beside],
         async () => {
           if (ours && beside.length) this.nothingBeside();
-          if (![null, sha].includes((await this.now([name]))[name]!)) throw new Error(byOthers([name]));
+          if (![null, sha].includes((await this.now([name]))[name]!) && !oneFile(next, to)) throw new Error(byOthers([name]));
           // Once all were compared, only what was found then is right. Before that, a late write is in it.
           if (this.steps("data", "done")) await this.exactly({ [was]: found });
         },
@@ -602,7 +605,7 @@ class Run {
         },
       );
       if (moved) await scrap(was);
-      // What was only prepared can go. Where somebody wrote it at that very moment, it stays there.
+      // What was only prepared can go. Where somebody wrote it, it stays there.
       if (existsSync(out) && (await shaOf(out)) === sha) await scrap(out);
       this.c.at?.(`back: ${partOf(name)} is put back`);
     }

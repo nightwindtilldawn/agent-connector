@@ -101,6 +101,16 @@ test("what was prepared is looked at as it gets its place, and a file of that na
   assert.deepEqual([r.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
   assert.match(r.detail!, /isn't what was put aside there\. Somebody else changed it/);
   assert.equal(readFileSync(beside, "utf8"), "mine\n");
+  // In the very instant it gets its place: then it is taken away again, and kept.
+  const other = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  const instant = await carryOut(
+    when(a, "data: a setting is moved", () => writeFileSync(join(work(), "next", LIMITS), '{ "minutes": 17 }\n')),
+    other.id,
+  );
+  assert.deepEqual([instant.state, ...former(a)], ["undone", a.versions.two, 2, "New", 60]);
+  const kept = join(work(), "out", LIMITS);
+  assert.equal(instant.detail, `${LIMITS} was changed by somebody else as it got its place. The changed one is kept as ${kept}.`);
+  assert.equal(readFileSync(kept, "utf8"), '{ "minutes": 17 }\n');
   // Nor is a folder used that somebody made where the run prepares its files.
   const next = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
   const strange = () => mkdirSync(join(work(), "next"), { recursive: true });

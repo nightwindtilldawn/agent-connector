@@ -537,9 +537,14 @@ async function between(from: string, until: string, of: (kind: Kind) => { do: st
   });
 }
 
-/** Does jobs in programs of their own, some at a time: each has an engine, a Git repository and a ledger. */
+/**
+ * Does jobs in programs of their own, some at a time: each has an engine, a Git repository and a ledger. With KEEP, the
+ * name of a file, what each came to is written there, and a run that was cut off goes on from it. For the same code only.
+ */
 async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
   const out: T[] = [];
+  const keep = process.env.KEEP;
+  const had = new Map((keep && existsSync(keep) ? readFileSync(keep, "utf8").trim().split("\n") : []).map((line) => JSON.parse(line) as [string, T]));
   let next = 0;
   // Each takes about 300 MB with its engines, and the computer has other work: half of what is free, and no new one while
   // little is. One of them always goes on.
@@ -554,16 +559,22 @@ async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
           continue;
         }
         const i = next++;
+        const job = JSON.stringify(jobs[i]);
+        if (had.has(job)) {
+          out[i] = had.get(job)!;
+          continue;
+        }
         working++;
-        const child = fork(import.meta.filename, ["job", JSON.stringify(jobs[i])], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+        const child = fork(import.meta.filename, ["job", job], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
         let said = "";
         child.stderr!.on("data", (d) => (said += d));
         let result: T | undefined;
         child.on("message", (m) => void (result = m as T));
         const how = await new Promise<string>((done) => child.once("close", (code, signal) => done(signal ? `ended by ${signal}` : `exit ${code}`)));
         working--;
-        if (result === undefined) throw new Error(`${JSON.stringify(jobs[i])}: ${said || "no answer"} (${how})`);
+        if (result === undefined) throw new Error(`${job}: ${said || "no answer"} (${how})`);
         out[i] = result;
+        if (keep) appendFileSync(keep, `${JSON.stringify([job, result])}\n`);
       }
     }),
   );
