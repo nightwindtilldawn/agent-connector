@@ -49,20 +49,24 @@ const integration = (i: IntegrationView, whole = false) => ({
 export function developmentTool(development: Development, refused: (call: Pick<ToolCall, "principal">, why: string) => void): AgentTool {
   const { branches, integrations, notices } = development;
 
-  /** What concerns the caller: its own branches and what they meet, or for a session that leads, all of the project. */
+  /** What concerns the caller: its own branches and what they meet, and for a session that leads, all of what it leads. */
   const status = (project: string, session: string) => {
     const view = development.view(project);
-    const leads = branches.leaders(project).includes(session);
+    const leads = branches.leads(project, session);
     const own = new Set(view.branches.filter((b) => b.session === session).map((b) => b.id));
+    const led = new Set(view.branches.filter((b) => leads || branches.leads(project, session, [b.task])).map((b) => b.id));
     const named = new Map(view.branches.map((b) => [b.id, b]));
-    const concerns = (o: OverlapView) => own.has(o.one) || (o.other !== null && own.has(o.other)) || (leads && o.kind === "conflict");
+    const concerns = (o: OverlapView) =>
+      own.has(o.one) ||
+      (o.other !== null && own.has(o.other)) ||
+      (o.kind === "conflict" && (leads || led.has(o.one) || (o.other !== null && led.has(o.other))));
     return {
       project,
       target: view.target,
       lookedAt: view.lookedAt,
       trouble: view.trouble,
       leads,
-      branches: view.branches.filter((b) => leads || own.has(b.id)).map(short),
+      branches: view.branches.filter((b) => led.has(b.id) || own.has(b.id)).map(short),
       meets: view.overlaps.filter(concerns).map((o) => ({
         kind: o.kind,
         branches: [named.get(o.one)?.ref ?? null, o.other === null ? (view.target?.ref ?? null) : (named.get(o.other)?.ref ?? null)],
@@ -71,7 +75,7 @@ export function developmentTool(development: Development, refused: (call: Pick<T
         order: { first: o.first === null ? (view.target?.ref ?? null) : (named.get(o.first)?.ref ?? null), why: o.why },
       })),
       failures: view.failures
-        .filter((f) => (leads || own.has(f.branch)) && f.state !== "superseded")
+        .filter((f) => (leads || led.has(f.branch) || own.has(f.branch)) && f.state !== "superseded")
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
       integrations: view.integrations.slice(0, 3).map((i) => integration(i)),
       resolutions: view.resolutions.slice(0, 5),

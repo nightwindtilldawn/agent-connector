@@ -9,8 +9,8 @@ import { development } from "./development-world.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
 
-function tools(t: { after(fn: () => void): void }, settings = {}) {
-  const w = development(t, { settings });
+function tools(t: { after(fn: () => void): void }, settings = {}, reaches?: (designation: string, task: string) => boolean) {
+  const w = development(t, { settings, reaches });
   const refused: string[] = [];
   const tool = developmentTool(w.development, (call, why) => refused.push(`${(call.principal as { sessionId: string }).sessionId}: ${why}`));
   const call = async (key: string, args: Record<string, unknown>) => {
@@ -45,6 +45,47 @@ test("a session reads what concerns its own branches, and the one that leads rea
   assert.deepEqual([gamma.meets, gamma.news], [[], []], "nobody is told of what doesn't concern them");
   const lead = await call(LEAD, { action: "status" });
   assert.deepEqual([lead.leads, lead.branches.length, lead.meets.length, lead.news[0].kind], [true, 3, 1, "conflict"]);
+});
+
+// Team can name a leader for one workstream, and a stand-in for one run (schema 51). Neither leads the project.
+test("a session that leads a part of the project hears of that part, and combines only what it leads", async (t) => {
+  const { w, call } = tools(t, {}, (designation, task) => designation === `leads-${LEAD}` && task === "its-task");
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }), "src/b.txt": lines({ 5: "two" }) });
+  w.repo.branch("three", { "src/b.txt": lines({ 5: "three" }) });
+  await w.look();
+  for (const [who, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+    [GAMMA, "three"],
+  ] as const)
+    await call(who, { action: "register", branch });
+  w.db.prepare("UPDATE development_branches SET task = 'its-task' WHERE ref = 'one'").run();
+  w.leads(LEAD, "a workstream");
+  await w.look();
+  const lead = await call(LEAD, { action: "status" });
+  assert.deepEqual(
+    [lead.leads, lead.branches.map((b: { branch: string }) => b.branch), lead.meets.map((m: { branches: string[] }) => m.branches.sort()), lead.news.length],
+    [false, ["one"], [["one", "two"]], 1],
+    "two and three conflict as well, which isn't its part",
+  );
+  for (const [who, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+    [GAMMA, "three"],
+  ] as const)
+    assert.ok((await call(who, { action: "complete", branch, commit: w.repo.head(branch) })).ok);
+  const start = async (who: string, ...branches: string[]) => {
+    const said = await call(who, { action: "integrate", ...(branches.length && { branches }) });
+    await w.integrations.settled(w.repo.path);
+    return said.ok ? "started" : said.reason;
+  };
+  const refused = "Only the session that leads all of them integrates several branches. You can check your own.";
+  assert.deepEqual(
+    [await start(LEAD), await start(LEAD, "one", "two"), await start(LEAD, "one"), await start(GAMMA, "one", "three"), await start(GAMMA, "two", "three")],
+    [refused, refused, "started", refused, "started"],
+    "where nobody leads any of them, whoever finished one may still start",
+  );
 });
 
 test("a finished branch is integrated and its result read, and a refusal is answered and recorded", async (t) => {

@@ -32,6 +32,8 @@ export interface DevelopmentDeps {
   projectOf(workspace: string | null): string | null;
   /** The tasks a task waits for. */
   taskNeeds(task: string): readonly string[];
+  /** Whether a designation reaches a task (WorkClaims.reaches). None: one for a part of the project leads nothing here. */
+  reaches?(designation: string, task: string): boolean;
   /** The messenger's sender for this module. None: nobody is woken, and what is found waits to be read. */
   send?: EngineSender;
   /** Where checks are read from beside this computer. Default: GitHub Actions, through the owner's own `gh`. */
@@ -71,6 +73,7 @@ export class Development {
     const branches: Branches = new Branches(db, {
       ...{ projects, notices, clock, access, onChange, source },
       projectOf: (workspace) => deps.projectOf(workspace),
+      reaches: (designation, task) => deps.reaches?.(designation, task) ?? false,
       ci: (project, commit) => this.ci.summary(project, commit),
     });
     this.branches = branches;

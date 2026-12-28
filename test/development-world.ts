@@ -17,10 +17,11 @@ export interface WorldOptions {
   settings?: Partial<DevelopmentSettings>;
   run?: Runner;
   taskNeeds?: (task: string) => readonly string[];
+  reaches?: (designation: string, task: string) => boolean;
   sources?: readonly CiSource[];
 }
 
-type Outside = Pick<WorldOptions, "run" | "taskNeeds" | "sources"> & { clock?: () => number; allowed?: () => boolean };
+type Outside = Pick<WorldOptions, "run" | "taskNeeds" | "sources" | "reaches"> & { clock?: () => number; allowed?: () => boolean };
 let engines = 0;
 
 /** The parts as an engine has them that just started on this ledger and this data folder. */
@@ -28,10 +29,10 @@ export function engineOn(
   db: Db,
   project: string,
   data: string,
-  { run, taskNeeds = () => [], clock = Date.now, allowed = () => true, sources = [] }: Outside = {},
+  { run, taskNeeds = () => [], reaches, clock = Date.now, allowed = () => true, sources = [] }: Outside = {},
 ) {
   const parts = new Development(db, {
-    ...{ dataDir: data, run, taskNeeds, clock, sources, engine: `engine-${process.pid}-${++engines}` },
+    ...{ dataDir: data, run, taskNeeds, reaches, clock, sources, engine: `engine-${process.pid}-${++engines}` },
     access: { check: () => (allowed() ? { ok: true } : { ok: false, reason: "revoked" }) as never },
     projectOf: (at) => (at ? project : null),
   });
@@ -45,7 +46,7 @@ export function engineOn(
   return { projects, notices, source: parts.repository(project), branches, integrations, ci, look, folder, development: parts };
 }
 
-export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, sources }: WorldOptions = {}) {
+export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, reaches, sources }: WorldOptions = {}) {
   const scope = ending(t);
   const repo = new Repo(scope, files ?? { "src/a.txt": lines(), "src/b.txt": lines(), "docs/one.md": "one\n" });
   // Apart from the repository: its own files can be compared before and after.
@@ -55,7 +56,7 @@ export function development(t: { after(fn: () => void): void }, { files, setting
   let now = Date.now();
   let revoked = false;
   const clock = () => now;
-  const start = () => engineOn(db, repo.path, data, { run, taskNeeds, sources, clock, allowed: () => !revoked });
+  const start = () => engineOn(db, repo.path, data, { run, taskNeeds, reaches, sources, clock, allowed: () => !revoked });
   const parts = start();
   const { projects, notices } = parts;
   mkdirSync(parts.folder, { recursive: true });
@@ -66,7 +67,7 @@ export function development(t: { after(fn: () => void): void }, { files, setting
     restart: start,
     later: (ms: number) => (now += ms),
     revoke: () => (revoked = true),
-    leads: (key: string) => leads(db, repo.path, key),
+    leads: (key: string, workstream: string | null = null) => leads(db, repo.path, key, workstream),
     told: (key: string) => notices.take(repo.path, key),
     /** A session that worked in a folder just now. */
     session: (key: string, cwd: string, parent: string | null = null) =>

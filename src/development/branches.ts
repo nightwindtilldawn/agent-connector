@@ -50,6 +50,8 @@ export interface BranchesDeps {
   access: Pick<AgentAccess, "check">;
   /** The project a session's folder is in, as the claims place it. */
   projectOf(workspace: string | null): string | null;
+  /** Whether a designation reaches a task. None: one for a part of the project leads nothing here. */
+  reaches?(designation: string, task: string): boolean;
   /** What is known of a commit's checks. */
   ci?: (project: string, commit: string) => CiSummary | null;
   clock?: () => number;
@@ -489,7 +491,6 @@ export class Branches {
   ): boolean {
     let changed = false;
     const tells = this.deps.projects.of(project).mode === "coordinate";
-    const leaders = this.leaders(project);
     const degree = new Map<string, number>();
     for (const { a, b, f } of found) if (f.kind === "conflict") for (const { id } of [a, b]) degree.set(id, (degree.get(id) ?? 0) + 1);
     const refIds = new Map([...current.values()].map((s) => [s.head.ref, s.id]));
@@ -552,7 +553,9 @@ export class Branches {
       if (row && row.kind === f.kind) this.deps.notices.renew(id, f.kind, all);
       // Said at every look, and heard once: whoever takes a branch on, or leads, since the last look is told now.
       const sessions = [s.session, t?.session ?? null];
-      if (tells) this.deps.notices.tell(project, f.kind === "conflict" ? [...sessions, ...leaders] : sessions, f.kind, id, `${f.kind}:${id}:${turn}`, all);
+      if (!tells) continue;
+      const leaders = f.kind === "conflict" ? this.leaders(project, [s.task, t?.task ?? null]) : [];
+      this.deps.notices.tell(project, [...sessions, ...leaders], f.kind, id, `${f.kind}:${id}:${turn}`, all);
     }
     for (const [name, row] of open)
       if (!still.has(name)) {
@@ -586,14 +589,26 @@ export class Branches {
     return rows.length === 1 ? String(rows[0]!.task) : null;
   }
 
-  /** The sessions the owner designated to lead in the project. */
-  leaders(project: string): string[] {
-    const rows = this.db.prepare("SELECT session, schema, actions FROM work_designations WHERE project = ? AND state = 'live'").all(project) as Array<{
-      session: string;
-      schema: string;
-      actions: string;
-    }>;
-    return [...new Set(rows.filter((r) => grantedActions(r)?.includes("offer")).map((r) => r.session))];
+  /** Every live leading role in the project, and what it reaches: all of it, or only the tasks of a workstream or of one run. */
+  private roles(project: string) {
+    const rows = this.db
+      .prepare(
+        `SELECT id, session, schema, actions, scope = '' AND NOT EXISTS (SELECT 1 FROM team_autonomy_standbys s WHERE s.designation = d.id) AS whole
+           FROM work_designations d WHERE project = ? AND state = 'live'`,
+      )
+      .all(project) as Array<{ id: string; session: string; schema: string; actions: string; whole: number }>;
+    return rows
+      .filter((r) => grantedActions(r)?.includes("offer"))
+      .map((r) => ({ session: r.session, whole: !!r.whole, reaches: (task: string | null) => !!r.whole || (!!task && !!this.deps.reaches?.(r.id, task)) }));
+  }
+  /** The sessions that lead in the project, and with `tasks` also those that lead only a part of it with one of these in it. */
+  leaders(project: string, tasks: ReadonlyArray<string | null> = []): string[] {
+    return [...new Set(this.roles(project).flatMap((r) => (r.whole || tasks.some(r.reaches) ? [r.session] : [])))];
+  }
+  /** Whether a session leads each of these tasks. With none named: the whole project. A branch without a task is the project's. */
+  leads(project: string, session: string, tasks: ReadonlyArray<string | null> = []): boolean {
+    const its = this.roles(project).filter((r) => r.session === session);
+    return its.some((r) => r.whole) || (tasks.length > 0 && tasks.every((task) => its.some((r) => r.reaches(task))));
   }
 
   // ---- what a session says of its own branch ----

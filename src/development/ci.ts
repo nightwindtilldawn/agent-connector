@@ -318,7 +318,6 @@ export class CiMonitor {
     const again: Again[] = [];
     writeTransaction(this.db, () => {
       const settings = this.deps.projects.of(project);
-      const leaders = this.deps.branches.leaders(project);
       const rows = this.deps.branches.rows(project);
       const now = this.clock();
       for (const f of this.failures(project)) {
@@ -328,6 +327,7 @@ export class CiMonitor {
         changed = true;
       }
       for (const branch of this.open(project)) {
+        const leaders = this.deps.branches.leaders(project, [branch.task]);
         const latest = new Map([...this.latest(project, branch.commit_id)].map(([name, run]) => [name, this.standing(project, run, now)] as const));
         const failures = new Map(this.failures(project, branch.id).map((f) => [`${f.source}\0${f.name}`, f]));
         for (const [name, f] of failures) {

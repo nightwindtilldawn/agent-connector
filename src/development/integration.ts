@@ -86,8 +86,8 @@ interface ResolutionRow {
 interface Starter {
   principal: Principal;
   session: string | null;
-  /** Throws when they may not, or no longer. */
-  allowed(): void;
+  /** Throws when they may not, or no longer. `chosen`: the branches, once it is known which. */
+  allowed(chosen?: readonly string[]): void;
 }
 /** A combination of some of the branches on the target. */
 interface Combined {
@@ -143,19 +143,22 @@ export class IntegrationManager {
     return this.begin(project, refs, { principal: { kind: "user" }, session: null, allowed });
   }
 
-  /** A start by a session: one the owner designated to lead, or where nobody leads, one whose branch is in it. */
+  /** A start by a session: one that leads all of what it combines, or where nobody leads any of it, one whose branch is in it. */
   async startAs(caller: AgentCaller, refs: unknown = null): Promise<IntegrationView> {
     const { project, session } = this.deps.branches.admitted(caller);
-    const allowed = (asked: AgentCaller) => {
-      this.deps.branches.admitted(asked);
-      const leaders = this.deps.branches.leaders(project);
-      const its = this.deps.branches.rows(project).filter((r) => r.session === session && r.source === "registered");
+    const allowed = (asked: AgentCaller, chosen = Array.isArray(refs) ? (refs as readonly string[]) : null) => {
+      const { branches } = this.deps;
+      branches.admitted(asked);
+      const rows = branches.rows(project);
+      const tasks = rows.filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete")).map((r) => r.task);
+      const led = branches.leaders(project, tasks).length > 0;
+      const its = rows.filter((r) => r.session === session && r.source === "registered");
       // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
       const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
-      if (!alone && !leaders.includes(session) && (leaders.length || !its.some((r) => r.state === "complete")))
+      if (!alone && !branches.leads(project, session, tasks) && (led || !its.some((r) => r.state === "complete")))
         throw new DevelopmentError(
           "refused",
-          leaders.length ? "Only the session that leads here integrates several branches. You can check your own." : "Report your own branch complete first.",
+          led ? "Only the session that leads all of them integrates several branches. You can check your own." : "Report your own branch complete first.",
         );
     };
     allowed(caller);
@@ -165,7 +168,7 @@ export class IntegrationManager {
     if (Number(recent?.n) >= PER_HOUR) throw new DevelopmentError("refused", `Sessions start at most ${PER_HOUR} integrations an hour here.`);
     // Its request is answered before the checks run: from then on its access is asked about, and not the request's.
     let asked = caller;
-    const view = await this.begin(project, refs, { principal: caller.principal, session, allowed: () => allowed(asked) }, () => {
+    const view = await this.begin(project, refs, { principal: caller.principal, session, allowed: (chosen) => allowed(asked, chosen) }, () => {
       asked = { principal: caller.principal, integration: caller.integration, request: caller.request };
     });
     return view;
@@ -182,10 +185,11 @@ export class IntegrationManager {
     if (chosen.length > MOST_INPUTS) throw new DevelopmentError("invalid", `An integration takes at most ${MOST_INPUTS} branches.`);
     const { inputs, needs } = await this.order(project, target, chosen);
     const terms = this.terms(project, target, inputs);
+    const refsOf = inputs.map((i) => i.ref);
     const id = `di-${randomUUID().slice(0, 12)}`;
     const same = writeTransaction(this.db, () => {
       // All of it took a while, and is asked again where it counts: who starts it, and what it was made from.
-      by.allowed();
+      by.allowed(refsOf);
       const why = this.outdated(project, target, inputs, terms.key);
       if (why) throw new DevelopmentError("stale", `${why[0]!.toUpperCase()}${why.slice(1)} just now. Start it again.`);
       // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
@@ -210,7 +214,7 @@ export class IntegrationManager {
     const stop = new AbortController();
     const still = () => {
       stop.signal.throwIfAborted();
-      by.allowed();
+      by.allowed(refsOf);
       const why = this.outdated(project, target, inputs, terms.key);
       if (why) throw new DevelopmentError("stale", why);
     };
@@ -551,20 +555,25 @@ export class IntegrationManager {
   private tell(project: string, id: string, failures: readonly CheckFailure[], inputs: readonly IntegrationInput[]) {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
     const key = this.row(id)!.key;
-    const session = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r.session]));
-    const leaders = this.deps.branches.leaders(project);
+    const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
+    const sessions = (refs: readonly string[]) => refs.map((ref) => rows.get(ref)?.session ?? null);
+    const leading = (refs: readonly string[]) =>
+      this.deps.branches.leaders(
+        project,
+        refs.map((ref) => rows.get(ref)?.task ?? null),
+      );
     for (const f of failures) {
       // One branch's own failure reaches its worker as any failed check does.
       if (f.cause === "flaky" || f.cause === "branch") continue;
       // What only fails together is its workers' to divide. Where nobody knows whose it is, whoever leads finds out.
-      const whose = f.refs.map((ref) => session.get(ref) ?? null);
+      const [whose, leaders] = [sessions(f.refs), leading(f.refs)];
       const told = f.cause === "together" || !leaders.length ? [...whose, ...leaders] : leaders;
       this.deps.notices.tell(project, told, "integration-failed", id, `integration:${key}:${f.check}`, { integration: id, ...f });
     }
     for (const i of inputs.filter((i) => i.outcome === "conflict")) {
-      const whose = [i.ref, ...(i.against ? [i.against] : [])].map((ref) => session.get(ref) ?? null);
+      const both = [i.ref, ...(i.against ? [i.against] : [])];
       const facts = { integration: id, ref: i.ref, against: i.against, conflicts: i.conflicts.slice(0, 20) };
-      this.deps.notices.tell(project, [...whose, ...leaders], "integration-failed", id, `integration:${key}:${i.ref}`, facts);
+      this.deps.notices.tell(project, [...sessions(both), ...leading(both)], "integration-failed", id, `integration:${key}:${i.ref}`, facts);
     }
   }
 
@@ -667,9 +676,13 @@ export class IntegrationManager {
     if (!fits) throw new DevelopmentError("invalid", "A resolution is a commit that has both conflicting branches in it, at the integration's commits.");
     const { input, against } = fits;
     const rows = this.deps.branches.rows(project);
-    const theirs = [input.ref, against.ref].map((ref) => rows.find((r) => r.ref === ref)?.session);
-    if (!theirs.includes(session) && !this.deps.branches.leaders(project).includes(session))
-      throw new DevelopmentError("refused", "One of the two branches' own sessions, or the one that leads, proposes a resolution.");
+    const two = [input.ref, against.ref].map((ref) => rows.find((r) => r.ref === ref));
+    const leaders = this.deps.branches.leaders(
+      project,
+      two.map((r) => r?.task ?? null),
+    );
+    if (!two.some((r) => r?.session === session) && !leaders.includes(session))
+      throw new DevelopmentError("refused", "One of the two branches' own sessions, or one that leads there, proposes a resolution.");
     // What it does beside Git's own merge is what the owner has to look at.
     const [merge] = await source.merges([ask(against.commit, input.commit)], row.target_commit);
     if (!merge || "failed" in merge) throw new DevelopmentError("stale", "Git can no longer merge the two.");

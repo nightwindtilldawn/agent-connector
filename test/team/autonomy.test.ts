@@ -681,6 +681,12 @@ test("Team autonomy: a standby leads its own run and nothing else in the project
       [true, true, true],
     );
     assert.deepEqual([covers("elsewhere", made), covers("elsewhere"), leads(standby)], [false, true, false]);
+    // So is it in development coordination: it hears of the branches of its run's tasks, and of no others.
+    const { branches } = h.parts.development;
+    const hears = (...of: Array<string | null>) => branches.leaders(team.project, of).includes(standby);
+    assert.deepEqual([hears(), hears(null), hears("elsewhere"), hears("elsewhere", tasks[0]!)], [false, false, false, true]);
+    const mayCombine = (...of: Array<string | null>) => branches.leads(team.project, standby, of);
+    assert.deepEqual([mayCombine(), mayCombine(...tasks), mayCombine(tasks[0]!, "elsewhere"), mayCombine(tasks[0]!, null)], [false, true, false, false]);
     await wait(h, 90);
     // The run's own three tasks were finished under the standby. The other task is as the owner left it.
     const end = await finish(h, team.project);

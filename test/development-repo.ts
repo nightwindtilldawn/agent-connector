@@ -115,15 +115,21 @@ export class Repo {
 export const lines = (changed: Record<number, string> = {}, count = 20) =>
   Array.from({ length: count }, (_, i) => `${changed[i + 1] ?? `line ${i + 1}`}\n`).join("");
 
-/** Designates a session to lead in a project, as the owner's page would. */
-export function leads(db: Db, project: string, session: string) {
+/** Designates a session to lead in a project, or only a workstream of it, as the owner's page would. */
+export function leads(db: Db, project: string, session: string, workstream: string | null = null) {
   db.prepare("INSERT OR IGNORE INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '[\"offer\"]', 0)").run();
   db.prepare(
     `INSERT OR IGNORE INTO work_project_settings (project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
      VALUES (?, 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 1)`,
   ).run(project);
+  if (workstream)
+    db.prepare("INSERT INTO workstreams (id, project, name, position, state, revision, created_at, updated_at) VALUES (?, ?, ?, 0, 'active', 1, 1, 1)").run(
+      workstream,
+      project,
+      workstream,
+    );
   db.prepare(
-    `INSERT INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
-     VALUES (?, ?, ?, ?, 'leads', 'leads', 'role/1', '["offer"]', 0, 'live', 1)`,
-  ).run(`leads-${session}`, project, session, session.split(":")[0]!);
+    `INSERT INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+     VALUES (?, ?, ?, ?, 'leads', 'leads', 'role/1', '["offer"]', 0, 'live', 1, ?, ?)`,
+  ).run(`leads-${session}`, project, session, session.split(":")[0]!, workstream ?? "", workstream && "the folder");
 }

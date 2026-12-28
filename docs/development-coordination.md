@@ -13,6 +13,7 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
 
 - **Conflicts.** Every 20 seconds it reads the project's branches and worktrees, uncommitted work included, and asks Git whether each pair can be merged on the
   current target. Overlaps that Git merges are shown and interrupt nobody. A conflict is told once to each of the two sessions and to the leader, with the paths, the reason and the order to go in.
+  A session that leads a workstream, or that stands in for the leader of one run, hears and sees that part only, and combines only branches that are all its own to lead.
 - **Integrations.** Finished branches are combined with the target in a checkout of the engine's own, in an order that keeps dependencies, and the owner's checks run on the result. If a check fails, the branches at fault
   are found by trying smaller combinations. The result names the exact commits and tree, and is outdated as soon as one of them moves.
 - **Checks.** GitHub Actions and the integration's own checks are followed for each branch's exact commit. A new failure goes to the session that has the branch, with what the log names. An infrastructure
@@ -187,7 +188,8 @@ Now it waits for that Git, or for its lock to be at rest. One after the sixth re
 - "Leave it as it is" can't be said while another program keeps writing the ledger or the version's files. It has to be ended first.
 - The checkpoint that a command makes is the way back, and it is read again in full right before the gate is opened. If it is damaged after that, the command can only say so: it ends as failed, although the version runs. Nobody reads it again later, until a plan to go back is made.
 - A restoration with data takes tasks, messages and memory made since the checkpoint away. The preview counts them, and the ledger as it was is kept in a checkpoint of its own.
-- Team is paused after a restoration with data.
+- Team is paused after a restoration with data, and what runs were allowed without asking ends.
+- A run that had ended, and that goes to a version from before ledger 51 and back, is marked as ended where the upgrade finds it, as any run from before 51 is ([Team's report](team-report.md)).
 - Checkpoints are on the same disk. They protect from a bad version, not from a dead disk. None is ever deleted by itself.
 - The engine's Git store isn't pruned. After the experiments' 100 branches it had 4 MB.
 - What is settled is removed after 90 days: closed overlaps, checks, notices that were read, and integrations.
