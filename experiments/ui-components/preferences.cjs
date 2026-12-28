@@ -55,6 +55,8 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     await snap(prefix + "-general");
     if (!baseline) {
       if (width===1280 && zoom===1) assert.ok(await run("document.querySelector('.settings-panel').scrollHeight<=document.querySelector('.settings-panel').clientHeight"),"all ordinary preferences fit");
+      await navigate("raw");
+      await wait("document.activeElement.closest('[aria-labelledby=set-activity]')", "raw reveals conversation display");
       await navigate("width");
       await wait("document.activeElement.closest('[aria-labelledby=set-width]')","same-page search reveals width");
       await navigate("theme");
@@ -142,7 +144,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   );
   await wait(at(".ms-footer button"), "dirty messaging form");
   if(!baseline) {
-    await navigate("browser access");
+    await navigate("  Sign   out  ");
     await wait("document.body.innerText.includes('Save or discard your changes first.')", "same-page destination guarded");
     assert.equal(await run("!!document.querySelector('#set-browsers')"),false);
   }
@@ -151,7 +153,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   await active("messaging");
   await click(".ms-footer button");
   if (!baseline) {
-    await navigate("browser access");
+    await navigate("devices");
     await wait("document.activeElement.innerText==='Sign out browsers'","return to browser access after discarding");
     await click(".settings-panel > .ui-nav-row");
     await active("agents");

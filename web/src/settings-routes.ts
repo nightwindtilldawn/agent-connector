@@ -1,5 +1,11 @@
 import { AGENTS } from "./api.ts";
 
+// Keep row aliases in one place for matching and focus after a directory selection.
+const activity = "conversation display conversations activity display compact raw logs";
+const width = "width wide layout text message";
+const browsers = "browser browsers sign out sign-out signout paired devices revoke";
+const normalize = (query: string) => query.trim().toLowerCase().replace(/\s+/g, " ");
+
 // This directory is local. Never index account data, project names, evidence or session text.
 // Keep the original section IDs so Workbench and Team can link directly to their own destinations.
 export const settingsRoutes = [
@@ -8,14 +14,15 @@ export const settingsRoutes = [
     group: "Preferences",
     title: "General",
     summary: "Theme, conversation display and width",
-    terms: "appearance system light dark mode color scheme colors windows conversations compact raw logs wide layout text activity display",
+    terms: ["appearance theme system light dark mode color scheme colors windows", activity, width].join(" "),
   },
   {
     id: "notifications",
     group: "Preferences",
     title: "Notifications",
     summary: "Waiting strip, screen position and shortcut",
-    terms: "hotkey show when position screen corner display mode working sessions finished turns plan limits adaptive compact counter expanded list",
+    terms:
+      "desktop waiting strip desktop notifications keyboard shortcut hotkey show when position screen corner display mode working sessions finished turns plan limits adaptive compact counter expanded list",
   },
   {
     id: "agents",
@@ -41,7 +48,8 @@ export const settingsRoutes = [
     title: "Access & Security",
     summary: "Browser access, messaging permissions and trust",
     terms:
-      "browsers sign out sign-out paired devices project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
+      browsers +
+      " project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
   },
   {
     id: "knowledge",
@@ -61,9 +69,9 @@ export const settingsRoutes = [
 export type SettingsSection = (typeof settingsRoutes)[number]["id"];
 
 export function findSettings(query: string) {
-  const words = query.trim().toLowerCase().split(/\s+/);
+  const phrase = normalize(query);
+  const words = phrase.split(" ");
   // The strip owns "Display mode". Prefer exact phrases over words from unrelated labels.
-  const phrase = words.join(" ");
   const matches = settingsRoutes.filter(({ title, summary, group, terms }) => {
     const text = [title, summary, group, terms].join(" ").toLowerCase();
     return words.every((word) => text.includes(word));
@@ -75,11 +83,14 @@ export function findSettings(query: string) {
 // The former standalone destinations now share a panel. Reveal the requested row even
 // when the panel is already selected. IDs are static, never taken from user input.
 export function settingsTarget(id: SettingsSection, query: string) {
+  const phrase = normalize(query);
+  const words = phrase.split(" ");
+  const mentions = (terms: string) => words.some((word) => word && terms.split(" ").includes(word));
   if (id === "general") {
-    if (/width|wide/i.test(query)) return "set-width";
-    if (/conversation|activity|display|compact|log/i.test(query)) return "set-activity";
+    if (mentions(width)) return "set-width";
+    if (mentions(activity)) return "set-activity";
     return "set-appearance";
   }
-  if (id === "messaging" && /browser|sign[ -]?out|paired device/i.test(query)) return "set-browsers";
+  if (id === "messaging" && mentions(browsers)) return "set-browsers";
   return undefined;
 }
