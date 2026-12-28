@@ -211,14 +211,14 @@ export function address(
   // The leader that can't be written to says why in its own words, as it always did, with the way to choose another.
   if (now?.as === "leading" && now.id === want.id && base.blocked)
     return { to: { ...to, blocked: base.blocked, held }, options, option: now, why: whyIt, auto };
+  // Written to as the leader, and it leads here no more: that is said first, whether or not it is still listed here.
+  if (want.id.startsWith("L:") && now?.as !== "leading") return again("Leader changed. Confirm the recipient again.");
   if (!can(now)) return again("Session unavailable. Choose another recipient.");
   if (now.id !== want.id)
     return again(
-      !want.id.startsWith("L:")
-        ? "This session's part changed. Confirm the recipient again."
-        : now.as === "leading"
-          ? "The run or the leader's appointment changed. Confirm the recipient again."
-          : "Leader changed. Confirm the recipient again.",
+      want.id.startsWith("L:")
+        ? "The run or the leader's appointment changed. Confirm the recipient again."
+        : "This session's part changed. Confirm the recipient again.",
     );
   return { to: { ...to, ...(now.direct && { direct: now.direct }), blocked: null, held }, options, option: now, why: whyIt, auto };
 }

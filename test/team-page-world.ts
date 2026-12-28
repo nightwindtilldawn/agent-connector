@@ -26,6 +26,7 @@ import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
+import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { type ReportFor, teamReport } from "../src/team-report.ts";
@@ -44,6 +45,8 @@ export const ROLE = {
   lead: holding("propose"),
   review: holding("review"),
   earlierLead: roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id,
+  /** The coordinator that can be given authority (ADR 0012). */
+  directs: holding("direct"),
 };
 
 export const planTask = (key: string, title: string, more: Partial<PlanTask> = {}): PlanTask => ({
@@ -405,7 +408,17 @@ export function teamWorld(
     placement: (session) => streams.placementMark(session),
     clock: () => Date.now() + heldFor,
   });
-  const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
+  // The project coordinator's authority (ADR 0012), joined as src/compose.ts joins it.
+  const coordination = new TeamCoordination(db, {
+    claims,
+    runs,
+    plans,
+    state,
+    workstreams: streams,
+    identity: () => rootIdentity,
+    onChange: () => engine.emit("change"),
+  });
+  const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination)].map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
   for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
   let n = 0;
@@ -420,6 +433,8 @@ export function teamWorld(
       idempotencyKey: `world-${++n}`,
       meta: undefined,
       grantExpiresAt: 0,
+      // The coordinator's tool decides only on a call whose transport and grant are live, as the relay says they are.
+      ...(name === COORDINATE_TOOL && { transportCurrent: () => true, sessionExpiresAt: () => Date.now() + 60_000 }),
     } as unknown as Parameters<typeof tool.run>[0])) as Answer;
     if (answer.ok === false) throw new Error(`${name} by ${p}: ${JSON.stringify(answer)}`);
     // What the engine does next by itself, after the answer.
@@ -437,7 +452,9 @@ export function teamWorld(
     workingState: state,
     workClaims: claims,
     workstreams: streams,
-    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report, teamRecipients: recipients }),
+    ...(server.team === false
+      ? {}
+      : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report, teamRecipients: recipients, teamCoordination: coordination }),
     messaging: {
       policy,
       grants: new Grants(),
@@ -461,6 +478,7 @@ export function teamWorld(
     plans,
     streams,
     state,
+    coordination,
     requests,
     http,
     project,

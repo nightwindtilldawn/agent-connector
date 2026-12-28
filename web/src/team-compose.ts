@@ -65,6 +65,8 @@ export interface TeamContext {
 const LEAD = "propose";
 const OFFER = "offer";
 const REVIEW = "review";
+/** The action of a coordinator that can be given authority (src/working-roles.ts). */
+const DIRECT = "direct";
 
 const grants = (d: DesignationView, action: string) => d.actions.some((a) => a.action === action);
 
@@ -329,6 +331,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const history = runsFor(answers.runs, scopeId);
   const run = history.find((r) => r.state !== "ended") ?? history[0] ?? null;
   const open = run !== null && run.state !== "ended";
+  // Only an answer about this project counts: one read for another is nobody's coordinator here.
+  const coordination = scoped && answers.coordination?.project === project ? answers.coordination : null;
 
   // ---- roles and leaders ----
   const offered = rolesFor(board, project);
@@ -717,7 +721,11 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     leaders: leading
       .filter((l) => l.leads && (!scoped || (target && l.designation === target.designation && l.scope === target.scope)))
       .sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
-    roles: { lead: role(LEAD), review: role(REVIEW) },
+    roles: { lead: role(LEAD), review: role(REVIEW), direct: role(DIRECT) },
+    // The coordinator is who the engine's own view of the project names: with authority or without, it is who the
+    // owner writes to about the project as a whole.
+    coordinator: coordination?.coordinator ? { session: coordination.coordinator.session, designation: coordination.coordinator.designation } : null,
+    coordination,
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     recipients: answers.recipients ?? null,
     holders: rolesHeld(board, project),

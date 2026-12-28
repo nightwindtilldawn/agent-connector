@@ -339,6 +339,14 @@
 .team-turns-edit { margin-left: auto; }
 .team-turns-count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; color: var(--color-fg-secondary); }
 .team-turns-count strong { font-size: calc(var(--font-size-xl) * 1.6); font-weight: var(--font-weight-semibold); line-height: 1; color: var(--color-fg-primary); }
+.team-own-notes { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-own-notes > p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+/* The project's coordinator in the overview: who it is beside how its authority stands, and what it did. */
+.team-coordinator { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.team-coordinator > .ui-identity { min-width: 0; }
+.team-coordinator-acts, .team-coordinator-allows { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.team-coordinator-acts > li { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+.team-coordinator-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); align-items: start; }
 .team-costs { display: flex; flex-direction: column; gap: var(--space-1-5); margin: 0; }
 .team-costs > div { display: flex; justify-content: space-between; gap: var(--space-4); }
 .team-costs dd { flex: none; margin: 0; font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }

@@ -12,6 +12,7 @@ import type {
   Board,
   BoardColumn,
   CompletionReport,
+  CoordinationView,
   DesignationCandidate,
   LiveState,
   NeedsOwnerReason,
@@ -204,6 +205,8 @@ export interface TeamAnswers {
   recipients?: TeamRecipient[] | null;
   /** The own conversation of each session the owner picked to look at (`TeamAsks.own`), or null when it can't be read. */
   own?: Record<string, LeaderTalk | null>;
+  /** The project's coordinator and its authority, where workstreams run independently; null from an engine without it. */
+  coordination?: CoordinationView | null;
 }
 
 /** One session the owner could write to from the Team page, as the engine lists it now (src/team-recipient.ts). */
@@ -243,8 +246,21 @@ export type TeamPlanChange =
   /** Only what the owner changed: the engine leaves a field that isn't named as it is. */
   | { action: "describe-workstream"; workstream: string; purpose?: string; hideFromAgents?: boolean };
 
+/**
+ * The owner's changes to a project's coordination (POST /api/v1/working-state/coordination). `grant` is the desktop
+ * app's alone, as the engine says. `remove` ends the coordinator's designation by the route every role is ended by:
+ * its authority ends with it, and no run changes.
+ */
+export type TeamCoordinationChange =
+  | { action: "grant"; project: string; authority: Record<string, unknown> }
+  | { action: "withdraw"; project: string; expected: number }
+  /** `seen`: for a request for turns, the run's limit and the turns version the page showed. */
+  | { action: "decide"; project: string; escalation: string; decision: "accept" | "decline" | "close"; seen?: { limit: number; revision: number } }
+  | { action: "remove"; designation: string };
+
 export type TeamAction =
   | { to: "runs"; change: TeamRunChange }
+  | { to: "coordination"; change: TeamCoordinationChange }
   | { to: "plans"; change: TeamPlanChange }
   /** The one thing to do with a wake-up: stop waiting for an uncertain one. */
   | { to: "wakes"; change: { action: "dismiss"; wake: string } }
@@ -514,7 +530,7 @@ export interface TeamPageData {
   /** The agents whose sessions can't lead a run that needs a plan, since their client isn't given the tool that proposes one. None from an engine that doesn't say. */
   planless: string[];
   /** The role that leads a team run, and the one that reviews, as the engine offers them now; null when it offers none. */
-  roles: { lead: TeamRole | null; review: TeamRole | null };
+  roles: { lead: TeamRole | null; review: TeamRole | null /** The role of a coordinator that can be given authority. */; direct?: TeamRole | null };
   /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
   candidates: string[] | null;
   /**
@@ -524,6 +540,8 @@ export interface TeamPageData {
   recipients?: TeamRecipient[] | null;
   /** The session the owner appointed to coordinate the project's workstreams, or null (docs/team-coordinator.md). */
   coordinator?: { session: string; designation: string } | null;
+  /** What the engine answered of the coordinator's authority, acts and requests; null or left out where it doesn't say. */
+  coordination?: CoordinationView | null;
   /** Every session with a live role in this project, listed by its agent now or not. */
   holders: string[];
   /** Each live role in this project: who holds it, what it is called, and the workstream it is for (null: the whole project). Left out by data from before the Team room. */

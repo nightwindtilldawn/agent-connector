@@ -260,6 +260,11 @@ app
       await require("./workstreams.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, item, radio, composer, sleep, THEMES });
       return done();
     }
+    // The project coordinator: appointed, given authority, acting, asked of the owner, and removed (coordinator.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "coordinator") {
+      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, composer, sleep, THEMES });
+      return done();
+    }
     // A run's turns, background tasks and long messages in the conversation (conversation.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "conversation") {
       const parts = (process.env.TEAM_PREVIEW_STATES || "turns,background,messages").split(",");

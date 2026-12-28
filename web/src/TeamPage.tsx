@@ -173,6 +173,7 @@ import {
   writeOf,
 } from "./team-autonomy-view.ts";
 import { TeamAutonomy } from "./TeamAutonomy.tsx";
+import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -656,8 +657,10 @@ export function TeamPage({
           : { kind: "all" };
   const [draft = "", writeDraft] = useUnsaved<string>(viewKey(here, view));
   const [keptTo, remember] = useUnsaved<KeptAddress>(`to:${viewKey(here, view)}`);
-  // The sessions whose own conversation is read for what is shown: the one picked, or the agent's in the group picked.
-  const picked = only !== null ? [only] : provider !== null ? (among ?? []).slice(0, OWN_TALKS_READ) : [];
+  // The sessions whose own conversation is read for what is shown: the one picked, the agent's in the group picked,
+  // or, where all workstreams are shown, the project's coordinator.
+  const coordinating = overview ? (data?.coordinator?.session ?? null) : null;
+  const picked = only !== null ? [only] : provider !== null ? (among ?? []).slice(0, OWN_TALKS_READ) : coordinating !== null ? [coordinating] : [];
   const pickedKey = picked.join("\n");
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
   // the run and of the project's roles that it doesn't have are looked up. Whose they are, and whose conversation is
@@ -801,7 +804,9 @@ export function TeamPage({
   };
   const outside = (data.outside ?? []).filter((t) => (shown === null || t.workstream === shown) && (only === null || t.sessions.includes(only)));
   const attention = overview ? (data.streams ?? []).filter((s) => s.attention.length > 0) : [];
-  const owed = attention.length + waiting.length + outside.length + (asked ? waitingGroups(asked).length : 0);
+  // What the coordinator asks is the whole project's, so it is listed where all of it is shown.
+  const escalated = overview ? coordinatorAsks(data).length : 0;
+  const owed = attention.length + waiting.length + outside.length + escalated + (asked ? waitingGroups(asked).length : 0);
   const settings = load.state === "ready" ? load.answers.board.projects.find((p) => p.project === project.id) : undefined;
   const nameOf = (s: string) => sessionName(data, s);
   const shared: Shared = {
@@ -997,6 +1002,26 @@ export function TeamPage({
           ? // The strip over the field has the way to it.
             "A plan waits for your approval. Writing here doesn't approve it."
           : "It goes into the leader's own conversation. It doesn't change the run's goal or approve anything.";
+  // A picked session's own conversation is read with the next read, and may not be readable: both are said, so lines
+  // that are missing are never taken for a session that said nothing.
+  const ownNotes =
+    readingOwn || unreadOwn.length > 0 ? (
+      <div className="team-own-notes" role="status">
+        {readingOwn && unreadOwn.length === 0 && (
+          <p className="team-meta">Reading {picked.length === 1 ? "this session's" : "these sessions'"} own conversation…</p>
+        )}
+        {unreadOwn.map((s) => (
+          <p key={s} className="team-meta">
+            What {sessionName(data, s)} said in its own conversation couldn't be read just now.
+            {!sample && (
+              <PressButton size="sm" variant="quiet" subject={s} onPress={() => openSession(s)}>
+                Open its conversation
+              </PressButton>
+            )}
+          </p>
+        ))}
+      </div>
+    ) : null;
   const conversation = (
     <Conversation
       data={talk}
@@ -1302,13 +1327,21 @@ export function TeamPage({
               )}
             </div>
           )}
+          {!overview && tab === "talk" && ownNotes}
         </div>
         {overview ? (
           <AllWorkstreams
             {...shared}
             openSession={openSession}
             open={(stream) => setPlace({ stream, session: null })}
-            after={items.length > 0 && conversation}
+            after={
+              (items.length > 0 || ownNotes) && (
+                <>
+                  {ownNotes}
+                  {items.length > 0 && conversation}
+                </>
+              )
+            }
           />
         ) : tab === "talk" ? (
           <Scroller
@@ -1419,12 +1452,15 @@ export function TeamPage({
                 {n.text}
               </Notice>
             ))}
+        {/* Who coordinates comes first: it is whom this view writes to, and whose requests come next. */}
+        {overview && <CoordinatorWho {...shared} openSession={sample ? undefined : (session) => setPlace({ stream: null, session })} />}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
           {owed === 0 && !asking.said ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
+              {overview && <CoordinatorRequests {...shared} />}
               {attention.map(({ scope, attention }) => (
                 <div key={scope}>
                   <PressButton size="sm" subject={scope} onPress={() => setPlace({ stream: scope, session: null })}>
@@ -1471,11 +1507,13 @@ export function TeamPage({
           )}
           {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
         </section>
+        {overview && <ProjectTurns {...shared} />}
         {!overview && <Progress data={data} rows={rows} seeTask={seeTask} />}
         {!overview && <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />}
         {data.target?.run && (
           <TeamWorkers
-            key={data.target.run}
+            // Each panel beside it is keyed by the same run: a key of its own, or React draws one of them twice.
+            key={`workers:${data.target.run}`}
             run={data.target.run}
             disabled={fresh !== "current" || sending.busy !== null}
             onChange={() => refresh.dispatchEvent(new Event("change"))}
@@ -1483,7 +1521,7 @@ export function TeamPage({
         )}
         {data.run && data.run.state !== "ended" && !sample && (
           <TeamAutonomy
-            key={data.run.id}
+            key={`autonomy:${data.run.id}`}
             run={{ id: data.run.id }}
             // Whoever leads the run now isn't offered as its own stand-in.
             sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
@@ -1493,7 +1531,7 @@ export function TeamPage({
           />
         )}
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
-        {data.run && !sample && <TeamReport key={data.project} project={data.project} />}
+        {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}
         {(!independent || overview) && <ExecutionSetting {...shared} />}
       </aside>

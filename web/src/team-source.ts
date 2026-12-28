@@ -144,7 +144,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...rolesHeld(board, project)])] : [];
     // The sessions the owner picked to look at: each one's own conversation, where the read above doesn't have it.
     const picked = [...new Set(asks.own ?? [])].filter((s) => !led.includes(s)).slice(0, OWN_TALKS_READ);
-    const [plans, wakes, all, updates, unlisted, talks, projectUpdates, own] = await Promise.all([
+    const [plans, wakes, all, updates, unlisted, talks, projectUpdates, own, coordination] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       // An uncertain one of any run before it is the owner's to dismiss, also while no run is open.
@@ -154,6 +154,9 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
       organizes(organization) ? built(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
       Promise.all(picked.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
+      // Who coordinates and what it may decide, where there are workstreams to coordinate. An engine without it, or a
+      // read of it that failed, leaves the page without a coordinator: nothing is addressed to one it can't name.
+      scoped ? optional(api.teamCoordination(project, signal), signal) : null,
     ]);
     return {
       state: "ready",
@@ -176,6 +179,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         recipients: recipients?.recipients ?? null,
         organization,
         projectUpdates,
+        coordination,
       },
     };
   } catch (error) {
@@ -211,7 +215,13 @@ function acknowledged<T extends { ok: true }>(receipt: T): T {
 
 async function send(a: TeamAction): Promise<TeamResult> {
   if (a.to === "runs") acknowledged(await api.changeTeamRun(a.change));
-  else if (a.to === "plans") acknowledged(await api.changeTeamPlan(a.change));
+  else if (a.to === "coordination") {
+    if (a.change.action === "remove") {
+      // This route answers what became of the role, and refuses nothing.
+      const { state } = acknowledged(await api.removeDesignation(a.change.designation)).result;
+      if (state !== "ended") return { ok: false, message: "That coordinator's role was replaced already. The page shows who coordinates now." };
+    } else acknowledged(await api.changeTeamCoordination(a.change));
+  } else if (a.to === "plans") acknowledged(await api.changeTeamPlan(a.change));
   else if (a.to === "wakes") acknowledged(await api.changeTeamWake(a.change));
   else if (a.to === "claim") acknowledged(await api.revokeClaim(a.claim));
   else if (a.to === "proposal") {
