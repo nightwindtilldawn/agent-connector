@@ -505,6 +505,30 @@ test("a worker whose claim has every note it may can't propose: it isn't woken, 
     assert.equal(s.workClaims.runTasks(run)[0]!.can.includes("end-claim"), true);
   }));
 
+test("a worker that used its last note to say it waits on its tests is waiting, not one that can't report: the wait comes first", () =>
+  within(async (s) => {
+    s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", limits: { notesPerClaim: 2 } });
+    const { run, ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const before = s.dispatched.length;
+    await s.turn(WORKER, async () => {
+      const claim = await s.accept(ids.one!);
+      await s.call(WORKER, "report_progress", { claim, note: "Half of it." });
+      const said = await s.call(WORKER, "report_progress", { claim, note: "Started CI.", waitingOn: { kind: "ci", minutes: 60 } });
+      assert.deepEqual([said.ok, typeof said.waitingUntil], [true, "string"], JSON.stringify(said));
+    });
+    const ran = await s.play({});
+    assert.deepEqual([ran.filter((r) => r === WORKER), s.dispatched.slice(before).filter((d) => d.to === WORKER)], [[], []]);
+    // Every note is used, so its tool would refuse the next one. Nothing is asked of it until the wait runs out, so that
+    // is no question yet: the task is shown as waiting, the owner is asked nothing, and what it owes says the wait.
+    const shown = s.workClaims.runTasks(run)[0]!;
+    assert.deepEqual([shown.waits, shown.listed, shown.background?.kind], ["background", null, "ci"]);
+    assert.deepEqual(
+      s.workClaims.owes(run, ids.one!).map((o) => [o.reason, o.stop?.why, o.stop?.how]),
+      [["work-open", "background-wait", "later"]],
+    );
+  }));
+
 for (const [what, more] of [
   ["Connector's five messaging tools, as Grok Build's", []],
   ["those and list_tasks, so a wake-up could reach it", ["list_tasks"]],

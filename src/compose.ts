@@ -33,10 +33,16 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
-import { TeamRuns } from "./team-runs.ts";
+import { TeamAutonomy } from "./team-autonomy.ts";
+import { teamRunTool } from "./team-autonomy-tools.ts";
+import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
+import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
+import { headlessRuns } from "./headless-runs.ts";
+import { type ReportFor, teamReport } from "./team-report.ts";
+import { TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -109,6 +115,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
     reviewerChanged: (change) => workClaims.reviewerChanged(change),
     agentChanged: (change) => workClaims.agentChanged(change),
+    settle: () => workClaims.settleNow(),
     acted: () => workClaims.runActed(),
     approved: (task) => workClaims.taskApproved(task),
     // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
@@ -134,6 +141,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // Everything handed over to a session in a project with Team on waits for a look at its folder.
   integrations.beforeHandoff = (agent, sessionId) => teamBaselines.beforeHandoff(`${agent}:${sessionId}`);
+  // What an agent was is written down when it registers: one that only the desktop app shows stays untold to a
+  // browser once it is released, and once the engine has started again without it.
+  const desktopOnly = rememberDesktopOnly(db);
+  integrations.registered = (integration) => void (integration.workbench?.desktopOnly === true && desktopOnly(integration.id));
+  for (const integration of integrations.all()) integrations.registered(integration);
   const messenger = new Messenger(db, integrations, {
     projects,
     access,
@@ -269,6 +281,12 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     projectNow: (workspace) => projects.onlyProject(workspace),
     // For the owner's approval of a request, or designation of a session.
     sessionNow,
+    // The one look a designation can make inside its write: whether the session's own source finds it open now. A
+    // source with no reading that doesn't wait answers nothing, and that is not taken as open.
+    openNow: (session) => {
+      const split = session.indexOf(":");
+      return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
+    },
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
     // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
     // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
@@ -329,13 +347,20 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   for (const tool of workingStateTools(
     workClaims,
     workGuidelines,
-    { takes: (caller) => organizer.takes(caller), asks: (caller) => organizer.asks(caller) },
+    {
+      takes: (caller) => organizer.takes(caller),
+      asks: (caller) => organizer.asks(caller),
+    },
+    (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
+    (agent) => !!offered(agent, TEAM_REPORT_TOOL),
     { asks: (caller) => development.asks(caller) },
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
     );
   tools.register(guidelinesTool(workGuidelines));
+  // Agent Connector's own default advice by role in a team run. In no list while no project has Team on.
+  tools.register(teamSkillsTool(() => workClaims.teamAnywhere()));
   const sessionMemory = new SessionMemory(
     db,
     () => engine.emit("change"),
@@ -371,6 +396,47 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
+  // Team autonomy (docs/team-autonomy.md): what the owner allowed a run's leader and the engine to do without asking.
+  // With no policy written it reads one row and does nothing, and its tool is in no list.
+  const teamAutonomy = new TeamAutonomy(db, {
+    runs: teamRuns,
+    claims: workClaims,
+    wakes: teamWakes,
+    // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
+    // replaced on it, and nobody is named on it.
+    presence: async (session) => {
+      const split = session.indexOf(":");
+      const principal = {
+        kind: "agent-session" as const,
+        agent: session.slice(0, split),
+        sessionId: session.slice(split + 1),
+        workspace: null,
+        evidence: [],
+        trust: "routing" as const,
+      };
+      if (!access.check(principal, principal.agent).ok) return "gone";
+      const sessions = integrations.get(principal.agent)?.sessions;
+      if (!sessions) return "unknown";
+      try {
+        const eligible = await sessions.eligibility(principal.sessionId);
+        return eligible.ok ? "here" : isUnavailable(eligible) ? "unknown" : "gone";
+      } catch {
+        return "unknown";
+      }
+    },
+    // A failure to look up changes nothing: the write then reads nothing fresh of the session, and names nobody on it.
+    lookAgain: async (session) => {
+      const split = session.indexOf(":");
+      await integrations
+        .get(session.slice(0, split))
+        ?.sessions?.lookAgain?.(session.slice(split + 1))
+        .catch(() => {});
+    },
+    provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
+    reviews: (agent) => !!offered(agent, "review_task"),
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamRunTool(teamAutonomy));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -404,7 +470,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       logOnce("organize:tick", "[organize] couldn't look at the projects' sessions: tried again at the next housekeeping pass", error);
     }
     // A reservation holds only while its session could still claim: each pass reads that from the integrations.
-    return workClaims.sweepOffers();
+    const swept = await workClaims.sweepOffers();
+    // After everything due was settled: what the owner allowed beforehand for what now waits (src/team-autonomy.ts).
+    await teamAutonomy.pass();
+    return swept;
   };
   let agentKey = ensureAgentKey(dataDir);
   const messaging = {
@@ -446,6 +515,65 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     console.error("[registry]", error);
   }
   const toolStartups = toolStartupFeed(registry);
+  /** Headless runs (docs/team-headless-runs.md): which sessions a command ran by itself, where they belong and how each ended. */
+  const headless = (project?: string | null, visible: (session: string) => boolean = () => true, stretch?: { since: number }) =>
+    headlessRuns(
+      db,
+      {
+        headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
+        projectOf: (cwd) => sessionProject(projects, cwd),
+        // Every session's place, not the page of them the owner's view lists: an old run keeps its workstream.
+        // Whoever reads: where a session is placed doesn't depend on who is told of the session.
+        workstreams: (at) => organizer.placed(at),
+      },
+      project,
+      // One stretch of time is read whole, every session written to in it: a count is never of a page.
+      ...(stretch ? [Number.POSITIVE_INFINITY, stretch.since] : []),
+    );
+  /**
+   * The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its
+   * workstreams. `reader` says who it is put together for: a browser's sessions, or an agent.
+   */
+  const report = (project: string, hours?: number, reader: ReportFor = {}) =>
+    teamReport(
+      db,
+      {
+        // Every run the project ever had: the report takes the ones of its stretch and of its reader itself, so
+        // no page of a listing stands between a run that belongs and its reader.
+        runs: (at) => teamRuns.list(at, -1),
+        record: (run) => teamRuns.record(run),
+        tasks: (run) => workClaims.runTasks(run),
+        project: (task) => workingState.task(task)?.project ?? null,
+        autonomy: (run) => teamAutonomy.view(run),
+        acts: (run, from, to) => teamAutonomy.actsIn(run, from, to),
+        headless: (at, since) => {
+          const runs = headless(at, reader.visible, { since });
+          return { ...runs, runs: runs.runs.filter((r) => reader.visible?.(r.session) ?? true) };
+        },
+        dependencies: (task) => workingState.task(task)?.dependencies ?? [],
+        // By the checks a run's leader is shown a completion by: the confirmation still stands, and was made in this run.
+        doneBy: (task, run) => workClaims.doneBy(run, task),
+        clock: () => Date.now(),
+      },
+      project,
+      hours,
+      reader,
+    );
+  // The project coordinator's read of it (docs/team-coordinator.md). In no list until an owner designates one.
+  tools.register(
+    teamReportTool({
+      any: () => workClaims.teamAnywhere() && workClaims.grantedAnywhere("coordinate"),
+      coordinates: (caller) => workClaims.coordinates(caller),
+      // An agent's read: no run of a workstream the owner hides from agents.
+      report: (project, hours) => report(project, hours, { agents: true }),
+      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions. An
+      // agent that was registered once and isn't now still has its records, so the ledger's own names count too.
+      sessions: {
+        agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
+        known: sessionInLedger(db),
+      },
+    }),
+  );
   return {
     db,
     engine,
@@ -459,6 +587,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamRuns,
     teamPlans,
     teamWakes,
+    teamAutonomy,
     turnLogs,
     snapshots,
     teamBaselines,
@@ -466,6 +595,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     sessionMemory,
     workstreams,
     organizer,
+    headless,
+    report,
     development,
     messaging,
     registry,

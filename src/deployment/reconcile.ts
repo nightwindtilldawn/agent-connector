@@ -24,10 +24,20 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^knowledge_(access_epochs|trust_exclusions|trust_events|read_debits|context_)/, "stays"],
   // An id that was given once is never given again, and a history has no gaps.
   [/^work_((designation|offer|review)_ids|scope_endings|scope_serial|events|task_history|policy_decisions|delegations|agent_requests)$/, "stays"],
+  // What the engine did under a run's policy counts against what the owner allowed. A session's access is the most it was
+  // ever given, a run's end is told by the events, and a claim has a fixed number of waits.
+  [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
 const PAUSE = "team_pause";
+const POLICIES = "team_autonomy";
+/**
+ * Ends what runs were allowed without asking, with whatever was given for as long as that (the ledger's own trigger). It
+ * stays on record, and isn't in force after a restoration until the owner allows it again.
+ */
+export const endPolicies = (db: DatabaseSync, clock: number): number =>
+  Number(db.prepare(`UPDATE main.${POLICIES} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
 /** What becomes of a table in a restoration, or null for one nobody has thought about. */
 export const ruleOf = (table: string): Rule | null => RULES.find(([names]) => names.test(table))?.[1] ?? null;
 
@@ -37,7 +47,7 @@ export const ruleOf = (table: string): Rule | null => RULES.find(([names]) => na
  * said to go too, and is no reason to ask again.
  */
 const KINDS: ReadonlyArray<readonly [RegExp, string, ("again" | "ongoing")?]> = [
-  [/^(files|sessions|events)$/, "Sessions and usage", "again"],
+  [/^(files|sessions|events|session_access)$/, "Sessions and usage", "again"],
   [/^(turn_|session_files$)/, "Turns and what they changed", "ongoing"],
   [/^development_(merges|overlaps)$/, "Comparisons of branches", "again"],
   [/^development_/, "Development coordination", undefined],
@@ -97,6 +107,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     references(db, add);
     if (tablesOf(db).includes(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
+    if (tablesOf(db).includes(POLICIES)) add(POLICIES, endPolicies(db, clock));
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;

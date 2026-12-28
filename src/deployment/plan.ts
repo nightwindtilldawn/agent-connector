@@ -233,7 +233,7 @@ export async function planRestoration(
         await scrap(at);
       }
       c.warnings.push(
-        "What agents may do, what was approved, spent or paid, and whether a message was sent stays as it is now. Team is paused until you go on.",
+        "What agents may do, what was approved, spent or paid, and whether a message was sent stays as it is now. Team is paused until you go on, and no run does anything without asking until you allow it again.",
       );
       c.warnings.push("What was sent, merged or written outside Agent Connector stays: messages agents have read, commits and files.");
       if (existsSync(join(ask.dataDir, "snapshots"))) c.warnings.push(`Not in the checkpoint: snapshots. ${LEFT_OUT.snapshots}`);

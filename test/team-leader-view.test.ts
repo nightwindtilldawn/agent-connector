@@ -482,15 +482,16 @@ test("with Team off the owner's board is what it was: the same fields, the two e
       [PLAIN_LEADER, undefined],
       [TEAM_LEADER, true],
       ["reviewer", undefined],
+      ["coordinator", true],
     ],
   );
-  assert.deepEqual(mixed.teamRoles, { [Q]: [TEAM_LEADER] });
+  assert.deepEqual(mixed.teamRoles, { [Q]: [TEAM_LEADER, "coordinator"] });
   await assert.rejects(s.claims.designate(P, "claude:next", TEAM_LEADER), /Team is Off in this project/);
   // What the board says is what the engine does, project by project.
   s.claims.setSettings(P, { team: "ask" });
-  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER], [Q]: [TEAM_LEADER] });
+  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER, "coordinator"], [Q]: [TEAM_LEADER, "coordinator"] });
   s.claims.setSettings(Q, { team: "off" });
-  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER] });
+  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER, "coordinator"] });
 });
 
 test("with Team off the Team leader role can't be designated: the leader, its pending offer and what it is told all stay", async () => {

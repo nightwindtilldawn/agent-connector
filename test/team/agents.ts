@@ -36,6 +36,10 @@ export const TEST_AGENT_TOOLS = [
   "get_guidelines",
   // Team's own (docs/team.md): the engine offers it only while a project has Team on.
   "propose_plan",
+  // Team autonomy's (docs/team-autonomy.md): offered only while a run has a policy that stands.
+  "team_run",
+  "team_skills",
+  "team_report",
   // Session organization's (docs/session-organization.md): offered only while a project has it on.
   "organize_sessions",
   "team_overview",
@@ -489,7 +493,15 @@ export class TestAgents {
         stillMatches: (principal, _anchor, context) => named(context) === principal.sessionId && !!mine(principal.sessionId),
         grantContextKey: (context) => (spec.identity === "corroborated" ? "session" : `thread:${String(context.meta?.threadId ?? "none")}`),
       },
-      sessions: { eligibility, list: () => [...this.sessions.values()].filter((s) => s.agent === spec.id && s.open).map(info) },
+      sessions: {
+        eligibility,
+        // The same answer without waiting, as Codex's source and Claude Code's give: a closed client is closed.
+        openNow: (id) => {
+          const e = eligibility(id);
+          return e.ok ? { workspace: e.session.workspace } : false;
+        },
+        list: () => [...this.sessions.values()].filter((s) => s.agent === spec.id && s.open).map(info),
+      },
       delivery: {
         availability: (id) => (mine(id) ? { ok: true, needsWake: false } : { ok: false, reason: `That ${spec.name} session isn't open.` }),
         dispatch: async (id, message): Promise<DispatchResult> => {

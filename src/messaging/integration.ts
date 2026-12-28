@@ -110,6 +110,20 @@ export interface SessionSource {
    * access. A source whose sessions never change folder leaves it out: the folder `eligibility` gave still holds.
    */
   folderNow?(sessionId: string): string | null | undefined;
+  /**
+   * Whether the session is one this source would find eligible now, read without waiting: its folder where it is
+   * (null: it has none), false where it is closed, gone or not a session the source admits, undefined where that
+   * can't be told from what is known now. The same evidence `eligibility` goes by, never weaker. For a decision made
+   * inside a write, which can wait for nothing (a standby given a run: WorkClaims.designate). A source that can't
+   * say without waiting leaves it out, and such a decision is then not made for its sessions.
+   */
+  openNow?(sessionId: string): { workspace: string | null } | false | undefined;
+  /**
+   * Looks up afresh, and waits for it, whatever `openNow` reads for the session, so that its next answer is of now
+   * and not of an earlier check. Asked as one of the last things before the write that decides on `openNow`. A
+   * source whose `openNow` reads nothing kept from earlier leaves it out.
+   */
+  lookAgain?(sessionId: string): Promise<void>;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }
@@ -312,6 +326,11 @@ export class Integrations {
    * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
   replying?: (agent: string, sessionId: string) => ReplyReceipt | undefined;
+  /**
+   * Told of every integration as it registers, one that can leave again included, before it is registered. Where
+   * this throws, the registration does too and nothing is registered. Set by the engine's wiring.
+   */
+  registered?: (integration: AgentIntegration) => void;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
@@ -322,6 +341,8 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
+    // Before it is handed out to anyone: where this throws, nothing is registered, and the caller has nothing to release.
+    this.registered?.(integration);
     this.byId.set(
       integration.id,
       this.billing?.guard(

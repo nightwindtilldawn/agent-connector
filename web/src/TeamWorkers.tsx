@@ -206,7 +206,15 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
           <NumberField label="Total starts in this run, including earlier starts" min={1} max={12} value={total} onChange={(e) => limit(e.target.value)} />
         </>
       )}
-      <NumberField label="Delegation duration" min={1} max={60} unit="minutes" value={minutes} onChange={(e) => duration(e.target.value)} />
+      <NumberField
+        label="Delegation duration"
+        help="More than 60 minutes is given only while the run's “Without asking” allowance stands, and ends with it."
+        min={1}
+        max={24 * 60}
+        unit="minutes"
+        value={minutes}
+        onChange={(e) => duration(e.target.value)}
+      />
       <Actions>
         <Button
           wrap
@@ -230,6 +238,9 @@ function Adapter({ view, add }: { view: State; add: (choice: Choice) => void }) 
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // For a client that can't confirm its model before a first turn: the owner's acceptance of that, for this choice.
+  // It is asked with each provider and model anew, never carried from one to the next.
+  const [accepted, accept] = useState("");
   async function read(fn: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -315,12 +326,29 @@ function Adapter({ view, add }: { view: State; add: (choice: Choice) => void }) 
               {r.value}
             </Notice>
           ))}
+          {model && adapter.modelUnverified && (
+            <Checkbox
+              label="Create this worker without a confirmed model"
+              help="This client is started with the model you chose, and nothing shows which model it really runs until its first turn is on record. Without this, no worker of it is created."
+              checked={accepted === `${id}\n${model}`}
+              disabled={busy}
+              onChange={(e) => accept(e.target.checked ? `${id}\n${model}` : "")}
+            />
+          )}
           {model && (
             <Actions>
               <Button
                 subject={model}
-                disabled={busy || (!!adapter.review && !review)}
-                onClick={() => add({ token: preview.token, id, model, review: review?.id })}
+                disabled={busy || (!!adapter.review && !review) || (!!adapter.modelUnverified && accepted !== `${id}\n${model}`)}
+                onClick={() =>
+                  add({
+                    token: preview.token,
+                    id,
+                    model,
+                    review: review?.id,
+                    ...(adapter.modelUnverified && accepted === `${id}\n${model}` && { unverifiedModel: true as const }),
+                  })
+                }
               >
                 Add reviewed choice
               </Button>

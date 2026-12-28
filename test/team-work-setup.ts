@@ -238,6 +238,10 @@ export function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
     failures,
     rows,
     clock,
+    /** The computer's clock is set back: what is written next reads earlier than what was written before. */
+    clockBack(ms: number) {
+      now -= ms;
+    },
     asked: () => asked,
     /** The owner clears what the page shows a task needs them for: one act for each reason, or for the ones named. */
     clear(run: string, id: string, ...reasons: string[]) {

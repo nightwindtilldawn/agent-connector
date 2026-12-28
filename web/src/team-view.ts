@@ -17,6 +17,7 @@ import type {
   WakeHold,
   WakeReason,
 } from "../../src/api-types.ts";
+import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
 import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
@@ -116,7 +117,11 @@ export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | 
 export function sessionParts(data: Pick<TeamPageData, "sessions">, key: string | null): NameParts {
   const known = names.get(data.sessions) ?? namesOf(data.sessions);
   names.set(data.sessions, known);
-  return known.get(key ?? "") ?? { label: key ?? "Nobody", mark: null };
+  const named = known.get(key ?? "");
+  if (named) return named;
+  // A browser is told of such a session by a stand-in with a number, never by its id (the runs route).
+  const apart = key === null ? null : DESKTOP_ONLY_SESSION.exec(key);
+  return apart ? { label: "A session only the desktop app shows", mark: apart[1] } : { label: key ?? "Nobody", mark: null };
 }
 
 // A project can have hundreds of sessions, and a page names each: they are all named once, for as long as the list is.

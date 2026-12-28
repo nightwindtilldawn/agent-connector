@@ -206,7 +206,8 @@ export interface TeamAnswers {
 export type TeamRunChange =
   | { action: "resolve-handoff"; project: string; id: string }
   | { action: "execution"; project: string; mode: TeamExecution["mode"]; revision: number }
-  | { action: "start"; project: string; goal: string; leader: string; turnLimit: number; scope?: string; epoch?: number }
+  /** `autonomy`: what the run may do without asking, given with the goal as one decision (docs/team-autonomy.md). */
+  | { action: "start"; project: string; goal: string; leader: string; turnLimit: number; scope?: string; epoch?: number; autonomy?: Record<string, unknown> }
   | { action: "pause" | "resume" | "stop"; run: string }
   | { action: "limit"; run: string; turnLimit: number }
   /** The leader is named by its designation's id. */

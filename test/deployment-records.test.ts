@@ -223,6 +223,13 @@ test("a row that refers to one made since brings it along, and one whose other e
   db.close();
 });
 
+/** Writes past the ledger's own triggers, which are about how a thing comes to be. They are put back as they were. */
+function past(db: ReturnType<typeof openDb>, write: () => void) {
+  const triggers = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
+  for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+  write();
+  for (const { sql } of triggers) db.exec(sql);
+}
 /** What development coordination has on record of one branch: a used retry, a failure with its count, a notice, settings. */
 const DEVELOPMENT = `
   INSERT INTO development_projects VALUES ('p', 'coordinate', '{}', 3, 1);
@@ -290,6 +297,97 @@ test("what stays survives a version that has no place for it, and comes back wit
   assert.deepEqual(list(other, "SELECT count(*) FROM development_branches"), ["0"], "all or nothing");
   other.close();
   assert.ok(existsSync(join(file("again"), KEPT)));
+});
+
+// Schema 51, which came to main while this was in review.
+test("what a run did without asking still counts after a restoration, and it does nothing more until the owner allows it again", async (t) => {
+  const at = tempDir(ending(t), "ac-records-");
+  const file = (name: string) => join(at, name);
+  /** Everything from before: two runs led by session 1, a policy for the first one, and one act under it. */
+  const before = (db: ReturnType<typeof openDb>, autonomy: boolean) =>
+    past(db, () => {
+      db.exec(`
+        INSERT INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '["oversee"]', 0);
+        INSERT INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+          VALUES ('d1', 'p', 'claude:1', 'claude', 'leads', 'leads', 'role/1', '["oversee"]', 0, 'live', 1),
+                 ('d2', 'q', 'claude:2', 'claude', 'leads', 'leads', 'role/1', '["oversee"]', 0, 'live', 1);
+        INSERT INTO team_runs (id, project, leader, goal, state, turn_limit, started_at)
+          VALUES ('r1', 'p', 'd1', 'A goal', 'running', 10, 1), ('r2', 'q', 'd2', 'A goal', 'running', 10, 1);
+        INSERT INTO sessions (key, agent, session_id) VALUES ('claude:1', 'claude', '1');`);
+      if (autonomy)
+        db.exec(`
+          INSERT INTO team_autonomy_standbys VALUES ('d2', 'r2', 1);
+          INSERT INTO team_autonomy (run, revision, written_at, until, grace_ms, acts_max) VALUES ('r1', 1, 1, 80000000, 60000, 2);
+          INSERT INTO session_access VALUES ('claude:1', 'read-only');`);
+    });
+  /** Since then: acts, a second policy, a stand-in made for one run, and a session that was allowed to write. */
+  const since = (db: ReturnType<typeof openDb>) => {
+    past(db, () =>
+      db.exec(`
+        INSERT OR IGNORE INTO team_autonomy (run, revision, written_at, until, grace_ms, acts_max) VALUES ('r1', 1, 1, 80000000, 60000, 2);
+        INSERT INTO team_autonomy (run, revision, written_at, until, grace_ms, acts_max) VALUES ('r2', 1, 5, 80000000, 60000, 2);
+        INSERT INTO team_autonomy_acts (run, revision, kind, reason, at) VALUES ('r1', 1, 'end-claim', 'Gone.', 6), ('r1', 1, 'failover', 'Gone.', 7);
+        INSERT INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+          VALUES ('standby', 'p', 'claude:3', 'claude', 'leads', 'leads', 'role/1', '["oversee"]', 0, 'live', 7);
+        INSERT INTO team_autonomy_standbys VALUES ('standby', 'r1', 7);
+        UPDATE team_runs SET leader = 'standby' WHERE id = 'r1';
+        UPDATE team_runs SET state = 'ended', reason = 'stopped', ended_at = 8 WHERE id = 'r2';
+        INSERT INTO team_run_ends VALUES ('r2', 40);
+        INSERT INTO team_waits (claim, task, kind, began, until) VALUES ('c1', 't1', 'ci', 7, 9);
+        INSERT INTO desktop_only_agents VALUES ('codex');
+        INSERT OR REPLACE INTO session_access VALUES ('claude:1', 'write');`),
+    );
+  };
+  const says = (db: ReturnType<typeof openDb>) => ({
+    acts: list(db, "SELECT run, revision, kind FROM team_autonomy_acts ORDER BY seq"),
+    policies: list(db, "SELECT run, revision, withdrawn_at IS NOT NULL FROM team_autonomy ORDER BY run"),
+    ends: list(db, "SELECT * FROM team_run_ends"),
+    waits: list(db, "SELECT claim, kind FROM team_waits"),
+    agents: list(db, "SELECT * FROM desktop_only_agents"),
+  });
+  const stayed = { acts: ["r1 1 end-claim", "r1 1 failover"], policies: ["r1 1 1", "r2 1 1"], ends: ["r2 40"], waits: ["c1 ci"], agents: ["codex"] };
+  /** A designation that was made for one run never stands without saying so: it would lead the whole project. */
+  const unbound =
+    "SELECT id FROM work_designations d WHERE id IN ('standby', 'd2') AND NOT EXISTS (SELECT 1 FROM team_autonomy_standbys WHERE designation = d.id)";
+  const allows = (db: ReturnType<typeof openDb>) =>
+    db.exec("INSERT INTO team_autonomy_acts (run, revision, kind, reason, at) VALUES ('r1', 1, 'failover', 'Gone.', 9)");
+
+  // To an earlier moment of the same version.
+  const db = openDb(file("ledger.db"));
+  before(db, true);
+  await copyLedger(file("ledger.db"), file("then.db"));
+  since(db);
+  db.close();
+  reconcile(file("then.db"), file("ledger.db"));
+  const there = openDb(file("then.db"));
+  assert.deepEqual([says(there), list(there, "SELECT * FROM session_access"), list(there, unbound)], [stayed, ["claude:1 write"], []]);
+  assert.equal(Number(there.prepare("SELECT paused FROM team_pause").get()?.paused), 1);
+  // Also once Team goes on: the policy ended with the restoration.
+  there.exec("UPDATE team_pause SET paused = 0");
+  assert.throws(() => allows(there), /No policy allows this now/);
+  there.close();
+
+  // To a version from before 51, and to this one again.
+  const former = MIGRATIONS.filter((m) => m.version <= 50);
+  const old = openDb(file("old.db"), former);
+  before(old, false);
+  await copyLedger(file("old.db"), file("now.db"));
+  old.close();
+  const now = openDb(file("now.db"));
+  since(now);
+  now.close();
+  mkdirSync(file("work"));
+  await restoredLedger(file("old.db"), file("now.db"), file("work"), at);
+  renameSync(join(file("work"), KEPT), file(KEPT));
+  const again = openDb(join(file("work"), LEDGER));
+  bringBack(again, at);
+  // The upgrade to 51 writes two of these itself, for what a ledger has from before: a session of which it isn't known
+  // whether it could write, and a run that ended (docs/team-report.md, "Limit"). There its word stands.
+  assert.deepEqual([says(again), list(again, "SELECT * FROM session_access")], [{ ...stayed, ends: ["r2 0"] }, ["claude:1 unknown"]]);
+  assert.deepEqual(list(again, "SELECT id FROM work_designations ORDER BY id"), ["d1", "d2"], "and nobody leads who was named since");
+  again.exec("UPDATE team_pause SET paused = 0");
+  assert.throws(() => allows(again), /No policy allows this now/);
+  again.close();
 });
 
 test("a column the earlier version doesn't have is kept too, and an upgrade says what it takes out or rewrites", async (t) => {

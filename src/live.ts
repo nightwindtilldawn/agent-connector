@@ -548,6 +548,80 @@ export function claudeFolderNow(session: string): string | null | undefined {
   return one ? folders[0] : undefined;
 }
 
+/**
+ * How old a lookup may be for claudeOpenNow. The decision that asks looks up first (claudeLookAgain) and then reads
+ * without waiting, so this is the longest that decision's own last steps may take.
+ */
+export const OPEN_NOW_EVIDENCE_MS = 5_000;
+
+export interface OpenNowDeps {
+  lookUp?: (pids: number[]) => Promise<Map<number, ProcessStart | null> | null>;
+  now?: () => number;
+}
+
+// What claudeLookAgain found of a session, for the one decision that asked: the start time of each of its numbers,
+// null where Windows didn't say. It is no cache: nothing else reads it, nothing else writes it, and the shared
+// process evidence (what was known before, what is waiting, what failed) has no part in it.
+const lookedAgain = new Map<string, { at: number; starts: Map<number, string | null> }>();
+let lookingAgain: Promise<unknown> = Promise.resolve();
+const newestLook = new Map<string, object>();
+
+/**
+ * Looks up, and waits for it, whose process each of a session's registered numbers is now: what claudeOpenNow then
+ * reads. Always a lookup of its own, one at a time. One that failed leaves nothing, so nothing is read as open on it.
+ */
+export async function claudeLookAgain(session: string, deps: OpenNowDeps = {}): Promise<void> {
+  const { lookUp = (pids: number[]) => lookUpStartTimesAsync(pids), now = Date.now } = deps;
+  lookedAgain.delete(session);
+  for (const [other, looked] of lookedAgain) if (Math.abs(now() - looked.at) >= OPEN_NOW_EVIDENCE_MS) lookedAgain.delete(other);
+  const pids = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.pid] : [])))];
+  const looking = lookingAgain.then(() => (pids.length ? lookUp(pids) : new Map<number, ProcessStart | null>())).catch(() => null);
+  lookingAgain = looking;
+  const mine = {};
+  newestLook.set(session, mine);
+  const found = await looking;
+  // Only a session's newest lookup says anything of it. An earlier one that comes back afterwards says nothing.
+  if (newestLook.get(session) !== mine) return;
+  newestLook.delete(session);
+  if (found) lookedAgain.set(session, { at: now(), starts: new Map(pids.map((pid) => [pid, found.get(pid)?.start ?? null])) });
+}
+
+/**
+ * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where it isn't
+ * registered or no process has its number, undefined wherever that can't be told for certain: a registry that
+ * couldn't be read whole, a row of the session with no start time recorded, a row claudeLookAgain didn't look up for
+ * this session in the last OPEN_NOW_EVIDENCE_MS (none was made, it failed, or the row came after it), a row Windows
+ * didn't say the start time of, or two folders. One row that can't be told makes the whole answer untold, whatever
+ * the others say. It looks nothing up: claudeLookAgain does, and a caller that decides on this asks that first. What
+ * is left is what any reading leaves: a process that ends, and whose number another program takes, between that
+ * lookup and this read.
+ */
+export function claudeOpenNow(session: string, deps: Pick<OpenNowDeps, "now"> = {}): { workspace: string | null } | false | undefined {
+  // One reading of the registry says both whether it is open and where: never a second look's folder.
+  const entries = claudeRegistry();
+  // A file that couldn't be read may be another row of this session, in another folder.
+  if (entries.incomplete) return undefined;
+  const looked = lookedAgain.get(session);
+  const starts = looked && Math.abs((deps.now ?? Date.now)() - looked.at) < OPEN_NOW_EVIDENCE_MS ? looked.starts : undefined;
+  const open: Array<string | null> = [];
+  // The registry lists a row only while some process has its number.
+  for (const v of entries) {
+    if (v.sessionId !== session) continue;
+    // A number alone doesn't say whose process it is. Without a start time the registry recorded as one, that
+    // can't be told, and what can't be told is never taken as open: not for this row, and not for the session.
+    if (typeof v.procStart !== "string" || !/^\d+$/.test(v.procStart)) return undefined;
+    // Only what was looked up for this decision, and came back with an answer, says whose the process is.
+    const start = starts?.get(v.pid);
+    if (start == null) return undefined;
+    // Another program's process under the number: this row is no open session.
+    if (sameStart(v.procStart, start)) open.push(v.cwd ?? null);
+  }
+  if (!open.length) return false;
+  // Two names of one folder, as its short 8.3 name and its long one, are one. Two folders are no answer.
+  const one = new Set(open).size === 1 || new Set(open.map((f) => canonicalPath(f) ?? f)).size === 1;
+  return one ? { workspace: open[0] } : undefined;
+}
+
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({
   pid: v.pid,
   sessionId: v.sessionId,

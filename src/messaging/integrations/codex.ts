@@ -21,7 +21,15 @@ import { logHasClientId, clientIdOf, CodexOutbox, codexQueueBilling, codexEnqueu
 
 const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
 import { codexAvailable } from "../../agents/codex-hook-review.ts";
-import type { AgentIntegration, CallContext, Delivery, Eligibility, IdentityResolver, SessionInfo } from "../integration.ts";
+import {
+  isUnavailable,
+  type AgentIntegration,
+  type CallContext,
+  type Delivery,
+  type Eligibility,
+  type IdentityResolver,
+  type SessionInfo,
+} from "../integration.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
 import { connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
 
@@ -66,7 +74,12 @@ function threadFile(db: Db, thread: string): string | null {
 export function codexSessions(
   db: Db,
   deps: CodexDeps = {},
-): { eligibility(thread: string): Eligibility; folderNow(thread: string): string | null | undefined; list(): SessionInfo[] } {
+): {
+  eligibility(thread: string): Eligibility;
+  folderNow(thread: string): string | null | undefined;
+  openNow(thread: string): { workspace: string | null } | false | undefined;
+  list(): SessionInfo[];
+} {
   const threadOpen = deps.threadOpen ?? ((t: string) => toOpen(codexThreadState(t)));
   const row = db.prepare("SELECT file, cwd, title FROM sessions WHERE key = ?");
   const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
@@ -84,6 +97,12 @@ export function codexSessions(
     folderNow(thread: string): string | null | undefined {
       const r = row.get(`codex:${thread}`) as { cwd?: string | null } | undefined;
       return r ? (r.cwd ?? null) : undefined;
+    },
+    /** By `eligibility` itself, which waits for nothing here: the thread is one the user sees and Codex has it open. */
+    openNow(thread: string): { workspace: string | null } | false | undefined {
+      const e = self.eligibility(thread);
+      if (e.ok) return { workspace: e.session.workspace };
+      return isUnavailable(e) ? undefined : false;
     },
     eligibility(thread: string): Eligibility {
       if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };

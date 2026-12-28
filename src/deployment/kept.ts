@@ -6,7 +6,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { KEPT, quote, tablesOf } from "./checkpoint.ts";
-import { references, ruleOf, shape } from "./reconcile.ts";
+import { endPolicies, references, ruleOf, shape } from "./reconcile.ts";
 
 interface Entry {
   id: number;
@@ -116,6 +116,7 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
         // Only of what was content, and went back: a row that says something of one that isn't there any more.
         references(db, () => {});
         for (const { sql } of triggers) db.exec(sql);
+        if (back.team_autonomy) endPolicies(db, Date.now());
         db.exec("COMMIT");
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");

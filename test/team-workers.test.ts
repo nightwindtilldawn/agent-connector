@@ -27,7 +27,7 @@ async function setup(named = false) {
     idle: true,
     probes: 0,
     unavailable: true,
-    during: {} as { unavailable?: () => Promise<void>; list?: () => void; eligibility?: () => void },
+    during: {} as { unavailable?: () => Promise<void>; list?: () => void; eligibility?: () => void; window?: () => void },
     held: false,
     contact: true,
     current: true,
@@ -36,6 +36,10 @@ async function setup(named = false) {
     settings: true,
     launches: 0,
     open: async () => "fresh",
+    /** What the client's adapter says of a session it opened, where a test has it say anything (NativeStart.ready, .untouched). */
+    adapter: {} as { ready?: (id: string, root: string) => Promise<boolean>; untouched?: (id: string, root: string) => boolean },
+    /** Until when the owner's policy for the run stands, as the autonomy part would answer. */
+    window: null as number | null,
   };
   const clock = () => status.now;
   const runs: TeamRuns = new TeamRuns(db, { settings: (p) => claims.settings(p), agentChanged: (c) => claims.agentChanged(c), clock });
@@ -85,6 +89,8 @@ async function setup(named = false) {
         unavailable: () => undefined,
         models: async () => ({ models: [{ id: "permitted", name: "Permitted" }], current: () => status.current }),
         review: async () => ({ rows: [], key: "owner-reviewed" }),
+        ready: async (id, root) => status.adapter.ready?.(id, root) ?? true,
+        untouched: (id, root) => status.adapter.untouched?.(id, root) ?? true,
         async open(root, _name, check, model, key) {
           assert.equal(root, project);
           assert.equal(model, "permitted");
@@ -105,6 +111,11 @@ async function setup(named = false) {
       starts,
       clock,
       onChange: () => {},
+      window: () => {
+        const until = status.window;
+        status.during.window?.();
+        return until;
+      },
       tools: () => status.tools,
       adapters: () => [{ id: "sample", startup: "unknown" }],
       wakes: { workerCapacity: () => status.capacity, workerReady: async () => status.ready, workerCurrent: () => status.ready },
@@ -196,6 +207,77 @@ test("worker requests default to owner only and exact role, task and trust", asy
   assert.equal(workerTool(s.workers).requiredTrust, "corroborated");
 });
 
+test("a delegation longer than an hour is given only for the time of the run's policy, and ends with it", async () => {
+  const s = await setup();
+  const hour = 3_600_000;
+  const expiry = () => Number((s.db.prepare("SELECT expires FROM team_worker_grants WHERE revoked IS NULL").get() as { expires: number } | undefined)?.expires);
+  // With no policy for the run, an hour is the most there is.
+  await assert.rejects(s.grant({ minutes: 61 }), { code: "worker-window" });
+  assert.equal(
+    ownerCommand({ action: "grant", ...s.scope, binding: "b", replace: null, reuse: [], choices: [], minutes: 1441, simultaneous: 1, total: 1 }),
+    undefined,
+  );
+  await s.grant({ minutes: 60 });
+  assert.equal(expiry(), s.status.now + hour);
+
+  // The owner's policy stands for three hours: a delegation for eight ends with it, and one for two lasts two.
+  const until = s.status.now + 3 * hour;
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 1, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  s.status.window = until;
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), until);
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+  const long = await s.grant({ minutes: 120 });
+  assert.equal(expiry(), s.status.now + 2 * hour);
+
+  // A new revision that lasts as long keeps it. One that ends sooner, or a withdrawal, ends it in the same statement.
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 2, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  assert.equal((await s.view()).grants[0]?.id, long);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 2").run(s.status.now, s.scope.run);
+  assert.deepEqual((await s.view()).grants, []);
+  // The policy went between the owner's reading and the grant's own transaction: nothing is granted.
+  s.status.window = until;
+  s.status.during.window = () => {
+    s.status.window = null;
+    s.status.during.window = undefined;
+  };
+  await assert.rejects(s.grant({ minutes: 240 }), { code: "worker-window" });
+  // A short delegation never depended on a policy.
+  s.status.window = null;
+  await s.grant({ minutes: 30 });
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 3, ?, ?, 600000, 40)")
+    .run(s.scope.run, s.status.now, until);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 3").run(s.status.now, s.scope.run);
+  assert.equal((await s.view()).grants.length, 1);
+  await s.workers.owner({ action: "revoke", grant: (await s.view()).grants[0].id, run: s.scope.run });
+
+  // Eight hours asked for with 45 minutes of the policy left: the grant is cut to those 45 minutes, and is still the
+  // policy's. It ends when the policy is withdrawn, however short it came to be.
+  const soon = s.status.now + 45 * 60_000;
+  const policy = (revision: number, ends: number) =>
+    s.db
+      .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, ?, ?, ?, 600000, 40)")
+      .run(s.scope.run, revision, s.status.now, ends);
+  policy(4, soon);
+  s.status.window = soon;
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), soon);
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at = ? WHERE run = ? AND revision = 4").run(s.status.now, s.scope.run);
+  assert.deepEqual((await s.view()).grants, []);
+  // The same, ended by a revision that takes the policy's place and ends sooner than the grant does.
+  policy(5, soon);
+  await s.grant({ minutes: 480 });
+  assert.equal(expiry(), soon);
+  policy(6, soon - 60_000);
+  assert.deepEqual((await s.view()).grants, []);
+});
+
 test("one durable receipt per identical request, no divergent replay, both launch caps and retirement", async () => {
   const s = await setup();
   const grant = await s.grant();
@@ -239,6 +321,60 @@ test("designated offers preserve Ask and reviewer independence, permit no claim 
   assert.equal(s.db.prepare("SELECT 1 FROM work_designations WHERE session=?").get(worker), undefined);
   await s.apply({ kind: "grant", session: worker, role: "reviewer" });
   assert.equal(s.claims.reviewerStop(worker, s.scope.task), "not-separate");
+});
+
+test("a created worker is found ready by the engine itself: its adapter is asked on the way to the offer, with no page open to ask", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  const created = await s.start(grant);
+  assert.equal(created.state, "waiting");
+  const worker = "sample:fresh";
+  // An adapter like Claude Code's: it knows the folder of a session it opened only once it was asked whether that
+  // session is ready, and until then it can't say the conversation is the blank one it made. Nothing but the engine
+  // asks here: this test has no server, so no page polls it.
+  const asked: string[] = [];
+  let checkedIn = false;
+  let folder: string | undefined;
+  s.status.adapter.ready = async (id, root) => {
+    asked.push(id);
+    if (checkedIn) folder = root;
+    return checkedIn;
+  };
+  s.status.adapter.untouched = (id, root) => id === "fresh" && folder === root;
+  // Not checked in yet: asked, not ready, neither listed nor offered work.
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing"]);
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  assert.deepEqual(asked, ["fresh", "fresh"]);
+  // Checked in. The same two calls, and nothing in between asked the adapter anything.
+  checkedIn = true;
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", worker]);
+  const offer = await s.act({ action: "assign", grant, worker });
+  assert.equal(offer.state, "assigned", JSON.stringify(offer));
+  // A session the grant didn't create has no adapter readiness to ask: only the created one was ever asked.
+  assert.deepEqual([...new Set(asked)], ["fresh"]);
+});
+
+test("a created worker whose adapter can't be asked, or that somebody used first, is offered nothing", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  await s.start(grant);
+  const worker = "sample:fresh";
+  s.status.adapter.ready = async () => {
+    throw Error("the client's table of sessions can't be read");
+  };
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing"]);
+  // Ready, and used meanwhile: the readiness the engine asked for never stands in for the blank check.
+  s.status.adapter.ready = async () => true;
+  s.status.adapter.untouched = () => false;
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  // Nor is it in the list the leader chooses from, with its start still said to wait: what is listed is what an
+  // assignment would take.
+  const used = (await s.act({ action: "list" })) as unknown as { workers: string[]; creations: Array<{ state: string; worker?: string }> };
+  assert.deepEqual([used.workers, used.creations.map((c) => [c.state, c.worker])], [["sample:existing"], [["waiting", undefined]]]);
+  s.status.adapter.untouched = () => true;
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", worker]);
+  assert.equal((await s.act({ action: "assign", grant, worker })).state, "assigned");
 });
 
 test("replacement requires a specific unavailable worker, release and approved offer roll back together on contact refusal", async () => {

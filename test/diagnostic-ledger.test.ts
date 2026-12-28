@@ -8,6 +8,7 @@ import { config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { inspectClient } from "../src/client-compatibility.ts";
 import { withDiagnosticLedger } from "../src/diagnostics.ts";
+import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { versionFixture } from "./fixtures/version-client.ts";
 
@@ -87,6 +88,22 @@ test("missing, empty, corrupt and unrelated SQLite files are never initialized o
   await f.refused();
   assert.deepEqual(readFileSync(f.file), before);
   assert.deepEqual(readdirSync(f.dir), ["ledger.db"]);
+});
+
+test("a ledger another line of development made at this version is refused before staging, and left as it is", async (t) => {
+  const f = fixture(t);
+  // The newest version's number, the registry's own table, and none of what Team's version 51 makes: as the retained
+  // trial ledger of the billing work is. Its number and the registry table alone would let observations be written.
+  const made = openDb(
+    f.file,
+    MIGRATIONS.filter((m) => m.version <= 50),
+  );
+  made.exec(`CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY) STRICT; PRAGMA user_version = ${SCHEMA_VERSION}`);
+  made.close();
+  const before = readFileSync(f.file);
+  await assert.rejects(f.run(), /another line of development/);
+  assert.deepEqual([f.machine.stages, f.machine.probes, f.observations()], [0, 0, 0]);
+  assert.deepEqual(readFileSync(f.file), before);
 });
 
 test("a writer lock refuses before staging, then an existing escaped Windows path accepts observations", async (t) => {
