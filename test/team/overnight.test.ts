@@ -95,11 +95,16 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     assert.ok(card, "the leader's plan waits for the owner");
     await h.owner.approvePlan(card.plan);
     const began = h.now();
+    // From here to the morning no page is connected: the engines of this night are sent no request but the agents'
+    // own tool calls, by the owner or by anything that reads for a page, and the test looks only into the ledger.
+    // Whatever the run needs to go on, the engine does on its own timers: nothing may wait for a page to ask.
+    const asked = h.pageRequests.length;
+    const waiting = () => count(h, "SELECT count(*) AS n FROM team_waits WHERE ended IS NULL AND task LIKE '%-a'");
 
     // The worker took task a, started its tests and ended its turn. The engine is stopped in the middle of that wait
     // and comes back after it was due.
     await night(h, 5);
-    assert.equal((await shown(h, team)).work("a").waits, "background");
+    assert.equal(waiting(), 1, "the worker waits on task a's tests in the background");
     await h.stop();
     h.advance(30 * MINUTE);
     await h.start();
@@ -114,11 +119,18 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     const complaint = console.error;
     console.error = () => {};
     try {
-      await night(h, 240, async () => (await h.owner.runs(team.project))[0]?.state === "ended");
+      await night(h, 240, async () => h.parts.teamRuns.run(run.id)?.state === "ended");
     } finally {
       console.error = complaint;
       h.agents.faults.onDispatch = undefined;
     }
+    // The whole night, the two restarts included, ran with no page connected.
+    const ended = h.parts.teamRuns.run(run.id);
+    assert.deepEqual(
+      [h.pageRequests.slice(asked), ended?.state, ended?.reason],
+      [[], "ended", "completed"],
+      "the night needed a page to ask the engine something",
+    );
 
     // Morning. The run ended by itself, completed, and the owner did nothing after approving the plan.
     const end = await finish(h, team.project);

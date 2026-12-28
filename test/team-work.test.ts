@@ -445,6 +445,30 @@ test("changing the reviewer starts the review over: active reviews end, no earli
   s.db.close();
 });
 
+test("a verdict is taken only from a session that may review the task at that moment, whatever its review's own state says", async () => {
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  const designation = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)[0].id;
+  const taken = await s.call(REV, "review_task", { designation, proposal });
+  assert.equal(taken.ok, true);
+  // The task names another reviewer, and nothing ended the first one's review: the one case the usual clean-up of a
+  // change of reviewer (the test above) leaves nothing of, set up by hand here.
+  s.db.prepare("UPDATE team_run_tasks SET reviewer = ? WHERE task = ?").run(REV2, ids.a);
+  assert.equal(s.rows("SELECT state FROM work_reviews WHERE id = ?", taken.review)[0].state, "active");
+  const verdict = { review: taken.review, verdict: "approved", findings: [], summary: "Looked." };
+  const refused = await s.call(REV, "review_task", verdict);
+  assert.deepEqual([refused.ok, refused.code, refused.refused], [false, "review-ended", "That review has ended: the task names another reviewer now."]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "open", "a refused verdict completes nothing");
+  assert.equal(s.rows("SELECT count(*) AS n FROM work_events WHERE review = ? AND action = 'review-verdict' AND outcome <> 'refused'", taken.review)[0].n, 0);
+  // Named again, the same review's verdict is taken: the check reads who is named now, not what was.
+  s.db.prepare("UPDATE team_run_tasks SET reviewer = ? WHERE task = ?").run(REV, ids.a);
+  assert.equal((await s.call(REV, "review_task", verdict)).verdict, "approved");
+  s.db.close();
+});
+
 test("a verdict that doesn't count completes nothing, marks nothing and raises nothing; the owner is shown the task with what they can do", async () => {
   const s = setup();
   s.trust.set(REV, "routing");

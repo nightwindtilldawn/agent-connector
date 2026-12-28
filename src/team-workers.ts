@@ -336,7 +336,8 @@ export class TeamWorkers {
     const sessions = [...(JSON.parse(grant.reuse) as string[]), ...creations.flatMap((r) => (r.session && r.state === "waiting" ? [r.session] : []))];
     const eligible: string[] = [];
     for (const s of sessions) {
-      if (await this.deps.wakes.workerReady(s, project)) eligible.push(s);
+      const made = creations.find((r) => r.session === s && r.state === "waiting");
+      if ((await this.settled(g.id, made, s)) && (await this.deps.wakes.workerReady(s, project))) eligible.push(s);
       writeTransaction(this.db, () => this.check(caller, approved));
     }
     return writeTransaction(this.db, () => {
@@ -538,15 +539,28 @@ export class TeamWorkers {
     return !this.db.prepare("SELECT 1 FROM turn_records WHERE session = ?1 UNION ALL SELECT 1 FROM events WHERE session = ?1 LIMIT 1").get(session);
   }
 
+  /**
+   * A worker this grant created: its adapter says for itself that the session is in its reviewed folder and checked
+   * in, before anything else is asked of it. The engine asks here, on the way to an offer, so a run with no page open
+   * goes on (the Workbench's poll asks the same and is only one asker). A session the grant didn't create has nothing
+   * to ask. Awaited: every check that follows is made again after it.
+   */
+  private async settled(grant: string, creation: Pick<Receipt, "payload"> | undefined, session: string): Promise<boolean> {
+    if (!creation) return true;
+    const made = JSON.parse(creation.payload);
+    const lease = this.leases.get(grant)?.find((l) => l.id === made.provider && l.model === made.model);
+    return !!lease && (await lease.start.ready(session).catch(() => false));
+  }
+
   private async assign(caller: AgentCaller, a: WorkerAction, id: string) {
     const { grant, project, agent } = writeTransaction(this.db, () => this.ready(caller, a));
     const worker = a.worker;
     if (!worker || worker === agent) return deny();
     const creation = this.db
-      .prepare("SELECT id FROM team_worker_requests WHERE permission=? AND session=? AND action='create' AND state='waiting'")
-      .get(grant.id, worker) as { id: string } | undefined;
+      .prepare("SELECT id, payload FROM team_worker_requests WHERE permission=? AND session=? AND action='create' AND state='waiting'")
+      .get(grant.id, worker) as { id: string; payload: string } | undefined;
     if (!creation && !(JSON.parse(grant.reuse) as string[]).includes(worker)) return deny();
-    if (!(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    if (!(await this.settled(grant.id, creation, worker)) || !(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
     if (creation) {
       // A worker this run created is offered its first task only while it is still the blank conversation that was
       // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.

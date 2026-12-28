@@ -28,6 +28,12 @@ export interface WorkerStart {
    * (NativeStart.untouched). Read now, with nothing awaited, so it can be asked in the step that makes the offer.
    */
   untouched(session: string): boolean;
+  /**
+   * The adapter's own readiness for a session `open` returned (NativeStart.ready): in its reviewed folder and checked
+   * in. The engine asks it itself on the way to an offer, so a created worker waits for no page to ask first: the
+   * Workbench's poll asks the same question and is only one of its askers. True where the adapter has nothing to say.
+   */
+  ready(session: string): Promise<boolean>;
 }
 export interface NativeStart {
   /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
@@ -248,6 +254,10 @@ export class NativeStarts {
       untouched: (session) =>
         session.startsWith(id + ":") &&
         (!start.untouched || (start.untouched(session.slice(id.length + 1), project) && start === provider.workbench?.nativeStart)),
+      ready: async (session) => {
+        if (!session.startsWith(id + ":") || start !== provider.workbench?.nativeStart) return false;
+        return !start.ready || start.ready(session.slice(id.length + 1), project);
+      },
       open: async (name, authorize) => {
         if (this.busy.has(id)) throw new LaunchRefusal("Another session is opening.");
         this.busy.add(id);

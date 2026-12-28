@@ -192,6 +192,12 @@ export interface ClaimDeps {
    */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /**
+   * The folder a session's own source says it is in now, read without waiting (SessionSource.folderNow): null when
+   * it has none, as a session that closed, and undefined when that can't be told now. `otherwise` is answered where
+   * the source has no such reading. For the one look that can be made inside a write.
+   */
+  folderNow?: (session: string, otherwise: string | null) => string | null | undefined;
+  /**
    * The sessions the integrations list now, each with the folder its integration reports: what the owner's picker is
    * drawn from. Sessions that take no part in messaging (subordinate ones) aren't among them.
    */
@@ -2611,7 +2617,9 @@ export class WorkClaims {
     const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "routing" };
     const integration = principal.agent;
     const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, integration) : { unavailable: true };
-    await allowed?.last?.();
+    // Only where a caller asked for a last look: the owner's own designation waits for nothing more than it did.
+    const looked = allowed?.last;
+    if (looked) await looked();
     const at = this.clock();
     const { still, made, last: _last, ...under } = allowed ?? {};
     const by = allowed ? (under as Allowed) : undefined;
@@ -2629,13 +2637,24 @@ export class WorkClaims {
       if ("unavailable" in listed) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
       if (!this.deps.access.check(principal, integration).ok)
         throw new ClaimError("access-revoked", "That session's access to Agent Connector is revoked. Restore it before you designate the session.");
+      // The caller's last look was awaited after this method's own lookup of the session, so that lookup is the older
+      // of the two by now. What the session's source can say of it without waiting is read again here, in the write
+      // itself: a session that closed or changed folder during that look is judged by where it is now.
+      let workspace = listed.workspace;
+      if (looked && this.deps.folderNow) {
+        const now = this.deps.folderNow(sessionKey(principal), workspace);
+        if (now === undefined) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
+        if (now === null && workspace !== null)
+          throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
+        workspace = now;
+      }
       const scope = scoped?.scope ?? "";
       const evidence = scoped?.verify() ?? null;
-      if ((scope && (!evidence || this.placement(listed.workspace) !== project)) || this.deps.projectOf(listed.workspace) !== project)
+      if ((scope && (!evidence || this.placement(workspace) !== project)) || this.deps.projectOf(workspace) !== project)
         throw new ClaimError("placement", "That session isn't in this project now.");
       // Ordinary placement can take a folder that can't be read for this project. A role that is part of Team isn't
       // given on that: its designation couldn't be used from there (usableFrom).
-      if (template.team && this.projectNow(listed.workspace) !== project)
+      if (template.team && this.projectNow(workspace) !== project)
         throw new ClaimError(
           "session-unknown",
           "Agent Connector couldn't read which project that session's folder is in, so it can't be given a role that is part of Team. Nothing changed. Check the folder's Git files, then try again.",

@@ -607,7 +607,12 @@ test("Claude Code's adapter starts a blank worker: a new id, the reviewed model,
   // What the way to a first offer asks (WorkerStart.untouched): not before its folder is verified, and never in another.
   assert.equal(await start.untouched(key), false, "in no verified folder yet");
   world.cwd.set(launch.id, root);
-  assert.equal(await adapter.ready?.(launch.id, root), true);
+  // The lease asks the adapter itself (WorkerStart.ready), as the engine does on the way to an offer: nothing else,
+  // such as a page that polls, has to have asked first for the folder to be known.
+  assert.equal(await start.untouched(key), false, "nobody asked the adapter yet");
+  assert.equal(await start.ready(`other:${launch.id}`), false, "another adapter's session is not this lease's to ask about");
+  assert.equal(await start.untouched(key), false);
+  assert.equal(await start.ready(key), true);
   assert.equal(await start.untouched(key), true);
   // An id the adapter never made, another adapter's session, and another project are not its blank conversation.
   assert.equal(await start.untouched(`sample:${randomUUID()}`), false);

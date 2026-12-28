@@ -36,6 +36,8 @@ async function setup(named = false) {
     settings: true,
     launches: 0,
     open: async () => "fresh",
+    /** What the client's adapter says of a session it opened, where a test has it say anything (NativeStart.ready, .untouched). */
+    adapter: {} as { ready?: (id: string, root: string) => Promise<boolean>; untouched?: (id: string, root: string) => boolean },
     /** Until when the owner's policy for the run stands, as the autonomy part would answer. */
     window: null as number | null,
   };
@@ -87,6 +89,8 @@ async function setup(named = false) {
         unavailable: () => undefined,
         models: async () => ({ models: [{ id: "permitted", name: "Permitted" }], current: () => status.current }),
         review: async () => ({ rows: [], key: "owner-reviewed" }),
+        ready: async (id, root) => status.adapter.ready?.(id, root) ?? true,
+        untouched: (id, root) => status.adapter.untouched?.(id, root) ?? true,
         async open(root, _name, check, model, key) {
           assert.equal(root, project);
           assert.equal(model, "permitted");
@@ -317,6 +321,55 @@ test("designated offers preserve Ask and reviewer independence, permit no claim 
   assert.equal(s.db.prepare("SELECT 1 FROM work_designations WHERE session=?").get(worker), undefined);
   await s.apply({ kind: "grant", session: worker, role: "reviewer" });
   assert.equal(s.claims.reviewerStop(worker, s.scope.task), "not-separate");
+});
+
+test("a created worker is found ready by the engine itself: its adapter is asked on the way to the offer, with no page open to ask", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  const created = await s.start(grant);
+  assert.equal(created.state, "waiting");
+  const worker = "sample:fresh";
+  // An adapter like Claude Code's: it knows the folder of a session it opened only once it was asked whether that
+  // session is ready, and until then it can't say the conversation is the blank one it made. Nothing but the engine
+  // asks here: this test has no server, so no page polls it.
+  const asked: string[] = [];
+  let checkedIn = false;
+  let folder: string | undefined;
+  s.status.adapter.ready = async (id, root) => {
+    asked.push(id);
+    if (checkedIn) folder = root;
+    return checkedIn;
+  };
+  s.status.adapter.untouched = (id, root) => id === "fresh" && folder === root;
+  // Not checked in yet: asked, not ready, neither listed nor offered work.
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing"]);
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  assert.deepEqual(asked, ["fresh", "fresh"]);
+  // Checked in. The same two calls, and nothing in between asked the adapter anything.
+  checkedIn = true;
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing", worker]);
+  const offer = await s.act({ action: "assign", grant, worker });
+  assert.equal(offer.state, "assigned", JSON.stringify(offer));
+  // A session the grant didn't create has no adapter readiness to ask: only the created one was ever asked.
+  assert.deepEqual([...new Set(asked)], ["fresh"]);
+});
+
+test("a created worker whose adapter can't be asked, or that somebody used first, is offered nothing", async () => {
+  const s = await setup();
+  const grant = await s.grant();
+  await s.start(grant);
+  const worker = "sample:fresh";
+  s.status.adapter.ready = async () => {
+    throw Error("the client's table of sessions can't be read");
+  };
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  assert.deepEqual((await s.act({ action: "list" })).workers, ["sample:existing"]);
+  // Ready, and used meanwhile: the readiness the engine asked for never stands in for the blank check.
+  s.status.adapter.ready = async () => true;
+  s.status.adapter.untouched = () => false;
+  assert.equal((await s.act({ action: "assign", grant, worker })).code, "worker-not-ready");
+  s.status.adapter.untouched = () => true;
+  assert.equal((await s.act({ action: "assign", grant, worker })).state, "assigned");
 });
 
 test("replacement requires a specific unavailable worker, release and approved offer roll back together on contact refusal", async () => {

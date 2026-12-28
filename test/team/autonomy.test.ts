@@ -352,7 +352,14 @@ test("Team autonomy: a run whose leader is gone goes to the owner's standby, wit
     await h.settle();
     h.agents.close(team.leader);
     await approveNow(h, run);
+    // From the approval on no page is connected: the hand-over and the rest of the run are the engine's own doing.
+    const asked = h.pageRequests.length;
     await wait(h, 30);
+    assert.deepEqual(
+      [h.pageRequests.slice(asked), h.parts.teamRuns.run(run.id)?.state],
+      [[], "ended"],
+      "the hand-over needed a page to ask the engine something",
+    );
     const end = await finish(h, team.project);
     assert.deepEqual(problems(end), []);
     assert.deepEqual(verdicts(h), VERDICTS);
@@ -415,6 +422,56 @@ test("Team autonomy: a leader that comes back while its standby is being looked 
     const view = await h.owner.autonomy(run.id);
     assert.deepEqual([kinds(view.acts), (await shown(h, team)).run.leaderSession], [[], team.leader]);
     assert.equal(h.parts.db.prepare("SELECT 1 FROM team_autonomy_standbys").get(), undefined);
+  }));
+
+test("Team autonomy: a standby that closes during the last look at the leader isn't given the run, and the next one is", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const first = await another(h, team, STEADY, SECOND, "First standby", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const next = await another(h, team, STEADY, THIRD, "Next standby", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [first, next] });
+    await h.settle();
+    h.agents.close(team.leader);
+    // A session source that can say where a session is without waiting, as Claude Code's and Codex's can. The test
+    // agents' has no such reading, so it is given one here: the folder of a session that is open, none of one that closed.
+    const claims = h.parts.workClaims as unknown as {
+      deps: {
+        sessionNow: (principal: { agent: string; sessionId: string }, integration: string) => Promise<unknown>;
+        folderNow?: (session: string, otherwise: string | null) => string | null | undefined;
+      };
+    };
+    const open = new Set([first, next]);
+    const read: string[] = [];
+    claims.deps.folderNow = (session, otherwise) => {
+      read.push(session);
+      return open.has(session) ? otherwise : null;
+    };
+    // The designation looks the first standby up, and it is there. The last look at the leader comes after that, and
+    // the standby's client closes while it runs: the lookup that found it is the older one by the time of the write.
+    const real = claims.deps.sessionNow;
+    let found = 0;
+    claims.deps.sessionNow = async (principal, integration) => {
+      const answer = await real(principal, integration);
+      if (`${principal.agent}:${principal.sessionId}` === first && !found++) open.delete(first);
+      return answer;
+    };
+    await approveNow(h, run);
+    await wait(h, 30);
+    assert.equal(found, 1, "the engine got as far as designating its first standby");
+    const view = await h.owner.autonomy(run.id);
+    assert.deepEqual(kinds(view.acts), ["failover"]);
+    assert.deepEqual([view.acts[0].detail.from, view.acts[0].detail.to], [team.leader, next], "the run went to the standby that was there at the write");
+    assert.deepEqual(read, [first, next], "each standby was read once more, inside its designation's write");
+    // The standby that closed was given nothing: no designation of it was ever made.
+    assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM work_designations WHERE session = ?").get(first)?.n, 0);
+    const end = await finish(h, team.project);
+    assert.deepEqual(problems(end), []);
+
+    // The owner's own designation asks for no last look, so it reads nothing more than it did.
+    read.length = 0;
+    h.owner.phase = "setup";
+    await h.owner.designate(team.project, first, "reviewer");
+    assert.deepEqual(read, []);
   }));
 
 test("Team autonomy: a standby leads its own run and nothing else in the project", () =>

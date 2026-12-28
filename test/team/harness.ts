@@ -101,6 +101,12 @@ export class Harness {
   private readonly instance: string;
   private readonly workbenchKey: string;
   private current: EngineParts | null = null;
+  /**
+   * Every request any engine of this rehearsal's was sent that isn't an agent's own (its relay's, under
+   * /api/v1/agent/), by path, counted at the server itself. Each is a page's or the owner's: a stretch in which
+   * nothing is added had no page connected.
+   */
+  readonly pageRequests: string[] = [];
   /** Whether the running engine's parts are out of a test's reach (handsOff). */
   private apart = false;
   private ticking = false;
@@ -356,6 +362,9 @@ export class Harness {
       port,
       workbenchKey: this.workbenchKey,
       instance: this.instance,
+    });
+    server.on("request", (req) => {
+      if (!req.url?.startsWith("/api/v1/agent/")) this.pageRequests.push(`${req.method} ${req.url}`);
     });
     await once(server, "listening");
     const turns = watchTurns(parts);
