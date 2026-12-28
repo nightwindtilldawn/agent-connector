@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
+const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -52,8 +52,14 @@ app
       }
       callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
     });
-    const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
-    w.webContents.setFrameRate(30);
+    // Use a real hidden HWND for the Windows caption hit test. Offscreen windows omit native chrome.
+    const chrome = process.platform === "win32" && process.env.UI_PREVIEW_PREFERENCES;
+    const w = new BrowserWindow({
+      show: false, width: 1100, height: 860, autoHideMenuBar: true,
+      ...(chrome ? (await import("../../app/titlebar.mjs")).titleBarOptions("light") : {}),
+      webPreferences: { offscreen: !chrome, backgroundThrottling: false },
+    });
+    if (!chrome) w.webContents.setFrameRate(30);
     const run = (code) =>
       w.webContents.executeJavaScript(code).catch((e) => {
         throw Error(`${e.message}\n  in: ${code.slice(0, 160)}`);
@@ -79,9 +85,15 @@ app
       })()`);
     const shot = async (name) => {
       await mask();
+      if (chrome) {
+        // A hidden native window can return the last frame before Settings opened.
+        await w.webContents.capturePage(undefined, { stayHidden: true });
+        w.webContents.invalidate();
+      }
       await sleep(250);
       const image = await w.webContents.capturePage();
       writeFileSync(join(OUT, `${name}.png`), image.toPNG());
+      if (chrome) writeFileSync(join(OUT, `${name}.small.png`), image.resize({width:Math.min(780,image.getSize().width)}).toPNG());
     };
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
@@ -108,6 +120,7 @@ app
       return app.exit(0);
     }
     if (process.env.UI_PREVIEW_PREFERENCES) {
+      if (chrome) await require("./settings-caption.cjs")({run, wait, w, sleep});
       await require("./preferences.cjs")({run, wait, shot, sleep, w, label: LABEL});
       return app.exit(0);
     }
@@ -116,6 +129,27 @@ app
       return app.exit(0);
     }
     const failures = [];
+    // Only release the lower edge. A static backdrop becomes a child of the Workbench grid
+    // and squeezes the entire dialog into the sidebar, giving false overflow reports.
+    const expandSettings = async (width, height) => {
+      const original = await run(`(() => {
+        const dialog = document.querySelector('.modal.settings');
+        const panel = document.querySelector('#settings-panel');
+        const size = [dialog.clientWidth, panel.scrollWidth - panel.clientWidth];
+        const style = document.createElement('style');
+        style.id = 'preview-full';
+        style.textContent = '.settings-frame{bottom:auto!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+        document.head.append(style);
+        return size;
+      })()`);
+      if (original[1] > 1) failures.push("Settings panel overflow before full capture at " + width);
+      await sleep(300);
+      const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+      w.setSize(width, Math.max(height, full));
+      await sleep(500);
+      if (await run("document.querySelector('.modal.settings').clientWidth") !== original[0])
+        failures.push("Full capture changed the dialog width at " + width);
+    };
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -405,14 +439,8 @@ app
             // The whole page, every disclosure open, as one picture.
             await run(`(() => {
               for (const d of document.querySelectorAll('#settings-panel details')) d.open = true;
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-agents-full`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
@@ -426,14 +454,8 @@ app
             await wait("document.querySelector('[aria-labelledby=ms-tools] .ms-list')", "the Agent tools page");
             await run(`(() => {
               [...document.querySelectorAll('[aria-labelledby=ms-tools] details')].forEach((d, i) => { d.open = [0, 3, 4, 5].includes(i); });
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-messaging-tools`);
             const wide = await run(`(() => {
               const panel = document.querySelector('#settings-panel');
@@ -453,15 +475,7 @@ app
             await wait("document.querySelector('.memory-policy input[value=project]')", "the policy editor");
             await run("document.querySelector('.memory-policy input[value=project]').click()");
             await sleep(400);
-            await run(`(() => {
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
-            })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-knowledge-memory`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); void 0");

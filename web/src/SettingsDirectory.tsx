@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, EmptyState, NavRow, SearchIcon, SettingsGroup, TextField } from "./ui/index.ts";
-import { findSettings, settingsRoutes, type SettingsSection } from "./settings-routes.ts";
+import { findSettings, settingsRoutes, settingsTarget, type SettingsSection } from "./settings-routes.ts";
 
 // Browse over the current editor. Only an explicit choice asks Settings to run its normal leave guard.
-export function SettingsDirectory({ choose }: { choose: (page: SettingsSection) => void }) {
+export function SettingsDirectory({ choose }: { choose: (page: SettingsSection, target?: string) => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const results = useRef<HTMLDivElement>(null);
@@ -13,7 +13,7 @@ export function SettingsDirectory({ choose }: { choose: (page: SettingsSection) 
   }, [open]);
   function select(id: SettingsSection) {
     setOpen(false);
-    choose(id);
+    choose(id, settingsTarget(id, query));
   }
   return (
     <>
