@@ -106,6 +106,9 @@ interface Work {
   approved: readonly ResolutionView[];
 }
 type Input = Pick<IntegrationInput, "ref" | "commit" | "complete">;
+/** The two branches a resolution has in it, each at its commit. */
+const partsOf = (row: { parts: string }) => Object.entries(JSON.parse(row.parts) as Record<string, string>).map(([ref, commit]) => ({ ref, commit }));
+const UNPLACED = "another target was chosen, and the branches haven't been compared with it yet";
 const CHANGED = "the checks, an approved resolution or what a branch builds on changed";
 
 /** What a branch builds on, directly or not. */
@@ -138,10 +141,10 @@ export class IntegrationManager {
 
   /** The owner's own start. Answers at once: the work goes on by itself. */
   start(project: string, refs: unknown = null): Promise<IntegrationView> {
-    const allowed = () => {
-      if (this.deps.projects.of(project).mode === "off") throw new DevelopmentError("refused", "Development coordination is off in this project.");
-    };
-    return this.begin(project, refs, { principal: { kind: "user" }, session: null, allowed });
+    return this.begin(project, refs, { principal: { kind: "user" }, session: null, allowed: () => this.on(project) });
+  }
+  private on(project: string): void {
+    if (this.deps.projects.of(project).mode === "off") throw new DevelopmentError("refused", "Development coordination is off in this project.");
   }
 
   /** A start by a session: one that leads all of what it combines, or where nobody leads any of it, one whose finished branch is in it. */
@@ -365,12 +368,17 @@ export class IntegrationManager {
 
   /** The same of the commits alone: which of them, or that the target, isn't where it was. */
   private moved(project: string, target: { ref: string; commit: string }, inputs: readonly Input[]): string | null {
-    if (this.deps.branches.retargeted(project)) return "another target was chosen, and the branches haven't been compared with it yet";
+    if (this.deps.branches.retargeted(project)) return UNPLACED;
     const seen = this.deps.branches.lastTarget(project);
     if (seen && seen.ref !== target.ref) return `the target is ${seen.ref} now`;
     if (seen && seen.commit !== target.commit) return `${target.ref} moved on`;
+    return this.left(project, inputs);
+  }
+
+  /** The same of branches alone: which of them isn't at that commit any more, or was finished and isn't. */
+  private left(project: string, parts: ReadonlyArray<{ ref: string; commit: string; complete?: boolean }>): string | null {
     const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
-    for (const { ref, commit, complete } of inputs) {
+    for (const { ref, commit, complete } of parts) {
       const row = rows.get(ref);
       if (!row || row.state === "gone") return `${ref} is gone`;
       if (row.state === "merged") return `${ref} was merged`;
@@ -636,16 +644,11 @@ export class IntegrationManager {
     const open = this.db.prepare("SELECT * FROM development_integrations WHERE project = ? AND stale IS NULL ORDER BY at").all(project) as unknown as Row[];
     const waiting = this.resolutions(project).filter((r) => r.state === "proposed" || r.state === "approved");
     if (!open.length && !waiting.length) return;
-    const now = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
-    const moved = (part: { ref: string; commit: string }) => {
-      const row = now.get(part.ref);
-      return !row || row.state === "merged" || row.state === "gone" || row.commit_id !== part.commit;
-    };
     let changed = false;
     writeTransaction(this.db, () => {
       // Resolutions first: one that no longer fits is part of what an integration was made from.
       for (const r of waiting)
-        if (r.parts.some(moved)) {
+        if (this.left(project, r.parts)) {
           this.db.prepare("UPDATE development_resolutions SET state = 'stale' WHERE id = ?").run(r.id);
           changed = true;
         }
@@ -755,15 +758,29 @@ export class IntegrationManager {
     return this.resolutions(project).find((r) => r.id === made)!;
   }
 
-  /** The owner's decision, on the exact commit they were shown. An approval starts the integration it was made for again. */
+  /**
+   * The owner's decision, on the exact commit they were shown. An approval counts for the two commits it was made for, so
+   * where the branches are is looked at first, and nothing is approved while nobody can say. It starts the integration it
+   * was made for again: only while that approval holds, and not with a branch that was finished then and isn't now.
+   */
   async decide(id: unknown, approve: unknown, shown: unknown): Promise<ResolutionView> {
-    const about = this.db.prepare("SELECT project FROM development_resolutions WHERE id = ?").get(String(id));
-    if (about) this.refresh(String(about.project)); // one for commits that a branch has left can't be approved any more
+    const about = approve === true && this.db.prepare("SELECT project FROM development_resolutions WHERE id = ?").get(String(id));
+    if (about) {
+      const project = String(about.project);
+      this.on(project);
+      await this.deps.branches.observeNow(project);
+      this.refresh(project);
+    }
     const row = writeTransaction(this.db, () => {
       const row = this.db.prepare("SELECT * FROM development_resolutions WHERE id = ?").get(String(id)) as ResolutionRow | undefined;
       if (!row) throw new DevelopmentError("unknown", "There is no such resolution.");
       if (row.commit_id !== shown) throw new DevelopmentError("stale", "This isn't the commit you were shown.");
       if (row.state !== "proposed") throw new DevelopmentError("stale", `This resolution is ${row.state} already.`);
+      if (approve === true) {
+        this.on(row.project); // the look took a while
+        const why = this.deps.branches.retargeted(row.project) ? UNPLACED : this.left(row.project, partsOf(row));
+        if (why) throw new DevelopmentError("stale", `Nothing was approved: ${why}. Try it again.`);
+      }
       const now = this.clock();
       this.db.prepare("UPDATE development_resolutions SET state = ?, decided_at = ? WHERE id = ?").run(approve === true ? "approved" : "declined", now, row.id);
       new AuditLog(this.db).record({ kind: "user" }, "development-resolution", row.project, approve === true ? "approved" : "declined", `${id}@${shown}`, now);
@@ -772,9 +789,17 @@ export class IntegrationManager {
     this.refresh(row.project); // the approval is part of what the old one was made from
     this.deps.onChange?.();
     if (approve === true) {
-      const refs = (JSON.parse(this.row(row.integration)!.inputs) as IntegrationInput[]).map((i) => i.ref);
-      // One may be running already: then the owner starts it when that has ended.
-      await this.start(row.project, refs).catch(() => {});
+      const inputs = JSON.parse(this.row(row.integration)!.inputs) as IntegrationInput[];
+      const allowed = () => {
+        this.on(row.project);
+        const { state } = this.db.prepare("SELECT state FROM development_resolutions WHERE id = ?").get(row.id)!;
+        const finished = new Set(this.deps.branches.rows(row.project).flatMap((r) => (r.state === "complete" ? [r.ref] : [])));
+        if (state !== "approved" || this.left(row.project, partsOf(row)) || inputs.some((i) => i.complete && !finished.has(i.ref)))
+          throw new DevelopmentError("stale", "It isn't what the owner approved the resolution for any more.");
+      };
+      const refs = inputs.map((i) => i.ref);
+      // One may be running already, or this one may not start by itself: then it is the owner's to start.
+      await this.begin(row.project, refs, { principal: { kind: "user" }, session: null, allowed }).catch(() => {});
     }
     return this.resolutions(row.project).find((r) => r.id === row.id)!;
   }
@@ -815,7 +840,7 @@ export class IntegrationManager {
     const rows = this.db.prepare("SELECT * FROM development_resolutions WHERE project = ? ORDER BY at DESC, id").all(project) as unknown as ResolutionRow[];
     return rows.map((r) => ({
       ...{ id: r.id, integration: r.integration, commit: r.commit_id, tree: r.tree, by: r.by_session, state: r.state, at: Number(r.at) },
-      parts: Object.entries(JSON.parse(r.parts) as Record<string, string>).map(([ref, commit]) => ({ ref, commit })),
+      parts: partsOf(r),
       files: JSON.parse(r.files),
     }));
   }

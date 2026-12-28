@@ -333,6 +333,44 @@ test("a session that works in another project by now isn't woken for what it can
   assert.equal((await call(ALPHA, { action: "status" })).news.length, 1);
 });
 
+test("news that nobody can judge now is kept back, whoever asks for it, and what holds after all isn't lost", async (t) => {
+  const { went, send } = messenger();
+  const { w, call } = tools(t, { wake: true }, undefined, send);
+  w.repo.git(["branch", "release", "main"]);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const two = w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  for (const [key, branch] of [
+    [ALPHA, "one"],
+    [BETA, "two"],
+  ] as const) {
+    await call(key, { action: "register", branch });
+    await call(key, { action: "complete", branch, commit: w.repo.head(branch) });
+  }
+  await call(ALPHA, { action: "integrate" });
+  await w.integrations.settled(w.repo.path);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const target = (to: string | null) => w.projects.save(w.repo.path, { ...settings, target: to }, w.projects.of(w.repo.path).revision);
+  const count = (key: string) => w.development.asks(w.caller(key))!.news;
+  const kinds = async (key: string) => (await call(key, { action: "status" })).news.map((n: { kind: string }) => n.kind).sort();
+  assert.deepEqual([count(ALPHA), count(BETA)], [2, 2]);
+  // One that isn't there: no look can say which branch it is.
+  target("nowhere");
+  assert.deepEqual([count(ALPHA), await kinds(ALPHA)], [0, []]);
+  assert.match((await call(ALPHA, { action: "status" })).trouble, /no branch nowhere/);
+  await w.development.pass();
+  assert.deepEqual(went, []);
+  // The one it was before, by its name: all of it holds, and is told.
+  target("main");
+  assert.deepEqual(await kinds(ALPHA), ["conflict", "integration-failed"]);
+  // Another one, and the branch has moved on as well: neither the conflict nor the integration is so any more. What the
+  // look for the new one finds is told: both still change that file, and Git merges it.
+  await call(BETA, { action: "complete", branch: "two", commit: w.repo.commit({ "src/a.txt": lines({ 9: "two" }) }, "Elsewhere", two) });
+  target("release");
+  assert.deepEqual([count(BETA), await kinds(BETA)], [0, ["overlap"]]);
+  await w.development.pass();
+  assert.deepEqual(went, []);
+});
+
 test("a session isn't handed what an integration said of commits that a look has found to be old, also before a pass", async (t) => {
   const { w, call } = tools(t);
   w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
@@ -353,6 +391,7 @@ test("a session isn't handed what an integration said of commits that a look has
   assert.equal(await heard(ALPHA), 1);
   w.repo.commit({ "src/a.txt": lines({ 5: "two, again" }) }, "More", two);
   await w.branches.observe(w.repo.path);
+  assert.equal(w.development.asks(w.caller(BETA))!.news, 1, "the conflict of the two, and not what was made of them");
   assert.equal(await heard(BETA), 0);
 });
 

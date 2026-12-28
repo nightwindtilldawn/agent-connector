@@ -51,7 +51,6 @@ export function developmentTool(development: Development, refused: (call: Pick<T
 
   /** What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all of what it leads. */
   const status = (project: string, session: string) => {
-    integrations.refresh(project); // what the last look made old isn't told any more, whether or not a pass came since
     const view = development.view(project);
     const concerns = branches.concerns(project, session);
     const named = new Map(view.branches.map((b) => [b.id, b]));
@@ -90,7 +89,14 @@ export function developmentTool(development: Development, refused: (call: Pick<T
     const caller = callerOf(call);
     const { args } = call;
     const { project, session } = branches.admitted(caller);
-    if (action === "status") return status(project, session);
+    if (action === "status") {
+      if (branches.retargeted(project)) {
+        // Another target was chosen, and until a look has found it nothing can be told. Where none can, it says why.
+        await branches.observeNow(project).catch(() => {});
+        branches.still(caller, project);
+      }
+      return status(project, session);
+    }
     if (action === "register")
       return { branch: short(await branches.register(caller, args)), next: "Report it complete at its last commit when the work is done." };
     if (action === "complete") {

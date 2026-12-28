@@ -275,6 +275,18 @@ test("a result of a commit the branch has left tells nobody anything", async (t)
   assert.deepEqual([w.told(), w.ci.view(w.repo.path)], [[], []]);
 });
 
+test("a failure is told only while its branch is at the commit that failed, also between a look and the next reading of the checks", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  w.github.run(w.head(), [fails("tests", "a")]);
+  await w.pass();
+  const { commit } = w.push([fails("tests", "b")]);
+  await w.branches.observe(w.repo.path);
+  assert.deepEqual([w.notices.waiting(w.repo.path, WORKER), w.told()], [0, []]);
+  await w.pass();
+  assert.deepEqual(w.told(), [`ci-failed regression ${commit.slice(0, 7)}`], "and not the one before it either");
+});
+
 test("a job that only repeats that others failed isn't a failure of its own, and other branches hear nothing", async (t) => {
   const w = await world(t);
   w.repo.branch("other", { "two.txt": "2\n" });

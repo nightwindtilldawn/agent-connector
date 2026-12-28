@@ -381,6 +381,85 @@ test("the owner can't approve a resolution for commits that a look has found to 
   assert.equal(w.integrations.resolutions(w.repo.path)[0]!.state, "stale");
 });
 
+/** A conflict of one and two, and the commit that settles it, proposed. `finish`: a new commit of two that meets nobody. */
+async function proposed(t: TestContext) {
+  const w = await world(t);
+  await w.finished("one", { "src/a.txt": lines({ 5: "one" }) }, ALPHA);
+  const two = await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  w.repo.git(["branch", "release", "main"]);
+  const at = w.repo.branch("settled", null, "one");
+  assert.throws(() => w.repo.git(["merge", "two"], at));
+  const commit = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }) }, "One and two", at);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  return {
+    ...{ ...w, commit },
+    propose: async () => (await w.integrations.resolve(w.caller(ALPHA), (await w.integrate()).id, commit)).id,
+    set: (to: object) => w.projects.save(w.repo.path, { ...settings, ...to }, w.projects.of(w.repo.path).revision),
+    finish: () => w.repo.commit({ "src/a.txt": lines({ 9: "two" }) }, "Elsewhere", two),
+    made: () => ["integrations", "checks"].map((of) => w.db.prepare(`SELECT count(*) AS n FROM development_${of}`).get()!.n),
+    state: () => w.integrations.resolutions(w.repo.path)[0]!.state,
+  };
+}
+
+test("an approval that comes with another target counts for the commits it was made for, and starts nothing for others", async (t) => {
+  const w = await proposed(t);
+  const id = await w.propose();
+  await w.branches.complete(w.caller(BETA), "two", w.finish());
+  w.set({ target: "release" });
+  const before = w.made();
+  await assert.rejects(w.integrations.decide(id, true, w.commit), /stale/);
+  await w.integrations.settled(w.repo.path);
+  assert.deepEqual([w.made(), w.state()], [before, "stale"]);
+});
+
+test("nothing is approved while nobody can say where the branches are, and the proposal waits", async (t) => {
+  const w = await proposed(t);
+  const id = await w.propose();
+  const before = w.made();
+  const refused = async (why: RegExp) => {
+    await assert.rejects(w.integrations.decide(id, true, w.commit), why);
+    await w.integrations.settled(w.repo.path);
+    assert.deepEqual([w.made(), w.state()], [before, "proposed"]);
+  };
+  w.set({ target: "nowhere" });
+  await refused(/no branch nowhere/);
+  w.set({ mode: "off" });
+  await refused(/is off/);
+  w.set({});
+  // The owner chooses another one while the look for the approval is under way.
+  const look = t.mock.method(w.source, "look", async (...of: Parameters<typeof w.source.look>) => {
+    look.mock.restore();
+    w.set({ target: "release" });
+    return w.source.look(...of);
+  });
+  await refused(/another target was chosen/i);
+  await w.integrations.decide(id, true, w.commit);
+  await w.integrations.settled(w.repo.path);
+  const [last] = w.integrations.list(w.repo.path);
+  assert.deepEqual([w.state(), last!.state, last!.target.ref, outcomes(last!)], ["approved", "passed", "release", ["one merged", "two resolved"]]);
+});
+
+for (const [what, moved, state] of [
+  ["one of the two moves on", async (w: Awaited<ReturnType<typeof proposed>>) => void w.finish(), "stale"],
+  ["the third is opened again", (w) => w.branches.complete(w.caller(LEAD), "three", null), "approved"],
+] as const satisfies ReadonlyArray<readonly [string, (w: Awaited<ReturnType<typeof proposed>>) => Promise<unknown>, string]>)
+  test(`right after an approval ${what}: nothing is started by itself`, async (t) => {
+    const w = await proposed(t);
+    await w.finished("three", { "three.txt": "3\n" }, LEAD);
+    const id = await w.propose();
+    const before = w.made();
+    let looks = 0;
+    // The first look is the approval's own, and the second the start's that follows it.
+    const real = w.source.look.bind(w.source);
+    t.mock.method(w.source, "look", async (...of: Parameters<typeof w.source.look>) => {
+      if (++looks === 2) await moved(w);
+      return real(...of);
+    });
+    await w.integrations.decide(id, true, w.commit);
+    await w.integrations.settled(w.repo.path);
+    assert.deepEqual([looks, w.made(), w.state()], [2, before, state]);
+  });
+
 test("a look by anybody while a check runs, or after it, takes the result back before it is published or shown", async (t) => {
   // What happens during the check, by the time it answers that all is well.
   let meanwhile: () => Promise<unknown> = async () => {};

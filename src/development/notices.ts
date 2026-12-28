@@ -4,7 +4,8 @@
 // carries a branch's name, a path or a run's output. Nothing here retries, schedules or opens a session.
 //
 // Whom it concerns is asked twice: when it is written, and when it is counted, handed over or sent. In between a session
-// can have given its branch away or stopped leading. Then it hears nothing of it any more. One that works in another project
+// can have given its branch away or stopped leading. Then it hears nothing of it any more. Whether it is still about how
+// things are is asked just then too: what isn't, or can't be judged now, is kept back until a record settles it. One that works in another project
 // for now isn't woken: it could read nothing of it there. What waits for it stays until it is back.
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
@@ -35,6 +36,8 @@ interface Row {
 export interface NoticesDeps {
   /** Which branches concern a session now, by their names (Branches.concerns). */
   concerns(project: string, session: string): (refs: readonly string[]) => boolean;
+  /** Whether what a notice says is about how things are, by what is known now (Development.current). */
+  current(project: string, notice: { kind: NoticeKind; about: string; facts: Record<string, unknown> }): boolean;
   /** The project a session's folder is in, as the claims place it. */
   projectOf(workspace: string | null): string | null;
   clock?: () => number;
@@ -103,11 +106,17 @@ export class Notices {
       .run(this.clock(), about, ...(kinds ?? []));
   }
 
-  /** What waits for a session, and whether it still concerns it. */
+  private current(project: string, { kind, about, facts }: Pick<Row, "kind" | "about" | "facts">): boolean {
+    return this.deps.current(project, { kind, about, facts: JSON.parse(facts) });
+  }
+
+  /** What waits for a session and holds now, and whether it still concerns it. */
   private open(project: string, session: string): Array<Row & { its: boolean }> {
-    const rows = this.db
-      .prepare("SELECT * FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id")
-      .all(project, session) as unknown as Row[];
+    const rows = (
+      this.db
+        .prepare("SELECT * FROM development_notices WHERE project = ? AND session = ? AND settled_at IS NULL ORDER BY at, kind, id")
+        .all(project, session) as unknown as Row[]
+    ).filter((r) => this.current(project, r));
     if (!rows.length) return [];
     const concerns = this.deps.concerns(project, session);
     return rows.map((r) => ({ ...r, its: concerns(JSON.parse(r.branches)) }));
@@ -158,24 +167,26 @@ export class Notices {
     for (const project of projects) {
       if (!may(project)) continue;
       this.retire(project);
-      const due = this.db
+      const waiting = this.db
         .prepare(
-          `SELECT min(n.id) AS id, n.session FROM development_notices n WHERE n.project = ? AND n.state = 'waiting' AND n.kind NOT IN (${QUIET.map(() => "?").join()})
+          `SELECT * FROM development_notices n WHERE n.project = ? AND n.state = 'waiting' AND n.kind NOT IN (${QUIET.map(() => "?").join()})
              AND NOT EXISTS (SELECT 1 FROM development_notices o WHERE o.session = n.session AND (o.sent_at > ? OR (o.state = 'sent' AND o.sent_at > ?)))
-           GROUP BY n.session`,
+           ORDER BY n.session, n.id`,
         )
-        .all(project, ...QUIET, now - WAKE_EVERY_MS, now - UNREAD_MS) as Array<{ id: string; session: string }>;
-      for (const { id, session } of due) {
+        .all(project, ...QUIET, now - WAKE_EVERY_MS, now - UNREAD_MS) as unknown as Row[];
+      const due = new Map<string, string>();
+      for (const r of waiting) if (!due.has(r.session) && this.current(project, r)) due.set(r.session, r.id);
+      for (const [session, id] of due) {
         if (!may(project)) break;
         const at = session.indexOf(":");
-        const row = this.db.prepare("SELECT message, branches FROM development_notices WHERE id = ? AND state = ?");
+        const row = this.db.prepare("SELECT * FROM development_notices WHERE id = ? AND state = ?");
         const folder = () => this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session)?.cwd;
         /** What speaks against it by now. */
         const against = (state: "waiting" | "sent", at: unknown): string | undefined => {
           if (!may(project)) return "Waking sessions for this was turned off.";
           if (this.elsewhere(project, at)) return "The session works in another project now.";
-          const now = row.get(id, state) as Pick<Row, "branches"> | undefined;
-          const holds = !!now && this.deps.concerns(project, session)(JSON.parse(now.branches));
+          const now = row.get(id, state) as unknown as Row | undefined;
+          const holds = !!now && this.current(project, now) && this.deps.concerns(project, session)(JSON.parse(now.branches));
           return holds ? undefined : "The finding no longer holds, was read, or is somebody else's now.";
         };
         const before = row.get(id, "waiting") as { message: string | null } | undefined;

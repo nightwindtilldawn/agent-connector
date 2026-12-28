@@ -30,7 +30,7 @@ function observer(db: Db, project: string, data: string) {
   if (!projects.on().length) projects.save(project, { mode: "coordinate", target: "main" }, 0);
   const source = new GitRepository(project, data);
   const projectOf = () => project;
-  const notices: Notices = new Notices(db, { concerns: (at, session) => branches.concerns(at, session), projectOf });
+  const notices: Notices = new Notices(db, { concerns: (at, session) => branches.concerns(at, session), current: () => true, projectOf });
   const branches: Branches = new Branches(db, { projects, notices, source: () => source, access: { check: () => ({ ok: true }) as never }, projectOf });
   return { source, branches };
 }

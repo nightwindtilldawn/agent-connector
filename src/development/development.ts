@@ -11,7 +11,7 @@ import { GithubActions } from "./ci-github.ts";
 import { type Runner, runCommand } from "./command.ts";
 import { GitRepository, type SourceControl } from "./git.ts";
 import { IntegrationManager } from "./integration.ts";
-import { Notices } from "./notices.ts";
+import { Notices, type NoticesDeps } from "./notices.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import { DevelopmentError, DevelopmentProjects } from "./settings.ts";
 import type { DevelopmentSummary, DevelopmentView } from "./types.ts";
@@ -68,7 +68,11 @@ export class Development {
     this.folder = join(deps.dataDir, "development", "integrations");
     this.projects = new DevelopmentProjects(db, clock, () => this.integrations.halt());
     const projectOf = (workspace: string | null) => deps.projectOf(workspace);
-    this.notices = new Notices(db, { concerns: (project, session) => this.branches.concerns(project, session), projectOf, clock });
+    this.notices = new Notices(db, {
+      ...{ projectOf, clock },
+      concerns: (project, session) => this.branches.concerns(project, session),
+      current: (project, notice) => this.current(project, notice),
+    });
     const { projects, notices, folder } = this;
     const source = (project: string): SourceControl => this.repository(project);
     const branches: Branches = new Branches(db, {
@@ -134,6 +138,17 @@ export class Development {
     const may = (project: string) => this.projects.wakes(project);
     const waking = on.filter(may);
     if (this.deps.send && waking.length) await this.notices.wake(waking, this.deps.send, may);
+  }
+
+  /**
+   * Whether a finding is about how things are, by the last look and the owner's choice. While that names a target nobody
+   * has looked for yet, nobody can say of any. What a look records itself, it also takes back itself.
+   */
+  private current(project: string, { kind, about, facts }: Parameters<NoticesDeps["current"]>[1]): boolean {
+    if (this.branches.retargeted(project)) return false;
+    if (kind === "integration-failed") return this.integrations.view(about)?.stale === null;
+    if (kind === "ci-failed") return this.branches.rows(project).some((r) => r.ref === facts.branch && r.commit_id === facts.commit);
+    return true;
   }
 
   /** What list_tasks says to a session in a project that coordinates its branches. Null: this one takes no part. */
