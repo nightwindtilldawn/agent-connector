@@ -51,7 +51,7 @@ Each refusal writes nothing.
 | `task-moved` | The task is in another project. |
 | `invalid` | The task isn't open (done, cancelled or blocked), the revision or the claim read wasn't given, or the key is malformed or taken in the run. |
 | `stale-revision` | The task was edited since the owner read it. |
-| `stale` | Who holds the task changed since the owner read it: another claim, or none. Claims that had run out are ended first, so one of those reads as none. |
+| `stale` | Who holds the task changed since the owner read it: another claim, or none. Claims that had run out are ended first, so one of those reads as none. The claim is read once more at the end of the adoption: one that ran out inside it adopts nothing. |
 | `in-run` | The task is or was a run's task. A task belongs to one run. |
 | `scope` | The task isn't delegated to the part of the project the run is for. Delegate it first: adoption moves nothing. |
 | `busy` | Another session than the one named holds the task (it is adopted with its holder, or after the claim ends), or an offer of the task or a request to hold it is still open. Answer that first. |

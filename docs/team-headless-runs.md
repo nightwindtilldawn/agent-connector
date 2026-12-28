@@ -58,11 +58,14 @@ that session gives it with `review_task`, under the same rules as any reviewer.
 ## Limits
 
 - Only Codex's adapter names a headless client so far. Another agent's is one line in its adapter.
-- A session read before this change has no `access` on record until its log has a new turn, and is shown as a `run`.
+- A session the ledger already had when it upgraded is recorded as not known: its earlier turns were read before the
+  record began and aren't read again, and it may have written. It is shown as a `run` with no `access`, also when
+  its later turns can only read. Its first turn that can write is recorded as `write`.
 - A run in a folder that no project covers has no project. One the owner or session organization never placed has no
   workstream.
 - Which task a headless review is about isn't recorded. Its folder, its title and its time are what link it.
-- Only the newest 2,000 sessions of each headless client are looked at.
+- A listing looks at the newest 2,000 sessions of each headless client. The report's stretch is read whole, by its
+  times.
 
 ## Where it is
 

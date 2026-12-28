@@ -18,7 +18,7 @@ The limit is a ceiling, never a number to reach. A run that reaches it stops and
 policy's time and each provider's billing limits apply by themselves, whatever the turn limit says.
 
 An earlier version of this branch let the leader raise the limit in steps, inside a ceiling the owner gave. The owner
-decided against it on 27 December 2026 (decision 1A in [ADR 0010](adr/0010-team-autonomy-decisions.md)): one number,
+decided against it on 27 December 2026 (decision 1A in [ADR 0011](adr/0011-team-autonomy-decisions.md)): one number,
 set once, is simpler to reason about, and a staged raise added an approval that protected nothing the ceiling didn't.
 
 ## The policy
@@ -83,6 +83,10 @@ Each act goes through the code path the owner's own button uses, so every check 
 - A reviewer that gave its verdict keeps it. A reviewer is replaced only while the proposal still asks it for one.
 - A failover keeps the run, its approved plan, its tasks, claims, reviews and history. A plan the earlier leader
   proposed and the owner hasn't decided goes stale, as with any change of leader.
+- A standby is judged by where its session is at the moment it is given the run. The engine's last look at the
+  leader takes time, so the standby's folder is read again inside the designation's own write, from what its
+  integration can say without waiting. One that closed or moved meanwhile isn't given the run, and the next one is
+  tried. The owner's own designation reads nothing more than it did.
 - A standby leads that run and nothing else. Its designation reaches the run's own tasks only: it can't offer any
   other task of the project, and it doesn't count as leading the project for session organization. The designation
   ends in the statement that ends the run, so the policy leaves no role in the project behind. What was still open

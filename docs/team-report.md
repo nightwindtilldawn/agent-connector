@@ -56,13 +56,19 @@ The report is put together for its reader.
   nobody.
 - **The coordinator:** see [team-coordinator.md](team-coordinator.md).
 
-A leader's reason for an act is its own free text and can name anybody. An agent's read has none of them. A browser's
-has none that names a session it isn't told of, by its key or by its id alone. The report then says the reason is the
-owner's to read in the desktop app. The same holds for `GET /api/v1/working-state/autonomy` read from a browser.
+Every act's reason is one of the engine's own fixed sentences. No agent writes one, so no reason names a session.
+What an act recorded (who was replaced, who was named) is taken out for a reader who isn't told of that session. The
+same holds for `GET /api/v1/working-state/autonomy` read from a browser, and a browser's read of the project's runs
+names such a session by a stand-in.
 
 For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
-who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Acts and
-headless runs are asked for by the stretch's own times, so a long run's report isn't cut from a listing.
+who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Work that is
+done names the session whose proposal was confirmed, on a claim in this project. A task the owner marked done by hand
+names nobody. A leader the owner removed has no part in its run any more.
+
+The stretch is read whole. Runs, acts and headless runs are asked for by the stretch's own times before anything is
+counted or cut, so no number of newer runs the reader isn't shown can push out one it is. For an agent, a headless
+run of a workstream hidden from agents is in no count.
 
 ## A report
 
