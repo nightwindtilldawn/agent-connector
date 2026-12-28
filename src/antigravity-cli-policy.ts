@@ -1,11 +1,12 @@
+import { acpInput as antigravityInput, acpRelease as antigravityRelease, scope } from "./acp-profile.ts";
+export { antigravityInput, antigravityRelease };
 // Antigravity CLI as an installed native client: what a review covers and what its private profile
 // may hold. The Desktop app is a separate connection with its own files, evidence and billing row.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import { object } from "./acp-pipe.ts";
 import type { AcpDialect } from "./messaging/integrations/acp-session.ts";
-import { conversationMaxAge, fingerprint, hash, localPath, type NativeRelease } from "./native-policy.ts";
+import { conversationMaxAge, fingerprint, type NativeRelease } from "./native-policy.ts";
 import { nativeDescriptor, type NativeConversation } from "./native-session.ts";
 
 export const ANTIGRAVITY_CLI = Object.freeze({ provider: "antigravity-cli", integration: "antigravity-acp" });
@@ -82,25 +83,6 @@ export function plainAntigravityProfile(home: string, workspace: string) {
   }
 }
 
-const label = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-export const antigravityInput = z.strictObject({
-  installation: localPath,
-  home: localPath,
-  workspace: localPath,
-  version: z
-    .string()
-    .regex(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/)
-    .max(64),
-  build: hash,
-  // Exactly as the client lists it. Connector never fills one in.
-  model: z.string().regex(/^[A-Za-z0-9][\w .:/()+-]{0,98}[\w)]$/),
-  // The owner's own label. The client does not say which account it uses.
-  account: label,
-  tenant: label,
-  expires: z.number().int().positive(),
-});
-export const antigravityRelease = antigravityInput.extend({ file: hash, signIn: hash, directories: hash });
-
 export function antigravityReleaseId(release: NativeRelease) {
   return fingerprint(["antigravity-acp/release-1", antigravityRelease.parse(release)]);
 }
@@ -109,16 +91,8 @@ export function antigravitySubject(release: NativeRelease) {
   return fingerprint(["antigravity-acp/release-1", antigravityProtocol, antigravitySettings, binding]);
 }
 
-const scope: Record<Exclude<NativeConversation, "team">, string> = {
-  owner: "Only desktop owner text is enabled.",
-  coding:
-    "It can ask to edit files in the workspace and to run commands. You approve each one on a card. A command you approve runs as you and can do anything you can, inside or outside the workspace. Review every card.",
-  collaboration:
-    "Approved peers can start turns, which can read ordinary files in the workspace without a card. You approve each message it sends through Agent Connector. It cannot edit files or run commands.",
-};
-
 export function antigravityProfile(r: NativeRelease, conversation: NativeConversation = "owner") {
-  if (conversation === "team") throw Error("Unsupported session type.");
+  if (!Object.hasOwn(scope, conversation)) throw Error("Unsupported session type.");
   const identity = Object.freeze({
     account: r.account,
     tenant: r.tenant,

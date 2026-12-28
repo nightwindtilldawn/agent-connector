@@ -1,4 +1,8 @@
 import "./empty-homes.ts";
+import { plainMuse, museAccountTag, museClient, initMuse } from "../src/agents/muse-acp.ts";
+import { acpReleases } from "../src/installed-acp.ts";
+import { acpOnboarding } from "../src/agents/acp-onboarding.ts";
+import { setupRoot, artifactUrl } from "../src/agents/setup-downloads.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -55,12 +59,22 @@ async function eventually(ready: () => boolean | Promise<boolean>, what = "the s
 
 const ops = ["create", "message", "cancel", "cleanup", "billing"] as const;
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, muse = false, guided = false) {
   const { path: root } = await temporaryDirectory("ac-agy-");
-  const home = join(root, "home"),
+  const previousLocal = process.env.LOCALAPPDATA;
+  if (muse || guided) {
+    process.env.LOCALAPPDATA = root;
+    t.after(() => {
+      if (previousLocal) process.env.LOCALAPPDATA = previousLocal;
+      else delete process.env.LOCALAPPDATA;
+    });
+  }
+  const clientPolicy = muse ? museClient.policy : antigravityPolicy;
+  const home = join(muse ? setupRoot("muse") : guided ? setupRoot("antigravity") : root, "home"),
     workspace = join(root, "workspace"),
     dataDir = join(root, "data"),
-    installation = join(root, "agy.exe");
+    installation = join(root, muse ? "muse.exe" : "agy.exe");
+  if (muse) initMuse(home, workspace);
   mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   mkdirSync(workspace);
   mkdirSync(dataDir);
@@ -84,13 +98,13 @@ async function setup(t: TestContext) {
     version: "1.2.3",
     build: await fileSha256(installation),
     model: "gemini-fixture-high",
-    account: "owner-label",
+    account: muse ? museAccountTag("fixture") : "owner-label",
     tenant: "personal",
     expires: Date.now() + 600_000,
   };
   const review = async (mode: NativeConversation, failed?: string) => {
-    const draft = await prepareRelease(input, mode, antigravityPolicy);
-    const operations = mode === "collaboration" ? [...ops, "collaboration"] : ops;
+    const draft = await prepareRelease(input, mode, clientPolicy);
+    const operations = mode === "collaboration" || mode === "team" ? [...ops, "collaboration"] : ops;
     await recordRelease(
       db,
       dataDir,
@@ -102,7 +116,7 @@ async function setup(t: TestContext) {
         results: Object.fromEntries(operations.map((op) => [op, { passed: op !== failed, evidence: "fixture-" + op }])),
       },
       undefined,
-      antigravityPolicy,
+      clientPolicy,
     );
     return draft as { id: string; release: NativeRelease };
   };
@@ -120,7 +134,8 @@ async function setup(t: TestContext) {
     const tools = new AgentTools()
       .register(whoamiTool)
       .register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
-    const releases = antigravityReleases({ access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") }, registry);
+    const options = { access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") };
+    const releases = muse ? acpReleases(museClient, options, registry) : antigravityReleases(options, registry);
     const port = await freePort();
     writeFileSync(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port }));
     writeFileSync(join(dataDir, "agent-key"), "a".repeat(48));
@@ -173,7 +188,7 @@ async function setup(t: TestContext) {
     };
     async function open(id: string, collaboration = false) {
       await select(id);
-      await payProvider("antigravity-cli");
+      await payProvider(clientPolicy.provider);
       await trust(collaboration);
       const { key } = await start();
       const path = "/api/sessions/" + encodeURIComponent(key);
@@ -242,6 +257,7 @@ test("an owner conversation needs a review, billing, trust and a start, then run
       ["owner", true],
       ["coding", false],
       ["collaboration", false],
+      ["team", false],
     ],
   );
   const rows = async () =>
@@ -324,111 +340,124 @@ test("coding shows each edit and command on a card and does nothing that was dec
   assert.equal((await e.active()).profile.consented, false);
 });
 
-test("collaboration works in both directions, and a second message waits for the first turn", windows, async (t) => {
-  const f = await setup(t);
-  const { id } = await f.review("collaboration");
-  const e = await f.engine();
-  assert.ok(e.projects.register(f.workspace).ok);
-  const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
-  const received: string[] = [];
-  e.integrations.register({
-    id: peer.agent,
-    tools: ["send_message"],
-    billing: { providerManaged: true },
-    sessions: { eligibility: () => ({ ok: true, session: peer }), list: () => [peer] },
-    delivery: {
-      availability: () => ({ ok: true, needsWake: false }),
-      async dispatch(_, message) {
-        received.push(message.text);
-        return { state: "queued", receipt: message.id };
+for (const [mode, muse] of [
+  ["collaboration", false],
+  ["team", false],
+  ["team", true],
+] as const)
+  test(`${muse ? "Muse" : "Antigravity"} ${mode} works in both directions, and a second message waits for the first turn`, windows, async (t) => {
+    const f = await setup(t, muse);
+    const agent = muse ? "muse-acp" : "antigravity-acp";
+    const { id } = await f.review(mode);
+    const e = await f.engine();
+    assert.ok(e.projects.register(f.workspace).ok);
+    const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
+    const received: string[] = [];
+    e.integrations.register({
+      id: peer.agent,
+      tools: ["send_message"],
+      billing: { providerManaged: true },
+      sessions: { eligibility: () => ({ ok: true, session: peer }), list: () => [peer] },
+      delivery: {
+        availability: () => ({ ok: true, needsWake: false }),
+        async dispatch(_, message) {
+          received.push(message.text);
+          return { state: "queued", receipt: message.id };
+        },
+        observe: () => "observed",
       },
-      observe: () => "observed",
-    },
-  });
-  const s = await e.open(id, true);
-  await e.payProvider(peer.agent);
-  const ask = (text: string) =>
-    e.messenger.send({
-      from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
-      to: { agent: "antigravity-acp", sessionId: s.id },
-      text,
-      requireReply: true,
-      presenter: "fixture:sender",
-      idempotencyKey: text,
     });
-  const first = await ask("first question");
-  assert.equal(first.state, "queued", first.reason);
-  const card = await s.card();
-  assert.equal(card.toolName, "Agent Connector");
-  assert.match(card.detail, /fixture answer/);
-  const second = await ask("second question");
-  assert.equal(second.state, "queued", second.reason);
-  const state = (message: { id: string | null }) => {
-    e.messenger.follow();
-    return e.messenger.journal.get(message.id!)?.state;
-  };
-  assert.equal(state(second), "queued");
-  await s.decide(card, "allow");
-  await eventually(() => received.length === 1, "the first answer");
-  assert.match(received[0], /fixture answer/);
-  const next = await s.card();
-  assert.notEqual(next.id, card.id);
-  await s.decide(next, "allow");
-  await eventually(() => received.length === 2, "the second answer");
-  await eventually(async () => (await s.state()) === "idle");
-  assert.equal(state(first), "observed");
-  assert.equal(state(second), "observed");
-  assert.deepEqual(
-    f.log().filter((line) => /prompt|during|STEERED/.test(line)),
-    ["session/prompt", "session/prompt"],
-  );
-  const prompts = () => f.log().filter((line) => line === "session/prompt").length;
+    const s = await e.open(id, true);
+    const enrolled = e.integrations.get(agent)!;
+    assert.equal(enrolled.tools?.includes("team_overview"), mode === "team");
+    assert.equal(enrolled.tools?.includes("team_workers"), mode === "team");
+    assert.equal(enrolled.tools?.includes("review_task"), mode === "team");
+    assert.equal(typeof enrolled.teamOverview === "function" && enrolled.teamOverview(s.id), mode === "team");
+    assert.equal(typeof enrolled.teamOverview === "function" && enrolled.teamOverview("wrong"), false);
+    await e.payProvider(peer.agent);
+    const ask = (text: string) =>
+      e.messenger.send({
+        from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
+        to: { agent: agent, sessionId: s.id },
+        text,
+        requireReply: true,
+        presenter: "fixture:sender",
+        idempotencyKey: text,
+      });
+    const first = await ask("first question");
+    assert.equal(first.state, "queued", first.reason);
+    const card = await s.card();
+    assert.equal(card.toolName, "Agent Connector");
+    assert.match(card.detail, /fixture answer/);
+    const second = await ask("second question");
+    assert.equal(second.state, "queued", second.reason);
+    const state = (message: { id: string | null }) => {
+      e.messenger.follow();
+      return e.messenger.journal.get(message.id!)?.state;
+    };
+    assert.equal(state(second), "queued");
+    await s.decide(card, "allow");
+    await eventually(() => received.length === 1, "the first answer");
+    assert.match(received[0], /fixture answer/);
+    const next = await s.card();
+    assert.notEqual(next.id, card.id);
+    await s.decide(next, "allow");
+    await eventually(() => received.length === 2, "the second answer");
+    await eventually(async () => (await s.state()) === "idle");
+    assert.equal(state(first), "observed");
+    assert.equal(state(second), "observed");
+    assert.deepEqual(
+      f.log().filter((line) => /session\/prompt|during|STEERED/.test(line)),
+      ["session/prompt", "session/prompt"],
+    );
+    const prompts = () => f.log().filter((line) => line === "session/prompt").length;
 
-  // Only the exact call the owner allowed goes out, and only once.
-  writeFileSync(join(f.home, "misuse.txt"), "");
-  const third = await ask("third question");
-  assert.equal(third.state, "queued", third.reason);
-  await s.decide(await s.card(), "allow");
-  await eventually(async () => (await s.last()) === "answered");
-  assert.deepEqual(
-    f.log().filter((line) => line.startsWith("refused")),
-    ["send_message", "whoami", "send_message"].map((name) => "refused " + name + ": The owner did not allow this exact call."),
-  );
-  assert.equal(received.length, 3);
-  assert.equal(JSON.stringify(received).includes("never shown"), false);
-  rmSync(join(f.home, "misuse.txt"));
+    // Only the exact call the owner allowed goes out, and only once.
+    writeFileSync(join(f.home, "misuse.txt"), "");
+    const third = await ask("third question");
+    assert.equal(third.state, "queued", third.reason);
+    await s.decide(await s.card(), "allow");
+    await eventually(async () => (await s.last()) === "answered");
+    assert.deepEqual(
+      f.log().filter((line) => line.startsWith("refused")),
+      ["send_message", "whoami", "send_message"].map((name) => "refused " + name + ": The owner did not allow this exact call."),
+    );
+    assert.equal(received.length, 3);
+    assert.equal(JSON.stringify(received).includes("never shown"), false);
+    rmSync(join(f.home, "misuse.txt"));
 
-  // Stop drops a peer's waiting message. Its sender still has access.
-  await eventually(async () => (await s.state()) === "idle");
-  await s.send("pause");
-  const stopped = await ask("fourth question");
-  assert.equal(stopped.state, "queued", stopped.reason);
-  await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
-  await eventually(() => state(stopped) === "failed");
-  await eventually(async () => (await s.state()) === "idle");
-  assert.equal(prompts(), 4);
+    // Stop drops a peer's waiting message. Its sender still has access.
+    await eventually(async () => (await s.state()) === "idle");
+    await s.send("pause");
+    await eventually(() => prompts() === 4, "running prompt before Stop");
+    const stopped = await ask("fourth question");
+    assert.equal(stopped.state, "queued", stopped.reason);
+    await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
+    await eventually(() => state(stopped) === "failed");
+    await eventually(async () => (await s.state()) === "idle");
+    assert.equal(prompts(), 4);
 
-  // A sender whose access was revoked while its message waited starts no turn when the running one ends by itself.
-  await s.send("hold");
-  await eventually(async () => (await s.last()) === "holding");
-  const late = await ask("fifth question");
-  assert.equal(late.state, "queued", late.reason);
-  e.access.revoke({ kind: "session", agent: peer.agent, sessionId: peer.sessionId }, "test");
-  writeFileSync(join(f.home, "go"), "");
-  await eventually(async () => (await s.state()) === "idle");
-  assert.equal(await s.last(), "holdingreleased");
-  await eventually(() => state(late) === "failed");
-  await s.send("hello");
-  await eventually(async () => (await s.last()) === "you said hello");
-  assert.equal(prompts(), 6);
-  assert.equal(f.log().includes("session/cancel"), true);
+    // A sender whose access was revoked while its message waited starts no turn when the running one ends by itself.
+    await s.send("hold");
+    await eventually(async () => (await s.last()) === "holding");
+    const late = await ask("fifth question");
+    assert.equal(late.state, "queued", late.reason);
+    e.access.revoke({ kind: "session", agent: peer.agent, sessionId: peer.sessionId }, "test");
+    writeFileSync(join(f.home, "go"), "");
+    await eventually(async () => (await s.state()) === "idle");
+    assert.equal(await s.last(), "holdingreleased");
+    await eventually(() => state(late) === "failed");
+    await s.send("hello");
+    await eventually(async () => (await s.last()) === "you said hello");
+    assert.equal(prompts(), 6);
+    assert.equal(f.log().includes("session/cancel"), true);
 
-  // Close ends the session, its trust and its place among the message destinations.
-  await e.request(launch, { id: "antigravity-acp-collaboration", action: "close" });
-  assert.equal(e.integrations.get("antigravity-acp"), undefined);
-  assert.equal((await e.active()).profile.consented, false);
-  await s.send("hello", 400);
-});
+    // Close ends the session, its trust and its place among the message destinations.
+    await e.request(launch, { id: agent + "-" + mode, action: "close" });
+    assert.equal(e.integrations.get(agent), undefined);
+    assert.equal((await e.active()).profile.consented, false);
+    await s.send("hello", 400);
+  });
 
 test("a signed-out client starts no turn and says why", windows, async (t) => {
   const f = await setup(t);
@@ -489,7 +518,7 @@ test("one session type's review never opens another, and a failed operation open
   const f = await setup(t);
   const { release } = await f.review("owner");
   const ready = (mode: NativeConversation) => qualified(antigravityPolicy, f.registry, release, mode);
-  assert.deepEqual([ready("owner"), ready("coding"), ready("collaboration")], [true, false, false]);
+  assert.deepEqual([ready("owner"), ready("coding"), ready("collaboration"), ready("team")], [true, false, false, false]);
   await f.review("coding", "cancel");
   assert.equal(ready("coding"), false);
   // Another model, account or workspace is another subject.
@@ -570,3 +599,86 @@ const sample = {
   tenant: "personal",
   expires: Date.now() + 1000,
 };
+
+test("Settings downloads remain on the respective publisher's distribution paths", () => {
+  for (const url of [
+    "https://example.org/file.exe",
+    "http://lookaside.facebook.com/lookaside/muse/download/",
+    "https://lookaside.facebook.com@other.invalid/lookaside/muse/download/",
+    "https://lookaside.facebook.com/other",
+    "https://storage.googleapis.com/unknown/windows-x64/cli_windows_x64.exe",
+  ]) {
+    for (const agent of ["muse", "antigravity"] as const) assert.throws(() => artifactUrl(agent, url));
+  }
+  assert.equal(artifactUrl("muse", "https://lookaside.facebook.com/lookaside/muse/download/?file=abc").search, "?file=abc");
+  assert.equal(
+    artifactUrl("antigravity", "https://storage.googleapis.com/antigravity-public/antigravity-cli/test/windows-x64/cli_windows_x64.exe").protocol,
+    "https:",
+  );
+});
+
+for (const agent of ["muse", "antigravity"] as const)
+  test(agent + " Settings requires fresh, matching permission evidence and separate activation", windows, async (t) => {
+    const f = await setup(t, agent === "muse", true);
+    const e = await f.engine();
+    const target = { account: f.input.account, tenant: f.input.tenant, model: f.input.model, mode: "team" as const };
+    const controller = new AbortController(),
+      signal = controller.signal;
+    const onboarding = acpOnboarding(agent, { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
+    const list = e.releases;
+    const revision = list.revision();
+    assert.ok(list.setup);
+    await assert.rejects(list.setup("unknown", async () => assert.fail()));
+    assert.ok((await list.setup(revision, () => onboarding.list(signal))).includes(target.model));
+    const save = () => list.setup!(revision, () => onboarding.review(f.db, f.dataDir, target, signal));
+    await assert.rejects(save());
+    await assert.rejects(onboarding.test(signal, target, "tools"));
+    await onboarding.test(signal, target, "reply");
+    await assert.rejects(onboarding.test(signal, { ...target, account: "other" }, "tools"));
+    if (agent === "antigravity") writeFileSync(join(f.home, "split"), "");
+    const next = await onboarding.test(signal, target, "tools");
+    if (agent === "antigravity") {
+      assert.equal(next, "command");
+      await assert.rejects(save());
+      await onboarding.test(signal, target, "command");
+    } else assert.equal(next, undefined);
+    await assert.rejects(onboarding.review(f.db, f.dataDir, { ...target, mode: "owner" }, signal));
+    await save();
+    assert.notEqual(list.revision(), revision);
+    await assert.rejects(save());
+    assert.equal(list.active(), undefined);
+    assert.equal(list.view().startup?.enabled, false);
+    assert.deepEqual(
+      list
+        .view()
+        .choices.filter((c) => c.qualified)
+        .map((c) => c.mode),
+      ["team"],
+    );
+    assert.ok(!existsSync(join(f.workspace, "ac-check.txt")));
+    await e.select(list.view().choices.find((c) => c.mode === "team")!.id);
+    await assert.rejects(list.setup(list.revision(), async () => assert.fail()));
+    controller.abort();
+    await assert.rejects(onboarding.list(signal));
+  });
+
+for (const flag of ["key", "switched"])
+  test("Muse refuses a prompt after an account change: " + flag, windows, async (t) => {
+    const f = await setup(t, true);
+    const { id } = await f.review("team");
+    const e = await f.engine();
+    const s = await e.open(id, true);
+    writeFileSync(join(f.home, flag), "");
+    await s.send("must never reach provider");
+    await eventually(() => !e.integrations.get("muse-acp"), "the changed account to disconnect");
+    assert.ok(!f.log().includes("session/prompt"));
+  });
+
+test("Muse accepts only the default bundled extension folders", windows, async (t) => {
+  const f = await setup(t, true);
+  mkdirSync(join(f.home, "muse", "plugins", "cache", "builtin"), { recursive: true });
+  mkdirSync(join(f.home, "muse", "skills", "bundled", "built-in~unavailable"), { recursive: true });
+  assert.ok(plainMuse(f.home, f.workspace));
+  mkdirSync(join(f.home, "muse", "skills", "another-skill"));
+  assert.equal(plainMuse(f.home, f.workspace), false);
+});

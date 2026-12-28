@@ -983,7 +983,12 @@ test("nothing in the engine reaches the scripted Muse session", () => {
   assert.deepEqual(importers("muse-installation"), []);
   assert.deepEqual(importers("muse-session"), ["muse-native-session.ts"]);
   assert.deepEqual(importers("msp-client"), ["messaging/integrations/muse-session.ts", "messaging/integrations/muse.ts"]);
-  assert.deepEqual(importers("muse"), ["messaging/integrations/index.ts", "messaging/integrations/muse-session.ts", "muse-native-session.ts"]);
+  assert.deepEqual(importers("muse"), [
+    "agents/muse-acp.ts",
+    "messaging/integrations/index.ts",
+    "messaging/integrations/muse-session.ts",
+    "muse-native-session.ts",
+  ]);
   for (const root of ["main.ts", "compose.ts"]) assert.doesNotMatch(readFileSync(join(src, root), "utf8"), /muse/i, root);
   // Shared session, billing and launcher code name no provider from this integration.
   for (const shared of [

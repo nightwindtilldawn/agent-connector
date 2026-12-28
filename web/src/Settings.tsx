@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
+import { NativeSetup } from "./NativeSetup.tsx";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
@@ -795,7 +796,9 @@ function Agents({
 
   const antigravity = (l: LauncherView) => (l.integration ?? l.id) === "antigravity-acp";
   const anti = releases.find((r) => r.provider.startsWith("Antigravity"));
-  const others = launchers.filter((l) => !grok(l) && !antigravity(l));
+  const isMuse = (l: LauncherView) => l.integration === "muse-acp";
+  const museList = releases.find((r) => r.startup?.integration === "muse-acp");
+  const others = launchers.filter((l) => !grok(l) && !antigravity(l) && !isMuse(l));
   const panes = [
     {
       id: "claude",
@@ -959,10 +962,23 @@ function Agents({
     {
       id: "muse",
       title: "Muse",
-      content: <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />,
+      content: museList ? (
+        <NativeReleasePicker
+          agent="muse"
+          releases={museList}
+          launcher={launchers.find(isMuse)}
+          busy={selecting}
+          setBusy={setSelecting}
+          onChanged={loadLaunchers}
+        >
+          {launchers.filter(isMuse).map(launch)}
+        </NativeReleasePicker>
+      ) : (
+        <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />
+      ),
     },
     ...releases
-      .filter((r) => r !== anti && r !== grokRelease)
+      .filter((r) => r !== anti && r !== museList && r !== grokRelease)
       .map((r) => ({
         id: r.provider,
         title: r.provider,
@@ -1105,7 +1121,9 @@ function NativeReleasePicker({
         ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
         : canEnable
           ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
-          : "To start a fresh Team session, finish Team setup in Integration details.";
+          : agent === "grok"
+            ? "To start a fresh Team session, finish Team setup in Integration details."
+            : "Review a Team session, enable Provider Managed billing and confirm trust before turning this on.";
 
     startupSetting = (
       <Confirm
@@ -1141,8 +1159,8 @@ function NativeReleasePicker({
                 {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
               </bdi>
             )}{" "}
-            {chosen && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns.
-            Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
+            {chosen && agent === "grok" && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can
+            start billable turns. Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
           </>
         }
         onConfirm={() => setStartup(true)}
@@ -1152,7 +1170,10 @@ function NativeReleasePicker({
   const selectionKey = JSON.stringify([revision, selected, chosen?.id, enabled, startup?.target]);
   const disabled = busy || mismatch || !chosen || !ready(chosen) || !available;
   const open = launcher?.session?.state === "open";
-  const title = agent === "antigravity" ? "Antigravity" : provider;
+  const guided = agent === "antigravity" || agent === "muse";
+  const [editingSetup, editSetup] = useState<string>();
+  const settingUp = guided && !launcher && !enabled && !unknownStartup && (!available || editingSetup === revision);
+  const title = agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
   return (
     <AgentPage
       agent={agent}
@@ -1171,49 +1192,73 @@ function NativeReleasePicker({
               : "Not connected") + (chosen ? " · " + chosen.tenant : "")
       }
       fields={
-        <ReleaseFields
-          key={JSON.stringify([revision, selected])}
-          agent={agent}
-          releases={releases}
-          choice={choice}
-          disabled={busy || unknownStartup || !!releases.error}
-          setBusy={setBusy}
-          change={setDraft}
-        />
-      }
-      footer={
         <>
-          <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
-          {selected !== null ? (
-            <Confirm
+          {guided && !launcher && !enabled && !unknownStartup && (
+            <NativeSetup
+              active={settingUp}
+              activate={(active) => {
+                editSetup(active ? revision : undefined);
+                if (active) setDraft(undefined);
+              }}
               key={revision}
-              label="Remove selection"
-              danger
-              disabled={busy}
-              question={
-                enabled
-                  ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
-                  : "Stop this session and remove the selection? Your billing settings will stay unchanged."
-              }
-              onConfirm={() => apply(null)}
+              agent={agent}
+              revision={revision}
+              busy={busy}
+              setBusy={setBusy}
+              refresh={onChanged}
+              available={available}
             />
-          ) : (
-            <Actions>
-              <Button
-                disabled={busy || !draft}
-                onClick={() => {
-                  setDraft(undefined);
-                  setFailure("");
-                }}
-              >
-                Cancel
-              </Button>
-              <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
-                Save changes
-              </Button>
-            </Actions>
+          )}
+          {!settingUp && (
+            <ReleaseFields
+              key={JSON.stringify([revision, selected])}
+              agent={agent}
+              releases={releases}
+              choice={choice}
+              disabled={busy || unknownStartup || !!releases.error}
+              setBusy={setBusy}
+              change={setDraft}
+            />
           )}
         </>
+      }
+      footer={
+        settingUp ? (
+          <CardHelp>Setup won’t turn on startup, grant Team roles or change billing settings.</CardHelp>
+        ) : (
+          <>
+            <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
+            {selected !== null ? (
+              <Confirm
+                key={revision}
+                label="Remove selection"
+                danger
+                disabled={busy}
+                question={
+                  enabled
+                    ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
+                    : "Stop this session and remove the selection? Your billing settings will stay unchanged."
+                }
+                onConfirm={() => apply(null)}
+              />
+            ) : (
+              <Actions>
+                <Button
+                  disabled={busy || !draft}
+                  onClick={() => {
+                    setDraft(undefined);
+                    setFailure("");
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
+                  Save changes
+                </Button>
+              </Actions>
+            )}
+          </>
+        )
       }
       details={
         <>
@@ -1228,13 +1273,13 @@ function NativeReleasePicker({
               <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
             </>
           )}
-          {!available && (
+          {!available && !guided && (
             <CardHelp>
               Awaiting independent qualification. Verify the installation, model, sign-in and workspace together in{" "}
               <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
             </CardHelp>
           )}
-          {startup && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
+          {startup && !guided && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
           {children}
           {activeTeam && (
             <CardHelp>
@@ -1280,7 +1325,7 @@ function NativeReleasePicker({
             </bdi>
             {chosen.mode && (
               <Notice tone="warning">
-                {startup ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
+                {agent === "grok" ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
                 {chosen.mode === "team"
                   ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
                   : chosen.mode === "collaboration"

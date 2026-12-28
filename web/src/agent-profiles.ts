@@ -28,7 +28,20 @@ const profiles = new Map<string, Profile>([
       billingIds: ["grok-acp", "grok-native", "grok-native-owner", "grok-native-coding", "grok-native-collaboration", "grok-native-team"],
     },
   ],
-  ["antigravity", { ...personal, billingIds: ["antigravity-acp", "antigravity-acp-owner", "antigravity-acp-coding", "antigravity-acp-collaboration"] }],
-  ["muse", { sessions: "Unavailable", hint: "This client has no approved session launcher. Team tools aren’t available.", unavailable: true }],
+  [
+    "antigravity",
+    {
+      ...personal,
+      billingIds: ["antigravity-acp", "antigravity-acp-owner", "antigravity-acp-coding", "antigravity-acp-collaboration", "antigravity-acp-team"],
+    },
+  ],
+  [
+    "muse",
+    {
+      sessions: "Unavailable",
+      hint: "This client has no approved session launcher. Team tools aren’t available.",
+      billingIds: ["muse-acp", "muse-acp-owner", "muse-acp-coding", "muse-acp-collaboration", "muse-acp-team"],
+    },
+  ],
 ]);
 export const profileFor = (agent: string) => profiles.get(agent) ?? personal;

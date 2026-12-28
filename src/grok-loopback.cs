@@ -8,6 +8,16 @@ static class GrokClient {
         const int NotStarted = 74;
         Process client;
         try {
+            // Only the login command uses a vendor console. Give it its own standard
+            // handles, while keeping the same job ownership and exit boundary.
+            if (args[1] == "\"login\"") {
+                using (var login = Process.Start(new ProcessStartInfo(args[0], args[1]) {
+                    UseShellExecute = false, CreateNoWindow = false
+                })) {
+                    login.WaitForExit();
+                    return login.ExitCode;
+                }
+            }
             // Redirect stderr so .NET explicitly passes our stdin/stdout handles even without
             // a console. Client diagnostics never enter the ACP stream.
             client = Process.Start(new ProcessStartInfo(args[0], args[1]) {

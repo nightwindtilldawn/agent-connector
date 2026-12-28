@@ -327,7 +327,9 @@ const server = startServer({
   requests: new Requests(),
   webDir: resolve(args.web),
   launchers: [launcher, offline, ownerPreview, durationPreview],
-  nativeReleases: [nativeReleases, secondReleases],
+  nativeReleases: [nativeReleases, secondReleases,...(args["agents-only"]?[{
+  revision:()=>"preview-muse",view:()=>({provider:"Muse Code",catalog:"muse-acp-releases.json",revision:"preview-muse",selected:null,choices:[],startup:{integration:"muse-acp",enabled:false}}),active:()=>undefined,status:()=>undefined,async change(){}
+  }]:[])],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
